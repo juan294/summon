@@ -5,10 +5,11 @@ Open your Ghostty or Rex project workspace with one command.
 [![CI](https://github.com/juan294/summon/actions/workflows/ci.yml/badge.svg)](https://github.com/juan294/summon/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/summon-ws)](https://www.npmjs.com/package/summon-ws)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![CodeQL](https://github.com/juan294/summon/actions/workflows/codeql.yml/badge.svg?branch=develop)](https://github.com/juan294/summon/actions/workflows/codeql.yml)
 
 Start your editor or coding agents, Git UI, and dev server in the terminal’s native panes. Summon remembers layouts by project and detects Ghostty or Rex from the terminal where you run it.
 
-<a href="https://chapa.thecreativetoken.com/u/juan294"><img src="https://chapa.thecreativetoken.com/u/juan294/badge.svg" alt="Juan González’s Chapa impact badge" width="360" /></a>
+<a href="https://chapa.thecreativetoken.com/u/juan294"><img src="https://chapa.thecreativetoken.com/u/juan294/badge.svg" alt="Juan González’s Chapa impact badge" width="100%" /></a>
 
 ## Get started
 
