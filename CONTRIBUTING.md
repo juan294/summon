@@ -46,9 +46,9 @@ The development tools declare a newer Node range than the published floor, so bu
 `.nvmrc` line and run only the built CLI on 22.12 to check the floor locally:
 
 ```bash
-# with nvm:
-nvm use && pnpm build
+# with nvm (install first: nvm install also switches the shell to 22.12):
 nvm install 22.12
+nvm use && pnpm build
 nvm exec 22.12 ./dist/index.js --version
 ```
 

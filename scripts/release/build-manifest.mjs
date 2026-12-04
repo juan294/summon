@@ -184,7 +184,7 @@ function main() {
   return 0;
 }
 
-// Only run when invoked directly, so tests can import groupIntoProbes.
+// Only run when invoked directly.
 if (process.argv[1] && process.argv[1].endsWith("build-manifest.mjs")) {
   process.exit(main());
 }
