@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -245,8 +245,10 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
 
   it("the fake answers in the shapes Summon's own parsers read", () => {
     const cli = createRexCli(rex, SERVER);
-    const prior = process.env;
-    process.env = { ...prior, FAKE_REX_STATE: stateFile, FAKE_REX_LOG: logFile, REX_SESSION: LAUNCHER.session_id };
+    // Set the variables in place: from Node 24.23 a child spawned without `env` no longer sees a replaced process.env.
+    vi.stubEnv("FAKE_REX_STATE", stateFile);
+    vi.stubEnv("FAKE_REX_LOG", logFile);
+    vi.stubEnv("REX_SESSION", LAUNCHER.session_id);
     try {
       expect(whoamiOf(cli)).toEqual({ answers: true, hostId: "host-fake", sessionId: LAUNCHER.session_id });
       expect(listSessions(cli)).toEqual({ ok: true, sessions: [{ sessionId: LAUNCHER.session_id, label: "zsh" }] });
@@ -256,7 +258,7 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
       const clients = listAppClients(cli);
       expect(clients.ok && clients.clients.map((c) => c.clientId)).toEqual(["client:app-1"]);
     } finally {
-      process.env = prior;
+      vi.unstubAllEnvs();
     }
   });
 
