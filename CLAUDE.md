@@ -8,7 +8,7 @@ CLI tool that launches configurable multi-pane terminal workspaces in Ghostty (A
 
 TypeScript 6 · Node >= 22.12 · pnpm@10.29.2 · tsup · Vitest 4 · ESLint · zero runtime deps · macOS only
 
-Users need Node >=22.12. Develop on the `.nvmrc` line (24): tsup 9 declares Node ^22.18, ^24.11 or >=26. DevDeps use current stable majors (TS 6, Vitest 4, Vite 8) — ensure your toolchain is up to date before contributing.
+Users need Node >=22.12; develop on the `.nvmrc` line (24), see CONTRIBUTING.md. DevDeps use current stable majors (TS 6, Vitest 4, Vite 8) — ensure your toolchain is up to date before contributing.
 
 ## Build & Run
 

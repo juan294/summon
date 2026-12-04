@@ -32,7 +32,7 @@ errors, build failures, or subtly wrong test results.
 ### Checking your versions
 
 ```bash
-node --version      # 24 (.nvmrc); the dev tools declare ^22.18, ^24.11 or >= 26
+node --version      # 24 (.nvmrc)
 pnpm --version      # must be 10.29.2
 ```
 
@@ -46,7 +46,7 @@ The development tools declare a newer Node range than the published floor, so bu
 `.nvmrc` line and run only the built CLI on 22.12 to check the floor locally:
 
 ```bash
-# with nvm (install first: nvm install also switches the shell to 22.12):
+# with nvm:
 nvm install 22.12
 nvm use && pnpm build
 nvm exec 22.12 ./dist/index.js --version
