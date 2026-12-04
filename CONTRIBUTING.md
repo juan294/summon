@@ -23,16 +23,16 @@ errors, build failures, or subtly wrong test results.
 
 | Tool | Required version | Notes |
 |------|-----------------|-------|
-| Node.js | `>=22.12` | Vite 8 floor; ESM `require()` interop is on by default from 22.12 |
+| Node.js | `24` (`.nvmrc`) to develop; `>=22.12` to run | tsup 9 declares Node `^22.18`, `^24.11` or `>=26` and ESLint 10 declares `^22.13`, so use the `.nvmrc` line for development. The published package needs only `>=22.12` |
 | pnpm | `10.29.2` | Pinned via `packageManager` in package.json |
 | TypeScript | `^6.0` | Strict mode + `noUncheckedIndexedAccess` |
 | Vitest | `^4.x` | Dev dep; do not downgrade to v3 |
-| tsup / esbuild | `^8.x` | Build tool; see `tsup.config.ts` |
+| tsup / esbuild | `^9.x` | Build tool; see `tsup.config.ts` |
 
 ### Checking your versions
 
 ```bash
-node --version      # must be >= 22.12
+node --version      # 24 (.nvmrc); the dev tools declare ^22.18, ^24.11 or >= 26
 pnpm --version      # must be 10.29.2
 ```
 
@@ -42,12 +42,14 @@ Use a version manager (nvm, fnm, or Volta). The committed `.nvmrc` holds the
 development and CI line, the bare major `24`; `nvm use` in the clone root selects
 it. The published support floor stays `>=22.12` (`engines.node`), and CI proves it
 with a Node 22 test leg and a Node 22.12.0 smoke test of the published tarball.
-To check the floor locally:
+The development tools declare a newer Node range than the published floor, so build on the
+`.nvmrc` line and run only the built CLI on 22.12 to check the floor locally:
 
 ```bash
 # with nvm:
+nvm use && pnpm build
 nvm install 22.12
-nvm use 22.12
+nvm exec 22.12 ./dist/index.js --version
 ```
 
 ### pnpm
