@@ -55,7 +55,7 @@ function parseArgs(argv) {
  * @param {any} report parsed vitest --reporter=json output
  * @returns {Array<Record<string, any>>}
  */
-export function groupIntoProbes(report) {
+function groupIntoProbes(report) {
   /** @type {Map<string, {statuses: string[], start: number, end: number, failures: string[]}>} */
   const byProbe = new Map();
 

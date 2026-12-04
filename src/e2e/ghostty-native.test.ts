@@ -18,7 +18,7 @@ import {
 import { escapeAppleScript, shellQuote } from "../shell-escape.js";
 
 type NativeMode = "off" | "advisory" | "required";
-export function resolveNativeMode(env: NodeJS.ProcessEnv): NativeMode {
+function resolveNativeMode(env: NodeJS.ProcessEnv): NativeMode {
   return env.SUMMON_NATIVE_E2E_REQUIRED
     ? "required"
     : env.SUMMON_NATIVE_E2E

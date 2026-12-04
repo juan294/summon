@@ -17,7 +17,7 @@ import { STATUS_DIR } from "../paths.js";
 
 export type RexMode = "off" | "advisory" | "required";
 
-export function resolveRexMode(env: NodeJS.ProcessEnv): RexMode {
+function resolveRexMode(env: NodeJS.ProcessEnv): RexMode {
   return env.SUMMON_REX_E2E_REQUIRED ? "required" : env.SUMMON_REX_E2E ? "advisory" : "off";
 }
 
@@ -42,7 +42,7 @@ export function rexWindowCount(): { process: string; count: number } {
 }
 
 /** `<short sha>` of HEAD, with `+dirty` when tracked files differ: the identity of the tree a log belongs to. */
-export function treeIdentity(): string {
+function treeIdentity(): string {
   const root = new URL("../../", import.meta.url);
   try {
     const sha = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, encoding: "utf8", timeout: 10_000 }).trim();
@@ -59,7 +59,7 @@ export interface RexPrerequisites {
 }
 
 /** The first missing prerequisite, or null when a Rex server and an app client answer (and a window is open when asked). */
-export function rexPrerequisiteFailure(needs: RexPrerequisites = {}): string | null {
+function rexPrerequisiteFailure(needs: RexPrerequisites = {}): string | null {
   const binary = discoverRex().path;
   if (!binary) return "rex CLI not found";
   const who = probeWhoami(binary, defaultRexServer());

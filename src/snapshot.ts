@@ -116,7 +116,7 @@ export function readSnapshot(project: string): ContextSnapshot | null {
  * if all required fields have correct types, or null if the shape is invalid.
  * Mirrors the rigor of parseWorkspaceStatus in status-record.ts (BE-M1 #592).
  */
-export function parseContextSnapshot(raw: unknown): ContextSnapshot | null {
+function parseContextSnapshot(raw: unknown): ContextSnapshot | null {
   if (typeof raw !== "object" || raw === null) return null;
 
   const d = raw as Record<string, unknown>;
