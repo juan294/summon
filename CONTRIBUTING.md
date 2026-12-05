@@ -26,7 +26,7 @@ errors, build failures, or subtly wrong test results.
 | Node.js | `24` (`.nvmrc`) to develop; `>=22.12` to run | tsup 9 declares Node `^22.18`, `^24.11` or `>=26` and ESLint 10 declares `^22.13`, so use the `.nvmrc` line for development. The published package needs only `>=22.12` |
 | pnpm | `10.29.2` | Pinned via `packageManager` in package.json |
 | TypeScript | `^6.0` | Strict mode + `noUncheckedIndexedAccess` |
-| Vitest | `^4.x` | Dev dep; do not downgrade to v3 |
+| Vitest | `^5.x` | Dev dep; do not downgrade to v4 |
 | tsup / esbuild | `^9.x` | Build tool; see `tsup.config.ts` |
 
 ### Checking your versions
