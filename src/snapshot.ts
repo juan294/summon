@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { SNAPSHOTS_DIR } from "./paths.js";
 import { debugLog, atomicWrite, gitOutputSync, confinedPath } from "./utils.js";
 import { dim, green } from "./ui/ansi.js";
+import { warn } from "./ui/output.js";
+import { escapeControlChars } from "./ui/sanitize.js";
 
 // --- Types ---
 
@@ -41,7 +43,7 @@ function gitCommand(dir: string, args: string[]): string | null {
 /** Gather the snapshot content without writing anything. Null when the directory is gone or not a git repo. */
 export function collectSnapshot(project: string, directory: string, layout: string): ContextSnapshot | null {
   if (!existsSync(directory)) {
-    console.warn("Snapshot: project directory no longer exists: " + directory);
+    warn(`snapshot not saved: project directory no longer exists: ${escapeControlChars(directory)}`);
     return null;
   }
 
@@ -104,7 +106,7 @@ export function readSnapshot(project: string): ContextSnapshot | null {
   if (snapshot === null) return null;
 
   if (!existsSync(snapshot.directory)) {
-    console.warn("Snapshot: project directory no longer exists: " + snapshot.directory);
+    warn(`snapshot not shown: project directory no longer exists: ${escapeControlChars(snapshot.directory)}`);
     return null;
   }
 
@@ -182,7 +184,12 @@ export function formatTimeSince(isoTimestamp: string): string {
   return `${days} days ago`;
 }
 
+/**
+ * SE-M1: the stored git fields are repository text, kept raw on disk (old snapshots included) and escaped here, as
+ * they are shown. A stored branch may be null (detached HEAD; parseContextSnapshot accepts it) and shows as before.
+ */
 export function formatRestorationBanner(snapshot: ContextSnapshot): string {
+  const shown = (text: unknown): string => escapeControlChars(String(text));
   const timeSince = formatTimeSince(snapshot.timestamp);
   const shortDate = new Date(snapshot.timestamp).toLocaleDateString("en-US", {
     month: "short",
@@ -192,24 +199,24 @@ export function formatRestorationBanner(snapshot: ContextSnapshot): string {
   });
 
   const lines: string[] = [];
-  lines.push(`  ${dim("Welcome back to")} ${green(snapshot.project)}`);
+  lines.push(`  ${dim("Welcome back to")} ${green(shown(snapshot.project))}`);
   lines.push(`  ${dim("Last session:")} ${green(timeSince)} ${dim(`(${shortDate})`)}`);
-  lines.push(`  ${dim("Branch:")} ${green(snapshot.git.branch)}`);
+  lines.push(`  ${dim("Branch:")} ${green(shown(snapshot.git.branch))}`);
 
   if (snapshot.git.dirty.length > 0) {
     const MAX_SHOWN = 3;
-    const shown = snapshot.git.dirty.slice(0, MAX_SHOWN);
+    const files = snapshot.git.dirty.slice(0, MAX_SHOWN).map((file) => shown(file));
     const extra = snapshot.git.dirty.length - MAX_SHOWN;
-    const fileList = shown.join(", ") + (extra > 0 ? ` + ${extra} more` : "");
+    const fileList = files.join(", ") + (extra > 0 ? ` + ${extra} more` : "");
     lines.push(`  ${dim("Modified:")} ${green(fileList)}`);
   }
 
   if (snapshot.git.recentCommits.length >= 2) {
     // Show first two commits as "commit1 -> commit2"
     const [first, second] = snapshot.git.recentCommits;
-    lines.push(`  ${dim("Recent:")} ${green(`${first} -> ${second}`)}`);
+    lines.push(`  ${dim("Recent:")} ${green(`${shown(first)} -> ${shown(second)}`)}`);
   } else if (snapshot.git.recentCommits.length === 1) {
-    lines.push(`  ${dim("Recent:")} ${green(snapshot.git.recentCommits[0]!)}`);
+    lines.push(`  ${dim("Recent:")} ${green(shown(snapshot.git.recentCommits[0]))}`);
   }
 
   return lines.join("\n");

@@ -46,18 +46,29 @@ afterEach(() => {
   rmSync(TEST_SNAPSHOTS_DIR, { recursive: true, force: true });
 });
 
+/** The stderr lines written while `action` runs. */
+function stderrOf(action: () => void): string[] {
+  const spy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  try {
+    action();
+    return spy.mock.calls.map((call) => String(call[0]));
+  } finally {
+    spy.mockRestore();
+  }
+}
+
 describe("saveSnapshot", () => {
-  it("warns and returns null if directory does not exist", () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const result = saveSnapshot("gone", "/nonexistent/path/that/does/not/exist", "full");
-      expect(result).toBeNull();
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining("/nonexistent/path/that/does/not/exist")
-      );
-    } finally {
-      warnSpy.mockRestore();
-    }
+  it("warns through the summon voice and returns null if directory does not exist (UX-L1)", () => {
+    let result: unknown;
+    const lines = stderrOf(() => { result = saveSnapshot("gone", "/nonexistent/path/that/does/not/exist", "full"); });
+    expect(result).toBeNull();
+    expect(lines).toEqual(["summon: warning: snapshot not saved: project directory no longer exists: /nonexistent/path/that/does/not/exist\n"]);
+  });
+
+  it("escapes control characters in the missing directory it names (SE-M1)", () => {
+    const lines = stderrOf(() => saveSnapshot("gone", "/nonexistent/\x1b[2Jgone", "full"));
+    expect(lines.join("")).not.toContain("\x1b");
+    expect(lines.join("")).toContain("/nonexistent/\\u001b[2Jgone");
   });
 
   it("captures dirty file paths from git status", { timeout: 15000 }, () => {
@@ -173,6 +184,15 @@ describe("readSnapshot", () => {
     }
   });
 
+  it("warns through the summon voice when the snapshot's directory is gone (UX-L1)", () => {
+    mkdirSync(TEST_SNAPSHOTS_DIR, { recursive: true });
+    writeFileSync(join(TEST_SNAPSHOTS_DIR, "moved.json"), JSON.stringify(makeSnapshot({ project: "moved", directory: "/nonexistent/moved" })));
+    let result: unknown;
+    const lines = stderrOf(() => { result = readSnapshot("moved"); });
+    expect(result).toBeNull();
+    expect(lines).toEqual(["summon: warning: snapshot not shown: project directory no longer exists: /nonexistent/moved\n"]);
+  });
+
   it("rejects files with wrong version", () => {
     mkdirSync(TEST_SNAPSHOTS_DIR, { recursive: true });
     writeFileSync(join(TEST_SNAPSHOTS_DIR, "bad.json"), JSON.stringify({ version: 99 }));
@@ -220,22 +240,6 @@ describe("readSnapshot", () => {
     expect(read!.layout).toBe("pair");
     expect(read!.version).toBe(1);
     expect(read!.git.branch).toBe(saved.git.branch);
-  });
-
-  it("warns and returns null if directory in snapshot does not exist", () => {
-    mkdirSync(TEST_SNAPSHOTS_DIR, { recursive: true });
-    const snap = makeSnapshot({ directory: "/nonexistent/path/that/does/not/exist" });
-    writeFileSync(join(TEST_SNAPSHOTS_DIR, "moved.json"), JSON.stringify(snap) + "\n", { mode: 0o600 });
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const result = readSnapshot("moved");
-      expect(result).toBeNull();
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining("/nonexistent/path/that/does/not/exist")
-      );
-    } finally {
-      warnSpy.mockRestore();
-    }
   });
 
   // BE-M1 (#592): malformed-but-version-1 snapshots must be rejected, not passed through
@@ -444,6 +448,34 @@ describe("formatRestorationBanner", () => {
         process.env.NO_COLOR = originalNoColor;
       }
     }
+  });
+
+  it("escapes control and bidi characters in every stored git field (SE-M1)", () => {
+    vi.stubEnv("NO_COLOR", "1");
+    const banner = formatRestorationBanner(makeSnapshot({
+      project: "app\x1b]0;x\x07",
+      git: {
+        branch: "main\u202Eevil",
+        dirty: ["src/\x1b[2Ja.ts"],
+        recentCommits: ["abc1234 fix: \x1b]8;;http://x\x07link", "def5678 \u2066hidden\u2069"],
+      },
+    }));
+    // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
+    expect(banner).not.toMatch(/[\x1b\x07\u202e\u2066\u2069]/);
+    expect(banner).toContain("app\\u001b]0;x\\u0007");
+    expect(banner).toContain("Branch: main\\u202eevil");
+    expect(banner).toContain("Modified: src/\\u001b[2Ja.ts");
+    expect(banner).toContain("Recent: abc1234 fix: \\u001b]8;;http://x\\u0007link -> def5678 \\u2066hidden\\u2069");
+  });
+
+  it("shows other unicode in git fields unchanged (SE-M1)", () => {
+    vi.stubEnv("NO_COLOR", "1");
+    const banner = formatRestorationBanner(makeSnapshot({
+      git: { branch: "caf\u00e9", dirty: ["\u65e5\u672c.md"], recentCommits: ["abc1234 \u2728 ship"] },
+    }));
+    expect(banner).toContain("Branch: caf\u00e9");
+    expect(banner).toContain("Modified: \u65e5\u672c.md");
+    expect(banner).toContain("Recent: abc1234 \u2728 ship");
   });
 
   it("shows 'Welcome back to' label", () => {
