@@ -2349,4 +2349,13 @@ describe("command-scoped flags (UX-H1, FE-M1)", () => {
     expect(result.status).toBe(0);
     expect(result.stderr).toContain("summon: warning: --names has no effect with the 'list' command.");
   });
+
+  it("names the missing command when a single-owner flag comes without one (UX-H1 #714 follow-up)", () => {
+    for (const flag of ["names", "json", "orphans"]) {
+      const result = runHome(`--${flag}`);
+      expect(result.status).toBe(0);
+      expect(result.stderr).toContain(`summon: warning: --${flag} has no effect without a command.`);
+      expect(result.stderr).not.toContain("''");
+    }
+  });
 });
