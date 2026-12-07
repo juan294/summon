@@ -353,7 +353,8 @@ describe("readSession refuses what is not a session file (SE-L3, #741)", () => {
     } catch (error) {
       message = (error as Error).message;
     }
-    expect(message).toBe(`Session file ${sessionPath("foreign")}, line 3: not a project name (letters, digits and "_.-", 1-64 characters).`);
+    // W3-S P: the rule is said in validation.ts's words (PROJECT_NAME_RULE), as `summon add` and a project argument say it.
+    expect(message).toBe(`Session file ${sessionPath("foreign")}, line 3: not a project name. Names must start with a letter, digit, or underscore, contain only letters, digits, and "_.-", and be 1-64 chars.`);
     expect(message).not.toContain("pwned");
   });
 

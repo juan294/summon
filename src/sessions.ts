@@ -17,7 +17,7 @@ import { randomUUID } from "node:crypto";
 import { join, resolve, sep } from "node:path";
 import { SESSIONS_DIR } from "./paths.js";
 import { LAYOUT_NAME_RE, readCappedRegularFile } from "./config.js";
-import { PROJECT_NAME_RE } from "./validation.js";
+import { PROJECT_NAME_RE, PROJECT_NAME_RULE } from "./validation.js";
 import { SummonError } from "./trust.js";
 import { escapeControlChars } from "./ui/sanitize.js";
 
@@ -77,7 +77,7 @@ export function readSession(name: string): string[] | null {
     if (!line) continue;
     if (line.startsWith("#")) continue;
     if (!PROJECT_NAME_RE.test(line)) {
-      throw sessionFileRefused(p, `, line ${index + 1}: not a project name (letters, digits and "_.-", 1-64 characters).`);
+      throw sessionFileRefused(p, `, line ${index + 1}: not a project name. Names must ${PROJECT_NAME_RULE}.`);
     }
     projects.push(line);
   }

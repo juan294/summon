@@ -2,7 +2,7 @@ import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readF
 import { join, resolve, sep } from "node:path";
 import { isPresetName } from "./layout.js";
 import { CONFIG_DIR, LAYOUTS_DIR } from "./paths.js";
-import { PROJECT_NAME_RE as STRICT_PROJECT_NAME_RE } from "./validation.js";
+import { PROJECT_NAME_RE as STRICT_PROJECT_NAME_RE, PROJECT_NAME_RULE } from "./validation.js";
 import { atomicWrite } from "./utils.js";
 import { withFileLock } from "./file-lock.js";
 import { warn } from "./ui/output.js";
@@ -325,7 +325,7 @@ function mutateKV<T>(file: string, mutate: (map: Map<string, string>) => { resul
 
 export function addProject(name: string, path: string): void {
   if (!STRICT_PROJECT_NAME_RE.test(name)) {
-    throw new Error(`Invalid project name: "${name}". Names must start with a letter, digit, or underscore, contain only letters, digits, and "_.-", and be 1-64 chars.`);
+    throw new Error(`Invalid project name: "${name}". Names must ${PROJECT_NAME_RULE}.`);
   }
   const resolvedPath = resolve(path);
   mutateKV(PROJECTS_FILE, (projects) => {

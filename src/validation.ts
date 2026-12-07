@@ -13,13 +13,12 @@ export const ENV_KEY_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 /** Valid project name: alphanumeric or _ start, alphanumerics and _.- body, 1-64 chars total. */
 export const PROJECT_NAME_RE = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$/;
 
+/** PROJECT_NAME_RE in words, after "must": every message that refuses a project name says it this way. */
+export const PROJECT_NAME_RULE = `start with a letter, digit, or underscore, contain only letters, digits, and "_.-", and be 1-64 chars`;
+
 export function validateProjectNameOrExit(name: string, label = "project name"): void {
   if (!PROJECT_NAME_RE.test(name)) {
-    exitWithUsageHint(
-      `${label} must start with a letter, digit, or underscore,`
-      + ` contain only letters, digits, and "_.-", and be 1-64 chars.`
-      + ` Got: "${name}".`,
-    );
+    exitWithUsageHint(`${label} must ${PROJECT_NAME_RULE}. Got: "${name}".`);
   }
 }
 
