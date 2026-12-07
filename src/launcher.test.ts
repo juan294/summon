@@ -111,6 +111,12 @@ vi.mock("node:fs", () => ({
   statSync: (path: string) => mockStatSync(path),
   accessSync: () => {},
   constants: { X_OK: 1 },
+  // The Ghostty launch writes the root pane's setup script (SE-M2); nothing reaches the disk here.
+  mkdirSync: vi.fn(),
+  chmodSync: vi.fn(),
+  writeFileSync: vi.fn(),
+  renameSync: vi.fn(),
+  rmSync: vi.fn(),
   readFileSync: vi.fn((path: string) => {
     if (path.endsWith("Ghostty.sdef")) return '<class name="terminal"><property name="id"/><property name="pid"/><property name="tty"/></class>';
     // A project's .summon is the content mockReadKVFile describes: the launcher reads it once and parses those bytes (SE-M1).
@@ -4584,7 +4590,7 @@ describe("absolute command paths and fix hints", () => {
           envVars: undefined,
           projectName: "workspace",
           onStop: undefined,
-          launchId: "l-1",
+          launchId: "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
           layoutLabel: "custom",
           ensureAndResolve,
           resolveStarship: () => null,

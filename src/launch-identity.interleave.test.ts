@@ -226,6 +226,27 @@ describe("real-process ownership interleavings (plan Phase 1)", () => {
     expect(existsSync(pathsA.active)).toBe(false);
     expect(readStatusRecord(PROJECT)?.launchId).toBe(GEN_A);
   }, 30_000);
+
+  it("two trap runs (HUP then EXIT): on-stop runs once, the removal and the snapshot run on both passes (BE-M2)", async () => {
+    writeStatus(record(GEN_A));
+    const pathsA = launchArtifactPaths(PROJECT, GEN_A);
+    // on-stop output goes to the cleanup log, so the log counts the runs.
+    const hookLog = join(TEMP_HOME, ".config", "summon", "logs", `cleanup-${PROJECT}.log`);
+    rmSync(hookLog, { force: true });
+    const onStop = "echo ran";
+    const shell = spawnShell(`${bootstrapLine(PROJECT, GEN_A)}; ${cleanupTrapLine(PROJECT, GEN_A, { onStop, targetDir: REPO, layout: "default" })}; __summon_cleanup`);
+    await waitFor(() => existsSync(pathsA.active) === false && shimLog().length >= 1, 10_000, "first cleanup run");
+    expect(readFileSync(hookLog, "utf-8")).toBe("ran\n");
+    // The second pass must still repair what a cut-short first pass left behind.
+    writeFileSync(pathsA.pid, "4242\n");
+    writeFileSync(pathsA.active, `${GEN_A}\n`);
+    shell.stdin!.write("\n");
+    expect(await exited(shell)).toBe(0);
+    expect(shimLog()).toHaveLength(2);
+    expect(existsSync(pathsA.pid)).toBe(false);
+    expect(existsSync(pathsA.active)).toBe(false);
+    expect(readFileSync(hookLog, "utf-8")).toBe("ran\n");
+  }, 30_000);
 });
 
 // SE-L1: the bootstrap and trap are typed into an interactive login zsh, where history expansion
@@ -268,5 +289,23 @@ describe.skipIf(!ZSH_AVAILABLE)("typed text in an interactive zsh with history e
     expect(existsSync(paths.pid)).toBe(false);
     await waitFor(() => shimLog().length === 1, 10_000, "detached snapshot command");
     expect(shimLog()).toEqual([`args=snapshot save --dir ${targetDir} --project ${PROJECT} --layout default --launch ${GEN_A}`]);
+  }, 30_000);
+
+  it("an on-stop hook containing ! and quotes runs as written (BE-M3)", async () => {
+    const hookLog = join(TEMP_HOME, ".config", "summon", "logs", `cleanup-${PROJECT}.log`);
+    rmSync(hookLog, { force: true });
+    const zsh = spawn("zsh", ["-f", "-i"], { env: childEnv(), stdio: ["pipe", "pipe", "pipe"], detached: true });
+    let stderr = "";
+    zsh.stderr!.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
+    zsh.stdin!.write([
+      'print -r -- "probe!probe"',
+      bootstrapLine(PROJECT, GEN_A),
+      cleanupTrapLine(PROJECT, GEN_A, { onStop: `echo "it's done!" 'a!b'` }),
+      "exit",
+      "",
+    ].join("\n"));
+    expect(await exited(zsh)).toBe(0);
+    expect(stderr.match(/event not found/g), stderr).toHaveLength(1);
+    expect(readFileSync(hookLog, "utf-8")).toBe("it's done! a!b\n");
   }, 30_000);
 });

@@ -1,7 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
-import { join, sep } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { dirname, join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
 import { tmpdir } from "node:os";
 
 const TEST_STATUS_DIR = join(tmpdir(), `summon-launch-identity-${process.pid}`);
@@ -28,6 +31,11 @@ const {
   writeLaunchManifest,
   readLaunchManifest,
   listLaunchManifests,
+  ghosttyRootSetup,
+  rootSetupLine,
+  writeRootSetup,
+  removeRootSetup,
+  exportLine,
 } = await import("./launch-identity.js");
 import type { LaunchManifest } from "./launch-identity.js";
 
@@ -121,7 +129,7 @@ describe("shell fragments", () => {
     const line = cleanupTrapLine("chapa", ID, { onStop: "echo bye", targetDir: "/tmp/chapa", layout: "full" });
     expect(line.startsWith("__summon_cleanup() { ")).toBe(true);
     expect(line.endsWith("; }; trap '__summon_cleanup' EXIT HUP")).toBe(true);
-    expect(line).toContain(`echo bye </dev/null >> "$HOME/.config/summon/logs/cleanup-chapa.log" 2>&1`);
+    expect(line).toContain(`[ -n "\${__summon_onstop-}" ] || { __summon_onstop=1; eval 'echo bye' </dev/null >> "$HOME/.config/summon/logs/cleanup-chapa.log" 2>&1; }`);
     expect(line).toContain(`summon snapshot save --dir '/tmp/chapa' --project "chapa" --layout "full" --launch '${ID}' </dev/null >/dev/null 2>&1`);
     expect(line).toContain(`rm -f "${dir}/${ID}.pid" "${dir}/${ID}.active" 2>/dev/null`);
     // Never named: pane files, manifest, shared record, legacy paths.
@@ -142,8 +150,7 @@ describe("shell fragments", () => {
     const parts = line.slice(line.indexOf("{ ") + 2, line.lastIndexOf("; }")).split("; ");
     const snapshotPart = parts.find((part) => part.includes("snapshot save"))!;
     expect(snapshotPart.endsWith(" </dev/null >/dev/null 2>&1")).toBe(true);
-    const onStopPart = parts.find((part) => part.startsWith("echo bye"))!;
-    expect(onStopPart).toBe(`echo bye </dev/null >> "$HOME/.config/summon/logs/cleanup-chapa.log" 2>&1`);
+    expect(parts.some((part) => part.includes("eval 'echo bye' </dev/null >> \"$HOME/.config/summon/logs/cleanup-chapa.log\" 2>&1"))).toBe(true);
   });
 
   it("cleanupTrapLine removes the liveness files before the slower hook and snapshot (F21)", () => {
@@ -153,8 +160,15 @@ describe("shell fragments", () => {
     const parts = line.slice(line.indexOf("{ ") + 2, line.lastIndexOf("; }")).split("; ");
     const rmIndex = parts.findIndex((part) => part.startsWith("rm -f "));
     expect(rmIndex).toBeGreaterThanOrEqual(0);
-    expect(rmIndex).toBeLessThan(parts.findIndex((part) => part.startsWith("echo bye")));
+    expect(rmIndex).toBeLessThan(parts.findIndex((part) => part.includes("echo bye")));
     expect(rmIndex).toBeLessThan(parts.findIndex((part) => part.includes("snapshot save")));
+  });
+
+  it("cleanupTrapLine evals on-stop in the pane shell as one single-quoted argument, so the guard and the log cover the whole hook", () => {
+    const hook = `echo "it's done!" | tee -a /tmp/x; true`;
+    expect(cleanupTrapLine("chapa", ID, { onStop: hook })).toContain(`__summon_onstop=1; eval 'echo "it'\\''s done!" | tee -a /tmp/x; true' </dev/null`);
+    expect(cleanupTrapLine("chapa", ID, { onStop: "printf '%s\\n' a\\b", fish: true })).toContain(`; eval 'printf '\\''%s\\\\n'\\'' a\\\\b' </dev/null`);
+    expect(cleanupTrapLine("chapa", ID, { onStop: hook })).not.toContain("/bin/sh -c");
   });
 
   it("cleanupTrapLine omits on-stop and snapshot parts when not configured", () => {
@@ -198,7 +212,7 @@ describe("launchArtifactFiles", () => {
   it("groups the liveness sidecars, the pane files and the manifest, and lists them as one", () => {
     const paths = launchArtifactPaths("chapa", ID);
     const files = launchArtifactFiles("chapa", ID, ["editor", "shell"]);
-    expect(files).toEqual({ liveness: [paths.pid, paths.active], panes: [paths.pane("editor").tmp, paths.pane("shell").file, paths.pane("shell").tmp], manifest: paths.manifest, token: paths.pane("editor").file });
+    expect(files).toEqual({ liveness: [paths.pid, paths.active, paths.setup], panes: [paths.pane("editor").tmp, paths.pane("shell").file, paths.pane("shell").tmp], manifest: paths.manifest, token: paths.pane("editor").file });
     expect(launchFileList(files)).toEqual([...files.liveness, ...files.panes, paths.manifest, paths.pane("editor").file]);
     expect(launchFileList({ liveness: files.liveness, panes: [] })).toEqual(files.liveness);
   });
@@ -323,3 +337,124 @@ describe("the trap runs the binary that created the launch (guide F4)", () => {
     expect(cleanupTrapLine("chapa", ID, { targetDir: "/tmp/chapa" })).toContain("; summon snapshot save");
   });
 });
+
+describe("Ghostty root-pane setup script (SE-M2, BE-M3)", () => {
+  const TRICKY = `it's "quoted" \\ back$slash \`tick\` !bang`;
+  const setupInput = (loginShell: string) => ({
+    projectName: "chapa",
+    launchId: ID,
+    targetDir: "/tmp/chapa",
+    onStop: "echo bye",
+    envVars: { API_TOKEN: "s3cr3t-value", TRICKY },
+    starshipConfigPath: "/tmp/star ship.toml",
+    loginShell,
+  });
+
+  it("is written 0600 inside the 0700 launch directory, and removed when the launch fails before the shell read it", () => {
+    writeRootSetup("chapa", ID, ghosttyRootSetup(setupInput("/bin/zsh")));
+    const paths = launchArtifactPaths("chapa", ID);
+    expect(statSync(paths.dir).mode & 0o777).toBe(0o700);
+    expect(statSync(paths.setup).mode & 0o777).toBe(0o600);
+    removeRootSetup("chapa", ID);
+    expect(existsSync(paths.setup)).toBe(false);
+    removeRootSetup("chapa", ID); // a missing file is fine
+  });
+
+  it("the typed line names only the per-launch file, never a value", () => {
+    const line = rootSetupLine("chapa", ID);
+    expect(line).toBe(` . '${launchArtifactPaths("chapa", ID).setup}'`);
+    expect(rootSetupLine("chapa", ID, true)).toBe(` source '${launchArtifactPaths("chapa", ID).setup}'`);
+  });
+
+  it("holds the exports, then the bootstrap, then the trap, in the POSIX form for bash and zsh", () => {
+    const script = ghosttyRootSetup(setupInput("/bin/zsh"));
+    expect(ghosttyRootSetup(setupInput("/bin/bash"))).toBe(script);
+    const lines = script.trimEnd().split("\n");
+    expect(lines[0]).toBe(`rm -f '${launchArtifactPaths("chapa", ID).setup}'`);
+    expect(lines.slice(1, 6)).toEqual([
+      "export SUMMON_WORKSPACE='1'",
+      "export SUMMON_TAB_TITLE='chapa'",
+      "export STARSHIP_CONFIG='/tmp/star ship.toml'",
+      "export API_TOKEN='s3cr3t-value'",
+      `export TRICKY=${shellQuoteForTest(TRICKY)}`,
+    ]);
+    expect(lines[6]).toBe(bootstrapLine("chapa", ID));
+    expect(lines[7]).toBe(cleanupTrapLine("chapa", ID, { onStop: "echo bye", targetDir: "/tmp/chapa" }));
+    expect(lines).toHaveLength(8);
+  });
+
+  it("the bash/zsh exports and bootstrap equal the lines Ghostty typed before (fixture 890db69); the trap is today's cleanupTrapLine", () => {
+    const fixture = readFileSync(join(__dirname, "fixtures", "dry-run-ghostty-modes-890db69.txt"), "utf-8");
+    const block = fixture.split(/^=== /m).find((b) => b.startsWith("traditional default clean-restored\n"))!;
+    const typed = block.split("\n")
+      .map((line) => /^\s*input text "(.*)" to paneRoot$/.exec(line)?.[1]?.replace(/\\(["\\])/g, "$1"))
+      .filter((line): line is string => line !== undefined);
+    const setup = ghosttyRootSetup({ projectName: "myapp", launchId: ID, targetDir: "/tmp/my project", onStop: undefined, envVars: { FOO: "bar" }, starshipConfigPath: "/tmp/star.toml", loginShell: "/bin/zsh" })
+      .trimEnd().split("\n");
+    // typed before: 4 exports, the bootstrap, the trap, then cd and clear
+    expect(typed[6]).toBe("cd '/tmp/my project'");
+    expect(setup.slice(1, 6)).toEqual(typed.slice(0, 5));
+    expect(typed[5]).toContain("__summon_cleanup()");
+    expect(setup[6]).toBe(cleanupTrapLine("myapp", ID, { targetDir: "/tmp/my project" }));
+    expect(setup).toHaveLength(7);
+  });
+
+  it("uses the fish form when the login shell is fish (BE-M3; generated text only, fish itself is not run here)", () => {
+    const script = ghosttyRootSetup(setupInput("/opt/homebrew/bin/fish"));
+    expect(script).toContain("set -gx API_TOKEN 's3cr3t-value'\n");
+    expect(script).toContain(`set -gx TRICKY ${shellQuoteForTest(TRICKY.replaceAll("\\", "\\\\"))}\n`);
+    expect(script).toContain('"$fish_pid"');
+    expect(script).not.toContain('"$$"');
+    expect(script).toContain("function __summon_cleanup --on-event fish_exit --on-signal HUP;");
+    expect(script).not.toContain("trap '__summon_cleanup'");
+  });
+
+  it("refuses an environment key that is not an identifier", () => {
+    expect(() => exportLine("BAD KEY=x")).toThrow("Invalid environment variable");
+    expect(() => exportLine("NOEQUALS")).toThrow("Invalid environment variable");
+  });
+
+  for (const shell of [["bash", "--norc", "--noprofile", "-i"], ["zsh", "-f", "-i"]] as const) {
+    const available = spawnSync(shell[0], ["-c", "exit 0"]).status === 0;
+    it.skipIf(!available)(`${shell[0]}: the typed line exports every value unchanged and removes the file (SE-M2)`, () => {
+      const home = mkdtempSync(join(tmpdir(), "summon-setup-home-"));
+      try {
+        writeRootSetup("chapa", ID, ghosttyRootSetup(setupInput(`/bin/${shell[0]}`)));
+        const input = [rootSetupLine("chapa", ID), 'printf "<%s>\\n" "$API_TOKEN" "$TRICKY" "$STARSHIP_CONFIG" "$SUMMON_WORKSPACE"', "exit", ""].join("\n");
+        const result = spawnSync(shell[0], shell.slice(1), { input, encoding: "utf-8", env: { PATH: process.env["PATH"], HOME: home, TERM: "dumb" }, timeout: 20_000 });
+        expect(result.stdout, result.stderr).toContain(`<s3cr3t-value>\n<${TRICKY}>\n</tmp/star ship.toml>\n<1>\n`);
+        expect(existsSync(launchArtifactPaths("chapa", ID).setup)).toBe(false);
+        // The bootstrap ran in that shell; its trap removed the sidecars again at exit.
+        expect(existsSync(join(home, ".config", "summon", "status", "chapa.launches"))).toBe(true);
+        expect(existsSync(join(home, ".config", "summon", "status", "chapa.launches", `${ID}.active`))).toBe(false);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+  }
+
+  for (const shell of [["bash", "--norc", "--noprofile", "-i"], ["zsh", "-f", "-i"]] as const) {
+    const available = spawnSync(shell[0], ["-c", "exit 0"]).status === 0;
+    it.skipIf(!available)(`${shell[0]}: an on-stop hook with ! and quotes, sourced from the setup file of an interactive shell, runs as written once (BE-M2, BE-M3)`, () => {
+      const home = mkdtempSync(join(tmpdir(), "summon-setup-home-"));
+      try {
+        const onStop = `echo "it's done!" 'a!b' !! ; printf '%s\\n' "$(echo nested!)"`;
+        writeRootSetup("chapa", ID, ghosttyRootSetup({ ...setupInput(`/bin/${shell[0]}`), onStop }));
+        // The probe proves history expansion is on in this shell (zsh reports "event not found"; bash 3.2 needs set -H).
+        // Between the two trap runs, remove every launch file as a reconciling status read does (U2-2 review race).
+        const input = [shell[0] === "bash" ? "set -H" : "", 'echo "probe!probe"', rootSetupLine("chapa", ID), "__summon_cleanup", 'find "$HOME/.config/summon/status/chapa.launches" -mindepth 1 -delete', "exit", ""].join("\n");
+        const result = spawnSync(shell[0], shell.slice(1), { input, encoding: "utf-8", env: { PATH: process.env["PATH"], HOME: home, TERM: "dumb" }, timeout: 20_000 });
+        expect(result.stderr).toMatch(/event not found/);
+        const log = readFileSync(join(home, ".config", "summon", "logs", "cleanup-chapa.log"), "utf-8");
+        // The trap ran twice (explicit call, then exit) with the launch files removed in between; the hook ran once, with ! and quotes untouched.
+        expect(log).toBe("it's done! a!b !!\nnested!\n");
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+function shellQuoteForTest(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}

@@ -7,8 +7,7 @@ import { escapeAppleScript, shellQuote } from "../../shell-escape.js";
 import { traditionalInventory, treeInventory } from "./pane-inventory.js";
 import { formatTitle } from "../../layout.js";
 import type { PaneDescriptor } from "./pane-inventory.js";
-import { bootstrapLine, cleanupTrapLine, buildEnvVarsList, typedPath } from "../../launch-identity.js";
-import type { CleanupTrapOptions } from "../../launch-identity.js";
+import { buildEnvVarsList, exportLine, isFishShell, resolveLoginShell, rootSetupLine, typedPath } from "../../launch-identity.js";
 
 // --- AppleScript timing constants (empirically tuned for Ghostty responsiveness) ---
 
@@ -78,29 +77,6 @@ function buildScriptBuilder(
   return { add, blank, sendCommand, setInitialInput, clearInitialInput, setCwd };
 }
 
-/**
- * Emit the unified cleanup trap (on-stop, snapshot, own liveness-file removal). The shell
- * text comes from cleanupTrapLine (SE-L1 execution context and P12 ownership documented
- * there); escapeAppleScript is applied by sendCommand at the AppleScript boundary.
- */
-function emitCleanupTrap(
-  { sendCommand }: ScriptBuilder,
-  rootPaneVar: string,
-  projectName: string,
-  launchId: string,
-  options?: CleanupTrapOptions,
-): void {
-  sendCommand(rootPaneVar, cleanupTrapLine(projectName, launchId, options));
-}
-
-function emitRootPanePidBootstrap(
-  { sendCommand }: ScriptBuilder,
-  rootPaneVar: string,
-  projectName: string,
-  launchId: string,
-): void {
-  sendCommand(rootPaneVar, bootstrapLine(projectName, launchId));
-}
 
 /** Emit surface configuration block: working directory, font size, env vars. */
 function emitSurfaceConfig(
@@ -124,18 +100,24 @@ function emitSurfaceConfig(
   blank();
 }
 
-/** Emit env var exports to the root pane via input text. */
-function emitRootPaneEnvExports(
+/**
+ * Set up the root pane, an existing shell that the surface configuration does not reach. A tracked launch types
+ * one fixed line that sources its per-launch setup script (exports, bootstrap, cleanup trap), written by the
+ * backend (SE-M2: no value is typed, so none lands in shell history). An untracked script has no launch
+ * directory and types its exports. escapeAppleScript is applied by sendCommand at the AppleScript boundary.
+ */
+function emitRootPaneSetup(
   { sendCommand }: ScriptBuilder,
   rootPaneVar: string,
   allEnvVars: string[],
+  identity: { projectName: string; launchId: string } | undefined,
+  fish: boolean,
 ): void {
-  for (const envVar of allEnvVars) {
-    const eqIdx = envVar.indexOf("=");
-    const key = envVar.slice(0, eqIdx);
-    const val = envVar.slice(eqIdx + 1);
-    sendCommand(rootPaneVar, `export ${key}=${shellQuote(val)}`);
+  if (identity) {
+    sendCommand(rootPaneVar, rootSetupLine(identity.projectName, identity.launchId, fish));
+    return;
   }
+  for (const envVar of allEnvVars) sendCommand(rootPaneVar, exportLine(envVar, fish));
 }
 
 /** Emit cd + optional command to root pane via input text. */
@@ -144,8 +126,9 @@ function emitRootPaneCommand(
   rootPaneVar: string,
   targetDir: string,
   command: string | null | undefined,
+  fish: boolean,
 ): void {
-  sendCommand(rootPaneVar, `cd ${shellQuote(typedPath(targetDir))}`);
+  sendCommand(rootPaneVar, `cd ${shellQuote(typedPath(targetDir), fish)}`);
   // Clear setup noise (exports, cd) so the pane starts clean
   sendCommand(rootPaneVar, "clear");
   if (command) {
@@ -519,9 +502,14 @@ function launchIdentity(projectName: string | undefined, launchId: string | unde
   return { projectName, launchId };
 }
 
-export function generateAppleScript(plan: LayoutPlan, targetDir: string, starshipConfigPath?: string | null, envVars?: Record<string, string>, projectName?: string, onStop?: string, launchId?: string): string {
+/**
+ * `loginShell` (default: resolveLoginShell, the rule the Rex path uses) picks the fish or the POSIX form of the typed
+ * lines and of the setup script (BE-M3). `onStop` reaches the root pane through that script (rootSetupScript).
+ */
+export function generateAppleScript(plan: LayoutPlan, targetDir: string, starshipConfigPath?: string | null, envVars?: Record<string, string>, projectName?: string, _onStop?: string, launchId?: string, loginShell?: string): string {
   const lines: string[] = [];
   const identity = launchIdentity(projectName, launchId);
+  const fish = isFishShell(loginShell ?? resolveLoginShell());
   const titles: Array<[string, string]> = [];
   const interactiveShellPanes: string[] = [];
   const sb = buildScriptBuilder(lines);
@@ -558,20 +546,14 @@ export function generateAppleScript(plan: LayoutPlan, targetDir: string, starshi
 
   sb.blank();
 
-  // Root pane env var exports
-  emitRootPaneEnvExports(sb, "paneRoot", allEnvVars);
-
-  if (identity) {
-    emitRootPanePidBootstrap(sb, "paneRoot", identity.projectName, identity.launchId);
-    // Cleanup trap: on-stop → snapshot → own marker/pid removal
-    emitCleanupTrap(sb, "paneRoot", identity.projectName, identity.launchId, { onStop, targetDir });
-  }
+  // Root pane: env vars, then (tracked) pid/marker bootstrap and cleanup trap
+  emitRootPaneSetup(sb, "paneRoot", allEnvVars, identity, fish);
 
   for (const pane of interactiveShellPanes) {
     sb.sendCommand(pane, "clear");
   }
 
-  emitRootPaneCommand(sb, "paneRoot", targetDir, plan.editor);
+  emitRootPaneCommand(sb, "paneRoot", targetDir, plan.editor, fish);
   sb.blank();
 
   emitTitles(sb, "paneRoot", targetDir, titles, projectName);
@@ -590,13 +572,15 @@ export function generateTreeAppleScript(
   starshipConfigPath?: string | null,
   envVars?: Record<string, string>,
   projectName?: string,
-  onStop?: string,
+  _onStop?: string,
   launchId?: string,
+  loginShell?: string,
 ): string {
   const lines: string[] = [];
   const titles: Array<[string, string]> = [];
   const sb = buildScriptBuilder(lines);
   const identity = launchIdentity(projectName, launchId);
+  const fish = isFishShell(loginShell ?? resolveLoginShell());
 
   const allEnvVars = buildEnvVarsList(starshipConfigPath, envVars, projectName);
   const inventory = treeInventory(plan);
@@ -618,15 +602,9 @@ export function generateTreeAppleScript(
   sb.blank();
 
   const rootCwd = rootLeaf.cwd ? resolve(targetDir, rootLeaf.cwd) : targetDir;
-  emitRootPaneEnvExports(sb, rootPaneVar, allEnvVars);
+  emitRootPaneSetup(sb, rootPaneVar, allEnvVars, identity, fish);
 
-  if (identity) {
-    emitRootPanePidBootstrap(sb, rootPaneVar, identity.projectName, identity.launchId);
-    // Cleanup trap: on-stop → snapshot → own marker/pid removal
-    emitCleanupTrap(sb, rootPaneVar, identity.projectName, identity.launchId, { onStop, targetDir });
-  }
-
-  emitRootPaneCommand(sb, rootPaneVar, rootCwd, rootLeaf.command);
+  emitRootPaneCommand(sb, rootPaneVar, rootCwd, rootLeaf.command, fish);
   sb.blank();
 
   for (const [leafName, cmd] of collectLeavesWithCommands(plan.tree)) {

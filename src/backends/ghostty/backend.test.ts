@@ -1,4 +1,7 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from "vitest";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 
 // BE-M2 / PE-L3: Ghostty failure rollback closes only the window or tab the script created.
 const mockExecFileSync = vi.fn();
@@ -11,7 +14,15 @@ vi.mock("../../launch-guards.js", async (original) => ({
   ensureAccessibility: vi.fn(),
 }));
 
+// The launch writes the root pane's setup script under STATUS_DIR (SE-M2): keep it in a temp dir.
+const TEST_HOME = mkdtempSync(join(tmpdir(), "summon-ghostty-backend-"));
+vi.mock("../../paths.js", () => ({
+  STATUS_DIR: join(TEST_HOME, "status"),
+  CONFIG_DIR: TEST_HOME,
+}));
+
 const { GhosttyBackend, closeCreatedContainer } = await import("./backend.js");
+const { launchArtifactPaths, rootSetupLine } = await import("../../launch-identity.js");
 const { planLayout } = await import("../../layout.js");
 import type { BackendLaunchContext } from "../port.js";
 
@@ -57,6 +68,43 @@ afterEach(() => {
 function stderrText(): string {
   return stderrSpy.mock.calls.map((call) => String(call[0])).join("");
 }
+
+afterAll(() => rmSync(TEST_HOME, { recursive: true, force: true }));
+
+describe("root pane setup script (SE-M2)", () => {
+  const setupFile = () => launchArtifactPaths("project", ctx.launchId).setup;
+  const envCtx: BackendLaunchContext = { ...ctx, envVars: { API_TOKEN: "s3cr3t-value" }, onStop: "echo bye" };
+  afterEach(() => rmSync(setupFile(), { force: true }));
+
+  it("is written 0600 before the script runs, holds the values the script no longer types, and is left for the shell to remove", async () => {
+    let seen: { mode: number; content: string; script: string } | undefined;
+    mockExecFileSync.mockImplementation((_bin: string, _args: string[], opts?: { input?: string }) => {
+      if (opts?.input?.includes("new surface configuration")) {
+        seen = { mode: statSync(setupFile()).mode & 0o777, content: readFileSync(setupFile(), "utf-8"), script: opts.input };
+      }
+      return "";
+    });
+    await GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx);
+    expect(seen?.mode).toBe(0o600);
+    expect(seen?.content).toContain("export API_TOKEN='s3cr3t-value'");
+    expect(seen?.content).toContain("__summon_cleanup");
+    expect(seen?.content).toContain("eval 'echo bye'");
+    expect(seen?.script).toContain(`input text "${rootSetupLine("project", ctx.launchId).replaceAll("\\", "\\\\")}" to paneRoot`);
+    expect(seen?.script.split("\n").filter((line) => line.includes("input text")).join("\n")).not.toContain("s3cr3t-value");
+    expect(existsSync(setupFile())).toBe(true);
+  });
+
+  it("is removed when the script fails", async () => {
+    failLaunchWith("execution error: Ghostty got an error: Can't get terminal 1. (-1728)");
+    await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx)).rejects.toThrow("Failed to execute workspace script");
+    expect(existsSync(setupFile())).toBe(false);
+  });
+
+  it("is never written by a dry run", () => {
+    GhosttyBackend.dryRun({ kind: "traditional", plan: planLayout() }, envCtx, null, []);
+    expect(existsSync(setupFile())).toBe(false);
+  });
+});
 
 describe("Ghostty failure rollback (BE-M2)", () => {
   it("never closes anything when the launch reused the user's window (default mode)", async () => {

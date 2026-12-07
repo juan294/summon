@@ -16,6 +16,7 @@ import { escapeAppleScript } from "../../shell-escape.js";
 import { isStaticLaunchSpinner, transientLine } from "../../ui/progress.js";
 import { fail, err, warn } from "../../ui/output.js";
 import { TabOpenError } from "../../errors.js";
+import { ghosttyRootSetup, removeRootSetup, writeRootSetup } from "../../launch-identity.js";
 
 function asResult(native: NativeMetadata | undefined): BackendLaunchResult {
   return native ? { backend: "ghostty", native } : { backend: "ghostty" };
@@ -321,9 +322,17 @@ export const GhosttyBackend: TerminalBackend = {
     ensureAccessibility();
     await resolveCommands(layout, ctx);
 
-    const script = scriptFor(layout, ctx, ctx.resolveStarship());
+    const starshipConfigPath = ctx.resolveStarship();
+    const script = scriptFor(layout, ctx, starshipConfigPath);
     const inventory = layout.kind === "tree" ? treeInventory(layout.plan) : traditionalInventory(layout.plan);
-    return asResult(executeScript(script, inventory, ctx.projectName));
+    // SE-M2: the root pane sources this file (the script types only its path); the file removes itself when read.
+    writeRootSetup(ctx.projectName, ctx.launchId, ghosttyRootSetup({ ...ctx, starshipConfigPath }));
+    try {
+      return asResult(executeScript(script, inventory, ctx.projectName));
+    } catch (error) {
+      removeRootSetup(ctx.projectName, ctx.launchId);
+      throw error;
+    }
   },
 
   /** The AppleScript a real launch would run, and one note per command it would not resolve. */
