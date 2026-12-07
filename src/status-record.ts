@@ -455,12 +455,11 @@ export function parseWorkspaceStatus(raw: unknown, file = "status record"): Work
   if (typeof raw !== "object" || raw === null) return null;
 
   const d = raw as Record<string, unknown>;
-  const shownFile = escapeControlChars(file);
 
   // BE-M2 #491: gracefully handle future schema versions — warn and return null
   // BE-M5 #606: emit an unconditional stderr warning so users know to upgrade
   if (typeof d["version"] === "number" && d["version"] > 1) {
-    process.stderr.write(`summon: warning: ${shownFile} was written by a newer summon; upgrade to read it\n`);
+    process.stderr.write(`summon: warning: ${escapeControlChars(file)} was written by a newer summon; upgrade to read it\n`);
     debugLog(`parseWorkspaceStatus: unrecognised future schema version ${d["version"]}; returning null`);
     return null;
   }
@@ -477,7 +476,8 @@ export function parseWorkspaceStatus(raw: unknown, file = "status record"): Work
   // Otherwise the record keeps empty panes rather than being rejected.
   const validPanes = isPaneNameList(d["panes"]) ? d["panes"] : [];
 
-  const warn = (message: string) => process.stderr.write(`summon: warning: ${shownFile}: ${message}\n`);
+  // The path is escaped only when a warning is printed (BE-L3).
+  const warn = (message: string) => process.stderr.write(`summon: warning: ${escapeControlChars(file)}: ${message}\n`);
 
   let launchId: string | undefined;
   if (d["launchId"] !== undefined) {
