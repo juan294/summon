@@ -161,7 +161,7 @@ export function isFishShell(loginShell: string): boolean {
   return loginShell.endsWith("/fish");
 }
 
-// --- Shell fragments (typed into the root pane; `$HOME` resolves inside the shell) ---
+// --- Shell fragments (Ghostty sources them from the root pane's setup file, Rex evals them from an environment value; `$HOME` resolves inside the shell) ---
 //
 // Every interpolating line in this section is checked by src/shell-escape.lint.test.ts
 // (shell-fragment region rule): user text goes through shellDoubleQuote or shellQuote, pane names are
@@ -251,9 +251,9 @@ export interface CleanupTrapOptions {
  * record and the legacy `<project>.active`/`.pid` paths are never named here (P12).
  *
  * SE-L1: the trap runs inside the root pane with the project directory as cwd and the pane's
- * login environment. That shell is interactive, so history expansion is on: the paths in this
- * line are single-quoted, and paths with control characters are refused (typedPath). `onStop`
- * comes from a trusted `.summon` file (trust gate) and has passed confirmDangerousCommands. It runs
+ * login environment. The paths in this line are single-quoted, and paths with control characters
+ * are refused (typedPath). `onStop` comes from a trusted `.summon` file (trust gate) and has passed
+ * confirmDangerousCommands. It runs
  * in the pane's own shell, so the user's functions and aliases stay available, through `eval` of one
  * single-quoted argument: the whole hook (pipes, `;`, redirects) is one command for the guard and
  * the log redirect. Nothing types this line into an interactive shell (Ghostty sources it from a

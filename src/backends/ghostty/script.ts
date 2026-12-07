@@ -129,7 +129,7 @@ function emitRootPaneCommand(
   fish: boolean,
 ): void {
   sendCommand(rootPaneVar, `cd ${shellQuote(typedPath(targetDir), fish)}`);
-  // Clear setup noise (exports, cd) so the pane starts clean
+  // Clear the typed setup lines (the setup-file source line or the exports, then cd) so the pane starts clean
   sendCommand(rootPaneVar, "clear");
   if (command) {
     sendCommand(rootPaneVar, command);
@@ -546,7 +546,7 @@ export function generateAppleScript(plan: LayoutPlan, targetDir: string, starshi
 
   sb.blank();
 
-  // Root pane: env vars, then (tracked) pid/marker bootstrap and cleanup trap
+  // Root pane: a tracked launch sources its setup file (exports, bootstrap, cleanup trap); an untracked script types its exports
   emitRootPaneSetup(sb, "paneRoot", allEnvVars, identity, fish);
 
   for (const pane of interactiveShellPanes) {
