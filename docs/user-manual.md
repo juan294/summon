@@ -1134,6 +1134,8 @@ summon trust ~/code/myapp         # trust a specific project
 
 Trust is stored in `~/.config/summon/trust.json` and revoked automatically if the `.summon` file content changes. Re-run `summon trust <dir>` after any edit.
 
+A `.summon` must be a regular file of at most 1 MiB. A symlink to such a file is fine (for example from a dotfiles repository). Summon refuses a `.summon` that is a directory, a FIFO, a device or a socket, or that is larger than 1 MiB, without reading it, and `summon trust` refuses it too. `summon session` skips such a project like an untrusted one and lists it as `skipped (refused .summon)`.
+
 ### Shell Metacharacter Detection
 
 When summon reads a `.summon` file from a project directory, it checks the command keys (`editor`, `sidebar`, `shell`, `on-start`) for shell metacharacters: `;`, `|`, `&`, `` ` ``, `$(`, `${`, `<`, `>`.

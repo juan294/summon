@@ -16,7 +16,7 @@ Capabilities come from the installed scripting dictionary, action list and termi
 
 ## Login shells
 
-Summon types into the first pane of a Ghostty workspace, because that pane is a shell that already runs. It types one line that loads a private per-launch setup file (the workspace environment, the liveness files and the cleanup trap) and then the `cd` and the pane's command. The syntax follows your login shell, chosen by the same rule as under Rex: `$SHELL` when it is an existing absolute path, else zsh. A shell whose path ends in `/fish` gets the fish form; every other shell gets the bash and zsh form. If Ghostty's `command` setting starts a different shell than `$SHELL`, set `SHELL` to match. The fish form is checked as generated text only; it has not yet been run in a real fish session under Ghostty.
+Summon types into the first pane of a Ghostty workspace, because that pane is a shell that already runs. It types one line that loads a private per-launch setup file (the workspace environment, the liveness files and the cleanup trap) and then the `cd` and the pane's command. The syntax follows your login shell, chosen by the same rule as under Rex: `$SHELL` when it is an existing absolute path, else zsh. A shell whose path ends in `/fish` gets the fish form; every other shell gets the bash and zsh form. If Ghostty's `command` setting starts a different shell than `$SHELL`, set `SHELL` to match. The fish form is checked as generated text only; it has not yet been run in a real fish session under Ghostty. The setup file removes itself when the shell reads it. If the pane closes before that, `summon clean` removes the file once it is older than ten minutes.
 
 ## Diagnose effective configuration
 

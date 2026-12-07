@@ -23,7 +23,7 @@ When neither Ghostty.app nor the `rex` CLI is found a real launch fails with one
 | Workspace | One session labelled with the project name (`summon <project>` ↔ one `session.create`) |
 | Pane | One block, labelled like the Ghostty pane title (`role · command`, cut with `…` at the 128 characters Rex accepts; the command itself is never cut); the root pane is the first block, and Summon maps pane names to block ids |
 | Layout (preset or custom tree) | The session's initial layout; the first left/right split honors `editor-size` when auto-resize is on, every other split is 50/50 |
-| Pane command | Runs in the interactive login shell after it enters the pane directory. If the directory is inaccessible, the shell displays the error and skips the command |
+| Pane command | Runs in the interactive login shell after it enters the pane directory. If the directory is inaccessible, the shell displays the error and skips the command. A tab character in a pane command is refused before anything is created: `Rex does not accept a tab in a pane command (<key>). Replace the tab with spaces.` Ghostty accepts the same command, and `on-start` and `on-stop` may contain a tab under both terminals |
 | Workspace variables (`SUMMON_*`, `env.*` keys) | Each block starts as `/usr/bin/env K=V ... <login shell> -l`, so the variables reach the shell without touching `~/.config/rex` |
 | Tab title | The window label, `[<project>]` (the session label is the project name and never changes) |
 | Background pane (a dev server, a watcher, a log follower) | The pane is created in the layout with the others, then floated and minimized once the session exists (see Background panes) |
