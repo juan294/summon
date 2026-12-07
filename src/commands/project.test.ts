@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { registryNames } from "../fixtures/registry-names.js";
 
 const mockExistsSync = vi.fn();
 const mockAddProject = vi.fn();
@@ -14,7 +15,8 @@ const mockExitWithUsageHint = vi.fn((message?: string) => {
 const mockLoadProjectRows = vi.fn();
 const mockRenderRow = vi.fn();
 
-vi.mock("node:fs", () => ({
+vi.mock("node:fs", async (original) => ({
+  ...(await original<typeof import("node:fs")>()),
   existsSync: (path: string) => mockExistsSync(path),
 }));
 
@@ -152,6 +154,39 @@ describe("handleAddCommand", () => {
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Registered with warning"));
     logSpy.mockRestore();
     warnSpy.mockRestore();
+  });
+
+  it.each(registryNames())("warns that a project named %s is launched with summon open, and still registers it (UX-L4)", async (name) => {
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await handleAddCommand(makeContext({ args: [name, "/tmp/x"] }));
+      expect(errSpy.mock.calls.map((c) => String(c[0]))).toEqual([
+        `summon: warning: '${name}' is also a summon command, so 'summon ${name}' runs the command; launch this project with 'summon open ${name}'.\n`,
+      ]);
+      expect(mockAddProject).toHaveBeenCalledWith(name, "/tmp/x");
+      expect(logSpy).toHaveBeenCalledWith(`\u2713 Registered: ${name} \u2192 /tmp/x`);
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
+
+  it("knows exactly the dispatch registry's subcommands (UX-L4)", async () => {
+    const { SUBCOMMAND_NAMES } = await import("./subcommand-names.js");
+    expect([...SUBCOMMAND_NAMES].sort()).toEqual(registryNames().sort());
+  });
+
+  it("does not warn for a name that is no command, even one that only starts like one (UX-L4)", async () => {
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      for (const name of ["status-page", "Status", "opener"]) await handleAddCommand(makeContext({ args: [name, "/tmp/x"] }));
+      expect(errSpy).not.toHaveBeenCalled();
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
   });
 
   it("shows plain success message when path exists (UX-M1 #395)", async () => {

@@ -18,6 +18,7 @@ import { expandHome, printProjectSuggestions } from "../cli/resolve-target.js";
 import type { CommandContext } from "./types.js";
 import { escapeControlChars } from "../ui/sanitize.js";
 import { sym } from "../ui/symbols.js";
+import { SUBCOMMAND_NAMES } from "./subcommand-names.js";
 
 /** Compute column widths from actual data lengths (UX-H6). */
 function computeColumnWidths(rows: { name: string }[]): { nameWidth: number } {
@@ -31,6 +32,10 @@ export async function handleAddCommand({ args }: CommandContext): Promise<void> 
     exitWithUsageHint("Usage: summon add <name> <path>");
   }
   validateProjectNameOrExit(name);
+  // UX-L4: dispatch tries subcommands first, so `summon <name>` would run the command. Registering is still allowed.
+  if (SUBCOMMAND_NAMES.has(name)) {
+    warn(`'${name}' is also a summon command, so 'summon ${name}' runs the command; launch this project with 'summon open ${name}'.`);
+  }
   const resolved = expandHome(path);
   const pathExists = existsSync(resolved);
   if (!pathExists) {
