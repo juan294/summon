@@ -2166,10 +2166,10 @@ describe("CLI integration", () => {
 describe("P2 explicit native commands",()=>{
  it("inspect missing record returns structured unavailable exit2",()=>{
   const result=run("inspect","never-launched","--json");expect(result.status).toBe(2);
-  expect(JSON.parse(result.stdout)).toMatchObject({project:"never-launched",availability:"unavailable",state:"stopped",reason:expect.stringContaining("relaunch")});
+  expect(JSON.parse(result.stdout)).toMatchObject({project:"never-launched",availability:"unavailable",state:"stopped",reason:"[never-launched] was never launched: Summon has no workspace record for it."});
  });
- it("focus legacy/missing record explains recovery, never launches",()=>{
-  const result=run("focus","never-launched");expect(result.status).toBe(2);expect(result.stderr).toContain("identity");expect(result.stdout).not.toContain("Summoning");
+ it("focus without any record says never launched, never launches",()=>{
+  const result=run("focus","never-launched");expect(result.status).toBe(2);expect(result.stderr).toContain("[never-launched] was never launched: Summon has no workspace record for it.");expect(result.stderr).not.toContain("Ghostty");expect(result.stdout).not.toContain("Summoning");
  });
  it("documents inspect/focus on lazy help paths",()=>{
   for(const cmd of ["inspect","focus"]){const result=run(cmd,"--help");expect(result.status).toBe(0);expect(result.stdout).toContain(`Usage: summon ${cmd} <project>`);}
@@ -2183,7 +2183,7 @@ describe("P4 title CLI",()=>{
   }
  });
  it("reads missing identity without implicit relaunch and documents new commands",()=>{
-  const missing=run("title","never-launched");expect(missing.status).toBe(2);expect(missing.stderr).toContain("identity");
+  const missing=run("title","never-launched");expect(missing.status).toBe(2);expect(missing.stderr).toContain("[never-launched] was never launched: Summon has no workspace record for it.");expect(missing.stderr).not.toContain("Ghostty");
   const help=run("title","--help");expect(help.status).toBe(0);expect(help.stdout).toContain("--set");expect(help.stdout).toContain("--reset");
   expect(run("keybindings","--help").stdout).toContain("--detach-tab");
  });

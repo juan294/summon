@@ -9,9 +9,19 @@ import { workspaceBackendFor } from "./backends/workspace.js";
 import type { FocusResult } from "./backends/port.js";
 import { PROJECT_NAME_RE } from "./validation.js";
 
+/**
+ * AR-M2: what `focus`, `inspect` and `title` say when nothing is recorded at all, before any backend is chosen (a
+ * record without a `backend` field is a legacy Ghostty record and still goes to Ghostty).
+ */
+export function neverLaunchedMessage(project: string): string {
+  return `[${project}] was never launched: Summon has no workspace record for it.`;
+}
+
 /** Focus only a recorded exact identity. Legacy/stale records never launch implicitly. */
 export function focusWorkspace(projectName: string, paneName?: string, directory?: string): FocusResult {
-  const status = PROJECT_NAME_RE.test(projectName) ? readStatus(projectName) : null;
+  const valid = PROJECT_NAME_RE.test(projectName);
+  const status = valid ? readStatus(projectName) : null;
+  if (valid && !status) return { kind: "unavailable", code: "missing", reason: neverLaunchedMessage(projectName) };
   if (directory && status && !sameProjectDirectory(status.directory, directory)) {
     return { kind: "unavailable", code: "unavailable", reason: workspaceDirectoryConflict(projectName, status.directory, directory) };
   }
