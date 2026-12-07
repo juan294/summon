@@ -57,6 +57,7 @@ vi.mock("../backends/rex/cli.js", async (original) => ({
 }));
 fixture.home = mkdtempSync(join(tmpdir(), "summon-workspace-test-"));
 const { writeStatus } = await import("../status-record.js");
+const { writeLaunchManifest } = await import("../launch-identity.js");
 const { readStatus } = await import("../status.js");
 const { focusWorkspace } = await import("../workspace-focus.js");
 const { launch } = await import("../launcher.js");
@@ -242,6 +243,37 @@ describe("workspace commands with real status fixtures", () => {
       out.mockRestore();
       exit.mockRestore();
       vi.unstubAllEnvs();
+    }
+  });
+  // AR-M2 review D2: a launch whose answer was lost left a manifest but no record; it was launched, just not verified.
+  it("without a record but with an unverified launch, focus, inspect and title point to status and clean --orphans", async () => {
+    writeLaunchManifest({ version: 1, launchId: "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", project: "ghost", directory: "/tmp/ghost", layout: "minimal", panes: ["editor"], paneOrder: ["editor"], blockLabels: { editor: "editor" }, backend: "rex", server: "unix:///tmp/rex.sock", startedAt: "2026-10-29T08:00:00.000Z" });
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`exit:${code}`);
+    }) as never);
+    const message = "[ghost] has no workspace record; an earlier launch is unverified. summon status lists it; summon clean ghost --orphans reviews it.";
+    try {
+      for (const run of [
+        () => handleFocusCommand(context(["ghost"])),
+        () => handleInspectCommand(context(["ghost"])),
+        () => handleTitleCommand(context(["ghost"])),
+      ]) {
+        stderr.mockClear();
+        await expect(run()).rejects.toThrow("exit:2");
+        const text = stderr.mock.calls.map((c) => String(c[0])).join("");
+        expect(text).toContain(message);
+        expect(text).not.toContain("never launched");
+      }
+      out.mockClear();
+      await expect(handleInspectCommand(context(["ghost"], { json: true }))).rejects.toThrow("exit:2");
+      expect(JSON.parse(String(out.mock.calls[0]![0]))).toMatchObject({ project: "ghost", state: "stopped", availability: "unavailable", reason: message, panes: [] });
+      expect(fixture.exec).not.toHaveBeenCalled();
+    } finally {
+      stderr.mockRestore();
+      out.mockRestore();
+      exit.mockRestore();
     }
   });
   it("focus handler reports confirmed success only", async () => {

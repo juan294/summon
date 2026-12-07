@@ -1,7 +1,7 @@
 import type { CommandContext } from "./types.js";
 import { readStatus } from "../status.js";
 import { readStatusRecord } from "../status-record.js";
-import { focusWorkspace, neverLaunchedMessage } from "../workspace-focus.js";
+import { focusWorkspace, noRecordMessage } from "../workspace-focus.js";
 import { validateTitleText } from "../ui/sanitize.js";
 import { projectArgOrExit } from "../validation.js";
 import { escapeControlChars } from "../ui/sanitize.js";
@@ -12,9 +12,9 @@ import { printProjectSuggestions } from "../cli/resolve-target.js";
 
 const projectArg = projectArgOrExit;
 
-/** AR-M2: nothing is recorded, so no backend is chosen: one neutral line, the closest registered names, exit 2. */
+/** AR-M2: nothing is recorded, so no backend is chosen: one neutral line (never launched, or an unverified launch), the closest registered names, exit 2. */
 function exitNeverLaunched(project: string, json = false): never {
-  const reason = neverLaunchedMessage(project);
+  const reason = noRecordMessage(project);
   // `inspect --json` keeps its no-record shape (state `stopped`, no panes).
   if (json) console.log(JSON.stringify({ project, state: "stopped", availability: "unavailable", reason, panes: [] }, null, 2));
   else fail(reason);
