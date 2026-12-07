@@ -13,7 +13,7 @@ vi.mock("./paths.js", async (importOriginal) => {
 
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
-  return { ...fs, readFileSync: vi.fn(fs.readFileSync), writeFileSync: vi.fn(fs.writeFileSync), renameSync: vi.fn(fs.renameSync) };
+  return { ...fs, readFileSync: vi.fn(fs.readFileSync), writeFileSync: vi.fn(fs.writeFileSync), renameSync: vi.fn(fs.renameSync), statSync: vi.fn(fs.statSync) };
 });
 
 // Mock node:path so we can spy on resolve for the traversal-guard test
@@ -283,6 +283,23 @@ describe("readSession refuses what is not a session file (SE-L3, #741)", () => {
     } finally {
       writer.kill("SIGKILL");
       fs.rmSync(sessionPath("tofifo"), { force: true });
+      fs.rmSync(fifo, { force: true });
+    }
+  });
+
+  it("refuses a FIFO swapped in after the path check, from the opened file, without blocking", () => {
+    const fifo = outside("swap");
+    fs.rmSync(fifo, { force: true });
+    execFileSync("mkfifo", [fifo]);
+    fs.symlinkSync(fifo, sessionPath("swapped"));
+    // The path check saw a regular file; the FIFO is what the open reaches (the swap race).
+    vi.mocked(fs.statSync).mockImplementationOnce((() => ({ isFile: () => true, size: 4 })) as unknown as typeof fs.statSync);
+    const writer = spawn("/bin/sh", ["-c", 'printf "api\\n" > "$1"', "sh", fifo], { stdio: "ignore" });
+    try {
+      expect(() => readSession("swapped")).toThrow(`Session file ${sessionPath("swapped")} is not a regular file`);
+    } finally {
+      writer.kill("SIGKILL");
+      fs.rmSync(sessionPath("swapped"), { force: true });
       fs.rmSync(fifo, { force: true });
     }
   });

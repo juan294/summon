@@ -3,6 +3,7 @@ import {
   closeSync,
   existsSync,
   fchmodSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -14,7 +15,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { O_CREAT, O_EXCL, O_NOFOLLOW, O_WRONLY } from "node:constants";
+import { O_CREAT, O_EXCL, O_NOCTTY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } from "node:constants";
 import { randomUUID } from "node:crypto";
 import { join, resolve, sep } from "node:path";
 import { SESSIONS_DIR } from "./paths.js";
@@ -46,20 +47,31 @@ export function listSessions(): string[] {
     .sort();
 }
 
+/** SE-L3: what a session file must be; checked on the path and again on the opened file. */
+function checkSessionFile(p: string, stat: { isFile(): boolean; size: number }): void {
+  if (!stat.isFile()) throw new Error(`Session file ${p} is not a regular file. A session must be a regular file (a symlink to one is fine).`);
+  if (stat.size > MAX_CONFIG_FILE_BYTES) throw new Error(`Session file ${p} is larger than 1 MiB.`);
+}
+
 /**
- * SE-L3 (#741): a session file is read like Summon's other config files. A symlink to a regular file is followed (a
- * dotfiles checkout, see the user manual), but a FIFO, device or directory is refused before it is opened, a file over
- * MAX_CONFIG_FILE_BYTES is refused, and each line must be a project name: a foreign file is refused by line number,
- * never echoed. Comment and blank lines are skipped. Returns null when there is no file.
+ * SE-L3 (#741): a session file is read like `.summon` (trust.ts readSummonFile). A symlink to a regular file is followed
+ * (a dotfiles checkout, see the user manual). The path is checked first, so a FIFO, device or directory is refused
+ * before it is opened; the open does not block and the opened file is checked again (the path can be swapped between
+ * the two). A file over MAX_CONFIG_FILE_BYTES is refused, and each line must be a project name: a foreign file is
+ * refused by line number, never echoed. Comment and blank lines are skipped. Returns null when there is no file.
  */
 export function readSession(name: string): string[] | null {
   const p = sessionPath(name);
   let content: string;
   try {
-    const stat = statSync(p);
-    if (!stat.isFile()) throw new Error(`Session file ${p} is not a regular file. A session must be a regular file (a symlink to one is fine).`);
-    if (stat.size > MAX_CONFIG_FILE_BYTES) throw new Error(`Session file ${p} is larger than 1 MiB.`);
-    content = readFileSync(p, "utf-8");
+    checkSessionFile(p, statSync(p));
+    const fd = openSync(p, O_RDONLY | O_NONBLOCK | O_NOCTTY);
+    try {
+      checkSessionFile(p, fstatSync(fd));
+      content = readFileSync(fd, "utf-8");
+    } finally {
+      closeSync(fd);
+    }
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw err;
