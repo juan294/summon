@@ -1,6 +1,6 @@
 import { describe, test, expect, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateZshCompletion, generateBashCompletion, generateFishCompletion, SUBCOMMAND_SPECS, COMMAND_FLAG_SPECS } from "./completions.js";
@@ -880,6 +880,26 @@ describe("completion names are filtered before they reach an evaluating context 
       expect(run("summon", "session", "show", "")).toEqual(["daily"]);
       expect(run("summon", "inspect", "")).toEqual(["demo"]);
       expect(existsSync(marker)).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("zsh session names (FE-M3 #728 follow-up)", () => {
+  // The script's own session block, run in a real zsh: it offers the names `summon session list` shows, nothing else.
+  test("offers only valid session names, never a control character or a name session list hides", () => {
+    const home = mkdtempSync(join(tmpdir(), "summon-completion-zsh-"));
+    try {
+      const dir = join(home, ".config/summon/sessions");
+      execFileSync("mkdir", ["-p", dir]);
+      for (const name of ["daily", "team-2", "1abc", "a.b", "bad\u001b[2Jname", "$(touch pwned)"]) writeFileSync(join(dir, name), "demo\n");
+      const script = generateZshCompletion();
+      const block = script.match(/^ {2}local sessions_dir=.*?^ {2}fi$/ms)?.[0];
+      expect(block, "the session block of the zsh script").toBeDefined();
+      const out = execFileSync("zsh", ["-f", "-c", `${block}\nprint -rl -- $session_names`], { encoding: "utf8", env: { PATH: process.env["PATH"] ?? "", HOME: home }, cwd: home });
+      expect(out.split("\n").filter(Boolean).sort()).toEqual(["daily", "team-2"]);
+      expect(existsSync(join(home, "pwned"))).toBe(false);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

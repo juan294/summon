@@ -142,7 +142,9 @@ const PRESET_NAMES = getPresetNames().join(" ");
 /**
  * FE-M3: bash's `compgen -W` expands every word (a `$(...)` in a name runs), so the bash script keeps only names
  * Summon itself accepts: layouts and sessions (LAYOUT_NAME_RE), projects (PROJECT_NAME_RE). The patterns are
- * valid POSIX extended regular expressions. zsh `compadd -a` and fish `(...)` candidates are never re-evaluated.
+ * valid POSIX extended regular expressions. zsh `compadd -a` and fish `(...)` candidates are never re-evaluated; zsh
+ * still filters session file names (BASH_LAYOUT_FILTER, the session-name pattern) so its menu offers only the names
+ * `summon session list` shows, never a hand-made file name with control characters.
  */
 const BASH_LAYOUT_FILTER = `command grep -E '${LAYOUT_NAME_RE.source}'`;
 const BASH_PROJECT_FILTER = `command grep -E '${PROJECT_NAME_RE.source}'`;
@@ -206,7 +208,7 @@ ${subcommandLines}
   local sessions_dir="\${HOME}/.config/summon/sessions"
   local -a session_names=()
   if [[ -d "$sessions_dir" ]]; then
-    session_names=(\${(f)"$(ls "$sessions_dir" 2>/dev/null)"})
+    session_names=(\${(f)"$(ls "$sessions_dir" 2>/dev/null | ${BASH_LAYOUT_FILTER})"})
   fi
 
   # Read project names dynamically
