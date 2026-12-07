@@ -160,3 +160,76 @@ describe("help module is a leaf (no circular dependency)", () => {
     expect(typeof showSubcommandHelp).toBe("function");
   });
 });
+
+// UX-L2 (#730): help accuracy and layout.
+describe("help accuracy and alignment (UX-L2 #730)", () => {
+  // eslint-disable-next-line no-control-regex
+  const plain = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+
+  async function overview(): Promise<string> {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    await showHelp();
+    const text = plain(logSpy.mock.calls.map((c) => String(c[0])).join("\n"));
+    logSpy.mockRestore();
+    return text;
+  }
+
+  function subcommand(name: string): string {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    showSubcommandHelp(name);
+    const text = String(logSpy.mock.calls[0]?.[0]);
+    logSpy.mockRestore();
+    return text;
+  }
+
+  /** The lines of a block that starts at `heading` and ends at the next blank line. */
+  function block(text: string, heading: string): string[] {
+    const lines = text.split("\n");
+    const start = lines.findIndex((line) => line.startsWith(heading));
+    expect(start, heading).toBeGreaterThanOrEqual(0);
+    const end = lines.findIndex((line, i) => i > start && line.trim() === "");
+    return lines.slice(start + 1, end === -1 ? undefined : end);
+  }
+
+  it("starts every command description in the overview at one column", async () => {
+    const text = await overview();
+    const commandSection = text.slice(text.indexOf("LAUNCH"), text.indexOf("Options:"));
+    const rows = commandSection.split("\n").filter((line) => line.startsWith("  summon "));
+    expect(rows.length).toBeGreaterThan(20);
+    const columns = new Set(rows.map((line) => /^ {2}\S.*?\S {2,}(?=\S)/.exec(line)?.[0].length));
+    expect([...columns]).toHaveLength(1);
+    // wrapHelpLine finds the description by the first run of 2+ spaces, so a name has single spaces only.
+    for (const row of rows) expect(row, row).toMatch(/^ {2}summon(?: \S+)*? {2,}\S/);
+  });
+
+  it("describes summon doctor as a check, not a fix", async () => {
+    const text = await overview();
+    expect(text).not.toContain("Check config and fix issues");
+    expect(text).toMatch(/summon doctor {2,}Check terminal setup/);
+  });
+
+  it("lists every settable config key in the overview", async () => {
+    const { VALID_KEYS } = await vi.importActual<typeof import("../config.js")>("../config.js");
+    const text = await overview();
+    const keys = [...block(text, "Config keys:"), ...block(text, "Config-only keys")].map((line) => line.trim().split(/\s+/)[0]);
+    for (const key of VALID_KEYS) expect(keys, key).toContain(key);
+    expect(keys).toContain("new-tab");
+    expect(keys).toContain("env.<KEY>");
+  });
+
+  it("set help lists env.<KEY> with the valid keys", () => {
+    expect(subcommand("set")).toMatch(/Valid keys: .*, env\.<KEY>$/m);
+  });
+
+  it("keybindings help lists --detach-tab under Options", () => {
+    const options = block(subcommand("keybindings"), "Options:");
+    expect(options.some((line) => line.startsWith("  --vim "))).toBe(true);
+    expect(options.some((line) => line.startsWith("  --detach-tab "))).toBe(true);
+  });
+
+  it("says --dry-run previews launches only", async () => {
+    const text = await overview();
+    const dryRun = text.slice(text.indexOf("-n, --dry-run"));
+    expect(dryRun.slice(0, 200)).toMatch(/launch.*other commands refuse it/s);
+  });
+});
