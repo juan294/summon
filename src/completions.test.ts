@@ -769,7 +769,7 @@ describe("completion parity across shells (FE-M3 #728)", () => {
   const fishLine = (pattern: RegExp) => fishLines().find((line) => pattern.test(line));
 
   test("fish completes projects and directories on the first word", () => {
-    expect(fishLine(/-n '__fish_use_subcommand' -a '\(cut -d= -f1 ~\/\.config\/summon\/projects 2>\/dev\/null\)'/)).toBeDefined();
+    expect(fishLine(/-n '__fish_use_subcommand' -a '\(cut -d= -f1 ~\/\.config\/summon\/projects 2>\/dev\/null \| command grep -E /)).toBeDefined();
     expect(fishLine(/-n '__fish_use_subcommand' -a '\(__fish_complete_directories\)'/)).toBeDefined();
   });
 
@@ -935,6 +935,55 @@ describe("fish session names (FE-M3 #728 follow-up)", () => {
         expect(command.startsWith("(") && command.endsWith(")"), command).toBe(true);
         const out = execFileSync("sh", ["-c", command.slice(1, -1)], { encoding: "utf8", env: { PATH: process.env["PATH"] ?? "", HOME: home }, cwd: home });
         expect(out.split("\n").filter(Boolean).sort()).toEqual(["daily", "team-2"]);
+      }
+      expect(existsSync(join(home, "pwned"))).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("zsh and fish project names (FE-M3 #728 follow-up)", () => {
+  /** A projects file with valid names and hand-written lines a shell menu must not offer. */
+  function projectsHome(): string {
+    const home = mkdtempSync(join(tmpdir(), "summon-completion-projects-"));
+    execFileSync("mkdir", ["-p", join(home, ".config/summon")]);
+    const names = ["demo", "1abc", "a.b", "bad\u001b[2Jname", "$(touch pwned)", "-x", "with space"];
+    writeFileSync(join(home, ".config/summon/projects"), names.map((name) => `${name}=/tmp/x\n`).join(""));
+    return home;
+  }
+  const run = (shell: string, args: string[], home: string): string[] =>
+    execFileSync(shell, args, { encoding: "utf8", env: { PATH: process.env["PATH"] ?? "", HOME: home }, cwd: home }).split("\n").filter(Boolean).sort();
+
+  // The names bash offers (PROJECT_NAME_RE): every registrable name, and nothing a hand edit added.
+  const VALID = ["1abc", "a.b", "demo"];
+
+  test("zsh offers only valid project names", () => {
+    const home = projectsHome();
+    try {
+      const script = generateZshCompletion();
+      const file = script.match(/^ {2}local projects_file=.*$/m)?.[0];
+      const block = script.match(/^ {2}local -a project_names=\(\).*?^ {2}fi$/ms)?.[0];
+      expect(file && block, "the project block of the zsh script").toBeTruthy();
+      expect(run("zsh", ["-f", "-c", `${file}\n${block}\nprint -rl -- $project_names`], home)).toEqual(VALID);
+      expect(existsSync(join(home, "pwned"))).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  // No fish on the CI image: each candidate command is unquoted as fish reads a single-quoted string and run in sh.
+  test("every fish project line offers only valid project names", () => {
+    const home = projectsHome();
+    try {
+      const lines = generateFishCompletion().split("\n").filter((line) => line.includes("-d 'Project'"));
+      expect(lines.length).toBeGreaterThan(0);
+      for (const line of lines) {
+        const start = line.indexOf(" -a '") + " -a '".length;
+        let command = "";
+        for (let i = start; line[i] !== "'"; i++) command += line[i] === "\\" && (line[i + 1] === "'" || line[i + 1] === "\\") ? line[++i] : line[i];
+        expect(command.startsWith("(") && command.endsWith(")"), command).toBe(true);
+        expect(run("sh", ["-c", command.slice(1, -1)], home), line).toEqual(VALID);
       }
       expect(existsSync(join(home, "pwned"))).toBe(false);
     } finally {

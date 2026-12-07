@@ -143,8 +143,8 @@ const PRESET_NAMES = getPresetNames().join(" ");
  * FE-M3: bash's `compgen -W` expands every word (a `$(...)` in a name runs), so the bash script keeps only names
  * Summon itself accepts: layouts and sessions (LAYOUT_NAME_RE), projects (PROJECT_NAME_RE). The patterns are
  * valid POSIX extended regular expressions. zsh `compadd -a` and fish `(...)` candidates are never re-evaluated; zsh
- * and fish still filter session file names (BASH_LAYOUT_FILTER, the session-name pattern) so their menus offer only the
- * names `summon session list` shows, never a hand-made file name with control characters.
+ * and fish still apply the same session and project filters, so all three shells offer the same names (those
+ * `summon session list` and `summon list` accept), never a hand-made name with control characters.
  */
 const BASH_LAYOUT_FILTER = `command grep -E '${LAYOUT_NAME_RE.source}'`;
 const BASH_PROJECT_FILTER = `command grep -E '${PROJECT_NAME_RE.source}'`;
@@ -214,7 +214,7 @@ ${subcommandLines}
   # Read project names dynamically
   local -a project_names=()
   if [[ -f "$projects_file" ]]; then
-    project_names=(\${(f)"$(cut -d= -f1 "$projects_file")"})
+    project_names=(\${(f)"$(cut -d= -f1 "$projects_file" | ${BASH_PROJECT_FILTER})"})
   fi
 
   _arguments -C \\
@@ -490,10 +490,11 @@ complete -c summon -n '__fish_seen_subcommand_from freeze' -n '__fish_is_nth_tok
 `
     : "";
   const configKeys = VALID_KEYS.join(" ");
-  const projects = "(cut -d= -f1 ~/.config/summon/projects 2>/dev/null)";
-  // Inside the fish single-quoted `-a` argument, so the pattern's own quotes are written `\'`. The filter keeps only the
-  // names `summon session list` shows (FE-M3 follow-up), as bash and zsh do.
-  const sessions = `(ls ~/.config/summon/sessions 2>/dev/null | ${BASH_LAYOUT_FILTER.replaceAll("'", "\\'")})`;
+  // Inside the fish single-quoted `-a` argument, so each pattern's own quotes are written `\'`. The filters keep only
+  // the names Summon accepts (FE-M3 follow-up), as bash and zsh do.
+  const fishFilter = (filter: string): string => filter.replaceAll("'", "\\'");
+  const projects = `(cut -d= -f1 ~/.config/summon/projects 2>/dev/null | ${fishFilter(BASH_PROJECT_FILTER)})`;
+  const sessions = `(ls ~/.config/summon/sessions 2>/dev/null | ${fishFilter(BASH_LAYOUT_FILTER)})`;
 
   // Build subcommand completion lines from SUBCOMMAND_SPECS
   const subcommandLines = SUBCOMMAND_SPECS
