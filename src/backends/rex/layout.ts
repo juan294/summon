@@ -6,8 +6,6 @@ import { shellQuote } from "../../shell-escape.js";
 import { isBackgroundCommand } from "../../background-command.js";
 import { bootstrapLine, buildEnvVarsList, cleanupTrapLine, isFishShell, paneFileLine, resolveLoginShell } from "../../launch-identity.js";
 
-export { resolveLoginShell } from "../../launch-identity.js";
-
 /**
  * Pure builder of the `session.create` request for a Summon layout (plan D4, P1, P3, P4, P13).
  *

@@ -9,9 +9,9 @@ import { parseTreeDSL, resolveTreeCommands, buildTreePlan } from "../../tree.js"
 import { traditionalInventory } from "../ghostty/pane-inventory.js";
 import { resolveCommand } from "../../utils.js";
 import { shellQuote } from "../../shell-escape.js";
-import { bootstrapLine, cleanupTrapLine, paneFileLine } from "../../launch-identity.js";
+import { bootstrapLine, cleanupTrapLine, paneFileLine, resolveLoginShell } from "../../launch-identity.js";
 import { writeFakeRex } from "../../fixtures/fake-rex.js";
-import { buildSessionCreateRequest, resolveLoginShell, TERMINAL_FLAVOR } from "./layout.js";
+import { buildSessionCreateRequest, TERMINAL_FLAVOR } from "./layout.js";
 import type { RexBlockNode, RexLayoutNode, SessionCreateInput } from "./layout.js";
 
 /**
