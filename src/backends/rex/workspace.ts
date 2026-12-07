@@ -9,7 +9,7 @@ import { createRexCli, resolveBlockSession } from "./cli.js";
 import { SESSION_GONE, focusRex, inspectRex, sessionListings, sessionState, titleRex, viewBlockIds, viewSession } from "./status.js";
 import type { SessionListings, SessionView } from "./status.js";
 import type { RexIdentity } from "./types.js";
-import { adoptDeps, adoptOrphans, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, withRecoveryCommand } from "./launch.js";
+import { adoptDeps, adoptOrphans, launchInProgress, listingAfterRead, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, withRecoveryCommand } from "./launch.js";
 import { endRexLaunch } from "./reconcile.js";
 import { requireRexBinary, rexBinaryPath, rexCommandGate } from "./read.js";
 import type { RexCommandGate } from "./read.js";
@@ -148,7 +148,8 @@ function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | n
     return withRecoveryCommand(`${where}: ${reason}; left in place as evidence.`, `rm -f ${present.map((file) => shellQuote(file)).join(" ")}`);
   }
   if (!manifest.server || !cli) return `${where}: manifest names no server; left in place.`;
-  const listed = listings.of(cli);
+  // BE-M1: never decide "gone" from a listing taken before this launch's pane file was read.
+  const listed = listingAfterRead(listings, cli, root.sessionId);
   if (!listed.ok) return `${where}: server unreachable (${listed.reason}); left in place.`;
   /** The line for a removal; `tail` (the P17 limitation) comes before a recovery command, which is always last. */
   const removed = (done: string, tail = ""): string => {
@@ -159,9 +160,11 @@ function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | n
     if (removal.failures.length > 0) return `${where}: ${done}; a file could not be removed (${removal.failures[0]}); the manifest is kept, run summon clean --orphans again.${tail}`;
     return `${where}: ${done}; files removed.${tail}`;
   };
-  if (!listed.sessions.some((s) => s.sessionId === root.sessionId)) return removed("its Rex session is gone");
+  // A launch in progress may own the session (BE-M1): its files stay until the lock is released, expires or its owner dies.
+  const gone = (): string => (launchInProgress(project) ? `${where}: a launch of [${project}] is in progress; left in place.` : removed("its Rex session is gone"));
+  if (!listed.sessions.some((s) => s.sessionId === root.sessionId)) return gone();
   const viewed = viewSession(cli, root.sessionId);
-  if (!viewed.ok) return viewed.kind === "not-found" ? removed("its Rex session is gone") : `${where}: session could not be read (${viewed.reason}); left in place.`;
+  if (!viewed.ok) return viewed.kind === "not-found" ? gone() : `${where}: session could not be read (${viewed.reason}); left in place.`;
   const blocks = viewBlockIds(viewed.view).size;
   if (blocks > 0) return `${where}: Rex session ${root.sessionId} still has ${blocks} block${blocks === 1 ? "" : "s"}; close it yourself with: rex -S ${shellQuote(manifest.server)} kill ${root.sessionId}`;
   const killed = cli.call("kill", ["kill", root.sessionId], { timeoutMs: 10_000 });

@@ -7,8 +7,8 @@ import { isDisplaySafe } from "../../ui/sanitize.js";
 import type { RexFailure, RexIdentity, RexResult } from "./types.js";
 // The workspace commands print one way for both backends (the port's result types).
 import type { FocusResult, LivePortsStatus, NativeFailure, TitleOperation, TitleResult, TitleScope } from "../port.js";
-import { NO_PORTS_METHOD_RE, PORTS_CALL_TIMEOUT_MS, PORTS_UNSUPPORTED, parsePortsReply } from "./ports-reply.js";
-import type { ReplyPort } from "./ports-reply.js";
+import { NO_PORTS_METHOD_RE, PORTS_CALL_TIMEOUT_MS, PORTS_DESCRIBE_ARGV, PORTS_UNSUPPORTED, parsePortsReply, portsCapability, summarizePortReplies } from "./ports-reply.js";
+import type { PaneReply, ReplyPort } from "./ports-reply.js";
 
 /**
  * Rex workspace state (plan P10, §3 state table). Every read targets the recorded server
@@ -312,13 +312,52 @@ function blockCall(cli: RexCli, sessionId: string, blockId: string, method: stri
   return result.ok ? asRecord(result.json) : undefined;
 }
 
+/** The per-pane reads of `inspect`; after one times out, no later pane is asked for it (PE-M1). */
+type PaneRead = "process" | "title" | "ports";
+
+interface ReadTimeout {
+  pane: string;
+  reason: string;
+  /** Later panes not asked for this read. */
+  skipped: number;
+}
+
+/** `block call <read>` for one pane, or undefined once a call of that read timed out (the pane is counted as skipped). */
+function paneReads(cli: RexCli, sessionId: string) {
+  const timeouts = new Map<PaneRead, ReadTimeout>();
+  return {
+    timeouts: timeouts as ReadonlyMap<PaneRead, ReadTimeout>,
+    call(read: PaneRead, pane: string, blockId: string, timeoutMs?: number): RexResult | undefined {
+      const stop = timeouts.get(read);
+      if (stop) { stop.skipped += 1; return undefined; }
+      const result = cli.call("block-call", ["block", "call", "-s", sessionId, "-b", blockId, read], timeoutMs === undefined ? undefined : { timeoutMs });
+      if (!result.ok && result.kind === "timeout") timeouts.set(read, { pane, reason: result.reason, skipped: 0 });
+      return result;
+    },
+  };
+}
+
+function notAsked(timeout: ReadTimeout | undefined): string | undefined {
+  if (!timeout || timeout.skipped === 0) return undefined;
+  return `${timeout.skipped} later ${timeout.skipped === 1 ? "pane was" : "panes were"} not asked`;
+}
+
+function answer(result: RexResult | undefined): Record<string, unknown> | undefined {
+  return result?.ok ? asRecord(result.json) : undefined;
+}
+
 /**
  * Rows for every recorded pane: presence from the reader's `liveBlocks` (the `session.view`
- * the state came from), pid and cwd from `block call process`, title from `block call title`.
+ * the state came from), pid and cwd from `block call process`, title from `block call title`,
+ * live ports from `block call ports` (summed up as `summon ports` does, AR-M1). A read that times
+ * out is not made again for later panes, and the reason says so (PE-M1).
  */
 export function inspectRex(cli: RexCli, identity: RexIdentity, panes: readonly string[], project: string, liveBlocks: readonly string[]): RexInspectResult {
   const rows: RexInspectPane[] = [];
-  const portsRead: PortsRead = { unsupported: false, stopped: false, reasons: new Set() };
+  const reads = paneReads(cli, identity.sessionId);
+  const portReplies: PaneReply[] = [];
+  /** D1 of AR-M1: decided once, on the first "no method" answer, by the probe `summon ports` uses. */
+  let serverPorts: "unknown" | "has" | "lacks" = "unknown";
   const closed: string[] = [];
   const unverified: string[] = [];
   for (const name of panes) {
@@ -333,52 +372,54 @@ export function inspectRex(cli: RexCli, identity: RexIdentity, panes: readonly s
       rows.push({ name, blockId: block.blockId, pid: null, tty: null, title: null, directory: null, availability: "closed" });
       continue;
     }
-    const process = blockCall(cli, identity.sessionId, block.blockId, "process");
+    const process = answer(reads.call("process", name, block.blockId));
     const foreground = asRecord(process?.["foreground"]);
     const child = asRecord(process?.["child"]);
     const pid = typeof foreground?.["pid"] === "number" ? foreground["pid"] : typeof child?.["pid"] === "number" ? child["pid"] : null;
     const directory = typeof foreground?.["cwd"] === "string" ? foreground["cwd"] : null;
-    const titled = blockCall(cli, identity.sessionId, block.blockId, "title");
+    const titled = answer(reads.call("title", name, block.blockId));
     const title = typeof titled?.["title"] === "string" ? titled["title"] : null;
-    const ports = portsRead.unsupported || portsRead.stopped ? undefined : panePorts(cli, identity.sessionId, block.blockId, name, portsRead);
+    const portsAnswer = serverPorts === "lacks" ? undefined : reads.call("ports", name, block.blockId, PORTS_CALL_TIMEOUT_MS);
+    const ports = panePorts(portsAnswer, name, portReplies);
+    if (serverPorts === "unknown" && portsAnswer && !portsAnswer.ok && NO_PORTS_METHOD_RE.test(portsAnswer.reason)) serverPorts = serverHasPorts(cli);
     rows.push({ name, blockId: block.blockId, pid, tty: null, title, directory, availability: "available", ...(ports ? { ports } : {}) });
   }
-  // Availability follows the recorded blocks (all present = available); unverified panes are reported, not counted.
+  // Availability follows the recorded blocks (all present = available); unverified panes and unanswered reads are reported, not counted.
   const problems: string[] = [];
   if (closed.length > 0) problems.push(`${closed.length} recorded ${closed.length === 1 ? "pane is" : "panes are"} closed in Rex (${closed.join(", ")})`);
   if (unverified.length > 0) problems.push(`${unverified.length} ${unverified.length === 1 ? "pane" : "panes"} could not be verified after recovery (${unverified.join(", ")}); run summon ${project} --new-window to relaunch`);
+  for (const read of ["process", "title"] as const) {
+    const timeout = reads.timeouts.get(read);
+    if (timeout) problems.push([`pane ${timeout.pane} did not answer the ${read} read (${timeout.reason})`, notAsked(timeout)].filter(Boolean).join("; "));
+  }
   const root = rows.find((row) => row.blockId === identity.rootBlockId && row.availability === "available");
   const programStatus = root ? programStatusOf(cli, identity.sessionId, identity.rootBlockId) : undefined;
-  const portsNote = portsRead.unsupported
-    ? { portsStatus: "unsupported" as const, portsReason: PORTS_UNSUPPORTED }
-    : portsRead.reasons.size > 0 ? { portsStatus: "partial" as const, portsReason: [...portsRead.reasons].join("; ") } : {};
-  return { availability: closed.length > 0 ? "unavailable" : "available", ...(problems.length > 0 ? { reason: problems.join("; ") } : {}), panes: rows, ...(programStatus ? { programStatus } : {}), ...portsNote };
+  return { availability: closed.length > 0 ? "unavailable" : "available", ...(problems.length > 0 ? { reason: problems.join("; ") } : {}), panes: rows, ...(programStatus ? { programStatus } : {}), ...(serverPorts === "lacks" ? { portsStatus: "unsupported" as const, portsReason: PORTS_UNSUPPORTED } : portsNote(portReplies, notAsked(reads.timeouts.get("ports")))) };
 }
 
-interface PortsRead {
-  unsupported: boolean;
-  /** A ports call timed out: later panes are not asked. */
-  stopped: boolean;
-  reasons: Set<string>;
+/** One `api describe` of the ports method (2 s): only a server that does not know it lacks it; a failed probe decides nothing. */
+function serverHasPorts(cli: RexCli): "has" | "lacks" {
+  return portsCapability(cli.call("api-describe", PORTS_DESCRIBE_ARGV, { timeoutMs: PORTS_CALL_TIMEOUT_MS })) === "no" ? "lacks" : "has";
 }
 
-/** One pane's `ports` (one workspace: a plain sync call per pane); a server without the method stops the reads. */
-function panePorts(cli: RexCli, sessionId: string, blockId: string, name: string, read: PortsRead): ReplyPort[] | undefined {
-  const answer = cli.call("block-call", ["block", "call", "-s", sessionId, "-b", blockId, "ports"], { timeoutMs: PORTS_CALL_TIMEOUT_MS });
-  if (!answer.ok) {
-    if (NO_PORTS_METHOD_RE.test(answer.reason)) read.unsupported = true;
-    else read.reasons.add(`pane ${name} did not answer (${answer.reason})`);
-    // A server too slow for one pane is too slow for the next: inspect stops asking instead of waiting per pane.
-    if (answer.kind === "timeout") read.stopped = true;
+/** One pane's `ports` answer (undefined: not asked after a timeout), kept for the summary; the pane's ports when it answered. */
+function panePorts(result: RexResult | undefined, pane: string, replies: PaneReply[]): ReplyPort[] | undefined {
+  if (!result) return undefined;
+  if (!result.ok) {
+    replies.push(NO_PORTS_METHOD_RE.test(result.reason) ? { pane, noMethod: true } : { pane, failed: result.reason });
     return undefined;
   }
-  const parsed = parsePortsReply(answer.json);
-  if (parsed.status === "unsupported") {
-    read.reasons.add(`pane ${name} does not support live ports`);
-    return undefined;
-  }
-  if (parsed.reason) read.reasons.add(parsed.reason);
-  return parsed.ports;
+  const parsed = parsePortsReply(result.json);
+  replies.push({ pane, parsed });
+  return parsed.status === "unsupported" ? undefined : parsed.ports;
+}
+
+/** The live-ports note of `inspect`: the shared summary (AR-M1), in inspect's two JSON values, plus the panes not asked. */
+function portsNote(replies: readonly PaneReply[], skipped: string | undefined): Pick<RexInspectResult, "portsStatus" | "portsReason"> {
+  const outcome = summarizePortReplies(replies);
+  if (outcome.status === "unsupported") return { portsStatus: "unsupported", portsReason: outcome.reason ?? PORTS_UNSUPPORTED };
+  const reason = [outcome.reason, skipped].filter((part): part is string => Boolean(part)).join("; ");
+  return reason ? { portsStatus: "partial", portsReason: reason } : {};
 }
 
 /**

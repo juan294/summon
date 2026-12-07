@@ -10,7 +10,6 @@ import { launchLiveness, unlinkIgnoringMissing } from "../../status-record.js";
 import { isLaunchId, launchArtifactPaths, launchesDir } from "../../launch-identity.js";
 import type { ResolvedStatus } from "../../status.js";
 import { PROJECT_NAME_RE } from "../../validation.js";
-import { printProjectSuggestions } from "../../cli/resolve-target.js";
 import { out } from "../../ui/output.js";
 import type { WorkspaceBackend } from "../port.js";
 
@@ -96,7 +95,6 @@ function inspectGhostty(project: string, status: ResolvedStatus | null, json: bo
       );
     if (explanation) console.log(explanation);
   }
-  if (!status) printProjectSuggestions(project);
   if (!available) process.exit(2);
 }
 

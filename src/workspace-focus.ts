@@ -8,10 +8,23 @@ import { readStatus } from "./status.js";
 import { workspaceBackendFor } from "./backends/workspace.js";
 import type { FocusResult } from "./backends/port.js";
 import { PROJECT_NAME_RE } from "./validation.js";
+import { listLaunchManifests } from "./launch-identity.js";
+
+/**
+ * AR-M2: what `focus`, `inspect` and `title` say when nothing is recorded at all, before any backend is chosen (a
+ * record without a `backend` field is a legacy Ghostty record and still goes to Ghostty). A launch manifest without a
+ * record is a launch whose answer was lost: it was launched, only not verified, and `summon status` lists it.
+ */
+export function noRecordMessage(project: string): string {
+  if (listLaunchManifests(project).length > 0) return `[${project}] has no workspace record; an earlier launch is unverified. summon status lists it; summon clean ${project} --orphans reviews it.`;
+  return `[${project}] was never launched: Summon has no workspace record for it.`;
+}
 
 /** Focus only a recorded exact identity. Legacy/stale records never launch implicitly. */
 export function focusWorkspace(projectName: string, paneName?: string, directory?: string): FocusResult {
-  const status = PROJECT_NAME_RE.test(projectName) ? readStatus(projectName) : null;
+  const valid = PROJECT_NAME_RE.test(projectName);
+  const status = valid ? readStatus(projectName) : null;
+  if (valid && !status) return { kind: "unavailable", code: "missing", reason: noRecordMessage(projectName) };
   if (directory && status && !sameProjectDirectory(status.directory, directory)) {
     return { kind: "unavailable", code: "unavailable", reason: workspaceDirectoryConflict(projectName, status.directory, directory) };
   }

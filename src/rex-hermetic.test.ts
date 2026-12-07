@@ -113,7 +113,7 @@ else if (cmd === "block" && sub === "ls") {
 }
 else if (cmd === "block" && sub === "call" && rest[rest.length - 1] === "ports") {
   const target = rest[rest.indexOf("-b") + 1];
-  if (state.noPorts) { process.stderr.write("Error: block " + target.slice(-6) + " has no method \"ports\"; methods: process, title\n"); process.exit(1); }
+  if (state.noPorts || (state.noPortsBlocks || []).includes(target)) { process.stderr.write("Error: block " + target.slice(-6) + " has no method \"ports\"; methods: process, title\n"); process.exit(1); }
   // A slow server: the read must end at Summon's own deadline, not wait for this one.
   if (state.portsDelayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, state.portsDelayMs);
   print((state.ports || {})[target] || { status: "ok", ports: [], processes: [] });
@@ -131,6 +131,7 @@ interface FakeState {
   /** A Rex build without session.set_layer_state (preview.24). */ noLayerState?: boolean;
   /** `block call ports` answers by block id (live ports, plan 2026-11-19-rex-live-ports). */ ports?: Record<string, unknown>;
   /** A server older than API 16: no ports method. */ noPorts?: boolean;
+  /** Blocks that answer "has no method" on a server that has it (v2.2.2 known issue 8). */ noPortsBlocks?: string[];
   /** Every ports call waits this long. */ portsDelayMs?: number;
 }
 
@@ -501,6 +502,23 @@ describe("live ports through the built CLI and a fake rex (plan 2026-11-19-rex-l
     const inspected = cli("inspect", "theta");
     expect(inspected.status).toBe(0);
     expect(inspected.stdout).toContain("live ports: this Rex server has no live ports (needs API 16 or later)");
+  });
+
+  // AR-M1 (v2.2.2 known issue 8): one pane without the method is a per-pane note in ports and inspect alike.
+  it("one pane without the method: ports and inspect both read the other panes and say one pane does not support live ports", () => {
+    const { blocks } = record("theta").rex as unknown as { blocks: Array<{ blockId: string }> };
+    const other = blocks.find((b) => b.blockId !== rootBlock)!.blockId;
+    writeState({ ...readState(), noPorts: false, noPortsBlocks: [rootBlock], ports: { [other]: PORTS_REPLY } });
+    const run = cli("ports", "--json");
+    expect(run.status, run.stderr).toBe(0);
+    const json = JSON.parse(run.stdout) as { live: Array<{ project: string; port: number }>; notes: Array<{ project: string; status: string; reason: string }> };
+    expect(json.live.filter((l) => l.project === "theta").map((l) => l.port)).toEqual([3000, 52206]);
+    expect(json.notes).toContainEqual(expect.objectContaining({ project: "theta", status: "partial", reason: "1 terminal pane does not support live ports" }));
+    const inspected = cli("inspect", "theta");
+    expect(inspected.status, inspected.stderr).toBe(0);
+    expect(inspected.stdout).toContain("live ports: 1 terminal pane does not support live ports");
+    expect(inspected.stdout).not.toContain("this Rex server has no live ports");
+    expect(inspected.stdout).toContain("    ports: 3000 127.0.0.1 (node), 52206 127.0.0.1 (claude)");
   });
 
   it("a server that does not answer in time: the command ends at its deadline with a note and exit 0", { timeout: 30_000 }, () => {

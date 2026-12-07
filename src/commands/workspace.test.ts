@@ -57,6 +57,7 @@ vi.mock("../backends/rex/cli.js", async (original) => ({
 }));
 fixture.home = mkdtempSync(join(tmpdir(), "summon-workspace-test-"));
 const { writeStatus } = await import("../status-record.js");
+const { writeLaunchManifest } = await import("../launch-identity.js");
 const { readStatus } = await import("../status.js");
 const { focusWorkspace } = await import("../workspace-focus.js");
 const { launch } = await import("../launcher.js");
@@ -100,7 +101,9 @@ afterAll(() => rmSync(fixture.home, { recursive: true, force: true }));
 describe("workspace commands with real status fixtures", () => {
   it("P2-missing-identity makes legacy focus unavailable without native calls", () => {
     seed(false);
-    expect(focusWorkspace("demo")).toMatchObject({ kind: "unavailable" });
+    // AR-M2: a legacy record (no `backend` field) still goes to Ghostty and keeps its Ghostty wording.
+    expect(focusWorkspace("demo")).toMatchObject({ kind: "unavailable", reason: expect.stringContaining("Exact native identity is unavailable. Select in Ghostty") });
+    expect(focusWorkspace("demo")).not.toMatchObject({ reason: expect.stringContaining("never launched") });
     expect(fixture.exec).not.toHaveBeenCalled();
   });
   it("P2-identical-cwd-title selects stored root UUID; unknown selector lists valid names", () => {
@@ -200,6 +203,74 @@ describe("workspace commands with real status fixtures", () => {
       expect(fixture.exec).not.toHaveBeenCalled();
     } finally {
       rmSync(join(configDir, "projects"), { force: true });
+      stderr.mockRestore();
+      out.mockRestore();
+      exit.mockRestore();
+    }
+  });
+  // AR-M2: no record at all is one backend-neutral message before any backend is chosen; a Rex user never sees Ghostty advice.
+  it("focus, inspect and title without any record print one backend-neutral never-launched message and exit 2", async () => {
+    vi.stubEnv("TERM_PROGRAM", "rex");
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`exit:${code}`);
+    }) as never);
+    const message = "[ghost] was never launched: Summon has no workspace record for it.";
+    try {
+      for (const run of [
+        () => handleFocusCommand(context(["ghost"])),
+        () => handleInspectCommand(context(["ghost"])),
+        () => handleTitleCommand(context(["ghost"])),
+        () => handleTitleCommand(context(["ghost", "editor"], { set: "x" })),
+      ]) {
+        stderr.mockClear();
+        out.mockClear();
+        await expect(run()).rejects.toThrow("exit:2");
+        const text = stderr.mock.calls.map((c) => String(c[0])).join("");
+        expect(text).toContain(message);
+        expect(text).not.toMatch(/Ghostty|native identity|Rex app/);
+        expect(out).not.toHaveBeenCalled();
+      }
+      // --json keeps inspect's no-record shape; only the reason is neutral.
+      out.mockClear();
+      await expect(handleInspectCommand(context(["ghost"], { json: true }))).rejects.toThrow("exit:2");
+      expect(JSON.parse(String(out.mock.calls[0]![0]))).toEqual({ project: "ghost", state: "stopped", availability: "unavailable", reason: message, panes: [] });
+      expect(focusWorkspace("ghost")).toEqual({ kind: "unavailable", code: "missing", reason: message });
+      expect(fixture.exec).not.toHaveBeenCalled();
+    } finally {
+      stderr.mockRestore();
+      out.mockRestore();
+      exit.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+  // AR-M2 review D2: a launch whose answer was lost left a manifest but no record; it was launched, just not verified.
+  it("without a record but with an unverified launch, focus, inspect and title point to status and clean --orphans", async () => {
+    writeLaunchManifest({ version: 1, launchId: "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", project: "ghost", directory: "/tmp/ghost", layout: "minimal", panes: ["editor"], paneOrder: ["editor"], blockLabels: { editor: "editor" }, backend: "rex", server: "unix:///tmp/rex.sock", startedAt: "2026-10-29T08:00:00.000Z" });
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`exit:${code}`);
+    }) as never);
+    const message = "[ghost] has no workspace record; an earlier launch is unverified. summon status lists it; summon clean ghost --orphans reviews it.";
+    try {
+      for (const run of [
+        () => handleFocusCommand(context(["ghost"])),
+        () => handleInspectCommand(context(["ghost"])),
+        () => handleTitleCommand(context(["ghost"])),
+      ]) {
+        stderr.mockClear();
+        await expect(run()).rejects.toThrow("exit:2");
+        const text = stderr.mock.calls.map((c) => String(c[0])).join("");
+        expect(text).toContain(message);
+        expect(text).not.toContain("never launched");
+      }
+      out.mockClear();
+      await expect(handleInspectCommand(context(["ghost"], { json: true }))).rejects.toThrow("exit:2");
+      expect(JSON.parse(String(out.mock.calls[0]![0]))).toMatchObject({ project: "ghost", state: "stopped", availability: "unavailable", reason: message, panes: [] });
+      expect(fixture.exec).not.toHaveBeenCalled();
+    } finally {
       stderr.mockRestore();
       out.mockRestore();
       exit.mockRestore();

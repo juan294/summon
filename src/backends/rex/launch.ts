@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
 import type { LaunchArtifactPaths, LaunchManifest } from "../../launch-identity.js";
-import { ghosttyLiveness, isLiveState, readStatusRecord, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
+import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, readStatusRecord, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
+import { inspectLock } from "../../file-lock.js";
 import type { LaunchRemoval } from "../../status-record.js";
 import type { RexWorkspaceStatus, WorkspaceState, WorkspaceStatus } from "../../status-record.js";
 import { err, note } from "../../ui/output.js";
@@ -14,7 +15,7 @@ import type { RexCli } from "./cli.js";
 import { pickAppClient, pollUntil, realClock, selectInApp, waitForAppClient } from "./app.js";
 import type { AppClientChoice, PollOptions } from "./app.js";
 import { NO_LIVE_PANES, listSessions, sessionListings, sessionState, viewSession } from "./status.js";
-import type { SessionListings, SessionView } from "./status.js";
+import type { SessionListing, SessionListings, SessionView } from "./status.js";
 import { isKindId } from "./types.js";
 import type { RexBlockIdentity, RexFailure } from "./types.js";
 import type { SessionCreateRequest } from "./layout.js";
@@ -413,6 +414,31 @@ type Decision =
 export type OrphanRemoval = { outcome: "superseded" } | ({ outcome: "removed" } & LaunchRemoval);
 
 /**
+ * BE-M1: the listing a "session gone" decision may use. A memoized listing can predate the pane-file read that named
+ * the session (another launch creates its session, then its root pane writes the token), so a session absent from it
+ * is listed once more. A present session costs nothing extra.
+ */
+export function listingAfterRead(listings: SessionListings, cli: RexCli, sessionId: string): SessionListing {
+  const listed = listings.of(cli);
+  if (!listed.ok || listed.sessions.some((s) => s.sessionId === sessionId)) return listed;
+  listings.forget(cli.server);
+  return listings.of(cli);
+}
+
+/**
+ * BE-M1: a launch of the project holds its launch lock from the manifest write to the record's publication, so while
+ * the lock is live no earlier launch is removed as gone. An expired or dead lock allows the removal; a lock that cannot
+ * be read counts as live (the next read decides).
+ */
+export function launchInProgress(project: string): boolean {
+  try {
+    return inspectLock(`${launchLockFile(project)}.lock`, LAUNCH_LOCK_STALE_MS).kind === "live";
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Remove every file of an earlier launch whose session is confirmed gone, under the status lock
  * with the generation the caller read (`gen`, null for no record). Failures are returned, never
  * hidden: the manifest stays when another file could not go (`removeLaunchFileSet`).
@@ -536,12 +562,14 @@ function adoptNotices(project: string, deps: AdoptDeps, options: { reportLeftove
     const mapping = readPaneMapping(manifest, root, lookup);
     if (mapping.malformed.length > 0) { report(`earlier launch ${id} of ${project} left an unreadable pane file (${mapping.malformed.join(", ")}); ${cleanHint}`); continue; }
     const cli = deps.cliFor(manifest.server);
-    const listed = listings.of(cli);
+    const listed = listingAfterRead(listings, cli, root.sessionId);
     if (!listed.ok) { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: ${listed.reason}; nothing adopted or removed`); continue; }
-    if (!listed.sessions.some((s) => s.sessionId === root.sessionId)) { decisions.push({ kind: "remove", manifest }); continue; }
+    // A launch in progress may own the session: its files stay until a later read (BE-M1).
+    const gone = (): void => { if (!launchInProgress(project)) decisions.push({ kind: "remove", manifest }); };
+    if (!listed.sessions.some((s) => s.sessionId === root.sessionId)) { gone(); continue; }
     const viewed = viewSession(cli, root.sessionId);
     if (!viewed.ok) {
-      if (viewed.kind === "not-found") decisions.push({ kind: "remove", manifest });
+      if (viewed.kind === "not-found") gone();
       else unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: ${viewed.reason}; nothing adopted or removed`);
       continue;
     }

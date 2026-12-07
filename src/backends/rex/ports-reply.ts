@@ -1,10 +1,12 @@
 /**
- * The terminal `ports` reply (API revision 16 and later) as Summon reads it: a leaf module, so `inspect`'s status
- * code can parse a reply without loading the side-by-side live read (backends/rex/ports.ts).
+ * The terminal `ports` reply (API revision 16 and later) as Summon reads it, and the one rule that sums up the replies
+ * of a workspace: a leaf module, so `inspect`'s status code reads ports the way `summon ports` and `summon doctor` do
+ * without loading the side-by-side live read (backends/rex/ports.ts). AR-M1.
  */
 import { basename } from "node:path";
 import type { LivePort, LivePortsStatus } from "../port.js";
 import { asRecord } from "./types.js";
+import type { RexResult } from "./types.js";
 
 export const PORTS_METHOD = "com.superlogical.terminal.ports";
 /** Rex's own `--timeout` for one `ports` call; a healthy server answers in about 25 ms (measured 2026-11-19). */
@@ -16,6 +18,15 @@ export const PORTS_TIMED_OUT = "timed out";
 const PARTIAL_PROCESSES = "some processes could not be read; a port may be missing";
 const TRUNCATED = "more ports than one reply holds; some are not shown";
 const UNREADABLE = "unreadable ports reply";
+/** The capability probe: one `api describe` of the method per server (`summon ports`, `doctor`) or per `inspect` that met a "no method" answer. */
+export const PORTS_DESCRIBE_ARGV: readonly string[] = ["api", "describe", PORTS_METHOD];
+
+/** What the probe says: the server has the method, does not (`not-found`), or the probe itself failed (nothing decided). */
+export function portsCapability(described: RexResult): "yes" | "no" | "failed" {
+  if (described.ok) return "yes";
+  return described.kind === "not-found" ? "no" : "failed";
+}
+
 /** What a server without the method answers to `block call <block> ports` (preview.19, 2026-11-17). */
 export const NO_PORTS_METHOD_RE = /has no method "ports"/;
 
@@ -76,3 +87,38 @@ export function parsePortsReply(json: unknown): ParsedPorts {
   return { status, ports, ...(reasons.size > 0 ? { reason: [...reasons].join("; ") } : {}) };
 }
 
+
+/** One pane's answer to `ports`: a failed call, the server's "no such method" answer, or a reply. */
+export type PaneReply =
+  | { pane: string; failed: string }
+  | { pane: string; noMethod: true }
+  | { pane: string; parsed: ParsedPorts };
+
+/**
+ * The status of a workspace's live ports from the answers of its panes (AR-M1: `inspect`, `ports` and `doctor` share
+ * it). A pane without the method or that answers unsupported counts per pane; the server has no live ports only when
+ * every pane that answered lacks the method and nothing else went wrong.
+ */
+export function summarizePortReplies(replies: readonly PaneReply[]): { status: LivePortsStatus; reason?: string } {
+  const reasons = new Set<string>();
+  let read = 0;
+  let unsupported = 0;
+  let noMethod = 0;
+  for (const reply of replies) {
+    if ("failed" in reply) {
+      reasons.add(reply.failed === PORTS_TIMED_OUT ? PORTS_TIMED_OUT : `pane ${reply.pane} did not answer (${reply.failed})`);
+    } else if ("noMethod" in reply) {
+      unsupported++;
+      noMethod++;
+    } else if (reply.parsed.status === "unsupported") {
+      unsupported++;
+    } else {
+      read++;
+      if (reply.parsed.reason) reasons.add(reply.parsed.reason);
+    }
+  }
+  if (read === 0 && unsupported > 0 && noMethod === unsupported && reasons.size === 0) return { status: "unsupported", reason: PORTS_UNSUPPORTED };
+  if (unsupported > 0) reasons.add(`${unsupported} terminal pane${unsupported === 1 ? " does" : "s do"} not support live ports`);
+  if (reasons.size === 0) return { status: "ok" };
+  return { status: read === 0 ? "unavailable" : "partial", reason: [...reasons].join("; ") };
+}
