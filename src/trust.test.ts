@@ -41,7 +41,8 @@ vi.mock("node:fs", () => ({
   renameSync: (src: string, dest: string) => mockRenameSync(src, dest),
   mkdirSync: (path: string, opts: unknown) => mockMkdirSync(path, opts),
   realpathSync: (path: string) => mockRealpathSync(path),
-  statSync: (path: string) => mockStatSync(path),
+  // readSummonFile stats the path before it opens it (SE-L1): a mocked stat is a regular file unless it says otherwise.
+  statSync: (path: string) => ({ isFile: () => true, ...(mockStatSync(path) as object) }),
 }));
 
 // Mock node:os
