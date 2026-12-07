@@ -165,6 +165,18 @@ function release(file: string, attempt: LockAttempt): void {
   sweepStaleStaging(file);
 }
 
+/**
+ * BE-L3: what a synchronous lock guards, from the name of its file: a status record (`<project>.json`), a launch
+ * (`<project>.launch`), the trust DB (`trust.json`), else a key=value config file (`config`, `projects`).
+ */
+function lockLabel(file: string): string {
+  const name = basename(file);
+  if (name === "trust.json") return "trust lock";
+  if (name.endsWith(".json")) return "status record lock";
+  if (name.endsWith(".launch")) return "launch lock";
+  return "config lock";
+}
+
 /** Serialize synchronous read-modify-write transactions across processes, per file. */
 export function withFileLock<T>(file: string, action: () => T, timeoutMs = 3000): T {
   const attempt = newAttempt(file);
@@ -173,7 +185,7 @@ export function withFileLock<T>(file: string, action: () => T, timeoutMs = 3000)
     const deadline = performance.now() + timeoutMs;
     while (!tryAcquire(attempt)) {
       if (performance.now() >= deadline) {
-        throw new Error(`Timed out waiting for config lock: ${attempt.directory}. Retry after the other summon process finishes; summon doctor names a lock that stays.`);
+        throw new Error(`Timed out waiting for ${lockLabel(file)}: ${attempt.directory}. Retry after the other summon process finishes; summon doctor names a lock that stays.`);
       }
       Atomics.wait(pause, 0, 0, 10);
     }

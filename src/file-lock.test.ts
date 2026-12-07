@@ -58,6 +58,21 @@ describe("per-file transaction lock", () => {
     expect(readdirSync(`${file}.lock`)).toEqual([token]);
   });
 
+  // BE-L3 (#739): the timeout names the lock it waited for (status record, launch, trust DB, config) and keeps the doctor hint.
+  it.each([
+    ["config", "config lock"],
+    ["projects", "config lock"],
+    ["chapa.json", "status record lock"],
+    ["chapa.launch", "launch lock"],
+    ["trust.json", "trust lock"],
+  ])("a timeout on %s names the %s", (name, label) => {
+    const dir = fixture(), file = join(dir, name);
+    owner(file, process.pid);
+    let message = "";
+    try { withFileLock(file, () => 1, 20); } catch (error) { message = (error as Error).message; }
+    expect(message).toBe(`Timed out waiting for ${label}: ${file}.lock. Retry after the other summon process finishes; summon doctor names a lock that stays.`);
+  });
+
   it("fails closed for unknown ownership and recovers an interrupted empty release", () => {
     const dir = fixture(), file = join(dir, "config");
     mkdirSync(`${file}.lock`);

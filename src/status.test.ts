@@ -1071,6 +1071,38 @@ describe("optional identity fields (plan P16)", () => {
     }
   });
 
+  // BE-L3 (#739): a warning names the record file it comes from, so the user knows which file to fix.
+  it("names the record file in every parser warning read from disk", () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      mkdirSync(TEST_STATUS_DIR, { recursive: true });
+      const file = join(TEST_STATUS_DIR, "warned.json");
+      writeFileSync(file, JSON.stringify({ ...makeStatus({ project: "warned" }), launchId: "NOT-A-UUID", backend: "zsh" }));
+      expect(readStatusRecord("warned")?.launchId).toBeUndefined();
+      const lines = stderr.mock.calls.map(([text]) => String(text));
+      expect(lines).toEqual([
+        `summon: warning: ${file}: invalid launch id discarded; liveness falls back to the legacy markers.\n`,
+        `summon: warning: ${file}: unknown backend "zsh" discarded; treating the workspace as Ghostty.\n`,
+      ]);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("names the record file, not the project text inside it, when a newer summon wrote it (escaped)", () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      mkdirSync(TEST_STATUS_DIR, { recursive: true });
+      const file = join(TEST_STATUS_DIR, "newer.json");
+      writeFileSync(file, JSON.stringify({ ...makeStatus({ project: "x\u001b[2Jy" }), version: 2 }));
+      expect(readStatusRecord("newer")).toBeNull();
+      const lines = stderr.mock.calls.map(([text]) => String(text));
+      expect(lines).toEqual([`summon: warning: ${file} was written by a newer summon; upgrade to read it\n`]);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   it("drops an unparsable endedAt silently", () => {
     expect(parseWorkspaceStatus({ ...makeStatus(), endedAt: "not a date" })?.endedAt).toBeUndefined();
   });
@@ -1255,7 +1287,8 @@ describe("withOwnedRecord (plan §3 status write protocol)", () => {
     mkdirSync(lockDir);
     writeFileSync(join(lockDir, `${process.pid}-00000000-0000-4000-8000-000000000000.owner`), "");
     const action = vi.fn(() => null);
-    expect(() => withOwnedRecord("p", "replace", action)).toThrow("Timed out waiting for config lock");
+    // BE-L3 (#739): a status record lock is not called a config lock.
+    expect(() => withOwnedRecord("p", "replace", action)).toThrow(`Timed out waiting for status record lock: ${lockDir}.`);
     expect(action).not.toHaveBeenCalled();
     rmSync(lockDir, { recursive: true, force: true });
   });

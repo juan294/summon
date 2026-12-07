@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { STATUS_DIR } from "./paths.js";
 import { debugLog, atomicWrite, confinedPath } from "./utils.js";
+import { escapeControlChars } from "./ui/sanitize.js";
 import { withFileLock } from "./file-lock.js";
 import { isLaunchId, isPaneNameList, launchArtifactPaths } from "./launch-identity.js";
 import type { LaunchFileSet } from "./launch-identity.js";
@@ -188,7 +189,7 @@ export function readStatusRecord(projectName: string): WorkspaceStatus | null {
   } catch {
     return null;
   }
-  return parseWorkspaceStatus(data);
+  return parseWorkspaceStatus(data, filePath);
 }
 
 /**
@@ -389,17 +390,18 @@ export function ghosttyLiveness(projectName: string, status: WorkspaceStatus): "
 /**
  * Validates the raw JSON parsed from a status file. Returns a typed WorkspaceStatus
  * if all required fields have the correct types, or null if the shape is invalid.
+ * `file` is the record's path; every warning names it (BE-L3), escaped.
  */
-export function parseWorkspaceStatus(raw: unknown): WorkspaceStatus | null {
+export function parseWorkspaceStatus(raw: unknown, file = "status record"): WorkspaceStatus | null {
   if (typeof raw !== "object" || raw === null) return null;
 
   const d = raw as Record<string, unknown>;
+  const shownFile = escapeControlChars(file);
 
   // BE-M2 #491: gracefully handle future schema versions — warn and return null
   // BE-M5 #606: emit an unconditional stderr warning so users know to upgrade
   if (typeof d["version"] === "number" && d["version"] > 1) {
-    const file = typeof d["project"] === "string" ? `${d["project"]}.json` : "status file";
-    process.stderr.write(`summon: warning: ${file} was written by a newer summon; upgrade to read it\n`);
+    process.stderr.write(`summon: warning: ${shownFile} was written by a newer summon; upgrade to read it\n`);
     debugLog(`parseWorkspaceStatus: unrecognised future schema version ${d["version"]}; returning null`);
     return null;
   }
@@ -416,7 +418,7 @@ export function parseWorkspaceStatus(raw: unknown): WorkspaceStatus | null {
   // Otherwise the record keeps empty panes rather than being rejected.
   const validPanes = isPaneNameList(d["panes"]) ? d["panes"] : [];
 
-  const warn = (message: string) => process.stderr.write(`summon: warning: ${message}\n`);
+  const warn = (message: string) => process.stderr.write(`summon: warning: ${shownFile}: ${message}\n`);
 
   let launchId: string | undefined;
   if (d["launchId"] !== undefined) {
