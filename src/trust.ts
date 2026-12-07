@@ -221,35 +221,18 @@ export function assertTrustedContent(targetDir: string, content: string): void {
  */
 export function assertTrusted(targetDir: string, opts?: { skip?: boolean }): void {
   if (opts?.skip) return;
-  const normalizedDir = normalizeDir(targetDir);
-  const summonPath = join(targetDir, ".summon");
-  if (!existsSync(summonPath)) return;
-  // If we can't determine the hash (e.g., permission error), skip the check
-  // rather than blocking. A SummonError is only thrown when we can positively
-  // confirm the file is untrusted.
-  let trusted: boolean;
-  try {
-    trusted = isTrusted(targetDir);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return; // file vanished between existsSync and read → nothing to check
-    if (err instanceof SummonFileRefusedError) throw err; // SE-L1: a FIFO, device or oversized file, said as such
-    // All other errors (non-OS errors like TypeError, or OS errors like EACCES) → fail closed
-    throw new Error(
-      `Cannot verify trust for this project; run 'summon trust ${normalizedDir}' to re-establish`,
-      { cause: err },
-    );
-  }
-  if (trusted) return;
-
-  // Untrusted: the error carries bytes it checked (UntrustedSummonError), so `session --all` skips the project and the
-  // trust prompt trusts exactly those bytes. They are read once more and checked again: the file can change meanwhile.
+  // One read, then the check of exactly those bytes: an untrusted file's error (UntrustedSummonError) carries them, so
+  // `session --all` skips the project and the trust prompt trusts what was checked. Errors other than a refusal
+  // (EACCES, or a non-OS error) fail closed.
   let content: string | null;
   try {
     content = readSummonFile(targetDir);
   } catch (err) {
-    if (err instanceof SummonFileRefusedError) throw err;
-    throw new Error(`Cannot verify trust for this project; run 'summon trust ${normalizedDir}' to re-establish`, { cause: err });
+    if (err instanceof SummonFileRefusedError) throw err; // SE-L1: a FIFO, device or oversized file, said as such
+    throw new Error(
+      `Cannot verify trust for this project; run 'summon trust ${normalizeDir(targetDir)}' to re-establish`,
+      { cause: err },
+    );
   }
   if (content !== null) assertTrustedContent(targetDir, content);
 }

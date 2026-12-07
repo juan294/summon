@@ -354,6 +354,35 @@ describe("assertTrusted", () => {
   });
 });
 
+// W3-S B: assertTrusted reads .summon once and checks those bytes, so the bytes it reports are the bytes it checked and
+// no second read can see a different file.
+describe("assertTrusted reads .summon once", () => {
+  const summonReads = () => mockReadFileSync.mock.calls.filter((call) => String(call[0]).endsWith(".summon")).length;
+
+  it("passes a .summon whose content is trusted, after one read", () => {
+    const content = "editor = vim\n";
+    mockExistsSync.mockReturnValue(true);
+    mockReadFileSync.mockImplementation((p: string) => (p.endsWith(".summon") ? content : JSON.stringify({ "/some/dir": sha256(content) })));
+    expect(() => assertTrusted("/some/dir")).not.toThrow();
+    expect(summonReads()).toBe(1);
+  });
+
+  it("refuses an untrusted .summon after one read, carrying exactly the bytes it read", () => {
+    const reads = ["editor = vim\n", "editor = trusted-later\n"];
+    mockExistsSync.mockImplementation((p: string) => p.endsWith(".summon") || p === TRUST_FILE);
+    mockReadFileSync.mockImplementation((p: string) => {
+      if (p.endsWith(".summon")) return reads.shift();
+      // Only the second version is trusted: a second read would pass the check with bytes nobody reported.
+      return JSON.stringify({ "/some/dir": sha256("editor = trusted-later\n") });
+    });
+    let caught: unknown;
+    try { assertTrusted("/some/dir"); } catch (error) { caught = error; }
+    expect(caught).toBeInstanceOf(UntrustedSummonError);
+    expect(caught).toMatchObject({ content: "editor = vim\n", changed: true });
+    expect(summonReads()).toBe(1);
+  });
+});
+
 describe("path normalization", () => {
   it("trusting via relative path (.) is found when queried with absolute path", () => {
     const content = "editor = vim\n";
