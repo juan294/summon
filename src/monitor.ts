@@ -9,7 +9,7 @@ import { listProjects } from "./config.js";
 import { bold, dim, green, red, yellow, cyan, invert } from "./ui/ansi.js";
 import { getDisplayWidth, truncate } from "./ui/width.js";
 import { escapeControlChars } from "./ui/sanitize.js";
-import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled } from "./utils.js";
+import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled, debugLog } from "./utils.js";
 import { createMonitorInputDecoder, type MonitorInput } from "./monitor-input.js";
 import { createMonitorVisibility, type VisibilityEffects } from "./monitor-visibility.js";
 import { selfInvocation } from "./self.js";
@@ -56,6 +56,11 @@ export function isLiveState(state: ProjectState): boolean {
 
 const LONG_RUNNING_MS = 4 * 60 * 60 * 1000; // 4 hours
 const REFRESH_INTERVAL_MS = 3000;
+/**
+ * UX-L6: the polling fallback is no longer named in the footer. This SUMMON_DEBUG line is its one machine-readable
+ * signal (the Ghostty native E2E suite asserts that a real Ghostty never falls back).
+ */
+export const VISIBILITY_FALLBACK_DEBUG = `monitor: visibility reports unavailable; polling every ${REFRESH_INTERVAL_MS / 1000}s`;
 const NAME_WIDTH = 16;
 const STATE_WIDTH = 8;
 const UPTIME_WIDTH = 8;
@@ -676,6 +681,7 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     for (const wire of effects.writes) process.stdout.write(wire);
     if (effects.refresh) { refresh(); if (ui !== "dashboard") render(); }
     else if (!wasFallback && s.fallback) render();
+    if (!wasFallback && s.fallback) debugLog(VISIBILITY_FALLBACK_DEBUG);
   }
 
   function cleanup(): void {
