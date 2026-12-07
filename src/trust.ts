@@ -183,9 +183,7 @@ export function isTrusted(dir: string): boolean {
 
   const content = readSummonFile(normalizedDir);
   if (content === null) return true; // vanished after the stat: absent
-  const hash = hashContent(content);
-  const db = loadTrustDb();
-  const trusted = db[normalizedDir] === hash;
+  const trusted = isTrustedContent(normalizedDir, content);
   trustCache.set(normalizedDir, { mtimeMs, trusted });
   return trusted;
 }
@@ -238,10 +236,9 @@ export function isTrustedContent(dir: string, content: string): boolean {
  * disk and is NOT safe for acting callers.
  */
 export function assertTrustedContent(targetDir: string, content: string): void {
+  if (isTrustedContent(targetDir, content)) return;
   const normalizedDir = normalizeDir(targetDir);
-  const stored = loadTrustDb()[normalizedDir];
-  if (stored === hashContent(content)) return;
-  throw new UntrustedSummonError(normalizedDir, content, stored !== undefined);
+  throw new UntrustedSummonError(normalizedDir, content, loadTrustDb()[normalizedDir] !== undefined);
 }
 
 /**
