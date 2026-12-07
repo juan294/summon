@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { generateZshCompletion, generateBashCompletion, generateFishCompletion } from "./completions.js";
+import { generateZshCompletion, generateBashCompletion, generateFishCompletion, SUBCOMMAND_SPECS } from "./completions.js";
+import { SUBCOMMAND_NAMES } from "./commands/subcommand-names.js";
 import { VALID_KEYS, CLI_FLAGS } from "./config.js";
 import { getPresetNames } from "./layout.js";
 
@@ -882,5 +883,13 @@ describe("completion names are filtered before they reach an evaluating context 
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe("completion tables follow the CLI", () => {
+  test("SUBCOMMAND_SPECS names every dispatch subcommand once, and nothing else", () => {
+    const names = SUBCOMMAND_SPECS.map((spec) => spec.name);
+    expect(new Set(names).size).toBe(names.length);
+    expect([...names].sort()).toEqual([...SUBCOMMAND_NAMES].sort());
   });
 });

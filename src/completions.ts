@@ -33,8 +33,9 @@ interface FlagSpec {
 /**
  * Canonical subcommand list.
  * Changing this table automatically updates bash, zsh, and fish.
+ * completions.test.ts checks its names against SUBCOMMAND_NAMES (the dispatch registry), so a new command is never missed.
  */
-const SUBCOMMAND_SPECS: SubcommandSpec[] = [
+export const SUBCOMMAND_SPECS: readonly SubcommandSpec[] = [
   { name: "add",          desc: "Register a project" },
   { name: "remove",       desc: "Remove a project" },
   { name: "list",         desc: "List registered projects" },
