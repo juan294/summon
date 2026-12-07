@@ -1327,3 +1327,48 @@ describe("gitOutput killSignal (BE-L3 #619)", () => {
     expect(capturedOpts!["killSignal"]).toBe("SIGKILL");
   });
 });
+
+// UX-L1 (#729): a usage error points to the command's own help.
+describe("exitWithUsageHint names the command's help (UX-L1 #729)", () => {
+  function hintFor(...args: Parameters<typeof exitWithUsageHint>): string[] {
+    vi.stubEnv("NO_COLOR", "1");
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation(() => { throw new Error("exit"); });
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(() => exitWithUsageHint(...args)).toThrow("exit");
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      return writeSpy.mock.calls.map((c) => String(c[0]));
+    } finally {
+      exitSpy.mockRestore();
+      writeSpy.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  }
+
+  it("reads the command from a usage line", () => {
+    expect(hintFor("Usage: summon set <key> [value]")).toEqual([
+      "summon: error: Usage: summon set <key> [value]\n",
+      "Run 'summon set --help' for usage information.\n",
+    ]);
+  });
+
+  it("reads the command from a multi-word usage line", () => {
+    expect(hintFor("Usage: summon session add <name> <project> [<project> ...]")[1]).toBe(
+      "Run 'summon session --help' for usage information.\n",
+    );
+    expect(hintFor("Usage: summon completions <shell>\nSupported shells: zsh, bash, fish")[1]).toBe(
+      "Run 'summon completions --help' for usage information.\n",
+    );
+  });
+
+  it("takes the command from its caller", () => {
+    expect(hintFor('Unknown config key "x".', "set")).toEqual([
+      'summon: error: Unknown config key "x".\n',
+      "Run 'summon set --help' for usage information.\n",
+    ]);
+  });
+
+  it("keeps the global hint when no command is known", () => {
+    expect(hintFor("--panes must be at least 1")[1]).toBe("Run 'summon --help' for usage information.\n");
+  });
+});

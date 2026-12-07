@@ -287,9 +287,14 @@ describe("session launch --all", () => {
 describe("session launch — skip untrusted projects and continue", () => {
   it("skips a project that fails the trust gate and continues with the rest", async () => {
     const { SummonError } = await import("../trust.js");
+    const { writingRoutine } = await import("../ui/output.js");
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const routineDuringWrite: boolean[] = [];
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => {
+      routineDuringWrite.push(writingRoutine());
+      return true;
+    });
 
     mockListProjects.mockReturnValue(
       new Map([
@@ -312,9 +317,12 @@ describe("session launch — skip untrusted projects and continue", () => {
 
     // All three were attempted; the untrusted one was skipped, not fatal.
     expect(mockLaunch).toHaveBeenCalledTimes(3);
-    const allWarns = warnSpy.mock.calls.map((c) => c[0] as string).join("\n");
-    expect(allWarns).toContain("web");
-    expect(allWarns.toLowerCase()).toContain("untrusted");
+    // UX-L1 (#729): the skip lines use the summon: warning: voice. They stay unmarked (not routine),
+    // so the Rex launcher-tab watch (D1) keeps the tab open for the user to read them.
+    expect(warnSpy).not.toHaveBeenCalled();
+    const stderr = writeSpy.mock.calls.map((c) => String(c[0])).join("");
+    expect(stderr).toContain("summon: warning: [2/3] Skipped web \u2014 untrusted .summon file.\n  Run 'summon trust /tmp/web' to allow it, then re-run.\n");
+    expect(routineDuringWrite).not.toContain(true);
     const allLogs = logSpy.mock.calls.map((c) => c[0] as string).join("\n");
     expect(allLogs).toContain("Session complete");
 
@@ -353,9 +361,9 @@ describe("session launch — skip tab-open failures and continue", () => {
 
     // All three were attempted; the failed one was skipped, not fatal.
     expect(mockLaunch).toHaveBeenCalledTimes(3);
-    const allWarns = warnSpy.mock.calls.map((c) => c[0] as string).join("\n");
-    expect(allWarns).toContain("web");
-    expect(allWarns.toLowerCase()).toContain("tab failed");
+    expect(warnSpy).not.toHaveBeenCalled();
+    const stderr = writeSpy.mock.calls.map((c) => String(c[0])).join("");
+    expect(stderr).toContain("summon: warning: [2/3] web: tab failed to open \u2014 continuing.\n");
     const allLogs = logSpy.mock.calls.map((c) => c[0] as string).join("\n");
     expect(allLogs).toContain("Session complete");
     expect(allLogs).toContain("failed (tab did not open)");

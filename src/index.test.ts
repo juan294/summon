@@ -1612,25 +1612,25 @@ describe("CLI integration", () => {
     it("add missing args shows usage hint", () => {
       const result = run("add");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toContain("summon add --help");
     });
 
     it("remove missing name shows usage hint", () => {
       const result = run("remove");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toContain("summon remove --help");
     });
 
     it("set missing key shows usage hint", () => {
       const result = run("set");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toContain("summon set --help");
     });
 
     it("unknown config key shows usage hint", () => {
       const result = run("set", "foobar", "value");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toContain("summon set --help");
     });
 
     it("unsupported shell shows usage hint", () => {
@@ -1642,13 +1642,13 @@ describe("CLI integration", () => {
     it("completions missing shell shows usage hint", () => {
       const result = run("completions");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toContain("summon completions --help");
     });
 
     it("layout no action shows usage hint", () => {
       const result = run("layout");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toContain("summon layout --help");
     });
 
     it("unknown layout action shows usage hint", () => {

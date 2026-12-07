@@ -126,17 +126,23 @@ export function formatUserError(msg: string): string {
   return `summon: error: ${msg}`;
 }
 
+/** The command a "Usage: summon <command> ..." message is about (UX-L1 #729). */
+const USAGE_COMMAND_RE = /^Usage: summon ([a-z][a-z-]*)\b/;
+
 /**
  * Print an error message followed by a usage hint, then exit with code 1.
  * Consolidates the repeated `console.error(msg); console.error("Run 'summon --help'..."); process.exit(1)` pattern.
  * When called without a message, only the usage hint is printed before exiting.
  * The message is emitted via formatUserError so it carries the branded prefix (#598).
+ * The hint names the command's own help (`summon <command> --help`): the command given, or the one a
+ * "Usage: summon <command>" message names; otherwise the global help (UX-L1 #729).
  */
-export function exitWithUsageHint(message?: string): never {
+export function exitWithUsageHint(message?: string, command?: string): never {
   if (message) {
     process.stderr.write(`${formatUserError(message)}\n`);
   }
-  process.stderr.write("Run 'summon --help' for usage information.\n");
+  const helpCommand = command ?? USAGE_COMMAND_RE.exec(message ?? "")?.[1];
+  process.stderr.write(`Run 'summon ${helpCommand ? `${helpCommand} ` : ""}--help' for usage information.\n`);
   process.exit(1);
 }
 

@@ -233,3 +233,22 @@ describe("help accuracy and alignment (UX-L2 #730)", () => {
     expect(dryRun.slice(0, 200)).toMatch(/launch.*other commands refuse it/s);
   });
 });
+
+// UX-L1 (#729): exitWithUsageHint turns "Usage: summon <command>" into "Run 'summon <command> --help'",
+// so every such command must have its own help text.
+describe("usage hints point to existing help (UX-L1 #729)", () => {
+  it("every Usage: summon <command> passed to exitWithUsageHint has subcommand help", async () => {
+    const { readdirSync, readFileSync } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const { join } = await import("node:path");
+    const root = join(import.meta.dirname, "..");
+    const files = (readdirSync(root, { recursive: true }) as string[])
+      .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"));
+    const commands = new Set<string>();
+    for (const file of files) {
+      const source = readFileSync(join(root, file), "utf8");
+      for (const match of source.matchAll(/exitWithUsageHint\(\s*["`]Usage: summon ([a-z][a-z-]*)/g)) commands.add(match[1]!);
+    }
+    expect(commands.size).toBeGreaterThan(5);
+    for (const command of commands) expect(hasSubcommandHelp(command), command).toBe(true);
+  });
+});

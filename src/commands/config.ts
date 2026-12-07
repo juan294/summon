@@ -33,7 +33,7 @@ export async function handleSetCommand({ args }: CommandContext): Promise<void> 
     exitWithUsageHint("Usage: summon set <key> [value]");
   }
   if (!VALID_KEYS.includes(key) && !key.startsWith("env.")) {
-    exitWithUsageHint(`Unknown config key "${key}". Valid keys: ${VALID_KEYS.join(", ")}, env.<KEY>`);
+    exitWithUsageHint(`Unknown config key "${key}". Valid keys: ${VALID_KEYS.join(", ")}, env.<KEY>`, "set");
   }
   if (key.startsWith("env.")) {
     const envName = key.slice(4);
@@ -121,8 +121,7 @@ export async function handleConfigCommand(): Promise<void> {
 export async function handleFreezeCommand({ args, overrides }: CommandContext): Promise<void> {
   const [freezeName] = args;
   if (!freezeName) {
-    console.error("Usage: summon freeze <name>");
-    exitWithUsageHint();
+    exitWithUsageHint("Usage: summon freeze <name>");
   }
   validateLayoutNameOrExit(freezeName);
   if (isCustomLayout(freezeName)) {

@@ -331,11 +331,9 @@ describe("unknown flag error message (UX-M3 #396)", () => {
     const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
     expect(() => parseCli(["--bogus-flag"])).toThrow("usage:");
-    const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join("\n");
-    // fail() writes branded prefix + the message containing "Unknown flag ... --bogus-flag"
-    expect(allWrites).toMatch(/Unknown flag.*--bogus-flag/i);
-    // exitWithUsageHint appends the help hint
-    expect(allWrites).toContain("summon --help");
+    // UX-L1 (#729): the message goes through exitWithUsageHint, which adds the one help hint.
+    expect(mockExitWithUsageHint).toHaveBeenLastCalledWith("Unknown flag '--bogus-flag'.");
+    expect(writeSpy).not.toHaveBeenCalled();
     writeSpy.mockRestore();
   });
 });
@@ -657,5 +655,35 @@ describe("layout list --names (FE-M1)", () => {
 
   it("keeps --names out of the launch overrides", () => {
     expect(buildOverrides(parseCli(["layout", "list", "--names"]).values)).toEqual({});
+  });
+});
+
+// UX-L1 (#729): an unknown flag gets Summon's wording (never Node's text) and one help hint.
+describe("unknown flag wording (UX-L1 #729)", () => {
+  async function stderrFor(argv: string[]): Promise<string> {
+    const actual = await vi.importActual<typeof import("../utils.js")>("../utils.js");
+    mockExitWithUsageHint.mockImplementationOnce((message?: string) => actual.exitWithUsageHint(message));
+    vi.stubEnv("NO_COLOR", "1");
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => { throw new Error("exit"); }) as never);
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(() => parseCli(argv)).toThrow("exit");
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      return writeSpy.mock.calls.map((c) => String(c[0])).join("");
+    } finally {
+      exitSpy.mockRestore();
+      writeSpy.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  }
+
+  it("names an unknown short flag in Summon's words", async () => {
+    expect(await stderrFor(["-x"])).toBe("summon: error: Unknown flag '-x'.\nRun 'summon --help' for usage information.\n");
+  });
+
+  it("prints the help hint once for an unknown long flag", async () => {
+    expect(await stderrFor(["--bogus-flag"])).toBe(
+      "summon: error: Unknown flag '--bogus-flag'.\nRun 'summon --help' for usage information.\n",
+    );
   });
 });
