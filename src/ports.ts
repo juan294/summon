@@ -1,11 +1,11 @@
 import { existsSync, readFileSync, statSync, promises as fsPromises } from "node:fs";
 import { join } from "node:path";
-import { readKVFile, listProjects } from "./config.js";
+import { readKVFromString, listProjects } from "./config.js";
 import { readAllStatuses } from "./status.js";
 import type { ResolvedStatus } from "./status.js";
 import { isLiveState } from "./status-record.js";
 import type { WorkspaceState } from "./status-record.js";
-import { isTrusted } from "./trust.js";
+import { isTrustedContent, readSummonFile } from "./trust.js";
 import { getErrorMessage, runPool, IO_CONCURRENCY } from "./utils.js";
 import type { LivePort, LivePortsResult, LivePortsStatus } from "./backends/port.js";
 import { escapeControlChars } from "./ui/sanitize.js";
@@ -69,10 +69,16 @@ export async function detectProjectPorts(
   const assignments: PortAssignment[] = [];
   const seenPorts = new Set<number>();
 
-  // 1. Read .summon env vars (only if the project directory is trusted)
-  const summonFile = join(projectDir, ".summon");
-  if (existsSync(summonFile) && isTrusted(projectDir)) {
-    const config = readKVFile(summonFile);
+  // 1. Read .summon env vars, only if trusted. SE-L1: read once, bounded; the bytes checked are the bytes parsed. A file
+  // that cannot be read or is refused (a FIFO, device or oversized file) gives no ports, and the other projects report.
+  let summon: string | null;
+  try {
+    summon = readSummonFile(projectDir);
+  } catch {
+    summon = null;
+  }
+  if (summon !== null && isTrustedContent(projectDir, summon)) {
+    const config = readKVFromString(summon);
     for (const envKey of PORT_ENV_KEYS) {
       const port = fixedPort(config.get(`env.${envKey}`));
       if (port !== undefined && !seenPorts.has(port)) {

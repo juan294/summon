@@ -12,7 +12,29 @@ const mockStatSync = vi.fn();
 
 const mockRenameSync = vi.fn();
 
+// SE-L1: trust.ts reads .summon through a descriptor (readSummonFile). The fake descriptor serves what mockReadFileSync
+// returns for the path, after the same existence check; trust.file.test.ts covers the real descriptor reads.
+const openFiles = new Map<number, { data: Buffer; position: number }>();
+let nextFd = 100;
+function fakeOpen(path: string): number {
+  if (!mockExistsSync(path)) throw Object.assign(new Error(`ENOENT: no such file, open '${path}'`), { code: "ENOENT" });
+  const content = mockReadFileSync(path, "utf-8") as string | undefined;
+  openFiles.set(nextFd, { data: Buffer.from(content ?? ""), position: 0 });
+  return nextFd++;
+}
+function fakeRead(fd: number, buffer: Buffer, offset: number, length: number): number {
+  const file = openFiles.get(fd)!;
+  const copied = file.data.copy(buffer, offset, file.position, Math.min(file.data.length, file.position + length));
+  file.position += copied;
+  return copied;
+}
+
 vi.mock("node:fs", () => ({
+  constants: { O_RDONLY: 0, O_NONBLOCK: 0x4, O_NOCTTY: 0x20000 },
+  openSync: (path: string) => fakeOpen(path),
+  fstatSync: (fd: number) => ({ isFile: () => true, size: openFiles.get(fd)!.data.length }),
+  readSync: (fd: number, buffer: Buffer, offset: number, length: number) => fakeRead(fd, buffer, offset, length),
+  closeSync: (fd: number) => { openFiles.delete(fd); },
   existsSync: (path: string) => mockExistsSync(path),
   readFileSync: (path: string, encoding: string) => mockReadFileSync(path, encoding),
   writeFileSync: (path: string, data: string, opts: string | object) => mockWriteFileSync(path, data, opts),

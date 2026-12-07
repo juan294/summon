@@ -137,6 +137,15 @@ vi.mock("./setup.js", () => ({
 }));
 
 // Mock trust module — default no-op (trust passes), overridable per test
+// SE-L1: the one .summon read goes through the mocked node:fs readFileSync below (null for ENOENT).
+const mockReadSummonFile = vi.fn((dir: string): string | null => {
+  try {
+    return (mockedFs.readFileSync as (path: string, encoding: string) => string)(`${dir}/.summon`, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+});
 const mockAssertTrusted = vi.fn((_dir: string) => { /* no-op: trusted by default */ });
 const mockAssertTrustedContent = vi.fn((_dir: string, _content: string) => { /* no-op: trusted */ });
 vi.mock("./trust.js", () => ({
@@ -151,6 +160,8 @@ vi.mock("./trust.js", () => ({
   hashContent: vi.fn((s: string) => s),
   hashSummonFile: vi.fn(() => null),
   isTrusted: vi.fn(() => true),
+  SummonFileRefusedError: class SummonFileRefusedError extends Error {},
+  readSummonFile: (dir: string) => mockReadSummonFile(dir),
   trustProject: vi.fn(),
   handleTrustCommand: vi.fn(),
 }));
@@ -167,6 +178,7 @@ vi.mock("./backends/ghostty/script.js", () => ({
 }));
 
 // Import after mocks are set up
+const mockedFs = await import("node:fs");
 const { launch, resolveProjectName, layoutOptsToTreePlanOpts } = await import("./launcher.js");
 const { probePaneCount, decideCleanRestoredPanes } = await import("./backends/ghostty/backend.js");
 const { readTrustedSummonFile, resolveConfig } = await import("./config-resolve.js");

@@ -18,8 +18,10 @@ vi.mock("./status.js", () => ({
   readAllStatuses: vi.fn(() => []),
 }));
 
-vi.mock("./trust.js", () => ({
-  isTrusted: vi.fn(() => true),
+// SE-L1: the real bounded .summon read; only the trust decision on the bytes read is a fixture.
+vi.mock("./trust.js", async (original) => ({
+  ...(await original<typeof import("./trust.js")>()),
+  isTrustedContent: vi.fn(() => true),
 }));
 
 // Record backends: Rex reads live ports through `livePorts`; Ghostty has none.
@@ -37,8 +39,8 @@ const { listProjects, readKVFile } = await import("./config.js") as unknown as {
 const { readAllStatuses } = await import("./status.js") as unknown as {
   readAllStatuses: ReturnType<typeof vi.fn>;
 };
-const { isTrusted } = await import("./trust.js") as unknown as {
-  isTrusted: ReturnType<typeof vi.fn>;
+const { isTrustedContent } = await import("./trust.js") as unknown as {
+  isTrustedContent: ReturnType<typeof vi.fn>;
 };
 
 const TEST_DIR = join(tmpdir(), `summon-ports-test-${process.pid}`);
@@ -53,7 +55,7 @@ beforeEach(() => {
   mkdirSync(TEST_DIR, { recursive: true });
   listProjects.mockReturnValue([]);
   readAllStatuses.mockReturnValue([]);
-  isTrusted.mockReturnValue(true);
+  isTrustedContent.mockReturnValue(true);
   readKVFile.mockClear();
   livePorts.mockReset();
 });
@@ -232,21 +234,44 @@ describe("detectProjectPorts", () => {
     ]);
   });
 
-  it("skips .summon read when isTrusted returns false (#472: trust gate in ports pipeline)", async () => {
+  it("skips .summon ports when its bytes are not trusted (#472: trust gate in ports pipeline)", async () => {
     const dir = projectDir("proj-untrusted");
     writeFileSync(join(dir, ".summon"), "env.PORT=9999\n");
 
     // Project directory is not trusted
-    isTrusted.mockReturnValue(false);
+    isTrustedContent.mockReturnValue(false);
 
     const ports = await detectProjectPorts("proj-untrusted", dir, "active");
 
-    // Port from .summon must not appear — readKVFile should not have been called for .summon
     expect(ports.some((p) => p.port === 9999)).toBe(false);
-    const summonCalls = readKVFile.mock.calls.filter(
-      (args: unknown[]) => typeof args[0] === "string" && (args[0] as string).endsWith(".summon"),
-    );
+    expect(isTrustedContent).toHaveBeenCalledWith(dir, "env.PORT=9999\n");
+  });
+
+  it("parses the .summon bytes it checked, never a second read (SE-L1)", async () => {
+    const dir = projectDir("proj-read-once");
+    const file = join(dir, ".summon");
+    writeFileSync(file, "env.PORT=5555\n");
+    // The file changes right after the trust check: the ports come from the checked bytes.
+    isTrustedContent.mockImplementation((_dir: string, content: string) => {
+      writeFileSync(file, "env.PORT=6666\n");
+      return content === "env.PORT=5555\n";
+    });
+
+    const ports = await detectProjectPorts("proj-read-once", dir, "active");
+
+    expect(ports.map((p) => p.port)).toEqual([5555]);
+    const summonCalls = readKVFile.mock.calls.filter((args: unknown[]) => typeof args[0] === "string" && (args[0] as string).endsWith(".summon"));
     expect(summonCalls).toHaveLength(0);
+  });
+
+  it("a .summon that is refused or unreadable gives no ports and does not throw (SE-L1)", async () => {
+    const dir = projectDir("proj-summon-dir");
+    mkdirSync(join(dir, ".summon"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { dev: "vite --port 3100" } }));
+
+    const ports = await detectProjectPorts("proj-summon-dir", dir, "active");
+
+    expect(ports.map((p) => p.port)).toEqual([3100]);
   });
 
   it("collects ports from multiple scripts in package.json", async () => {
