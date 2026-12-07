@@ -7,7 +7,7 @@ import { isDisplaySafe } from "../../ui/sanitize.js";
 import type { RexFailure, RexIdentity, RexResult } from "./types.js";
 // The workspace commands print one way for both backends (the port's result types).
 import type { FocusResult, LivePortsStatus, NativeFailure, TitleOperation, TitleResult, TitleScope } from "../port.js";
-import { NO_PORTS_METHOD_RE, PORTS_CALL_TIMEOUT_MS, PORTS_UNSUPPORTED, parsePortsReply, summarizePortReplies } from "./ports-reply.js";
+import { NO_PORTS_METHOD_RE, PORTS_CALL_TIMEOUT_MS, PORTS_DESCRIBE_ARGV, PORTS_UNSUPPORTED, parsePortsReply, portsCapability, summarizePortReplies } from "./ports-reply.js";
 import type { PaneReply, ReplyPort } from "./ports-reply.js";
 
 /**
@@ -356,6 +356,8 @@ export function inspectRex(cli: RexCli, identity: RexIdentity, panes: readonly s
   const rows: RexInspectPane[] = [];
   const reads = paneReads(cli, identity.sessionId);
   const portReplies: PaneReply[] = [];
+  /** D1 of AR-M1: decided once, on the first "no method" answer, by the probe `summon ports` uses. */
+  let serverPorts: "unknown" | "has" | "lacks" = "unknown";
   const closed: string[] = [];
   const unverified: string[] = [];
   for (const name of panes) {
@@ -377,7 +379,9 @@ export function inspectRex(cli: RexCli, identity: RexIdentity, panes: readonly s
     const directory = typeof foreground?.["cwd"] === "string" ? foreground["cwd"] : null;
     const titled = answer(reads.call("title", name, block.blockId));
     const title = typeof titled?.["title"] === "string" ? titled["title"] : null;
-    const ports = panePorts(reads.call("ports", name, block.blockId, PORTS_CALL_TIMEOUT_MS), name, portReplies);
+    const portsAnswer = serverPorts === "lacks" ? undefined : reads.call("ports", name, block.blockId, PORTS_CALL_TIMEOUT_MS);
+    const ports = panePorts(portsAnswer, name, portReplies);
+    if (serverPorts === "unknown" && portsAnswer && !portsAnswer.ok && NO_PORTS_METHOD_RE.test(portsAnswer.reason)) serverPorts = serverHasPorts(cli);
     rows.push({ name, blockId: block.blockId, pid, tty: null, title, directory, availability: "available", ...(ports ? { ports } : {}) });
   }
   // Availability follows the recorded blocks (all present = available); unverified panes and unanswered reads are reported, not counted.
@@ -390,7 +394,12 @@ export function inspectRex(cli: RexCli, identity: RexIdentity, panes: readonly s
   }
   const root = rows.find((row) => row.blockId === identity.rootBlockId && row.availability === "available");
   const programStatus = root ? programStatusOf(cli, identity.sessionId, identity.rootBlockId) : undefined;
-  return { availability: closed.length > 0 ? "unavailable" : "available", ...(problems.length > 0 ? { reason: problems.join("; ") } : {}), panes: rows, ...(programStatus ? { programStatus } : {}), ...portsNote(portReplies, notAsked(reads.timeouts.get("ports"))) };
+  return { availability: closed.length > 0 ? "unavailable" : "available", ...(problems.length > 0 ? { reason: problems.join("; ") } : {}), panes: rows, ...(programStatus ? { programStatus } : {}), ...(serverPorts === "lacks" ? { portsStatus: "unsupported" as const, portsReason: PORTS_UNSUPPORTED } : portsNote(portReplies, notAsked(reads.timeouts.get("ports")))) };
+}
+
+/** One `api describe` of the ports method (2 s): only a server that does not know it lacks it; a failed probe decides nothing. */
+function serverHasPorts(cli: RexCli): "has" | "lacks" {
+  return portsCapability(cli.call("api-describe", PORTS_DESCRIBE_ARGV, { timeoutMs: PORTS_CALL_TIMEOUT_MS })) === "no" ? "lacks" : "has";
 }
 
 /** One pane's `ports` answer (undefined: not asked after a timeout), kept for the summary; the pane's ports when it answered. */

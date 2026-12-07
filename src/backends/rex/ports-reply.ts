@@ -6,6 +6,7 @@
 import { basename } from "node:path";
 import type { LivePort, LivePortsStatus } from "../port.js";
 import { asRecord } from "./types.js";
+import type { RexResult } from "./types.js";
 
 export const PORTS_METHOD = "com.superlogical.terminal.ports";
 /** Rex's own `--timeout` for one `ports` call; a healthy server answers in about 25 ms (measured 2026-11-19). */
@@ -17,6 +18,15 @@ export const PORTS_TIMED_OUT = "timed out";
 const PARTIAL_PROCESSES = "some processes could not be read; a port may be missing";
 const TRUNCATED = "more ports than one reply holds; some are not shown";
 const UNREADABLE = "unreadable ports reply";
+/** The capability probe: one `api describe` of the method per server (`summon ports`, `doctor`) or per `inspect` that met a "no method" answer. */
+export const PORTS_DESCRIBE_ARGV: readonly string[] = ["api", "describe", PORTS_METHOD];
+
+/** What the probe says: the server has the method, does not (`not-found`), or the probe itself failed (nothing decided). */
+export function portsCapability(described: RexResult): "yes" | "no" | "failed" {
+  if (described.ok) return "yes";
+  return described.kind === "not-found" ? "no" : "failed";
+}
+
 /** What a server without the method answers to `block call <block> ports` (preview.19, 2026-11-17). */
 export const NO_PORTS_METHOD_RE = /has no method "ports"/;
 

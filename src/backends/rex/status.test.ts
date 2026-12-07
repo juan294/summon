@@ -224,15 +224,18 @@ describe("inspectRex live ports (plan 2026-11-19-rex-live-ports)", async () => {
   const SHELL_BLOCK = "block:0000aaaa-0000-0000-0000-000000000012";
   const PORTS = { status: "ok", ports: [{ port: 3000, address: "127.0.0.1", protocol: "tcp", first_seen_at: "x", pid: 7 }, { port: 52206, address: "127.0.0.1", protocol: "tcp", first_seen_at: "x", pid: 8 }], processes: [{ pid: 7, user_id: 501, name: "node", argv0: "node" }, { pid: 8, user_id: 501, name: "x", argv0: "claude" }] };
 
-  function cliWith(ports: (blockId: string) => RexResult) {
+  /** `describe`: the server's answer to `api describe <ports method>` (default: it has the method). */
+  function cliWith(ports: (blockId: string) => RexResult, describe: () => RexResult = () => ({ ok: true, op: "api-describe", stdout: "", json: {} })) {
     const cli = fakeCli({});
     cli.call = ((op, argv, opts) => {
       cli.calls.push({ op, argv, ...opts });
+      if (op === "api-describe") return describe();
       if (argv.at(-1) === "ports") return ports(argv[5]!);
       return { ok: true, op: "block-call", stdout: "", json: {} };
     }) as typeof cli.call;
     return cli;
   }
+  const describes = (cli: ReturnType<typeof cliWith>) => cli.calls.filter((c) => c.op === "api-describe");
 
   it("lists each available pane's live ports, every one including the ephemeral range, and makes no call for other panes", () => {
     const cli = cliWith((blockId) => ({ ok: true, op: "block-call", stdout: "", json: blockId === IDENTITY.rootBlockId ? PORTS : { status: "ok", ports: [], processes: [] } }));
@@ -289,14 +292,26 @@ describe("inspectRex live ports (plan 2026-11-19-rex-live-ports)", async () => {
     expect(result).toMatchObject({ availability: "available", portsStatus: "partial", portsReason: "1 terminal pane does not support live ports" });
     expect(result.portsReason).not.toContain("this Rex server has no live ports");
     expect(cli.calls.filter((c) => c.argv.at(-1) === "ports").map((c) => c.argv[5])).toEqual([IDENTITY.rootBlockId, SHELL_BLOCK]);
+    // The first "no method" answer is checked once against the server, as summon ports checks it.
+    expect(describes(cli).map((c) => [c.argv, c.timeoutMs])).toEqual([[["api", "describe", "com.superlogical.terminal.ports"], 2000]]);
     expect(result.panes.find((p) => p.name === "shell")!.ports).toHaveLength(2);
   });
 
-  it("a server without the method (every pane says so) is unsupported, with nothing listed", () => {
-    const cli = cliWith(() => failure("block-call", "failed", 'Error: block 622fe8 has no method "ports"; methods: process, title'));
-    const result = inspectRex(cli, IDENTITY, ["editor", "shell"], "chapa", ["editor", "shell"]);
+  it("a server without the method is decided once: one ports call, one api describe, later panes not asked", () => {
+    const cli = cliWith(() => failure("block-call", "failed", 'Error: block 622fe8 has no method "ports"; methods: process, title'), () => failure("api-describe", "not-found", 'Error: API method "com.superlogical.terminal.ports" not found'));
+    const result = inspectRex(cli, IDENTITY, ["editor", "sidebar", "shell"], "chapa", ["editor", "sidebar", "shell"]);
     expect(result).toMatchObject({ availability: "available", portsStatus: "unsupported", portsReason: "this Rex server has no live ports (needs API 16 or later)" });
+    expect(cli.calls.filter((c) => c.argv.at(-1) === "ports")).toHaveLength(1);
+    expect(describes(cli)).toHaveLength(1);
     expect(result.panes.every((p) => p.ports === undefined)).toBe(true);
+  });
+
+  it("a describe that fails decides nothing: the other panes are still read, by the shared rule", () => {
+    const cli = cliWith((blockId) => (blockId === IDENTITY.rootBlockId ? failure("block-call", "failed", 'Error: block 622fe8 has no method "ports"; methods: process, title') : { ok: true, op: "block-call", stdout: "", json: PORTS }), () => failure("api-describe", "unreachable"));
+    const result = inspectRex(cli, IDENTITY, ["editor", "shell"], "chapa", ["editor", "shell"]);
+    expect(result).toMatchObject({ portsStatus: "partial", portsReason: "1 terminal pane does not support live ports" });
+    expect(describes(cli)).toHaveLength(1);
+    expect(result.panes.find((p) => p.name === "shell")!.ports).toHaveLength(2);
   });
 
   // AR-M1: inspect and summon ports/doctor read the same answers the same way.
