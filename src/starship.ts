@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { CONFIG_DIR } from "./paths.js";
 import { resolveCommand, SAFE_COMMAND_RE, getErrorMessage, QUICK_PROCESS_LIMITS } from "./utils.js";
@@ -87,6 +87,8 @@ export function ensurePresetConfig(presetName: string): string {
       ...QUICK_PROCESS_LIMITS,
     });
   } catch (err) {
+    // A killed or failed run can leave a partial file, which the existsSync check above would reuse on every launch.
+    rmSync(targetPath, { force: true });
     const reason = (err as NodeJS.ErrnoException).code === "ETIMEDOUT"
       ? `starship did not answer within ${QUICK_PROCESS_LIMITS.timeout / 1000} s`
       : getErrorMessage(err);

@@ -14,10 +14,12 @@ vi.mock("./utils.js", async () => {
 const fsStore = new Map<string, string>();
 const mockMkdirSync = vi.fn();
 const mockChmodSync = vi.fn();
+const mockRmSync = vi.fn((path: string, _options?: unknown) => fsStore.delete(path));
 vi.mock("node:fs", () => ({
   existsSync: (path: string) => fsStore.has(path),
   mkdirSync: (...args: unknown[]) => mockMkdirSync(...args),
   chmodSync: (...args: unknown[]) => mockChmodSync(...args),
+  rmSync: (path: string, options: unknown) => mockRmSync(path, options),
 }));
 
 import {
@@ -172,6 +174,36 @@ describe("ensurePresetConfig", () => {
     expect(() => ensurePresetConfig("bad-preset")).toThrow(
       /Failed to generate Starship preset "bad-preset"/,
     );
+  });
+
+  it("removes a half-written preset file when generation times out, so no later launch reuses it", () => {
+    mockResolveCommand.mockReturnValue("/usr/local/bin/starship");
+    const expectedPath = getPresetConfigPath("half-written");
+    mockExecFileSync.mockImplementation(() => {
+      fsStore.set(expectedPath, "# trunc"); // starship created the file, then was killed
+      throw Object.assign(new Error("spawnSync /usr/local/bin/starship ETIMEDOUT"), { code: "ETIMEDOUT" });
+    });
+    expect(() => ensurePresetConfig("half-written")).toThrow(/did not answer within 5 s/);
+    expect(mockRmSync).toHaveBeenCalledWith(expectedPath, { force: true });
+    expect(fsStore.has(expectedPath)).toBe(false);
+    // The next launch generates it again instead of returning the truncated cache.
+    mockExecFileSync.mockImplementation((_cmd: string, args: string[]) => {
+      if (args.includes("-o")) fsStore.set(expectedPath, "# full toml");
+      return "";
+    });
+    expect(ensurePresetConfig("half-written")).toBe(expectedPath);
+    expect(fsStore.get(expectedPath)).toBe("# full toml");
+  });
+
+  it("removes a partial preset file when starship fails", () => {
+    mockResolveCommand.mockReturnValue("/usr/local/bin/starship");
+    const expectedPath = getPresetConfigPath("broken");
+    mockExecFileSync.mockImplementation(() => {
+      fsStore.set(expectedPath, "# partial");
+      throw new Error("starship error");
+    });
+    expect(() => ensurePresetConfig("broken")).toThrow(/Failed to generate Starship preset "broken"/);
+    expect(fsStore.has(expectedPath)).toBe(false);
   });
 
   it("throws if file not created after CLI call", () => {
