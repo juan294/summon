@@ -338,6 +338,18 @@ describe("handleLayoutCommand", () => {
     logSpy.mockRestore();
   });
 
+  // FE-M1: the global parser delivers --names as a flag value, not as a positional.
+  it("outputs one bare layout name per line when the parser sets the --names flag (FE-M1)", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockListCustomLayouts.mockReturnValue(["team", "devops"]);
+
+    await handleLayoutCommand(makeContext({ args: ["list"], values: { names: true } }));
+
+    const calls = logSpy.mock.calls.map(c => c[0] as string);
+    expect(calls).toEqual(["team", "devops"]);
+    logSpy.mockRestore();
+  });
+
   it("outputs nothing for --names when no custom layouts exist (FE-M4 #388)", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     mockListCustomLayouts.mockReturnValue([]);
