@@ -823,6 +823,29 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
   });
 
+  // BE-L1 (#738): an unreadable record (a newer Summon's, a hand edit) is never overwritten or treated as absent by a read,
+  // and the notice says so instead of pointing at a concurrent launch that does not exist.
+  it.each([
+    ["a newer Summon's record", JSON.stringify({ ...recordFor(ID2), version: 2 })],
+    ["a record that is not JSON", "{ not json"],
+  ])("keeps the files and says the record is unreadable when it is %s", (_what, raw) => {
+    writeLaunchManifest(manifestFor());
+    writePane(ID, "editor", SESSION, blockId(1));
+    mkdirSync(STATUS_DIR, { recursive: true });
+    const recordFile = join(STATUS_DIR, "chapa.json");
+    writeFileSync(recordFile, raw);
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    let notices: string[];
+    try {
+      notices = adoptOrphans("chapa", depsFor({ [SERVER]: fakeCli({ "ls": () => ok("ls", { sessions: [] }) }) }));
+    } finally {
+      stderr.mockRestore();
+    }
+    expect(notices).toEqual(["chapa record unreadable; nothing adopted or removed until summon chapa replaces it"]);
+    expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
+    expect(readFileSync(recordFile, "utf8")).toBe(raw);
+  });
+
   it("abstains entirely when the current record's state is unknown", async () => {
     withOwnedRecord("chapa", "replace", () => recordFor(ID2));
     writeLaunchManifest(manifestFor());

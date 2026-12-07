@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { STATUS_DIR } from "./paths.js";
 import { debugLog, atomicWrite, confinedPath } from "./utils.js";
 import { escapeControlChars } from "./ui/sanitize.js";
@@ -83,6 +83,14 @@ export type WorkspaceState = "active" | "partial" | "stopped" | "unknown";
 /** The one reason every reader gives for a Rex record whose identity the parser discarded (plan P10). */
 export function rexIdentityMissing(project: string): string {
   return `the record has no Rex identity; run summon ${project} --new-window to relaunch`;
+}
+
+/**
+ * BE-L1: the reason given for a project whose record file exists but does not parse (invalid JSON, a failed shape
+ * check, a newer schema). A launch replaces it ("replace"); no other write treats it as absent.
+ */
+export function recordUnreadable(project: string): string {
+  return `record unreadable; run summon ${project} to replace it`;
 }
 
 /** The one wording every consumer prints for an `unknown` workspace (plan P10). */
@@ -174,22 +182,43 @@ function pidFilePath(projectName: string): string {
 
 // --- Write ---
 
-/** Read the record as JSON only: no liveness, no probes, no side effects. */
-export function readStatusRecord(projectName: string): WorkspaceStatus | null {
+/**
+ * BE-L1: the record file as a reader finds it: a parsed record, no file, or a file that does not parse
+ * (`modifiedAt` is its modification time, for ordering; the epoch when it cannot be read either).
+ */
+export type RecordFile =
+  | { kind: "record"; record: WorkspaceStatus }
+  | { kind: "absent" }
+  | { kind: "unreadable"; modifiedAt: string };
+
+/** Read the record file as JSON only: no liveness, no probes, no side effects. */
+export function readRecordFile(projectName: string): RecordFile {
   const filePath = statusFilePath(projectName);
+  const unreadable = (): RecordFile => {
+    let modifiedAt = new Date(0).toISOString();
+    try { modifiedAt = statSync(filePath).mtime.toISOString(); } catch { /* keep the epoch */ }
+    return { kind: "unreadable", modifiedAt };
+  };
   let raw: string;
   try {
     raw = readFileSync(filePath, "utf-8");
-  } catch {
-    return null;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "absent" } : unreadable();
   }
   let data: unknown;
   try {
     data = JSON.parse(raw);
   } catch {
-    return null;
+    return unreadable();
   }
-  return parseWorkspaceStatus(data, filePath);
+  const record = parseWorkspaceStatus(data, filePath);
+  return record ? { kind: "record", record } : unreadable();
+}
+
+/** The parsed record, or null when there is none or it does not parse (`readRecordFile` tells the two apart). */
+export function readStatusRecord(projectName: string): WorkspaceStatus | null {
+  const file = readRecordFile(projectName);
+  return file.kind === "record" ? file.record : null;
 }
 
 /**

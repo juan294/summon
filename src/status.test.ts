@@ -398,14 +398,18 @@ describe("readAllStatuses", () => {
     expect(results[0]!.project).toBe("zzz-active");
   });
 
-  it("skips invalid files without throwing", () => {
+  // BE-L1 (#738): a record file that does not parse is listed as unknown with the fix, never hidden.
+  it("lists an unreadable record as an unknown row that says how to replace it, without throwing", () => {
     writeStatus(makeStatus({ project: "good" }));
     writeFileSync(join(TEST_STATUS_DIR, "good.pid"), String(process.pid));
     mkdirSync(TEST_STATUS_DIR, { recursive: true });
     writeFileSync(join(TEST_STATUS_DIR, "bad.json"), "not json");
     const results = readAllStatuses(RECONCILE);
-    expect(results).toHaveLength(1);
-    expect(results[0]!.project).toBe("good");
+    expect(results.map((r) => [r.project, r.state]).sort()).toEqual([["bad", "unknown"], ["good", "stopped"]]);
+    const bad = results.find((r) => r.project === "bad")!;
+    expect(bad).toMatchObject({ pid: null, panes: [], uptime: null, reason: "record unreadable; run summon bad to replace it" });
+    // Ordered by the file's modification time: a real date, so the sort stays total.
+    expect(Number.isNaN(Date.parse(bad.startedAt))).toBe(false);
   });
 
   it("sorts statuses with the same state by newest first", () => {
@@ -1281,6 +1285,16 @@ describe("withOwnedRecord (plan §3 status write protocol)", () => {
     expect(readStatusRecord("p")?.launchId).toBe(GEN_A);
   });
 
+  // BE-L1 (#738): only the reporting changes; a write expecting no record still refuses a file it cannot read.
+  it("{ launchId: null } is superseded by an unreadable record and leaves it as it was", () => {
+    mkdirSync(TEST_STATUS_DIR, { recursive: true });
+    writeFileSync(join(TEST_STATUS_DIR, "p.json"), "not json");
+    const action = vi.fn(() => makeStatus({ project: "p", launchId: GEN_A }));
+    expect(withOwnedRecord("p", { launchId: null }, action).outcome).toBe("superseded");
+    expect(action).not.toHaveBeenCalled();
+    expect(readFileSync(join(TEST_STATUS_DIR, "p.json"), "utf8")).toBe("not json");
+  });
+
   it("a held lock surfaces the file-lock timeout error (status-record case)", () => {
     mkdirSync(TEST_STATUS_DIR, { recursive: true });
     const lockDir = join(TEST_STATUS_DIR, "p.json.lock");
@@ -1450,6 +1464,34 @@ describe("readAllStatuses discovery of unverified launches (plan P13 §6)", () =
     writeLaunchManifest(manifest("recorded", GEN_A));
     const rows = readAllStatuses(RECONCILE);
     expect(rows.map((r) => r.launchId)).toEqual([GEN_B]);
+  });
+
+  // BE-L1 (#738): an unreadable record (here a newer Summon's) hides neither the project nor its launches.
+  it("lists the launches of a project whose record is unreadable, with the reason, and attempts no adoption", () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      mkdirSync(TEST_STATUS_DIR, { recursive: true });
+      const raw = JSON.stringify({ ...makeStatus({ project: "newer", launchId: GEN_B }), version: 2 });
+      writeFileSync(join(TEST_STATUS_DIR, "newer.json"), raw);
+      writeLaunchManifest(manifest("newer", GEN_A));
+      rexMocks.adoptOrphans.mockClear();
+      const rows = readAllStatuses(RECONCILE);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ project: "newer", launchId: GEN_A, backend: "rex", state: "unknown", directory: "/tmp/newer", reason: "unverified launch; record unreadable; run summon newer to replace it" });
+      expect(readProjectStatus("newer", RECONCILE)).toMatchObject({ launchId: GEN_A, state: "unknown" });
+      // Adoption could never publish over a file it cannot read: no Rex call is made for it.
+      expect(rexMocks.adoptOrphans).not.toHaveBeenCalled();
+      // The read writes nothing: the newer record stays as it was.
+      expect(readFileSync(join(TEST_STATUS_DIR, "newer.json"), "utf8")).toBe(raw);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("readProjectStatus gives the unknown row of an unreadable record without launches", () => {
+    mkdirSync(TEST_STATUS_DIR, { recursive: true });
+    writeFileSync(join(TEST_STATUS_DIR, "broken.json"), "{");
+    expect(readProjectStatus("broken", RECONCILE)).toMatchObject({ project: "broken", state: "unknown", reason: "record unreadable; run summon broken to replace it" });
   });
 
   it("ignores launch directories without manifests and lock directories", () => {
