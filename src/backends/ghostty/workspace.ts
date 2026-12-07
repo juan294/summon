@@ -2,7 +2,7 @@
  * Ghostty record port (AR-M1): what Summon does with a recorded Ghostty workspace. Liveness comes from the per-launch
  * sidecars (P12, read.ts); focus, inspect and title use the exact native identity the launch captured.
  */
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { focusTerminal, readNativeInventory, titleTerminal } from "./native.js";
 import type { NativeFailure } from "../port.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
@@ -23,25 +23,58 @@ function resolveWorkspaceTerminal(projectName: string, paneName: string | undefi
   return { kind: "target", terminalId };
 }
 
-/** Ghostty per-launch files of launches other than the current one whose shell is proven dead (its pid, not its marker). */
-function sweepDeadGhosttyLaunches(project: string, currentLaunchId: string | undefined): number {
+/**
+ * SE-M2: a setup script older than this belongs to a launch whose root shell never read it (the window closed before
+ * its first prompt), and it still holds the workspace environment. A launch in progress writes its script just before
+ * osascript (30 s timeout) types the source line, and the shell reads it at its first prompt, so a fresh script may be
+ * about to be read. Ten minutes is far longer than any shell startup, so the sweep never races a launch.
+ */
+const STALE_SETUP_MS = 10 * 60_000;
+
+/** Launch ids from the launch directory's file names with the given suffix, the current launch excluded. */
+function earlierLaunchIds(names: readonly string[], suffix: string, currentLaunchId: string | undefined): string[] {
+  return names.flatMap((name) => {
+    const launchId = name.endsWith(suffix) ? name.slice(0, -suffix.length) : "";
+    return isLaunchId(launchId) && launchId !== currentLaunchId ? [launchId] : [];
+  });
+}
+
+function isOlderThan(path: string, ms: number, now: number): boolean {
+  try {
+    return now - statSync(path).mtimeMs > ms;
+  } catch {
+    return false; // gone or unreadable: nothing to remove
+  }
+}
+
+/** Ghostty per-launch files of launches other than the current one: liveness pairs whose shell is proven dead (its pid, not its marker), and unread setup scripts past STALE_SETUP_MS. */
+function sweepGhosttyLaunchFiles(project: string, currentLaunchId: string | undefined): { pairs: number; setups: number } {
   let names: string[];
   try {
     names = readdirSync(launchesDir(project));
   } catch {
-    return 0;
+    return { pairs: 0, setups: 0 };
   }
-  let removed = 0;
-  for (const name of names) {
-    const match = /^(.+)\.pid$/.exec(name);
-    if (!match || !isLaunchId(match[1]) || match[1] === currentLaunchId) continue;
-    const launchId = match[1];
+  let pairs = 0;
+  for (const launchId of earlierLaunchIds(names, ".pid", currentLaunchId)) {
     const paths = launchArtifactPaths(project, launchId);
     if (existsSync(paths.manifest)) continue; // a Rex launch: handled by adoption
     if (launchLiveness(project, launchId) !== "dead") continue;
-    if (unlinkIgnoringMissing(paths.pid) && unlinkIgnoringMissing(paths.active)) removed += 1;
+    if (unlinkIgnoringMissing(paths.pid) && unlinkIgnoringMissing(paths.active)) pairs += 1;
   }
-  return removed;
+  let setups = 0;
+  const now = Date.now();
+  for (const launchId of earlierLaunchIds(names, ".setup", currentLaunchId)) {
+    const paths = launchArtifactPaths(project, launchId);
+    if (existsSync(paths.manifest)) continue;
+    if (isOlderThan(paths.setup, STALE_SETUP_MS, now) && unlinkIgnoringMissing(paths.setup)) setups += 1;
+  }
+  return { pairs, setups };
+}
+
+/** `summon clean`: the count reports liveness pairs only; an unread setup script is removed without a line. */
+function sweepDeadGhosttyLaunches(project: string, currentLaunchId: string | undefined): number {
+  return sweepGhosttyLaunchFiles(project, currentLaunchId).pairs;
 }
 
 /** Native failures are observations; they never overwrite root-shell workspace state. */
@@ -115,8 +148,9 @@ export const GhosttyWorkspace: WorkspaceBackend = {
   },
   sweepLaunches: sweepDeadGhosttyLaunches,
   reviewLaunches(project, current) {
-    const swept = sweepDeadGhosttyLaunches(project, current ?? undefined);
-    if (swept > 0) out(`${swept} stale Ghostty launch file pair${swept === 1 ? "" : "s"} of [${project}] removed.`);
-    return swept;
+    const { pairs, setups } = sweepGhosttyLaunchFiles(project, current ?? undefined);
+    if (pairs > 0) out(`${pairs} stale Ghostty launch file pair${pairs === 1 ? "" : "s"} of [${project}] removed.`);
+    if (setups > 0) out(`${setups} unread Ghostty setup script${setups === 1 ? "" : "s"} of [${project}] removed.`);
+    return pairs + setups;
   },
 };
