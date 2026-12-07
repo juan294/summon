@@ -24,19 +24,20 @@ import type { DryRunInputs } from "./dry-run.js";
 import { fail, err, note, warn } from "./ui/output.js";
 import { confirmDangerousCommands } from "./launch-guards.js";
 import { PROJECT_NAME_RE, sanitizeProjectName } from "./validation.js";
+import { canonicalDirectory, registeredProjectName } from "./project-directory.js";
 import { isStarshipInstalled, ensurePresetConfig } from "./starship.js";
 // command-spec is a pure utility module with no imports from this file.
 // Dependency direction: launcher -> command-spec (one-way, no circular risk).
 import { commandExecutable, replaceCommandExecutable } from "./command-spec.js";
 
-/** Resolve a human-readable project name from a target directory. */
+/**
+ * Resolve a human-readable project name from a target directory. UX-M2: the registered name however the path is typed
+ * (letter case, symlinks); otherwise the directory's name as stored on disk.
+ */
 export function resolveProjectName(targetDir: string): string {
-  const resolved = resolve(targetDir);
-  const projects = listProjects();
-  for (const [name, projPath] of projects) {
-    if (resolve(projPath) === resolved) return name;
-  }
-  const derived = basename(resolved);
+  const registered = registeredProjectName(targetDir, listProjects());
+  if (registered !== undefined) return registered;
+  const derived = basename(canonicalDirectory(targetDir));
   if (PROJECT_NAME_RE.test(derived)) return derived;
   const sanitized = sanitizeProjectName(derived);
   warn(
