@@ -9,6 +9,7 @@ import { workspaceBackendFor } from "./backends/workspace.js";
 import type { FocusResult } from "./backends/port.js";
 import { PROJECT_NAME_RE } from "./validation.js";
 import { listLaunchManifests } from "./launch-identity.js";
+import { readRecordFile, recordUnreadable, unverifiedMessage } from "./status-record.js";
 
 /**
  * AR-M2: what `focus`, `inspect` and `title` say when nothing is recorded at all, before any backend is chosen (a
@@ -20,11 +21,23 @@ export function noRecordMessage(project: string): string {
   return `[${project}] was never launched: Summon has no workspace record for it.`;
 }
 
+/**
+ * BE-L1: what `focus`, `inspect` and `title` say when the record file exists but does not parse (the `unknown` row a
+ * status read lists, with its fix); undefined when the file parses or is absent.
+ */
+export function unreadableRecordMessage(project: string): string | undefined {
+  const file = readRecordFile(project);
+  return file.kind === "unreadable" ? unverifiedMessage(project, recordUnreadable(project, file.directory), "record-unreadable") : undefined;
+}
+
 /** Focus only a recorded exact identity. Legacy/stale records never launch implicitly. */
 export function focusWorkspace(projectName: string, paneName?: string, directory?: string): FocusResult {
   const valid = PROJECT_NAME_RE.test(projectName);
   const status = valid ? readStatus(projectName) : null;
-  if (valid && !status) return { kind: "unavailable", code: "missing", reason: noRecordMessage(projectName) };
+  if (valid && !status) {
+    const unreadable = unreadableRecordMessage(projectName);
+    return unreadable ? { kind: "unavailable", code: "unavailable", reason: unreadable } : { kind: "unavailable", code: "missing", reason: noRecordMessage(projectName) };
+  }
   const conflict = directory && status ? recordedDirectoryConflict(projectName, status.directory, directory) : undefined;
   if (conflict) return { kind: "unavailable", code: "unavailable", reason: conflict };
   return workspaceBackendFor(status?.backend).focus(projectName, status, paneName);

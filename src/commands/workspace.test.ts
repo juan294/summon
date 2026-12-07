@@ -276,6 +276,52 @@ describe("workspace commands with real status fixtures", () => {
       exit.mockRestore();
     }
   });
+  // BE-L1 follow-up: a record file that exists but does not parse is not "never launched"; the fix is the replace hint.
+  it("with an unreadable record, focus, inspect and title name the record and its fix, suggest nothing and exit 2", async () => {
+    const configDir = join(fixture.home, ".config", "summon");
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, "projects"), "chapa=/tmp/chapa\n");
+    mkdirSync(STATUS_DIR, { recursive: true });
+    // The JSON parses, the shape check refuses it (no number pid), and its directory still gives the hint.
+    writeFileSync(join(STATUS_DIR, "chpaa.json"), JSON.stringify({ ...base, project: "chpaa", directory: "/tmp/chpaa", pid: "x" }));
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`exit:${code}`);
+    }) as never);
+    const message = "[chpaa] could not be verified: record unreadable; run summon '/tmp/chpaa' to replace it.";
+    try {
+      for (const run of [
+        () => handleFocusCommand(context(["chpaa"])),
+        () => handleInspectCommand(context(["chpaa"])),
+        () => handleTitleCommand(context(["chpaa"])),
+        () => handleTitleCommand(context(["chpaa", "editor"], { set: "x" })),
+      ]) {
+        stderr.mockClear();
+        out.mockClear();
+        await expect(run()).rejects.toThrow("exit:2");
+        const text = stderr.mock.calls.map((c) => String(c[0])).join("");
+        expect(text).toBe(`summon: error: ${message}\n`);
+        expect(out).not.toHaveBeenCalled();
+      }
+      // --json: the state a status read gives the row (`unknown`), with the same reason; still valid JSON.
+      out.mockClear();
+      stderr.mockClear();
+      await expect(handleInspectCommand(context(["chpaa"], { json: true }))).rejects.toThrow("exit:2");
+      expect(JSON.parse(String(out.mock.calls[0]![0]))).toEqual({ project: "chpaa", state: "unknown", availability: "unavailable", reason: message, panes: [] });
+      expect(stderr).not.toHaveBeenCalled();
+      expect(focusWorkspace("chpaa")).toEqual({ kind: "unavailable", code: "unavailable", reason: message });
+      // A file that is not JSON has no directory: the hint names the project.
+      writeFileSync(join(STATUS_DIR, "chpaa.json"), "{");
+      expect(focusWorkspace("chpaa")).toMatchObject({ reason: "[chpaa] could not be verified: record unreadable; launch chpaa again to replace it." });
+      expect(fixture.exec).not.toHaveBeenCalled();
+    } finally {
+      rmSync(join(configDir, "projects"), { force: true });
+      stderr.mockRestore();
+      out.mockRestore();
+      exit.mockRestore();
+    }
+  });
   it("focus handler reports confirmed success only", async () => {
     seed();
     fixture.exec.mockReturnValue(

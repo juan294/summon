@@ -98,9 +98,23 @@ export function recordUnreadable(project: string, directory?: string): string {
     : `record unreadable; launch ${project} again to replace it`;
 }
 
-/** The one wording every consumer prints for an `unknown` workspace (plan P10). */
-export function unverifiedMessage(project: string, reason: string | undefined): string {
-  return `[${project}] could not be verified: ${reason ?? "no liveness information"}. Open the Rex app and retry, or run summon doctor.`;
+/**
+ * What can settle an `unknown` workspace (BE-L1): Rex (its server or app), a launch that replaces an unreadable record
+ * (the reason names that launch), or neither.
+ */
+export type UnknownCause = "rex" | "record-unreadable" | "other";
+
+/** The cause of an `unknown` row: an unreadable record first (its launches are Rex launches too), then the backend. */
+export function unknownCause(row: { backend?: BackendId | undefined; recordUnreadable?: boolean | undefined }): UnknownCause {
+  if (row.recordUnreadable) return "record-unreadable";
+  return row.backend === "rex" ? "rex" : "other";
+}
+
+/** The one wording every consumer prints for an `unknown` workspace (plan P10); the advice fits the cause. */
+export function unverifiedMessage(project: string, reason: string | undefined, cause: UnknownCause = "rex"): string {
+  const what = `[${project}] could not be verified: ${reason ?? "no liveness information"}.`;
+  if (cause === "record-unreadable") return what;
+  return cause === "rex" ? `${what} Open the Rex app and retry, or run summon doctor.` : `${what} Run summon doctor.`;
 }
 
 /** Rex: recorded panes whose block is not known yet (the pane file had not appeared when last looked). */
