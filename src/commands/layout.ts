@@ -21,12 +21,11 @@ import {
   validateLayoutNameOrExit,
 } from "./layout-support.js";
 
-export async function handleLayoutCommand({ args }: CommandContext): Promise<void> {
-  // FE-M4 (#388): --names is a sub-flag for "layout list", passed as an extra positional arg
-  const namesIndex = args.indexOf("--names");
-  const namesFlag = namesIndex !== -1;
-  // Remove --names from args for further processing
-  const cleanArgs = namesFlag ? args.filter(a => a !== "--names") : args;
+export async function handleLayoutCommand({ args, values }: CommandContext): Promise<void> {
+  // FE-M4 (#388), FE-M1 (#715): --names is a sub-flag for "layout list". The parser delivers it as a flag; a
+  // positional `--names` (after `--`) is still accepted.
+  const namesFlag = values.names === true || args.includes("--names");
+  const cleanArgs = args.includes("--names") ? args.filter(a => a !== "--names") : args;
   const [action, layoutName] = cleanArgs;
   if (!action) {
     exitWithUsageHint("Usage: summon layout <create|save|list|show|delete|edit> [name]");

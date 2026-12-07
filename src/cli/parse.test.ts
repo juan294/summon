@@ -646,3 +646,16 @@ describe("snapshot flags", () => {
     expect(() => parseCli(["snapshot", "save", "--bogus"])).toThrow("usage:");
   });
 });
+
+describe("layout list --names (FE-M1)", () => {
+  it("accepts --names on the real parse path, so the completion scripts reach the layout handler", () => {
+    const parsed = parseCli(["layout", "list", "--names"]);
+    expect(parsed.subcommand).toBe("layout");
+    expect(parsed.args).toEqual(["list"]);
+    expect(parsed.values.names).toBe(true);
+  });
+
+  it("keeps --names out of the launch overrides", () => {
+    expect(buildOverrides(parseCli(["layout", "list", "--names"]).values)).toEqual({});
+  });
+});

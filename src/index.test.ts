@@ -2253,3 +2253,95 @@ describe("top-level operational error presentation", () => {
     }
   });
 });
+
+// UX-H1 (#714): --dry-run previews only a launch. Any other command refuses it before its handler runs,
+// so a "show me first" flag never performs a real delete. FE-M1 (#715): `layout list --names` reaches the handler.
+describe("command-scoped flags (UX-H1, FE-M1)", () => {
+  let home: string;
+  const runHome = (...args: string[]) => spawnSync("node", [CLI_PATH, ...args], {
+    encoding: "utf-8",
+    cwd: home,
+    env: { ...process.env, HOME: home },
+    timeout: 30_000,
+  });
+  const configDir = () => join(home, ".config", "summon");
+
+  beforeAll(() => {
+    home = mkdtempSync(join(tmpdir(), "summon-flags-"));
+    expect(runHome("add", "flagdemo", home).status).toBe(0);
+    expect(runHome("layout", "save", "keepme").status).toBe(0);
+    expect(runHome("session", "add", "flagsession", "flagdemo").status).toBe(0);
+  });
+
+  afterAll(() => {
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it.each([
+    [["layout", "delete", "keepme", "--dry-run"], "summon layout"],
+    [["layout", "delete", "keepme", "-n"], "summon layout"],
+    [["remove", "flagdemo", "-n"], "summon remove"],
+    [["session", "remove", "flagsession", "-n"], "summon session remove"],
+    [["session", "add", "other", "flagdemo", "-n"], "summon session add"],
+    [["clean", "flagdemo", "-n"], "summon clean"],
+    [["doctor", "--fix", "-n"], "summon doctor"],
+    [["status", "--once", "-n"], "summon status"],
+    [["list", "-n"], "summon list"],
+  ])("refuses %j with exit 1 and changes nothing", (args, label) => {
+    const result = runHome(...args);
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain(`summon: error: ${label} has no --dry-run; nothing was changed`);
+    expect(result.stdout).toBe("");
+    expect(existsSync(join(configDir(), "layouts", "keepme"))).toBe(true);
+    expect(runHome("list").stdout).toContain("flagdemo");
+    expect(existsSync(join(configDir(), "sessions", "flagsession"))).toBe(true);
+    expect(existsSync(join(configDir(), "sessions", "other"))).toBe(false);
+  });
+
+  it("refuses --dry-run without a launch target", () => {
+    const result = runHome("-n");
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain("summon: error: --dry-run needs a launch target");
+  });
+
+  it("keeps --dry-run on a launch target, open, switch and a session launch", () => {
+    for (const args of [["flagdemo", "-n"], ["open", "flagdemo", "-n"], ["switch", "flagdemo", "--dry-run"]]) {
+      const result = runHome(...args);
+      expect(result.status, `${args.join(" ")}: ${result.stderr}`).toBe(0);
+      expect(result.stdout).toContain("-- summon dry-run");
+    }
+    const session = runHome("session", "flagsession", "--dry-run");
+    expect(session.status, session.stderr).toBe(0);
+    expect(session.stdout).toContain("Dry run printed for flagdemo");
+  });
+
+  it("keeps --help ahead of the refusal", () => {
+    const result = runHome("clean", "--help", "-n");
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain("has no --dry-run");
+  });
+
+  it("warns that --json has no effect on a command without a JSON mode", () => {
+    const result = runHome("config", "--json");
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain("summon: warning: --json has no effect with the 'config' command.");
+  });
+
+  it("does not warn for --json on list, inspect and ports", () => {
+    expect(runHome("list", "--json").stderr).not.toContain("--json has no effect");
+    expect(runHome("inspect", "flagdemo", "--json").stderr).not.toContain("--json has no effect");
+  });
+
+  it("prints custom layout names for `layout list --names`, one bare name per line", () => {
+    const result = runHome("layout", "list", "--names");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("keepme\n");
+    expect(result.stderr).toBe("");
+  });
+
+  it("warns that --names has no effect outside `summon layout`", () => {
+    const result = runHome("list", "--names");
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain("summon: warning: --names has no effect with the 'list' command.");
+  });
+});

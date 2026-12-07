@@ -37,6 +37,8 @@ export type ParsedValues = {
   all?: boolean;
   verbose?: boolean;
   json?: boolean;
+  /** `summon layout list --names` (FE-M1): bare names for the completion scripts. Never a launch flag. */
+  names?: boolean;
   set?: string;
   reset?: boolean;
   "detach-tab"?: boolean;
@@ -87,6 +89,7 @@ const parseOpts = {
     all: { type: "boolean" },
     verbose: { type: "boolean" },
     json: { type: "boolean" },
+    names: { type: "boolean" },
     set: { type: "string" },
     reset: { type: "boolean" },
     "detach-tab": { type: "boolean" },
