@@ -929,10 +929,15 @@ describe("CLI integration", () => {
       expect(result.status === 0 || result.status === 2).toBe(true);
       // UX-L3 (#731): the doctor report goes to stdout
       expect(result.stdout).toContain("Checking permissions");
-      // The result depends on OS permissions, so check that one of the two messages appears
-      const hasGranted = result.stdout.includes("Accessibility permission is granted");
-      const hasNotGranted = result.stdout.includes("Accessibility permission is required");
-      expect(hasGranted || hasNotGranted).toBe(true);
+      // QA-M2 (#736): the result depends on OS permissions and on System Events answering within
+      // 2 s (it may not under load), so exactly one of the three documented outcomes appears.
+      // doctor.test.ts pins each outcome's wording with a mocked probe.
+      const outcomes = [
+        "Accessibility permission is granted",
+        "Accessibility permission is required",
+        "Accessibility permission could not be checked (System Events did not answer)",
+      ].filter((line) => result.stdout.includes(line));
+      expect(outcomes).toHaveLength(1);
     });
 
     it("doctor --fix preserves a missing target rather than writing speculative settings", () => {
