@@ -138,6 +138,11 @@ function makeCommit(overrides?: Partial<CommitSummary>): CommitSummary {
   };
 }
 
+/** `git log --format=%H%x00%an%x00%s` output for the given commits. */
+function logLines(...commits: Array<[hash: string, author: string, subject: string]>): string {
+  return commits.map((fields) => fields.join("\0")).join("\n");
+}
+
 function makeSummary(overrides?: Partial<BriefingSummary>): BriefingSummary {
   return {
     totalProjects: 3,
@@ -286,7 +291,7 @@ describe("collectGitData", () => {
   it("parses overnight commits from git log output", async () => {
     getGitBranch.mockReturnValue("main");
     execFileSync
-      .mockReturnValueOnce("abc123|feat: add auth|Juan\ndef456|fix: typo|Claude")
+      .mockReturnValueOnce(logLines(["abc123", "Juan", "feat: add auth"], ["def456", "Claude", "fix: typo"]))
       .mockReturnValueOnce(""); // git status --porcelain
 
     const result = await collectGitData("/tmp/myapp");
@@ -296,6 +301,24 @@ describe("collectGitData", () => {
     expect(result.commits![0]!.author).toBe("Juan");
     expect(result.commits![0]!.isAgent).toBe(false);
     expect(result.commits![1]!.isAgent).toBe(true); // "Claude" matches agent pattern
+  });
+
+  it("keeps a '|' in a subject out of the author (SE-M1)", async () => {
+    getGitBranch.mockReturnValue("main");
+    execFileSync
+      .mockReturnValueOnce(logLines(["abc123", "Juan", "feat: a | b|Claude"]))
+      .mockReturnValueOnce("");
+
+    const result = await collectGitData("/tmp/myapp");
+    expect(result.commits).toEqual([{ hash: "abc123", subject: "feat: a | b|Claude", author: "Juan", isAgent: false }]);
+  });
+
+  it("asks git for a separator a subject cannot hold (SE-M1)", async () => {
+    getGitBranch.mockReturnValue("main");
+    execFileSync.mockReturnValue("");
+    await collectGitData("/tmp/separator");
+    const logCall = _execFileCustomCalls.find((call) => (call[1] as string[]).includes("log"));
+    expect(logCall?.[1]).toContain("--format=%H%x00%an%x00%s");
   });
 
   it("returns empty commits when git log returns empty", async () => {
@@ -336,7 +359,7 @@ describe("collectGitData", () => {
   it("returns cached data on second call for same directory", async () => {
     getGitBranch.mockReturnValue("develop");
     execFileSync
-      .mockReturnValueOnce("abc123|feat: add auth|Juan")
+      .mockReturnValueOnce(logLines(["abc123", "Juan", "feat: add auth"]))
       .mockReturnValueOnce(" M src/index.ts");
 
     const first = await collectGitData("/tmp/cached-project");
@@ -399,7 +422,7 @@ describe("collectBriefingData", () => {
   it.each(["history", "status"])("preserves the other read when %s is unavailable", async (failed) => {
     listProjects.mockReturnValue([["app", "/tmp/app"]]);
     const failure = new Error("Git read failed");
-    execFileSync.mockReturnValueOnce(failed === "history" ? failure : "abc|Reviewed commit|Juan")
+    execFileSync.mockReturnValueOnce(failed === "history" ? failure : logLines(["abc", "Juan", "Reviewed commit"]))
       .mockReturnValueOnce(failed === "status" ? failure : "?? local.txt");
 
     const { projects, summary } = await collectBriefingData();
@@ -453,7 +476,7 @@ describe("collectBriefingData", () => {
     readAllStatuses.mockReturnValue([]);
     getGitBranch.mockReturnValue("main");
     execFileSync
-      .mockReturnValueOnce("abc|feat: something|Juan\ndef|fix: other|Juan")
+      .mockReturnValueOnce(logLines(["abc", "Juan", "feat: something"], ["def", "Juan", "fix: other"]))
       .mockReturnValueOnce("");
 
     const { summary } = await collectBriefingData();
@@ -548,6 +571,26 @@ describe("formatProjectBriefing", () => {
   it("shows singular file text for 1 dirty file", () => {
     const output = formatProjectBriefing(makeBriefing({ dirtyFiles: ["one.ts"] }));
     expect(output).toContain("1 modified file (uncommitted)");
+  });
+
+  it("escapes control and bidi characters in commit subjects and the branch (SE-M1)", () => {
+    const output = formatProjectBriefing(makeBriefing({
+      gitBranch: "main\u202Eevil",
+      overnightCommits: [makeCommit({ subject: "fix: \x1b]0;pwned\x07 title\x1b[2K" })],
+    }));
+    // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
+    expect(output).not.toMatch(/[\x1b\x07\u202e]/);
+    expect(output).toContain("main\\u202eevil");
+    expect(output).toContain("fix: \\u001b]0;pwned\\u0007 title\\u001b[2K");
+  });
+
+  it("prints other unicode in subjects and branches unchanged (SE-M1)", () => {
+    const output = formatProjectBriefing(makeBriefing({
+      gitBranch: "feature/caf\u00e9-\u4e2d\u6587",
+      overnightCommits: [makeCommit({ subject: "docs: \u2728 na\u00efve \u65e5\u672c" })],
+    }));
+    expect(output).toContain("feature/caf\u00e9-\u4e2d\u6587");
+    expect(output).toContain("docs: \u2728 na\u00efve \u65e5\u672c");
   });
 
   it("handles project with no git branch", () => {
@@ -777,7 +820,7 @@ describe("execFile shim mockImplementation return value (QA-L1 #613)", () => {
 
   it("honors string return from mockImplementation override as stdout", async () => {
     // When the override returns a string, gitLines should use it as stdout.
-    execFileSync.mockImplementation(() => "abc123|feat: test|Author");
+    execFileSync.mockImplementation(() => logLines(["abc123", "Author", "feat: test"]));
     const result = await collectGitData("/tmp/qa-l1-test");
     // The override returns the log line format; we expect commits to be parsed
     expect(result.commits?.length).toBeGreaterThanOrEqual(1);
