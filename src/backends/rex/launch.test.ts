@@ -18,7 +18,7 @@ vi.mock("../../paths.js", async (importOriginal) => {
 
 const { launchArtifactPaths, writeLaunchManifest, listLaunchManifests } = await import("../../launch-identity.js");
 const { readStatusRecord, withOwnedRecord, statusTestHooks, launchLockFile, LAUNCH_LOCK_STALE_MS } = await import("../../status-record.js");
-const { withFileLock } = await import("../../file-lock.js");
+const { withFileLock, STALE_LOCK_MS } = await import("../../file-lock.js");
 const { STATUS_DIR } = await import("../../paths.js");
 const { createWorkspace, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, refreshPaneMapping, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
 const { selectInApp } = await import("./app.js");
@@ -672,6 +672,26 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     const present = fakeCli({ "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] }), "session-view": () => liveView([blockId(1)]) });
     adoptOrphans("chapa", depsFor({ [SERVER]: present }));
     expect(present.calls.filter((c) => c.op === "ls")).toHaveLength(1);
+  });
+
+  // Review D3: the launch lock's own stale bound (5 min), not the 60 s default of short locks, decides "live".
+  it("a launch lock held for 2 minutes by a live process still protects the launch (the launch lock's own stale bound)", () => {
+    expect(LAUNCH_LOCK_STALE_MS).toBeGreaterThan(STALE_LOCK_MS + 60_000);
+    const lockDir = `${launchLockFile("chapa")}.lock`;
+    const cli = fakeCli({ "ls": () => ok("ls", { sessions: [] }) });
+    writeLaunchManifest(manifestFor());
+    writePane(ID, "editor", SESSION, blockId(1));
+    mkdirSync(lockDir);
+    const token = join(lockDir, `${process.pid}-${randomUUID()}.owner`);
+    writeFileSync(token, "");
+    const twoMinutesAgo = (Date.now() - 120_000) / 1000;
+    utimesSync(token, twoMinutesAgo, twoMinutesAgo);
+    try {
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli })).join(" ")).not.toContain("removed the files");
+      expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
+    } finally {
+      rmSync(lockDir, { recursive: true });
+    }
   });
 
   it("removes nothing while the project's launch lock is live; an expired or dead lock allows the removal", () => {
