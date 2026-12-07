@@ -10,7 +10,7 @@ import { listProjects } from "./config.js";
 import { bold, dim, green, red, yellow, cyan, invert } from "./ui/ansi.js";
 import { getDisplayWidth, truncate } from "./ui/width.js";
 import { escapeControlChars } from "./ui/sanitize.js";
-import { runPool, IO_CONCURRENCY, PromptCancelled } from "./utils.js";
+import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled } from "./utils.js";
 import { createMonitorInputDecoder, type MonitorInput } from "./monitor-input.js";
 import { createMonitorVisibility, type VisibilityEffects } from "./monitor-visibility.js";
 import { selfInvocation } from "./self.js";
@@ -800,7 +800,7 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
         return;
       }
       errorLines = ["", `  ${bold(selected.state === "unknown" ? "Cannot open (state unknown):" : isActive ? "Focus failed:" : "Launch failed:")}`,
-        `  ${red(escapeControlChars(error instanceof Error ? error.message : String(error)))}`, "",
+        `  ${red(escapeControlChars(getErrorMessage(error)))}`, "",
         `  ${dim("Press any key to continue...")}`];
       enter();
     }
