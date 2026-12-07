@@ -9,7 +9,7 @@ import {
   deleteSession,
   isValidSessionName,
 } from "../sessions.js";
-import { SummonError } from "../trust.js";
+import { SummonError, SummonFileRefusedError } from "../trust.js";
 import { TabOpenError } from "../errors.js";
 import { exitCodeFor, exitWithUsageHint, getErrorMessage, supportsColor, PromptCancelled } from "../utils.js";
 import { sym } from "../ui/symbols.js";
@@ -134,6 +134,7 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
   const launched: string[] = [];
   const counts = { launched: 0, switched: 0, unshown: 0, "dry-run": 0 };
   const skippedUntrusted: string[] = [];
+  const skippedRefused: string[] = [];
   const failedTab: string[] = [];
   // Treat first-launch placement the same regardless of whether earlier
   // projects were skipped: the first *successful* launch opens the window,
@@ -174,6 +175,13 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
         skippedUntrusted.push(proj);
         continue;
       }
+      // SE-L1: a .summon that is not a regular file or is larger than 1 MiB is refused unread; skip it the same way.
+      if (caught instanceof SummonFileRefusedError) {
+        warn(`[${i + 1}/${total}] Skipped ${proj} — refused .summon file.`);
+        err(`  ${caught.message}`);
+        skippedRefused.push(proj);
+        continue;
+      }
       // Tab-open failures are recoverable: the existing window is intact,
       // warn and continue so remaining projects still get their tabs.
       if (caught instanceof TabOpenError) {
@@ -206,6 +214,9 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
   }
   if (skippedUntrusted.length > 0) {
     parts.push(`${skippedUntrusted.length} skipped (untrusted): ${skippedUntrusted.join(", ")}`);
+  }
+  if (skippedRefused.length > 0) {
+    parts.push(`${skippedRefused.length} skipped (refused .summon): ${skippedRefused.join(", ")}`);
   }
   console.log(`${sym.ok} Session complete: ${parts.join(", ")}.`);
 }

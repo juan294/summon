@@ -1024,7 +1024,7 @@ All files use `key=value` format, one entry per line.
 
 | Variable | Description |
 |---|---|
-| `SHELL` | Your login shell. Under Rex, each pane starts this shell. Under Ghostty, panes run in the shell Ghostty starts, and `SHELL` only decides whether the line typed into the first pane uses the fish form (a path ending in `/fish`) or the bash and zsh form. It must be an absolute path to an existing file (e.g., `/bin/zsh`); otherwise Summon uses `/bin/zsh`. |
+| `SHELL` | Your login shell. Under Rex, each pane starts this shell. Under Ghostty, panes run in the shell Ghostty starts, and `SHELL` only decides whether the lines Summon types into the first pane, and the setup file they load, use the fish form (a path ending in `/fish`) or the bash and zsh form. It must be an absolute path to an existing file (e.g., `/bin/zsh`); otherwise Summon uses `/bin/zsh`. |
 | `NO_COLOR` | When set, disables ANSI colors in the setup wizard. Follows the [NO_COLOR](https://no-color.org) standard. |
 | `FORCE_COLOR` | `1` turns ANSI colors on and `0` turns them off, whether or not stdout is a terminal. `NO_COLOR` wins over it. |
 | `COLORTERM` | When set to `truecolor` or `24bit`, the setup wizard shows colored palette swatches for Starship presets. |
@@ -1133,6 +1133,8 @@ summon trust ~/code/myapp         # trust a specific project
 ```
 
 Trust is stored in `~/.config/summon/trust.json` and revoked automatically if the `.summon` file content changes. Re-run `summon trust <dir>` after any edit.
+
+A `.summon` must be a regular file of at most 1 MiB. A symlink to such a file is fine (for example from a dotfiles repository). Summon refuses a `.summon` that is a directory, a FIFO, a device or a socket, or that is larger than 1 MiB, without reading it, and `summon trust` refuses it too. `summon session` skips such a project like an untrusted one and lists it as `skipped (refused .summon)`.
 
 ### Shell Metacharacter Detection
 

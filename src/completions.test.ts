@@ -1,6 +1,6 @@
 import { describe, test, expect, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateZshCompletion, generateBashCompletion, generateFishCompletion } from "./completions.js";
@@ -645,7 +645,7 @@ describe("layout preset parity across shells (FE-M3)", () => {
       'local -a custom_layouts=(${(f)"$(summon layout list --names 2>/dev/null)"})',
     );
     expect(layoutValues["zsh"]!()).toContain("$custom_layouts");
-    expect(generateBashCompletion()).toContain("custom_layouts=$(summon layout list --names 2>/dev/null)");
+    expect(generateBashCompletion()).toContain("custom_layouts=$(summon layout list --names 2>/dev/null | grep -E '^[a-zA-Z][a-zA-Z0-9_-]*$')");
     expect(layoutValues["bash"]!()).toContain("$custom_layouts");
   });
 
@@ -812,6 +812,68 @@ describe("completion parity across shells (FE-M3 #728)", () => {
       expect(fishLine(/__fish_seen_subcommand_from freeze' -n '__fish_is_nth_token 2' -a 'mywork'/)).toBeDefined();
     } finally {
       spy.mockRestore();
+    }
+  });
+});
+
+// FE-M3 follow-up (#728): a name Summon never writes (a file placed by hand) never runs as code. Fish
+// interpolates custom layout names when the script is generated; bash's `compgen -W` expands each
+// word, so a `$(...)` in a layout, session or project name would run at completion time.
+describe("completion names are filtered before they reach an evaluating context (FE-M3 #728)", () => {
+  const hostile = ["x';touch /tmp/summon-p;'", "$(id)", "(id)", "a b"];
+
+  test("fish keeps only valid custom layout names", async () => {
+    const config = await import("./config.js");
+    const spy = vi.spyOn(config, "listCustomLayouts").mockReturnValue(["mywork", ...hostile]);
+    try {
+      const fish = generateFishCompletion();
+      expect(fish).toContain("mywork");
+      for (const name of hostile) expect(fish).not.toContain(name);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("fish emits no empty candidate lines when there are no custom layouts", async () => {
+    const config = await import("./config.js");
+    const spy = vi.spyOn(config, "listCustomLayouts").mockReturnValue([]);
+    try {
+      expect(generateFishCompletion()).not.toContain("-a ''");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("bash never runs a command substitution from a layout, session or project name", () => {
+    const home = mkdtempSync(join(tmpdir(), "summon-completion-"));
+    const marker = join(home, "pwned");
+    const payload = "$(touch pwned)"; // no slash: it is also a file name; bash runs in `home`
+    try {
+      execFileSync("mkdir", ["-p", join(home, ".config/summon/sessions")]);
+      execFileSync("touch", [join(home, ".config/summon/sessions", "daily"), join(home, ".config/summon/sessions", payload)]);
+      execFileSync("bash", ["-c", 'printf "%s\\n" "demo=/tmp/demo" "$1=/tmp/x" > "$2"', "_", payload, join(home, ".config/summon/projects")]);
+      const run = (...line: string[]): string[] => {
+        const program = [
+          generateBashCompletion(),
+          `summon() { [[ "$*" == "layout list --names" ]] && printf '%s\\n' mywork "$PAYLOAD"; }`,
+          `COMP_WORDS=(${line.map((w) => `'${w}'`).join(" ")})`,
+          "COMP_CWORD=$(( ${#COMP_WORDS[@]} - 1 ))",
+          "_summon",
+          'printf "%s\\n" "${COMPREPLY[@]}"',
+        ].join("\n");
+        const out = execFileSync("bash", ["--norc", "--noprofile", "-c", program], {
+          encoding: "utf8",
+          env: { PATH: process.env["PATH"] ?? "", HOME: home, PAYLOAD: payload },
+          cwd: home,
+        });
+        return out.split("\n").filter(Boolean);
+      };
+      expect(run("summon", "layout", "delete", "")).toEqual(["mywork"]);
+      expect(run("summon", "session", "show", "")).toEqual(["daily"]);
+      expect(run("summon", "inspect", "")).toEqual(["demo"]);
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 });

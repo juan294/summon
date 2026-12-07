@@ -9,11 +9,18 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { cliBuild } from "./fixtures/cli-builds.js";
 
+// Every path trust.ts opens, so a test can show that a refused `.summon` was never opened (the real fs does the work).
+const opened = vi.hoisted(() => [] as string[]);
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, openSync: (...args: Parameters<typeof fs.openSync>) => { opened.push(String(args[0])); return fs.openSync(...args); } };
+});
+
 const home = realpathSync(mkdtempSync(join(tmpdir(), "summon-trust-file-")));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 // paths.ts reads the home directory when it loads: stub HOME before importing trust.ts.
 vi.stubEnv("HOME", home);
-const { hashSummonFile, isTrusted, assertTrusted, clearTrustCache } = await import("./trust.js");
+const { hashSummonFile, isTrusted, assertTrusted, clearTrustCache, readSummonFile } = await import("./trust.js");
 
 const MIB = 1_048_576;
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -52,6 +59,21 @@ describe("SE-L1: reading .summon (in process)", () => {
     const dir = project((file) => symlinkSync("/dev/null", file));
     expect(() => hashSummonFile(dir)).toThrow(/not a regular file/);
     expect(() => isTrusted(dir)).toThrow(/not a regular file/);
+  });
+
+  it("never opens a device or a FIFO: the path is checked before it is opened (SE-L1 follow-up)", () => {
+    const device = project((file) => symlinkSync("/dev/null", file));
+    const pipe = project((file) => execFileSync("mkfifo", [file]));
+    opened.length = 0;
+    expect(() => readSummonFile(device)).toThrow(/\.summon: not a regular file\. A \.summon must be a regular file of at most 1 MiB/);
+    expect(() => readSummonFile(pipe)).toThrow(/not a regular file/);
+    expect(opened).toEqual([]);
+    // A symlink to a regular file is still opened and read through its descriptor.
+    const real = join(home, "linked.summon");
+    writeFileSync(real, "editor = vim\n");
+    const linked = project((file) => symlinkSync(real, file));
+    expect(readSummonFile(linked)).toBe("editor = vim\n");
+    expect(opened).toEqual([join(linked, ".summon")]);
   });
 
   it("stays fail-closed for a directory and treats a missing file as no project config", () => {

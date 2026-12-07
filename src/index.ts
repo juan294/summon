@@ -164,7 +164,8 @@ async function main(): Promise<void> {
     const sub = parsed.subcommand;
     if (sub !== undefined && owners.includes(sub)) continue;
     const valid = owners.map((owner) => `'summon ${owner}'`).join(", ");
-    warn(`--${flag} has no effect with the '${sub ?? ""}' command. --${flag} is only valid with ${valid}.`);
+    const context = sub === undefined ? "without a command" : `with the '${sub}' command`;
+    warn(`--${flag} has no effect ${context}. --${flag} is only valid with ${valid}.`);
   }
 
   // FE-L1 (#621): Warn if --fix is used with a command that doesn't consume it.

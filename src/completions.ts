@@ -1,4 +1,5 @@
-import { VALID_KEYS, CLI_FLAGS, BOOLEAN_KEYS, listCustomLayouts } from "./config.js";
+import { VALID_KEYS, CLI_FLAGS, BOOLEAN_KEYS, LAYOUT_NAME_RE, listCustomLayouts } from "./config.js";
+import { PROJECT_NAME_RE } from "./validation.js";
 import { getPresetNames } from "./layout.js";
 
 // ---------------------------------------------------------------------------
@@ -135,6 +136,14 @@ if (process.env["NODE_ENV"] !== "test") {
  * custom layouts, so zsh and bash append its output at completion time (FE-M3).
  */
 const PRESET_NAMES = getPresetNames().join(" ");
+
+/**
+ * FE-M3: bash's `compgen -W` expands every word (a `$(...)` in a name runs), so the bash script keeps only names
+ * Summon itself accepts: layouts and sessions (LAYOUT_NAME_RE), projects (PROJECT_NAME_RE). The patterns are
+ * valid POSIX extended regular expressions. zsh `compadd -a` and fish `(...)` candidates are never re-evaluated.
+ */
+const BASH_LAYOUT_FILTER = `grep -E '${LAYOUT_NAME_RE.source}'`;
+const BASH_PROJECT_FILTER = `grep -E '${PROJECT_NAME_RE.source}'`;
 
 export function generateZshCompletion(): string {
   const configKeys = VALID_KEYS.join(" ");
@@ -344,18 +353,18 @@ export function generateBashCompletion(): string {
   local subcommands="${subcommandList}"
   local config_keys="${configKeys}"
   local custom_layouts
-  custom_layouts=$(summon layout list --names 2>/dev/null)
+  custom_layouts=$(summon layout list --names 2>/dev/null | ${BASH_LAYOUT_FILTER})
   local layout_presets="${PRESET_NAMES} $custom_layouts"
   local projects_file="\${HOME}/.config/summon/projects"
   local sessions_dir="\${HOME}/.config/summon/sessions"
   local session_names=""
   if [[ -d "$sessions_dir" ]]; then
-    session_names=$(ls "$sessions_dir" 2>/dev/null)
+    session_names=$(ls "$sessions_dir" 2>/dev/null | ${BASH_LAYOUT_FILTER})
   fi
 
   local project_names=""
   if [[ -f "$projects_file" ]]; then
-    project_names=$(cut -d= -f1 "$projects_file")
+    project_names=$(cut -d= -f1 "$projects_file" | ${BASH_PROJECT_FILTER})
   fi
 
   # Complete flags
@@ -468,8 +477,14 @@ complete -F _summon summon
 }
 
 export function generateFishCompletion(): string {
-  const customLayouts = listCustomLayouts().join(" ");
+  // FE-M3: the names are written into the sourced script, so a hand-made file name never reaches it.
+  const customLayouts = listCustomLayouts().filter((name) => LAYOUT_NAME_RE.test(name)).join(" ");
   const layoutNames = [PRESET_NAMES, customLayouts].filter(Boolean).join(" ");
+  const customLayoutLines = customLayouts
+    ? `complete -c summon -n '__fish_seen_subcommand_from layout' -n '__fish_seen_subcommand_from show delete edit' -n '__fish_is_nth_token 3' -a '${customLayouts}' -d 'Custom layout'
+complete -c summon -n '__fish_seen_subcommand_from freeze' -n '__fish_is_nth_token 2' -a '${customLayouts}' -d 'Custom layout'
+`
+    : "";
   const configKeys = VALID_KEYS.join(" ");
   const projects = "(cut -d= -f1 ~/.config/summon/projects 2>/dev/null)";
   const sessions = "(ls ~/.config/summon/sessions 2>/dev/null)";
@@ -521,9 +536,7 @@ complete -c summon -n '__fish_seen_subcommand_from snapshot' -n '__fish_is_nth_t
 complete -c summon -n '__fish_seen_subcommand_from set' -n '__fish_is_nth_token 2' -a '${configKeys}' -d 'Config key'
 complete -c summon -n '__fish_seen_subcommand_from set' -n '__fish_is_nth_token 3' -n '__fish_seen_subcommand_from layout' -a '${layoutNames}' -d 'Layout'
 complete -c summon -n '__fish_seen_subcommand_from layout' -n '__fish_is_nth_token 2' -a 'create save list show delete edit' -d 'Layout action'
-complete -c summon -n '__fish_seen_subcommand_from layout' -n '__fish_seen_subcommand_from show delete edit' -n '__fish_is_nth_token 3' -a '${customLayouts}' -d 'Custom layout'
-complete -c summon -n '__fish_seen_subcommand_from freeze' -n '__fish_is_nth_token 2' -a '${customLayouts}' -d 'Custom layout'
-complete -c summon -n '__fish_seen_subcommand_from session' -n 'not __fish_seen_subcommand_from add remove list show' -a 'add remove list show' -d 'Session action'
+${customLayoutLines}complete -c summon -n '__fish_seen_subcommand_from session' -n 'not __fish_seen_subcommand_from add remove list show' -a 'add remove list show' -d 'Session action'
 complete -c summon -n '__fish_seen_subcommand_from session' -n '__fish_is_nth_token 2' -a '${sessions}' -d 'Session'
 complete -c summon -n '__fish_seen_subcommand_from session' -n '__fish_seen_subcommand_from show remove' -n '__fish_is_nth_token 3' -a '${sessions}' -d 'Session'
 `;
