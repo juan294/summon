@@ -948,7 +948,7 @@ When summon launches, config values are resolved in this order (first wins):
 | `starship-preset` | string | | Starship prompt theme preset. When set, each workspace launches with `STARSHIP_CONFIG` pointing to a cached preset TOML file at `~/.config/summon/starship/<preset>.toml`. Requires [Starship](https://starship.rs) installed. |
 | `font-size` | number | | Font size for workspace panes (in points). Ignored under Rex. |
 | `on-start` | string | | Command to run in the target directory before workspace creation. |
-| `on-stop` | string | | Command to run after workspace closes. |
+| `on-stop` | string | | Command to run after workspace closes. It runs once per workspace end, as a `/bin/sh -c` script (the same for bash, zsh and fish), with its output in `~/.config/summon/logs/cleanup-<project>.log`. |
 | `clean` | boolean | `false` | Auto-close stale panes from a prior Ghostty session before building a new layout. Set to `true` to enable globally (or pass `--clean` per launch). Ignored under Rex. |
 | `new-window` | boolean | `false` | Open workspace in a new Ghostty window instead of reusing the front window. Under Rex, a new session is shown in the current window; only the `--new-window` flag skips the switch to a running session. |
 | `new-tab` | boolean | `false` | Open workspace in a new Ghostty tab instead of reusing the front tab. No separate meaning under Rex. |
@@ -1096,7 +1096,8 @@ All config files are at `~/.config/summon/`:
   layouts/    custom layout files (one file per layout)
   starship/   cached Starship preset TOML files (auto-generated)
   status/     workspace status JSON per project, plus <project>.launches/ with
-              per-launch manifests, pane files and liveness (.pid, .active) files
+              per-launch manifests, pane files, liveness (.pid, .active) files
+              and the on-stop marker (.onstop)
   snapshots/  context snapshot JSON files per project
   logs/       cleanup-<project>.log: on-stop command output, written by the
               cleanup trap when a workspace closes (debug output is not logged here)

@@ -121,7 +121,7 @@ describe("shell fragments", () => {
     const line = cleanupTrapLine("chapa", ID, { onStop: "echo bye", targetDir: "/tmp/chapa", layout: "full" });
     expect(line.startsWith("__summon_cleanup() { ")).toBe(true);
     expect(line.endsWith("; }; trap '__summon_cleanup' EXIT HUP")).toBe(true);
-    expect(line).toContain(`echo bye </dev/null >> "$HOME/.config/summon/logs/cleanup-chapa.log" 2>&1`);
+    expect(line).toContain(`mkdir "${dir}/${ID}.onstop" 2>/dev/null && /bin/sh -c 'echo bye' </dev/null >> "$HOME/.config/summon/logs/cleanup-chapa.log" 2>&1`);
     expect(line).toContain(`summon snapshot save --dir '/tmp/chapa' --project "chapa" --layout "full" --launch '${ID}' </dev/null >/dev/null 2>&1`);
     expect(line).toContain(`rm -f "${dir}/${ID}.pid" "${dir}/${ID}.active" 2>/dev/null`);
     // Never named: pane files, manifest, shared record, legacy paths.
@@ -142,8 +142,8 @@ describe("shell fragments", () => {
     const parts = line.slice(line.indexOf("{ ") + 2, line.lastIndexOf("; }")).split("; ");
     const snapshotPart = parts.find((part) => part.includes("snapshot save"))!;
     expect(snapshotPart.endsWith(" </dev/null >/dev/null 2>&1")).toBe(true);
-    const onStopPart = parts.find((part) => part.startsWith("echo bye"))!;
-    expect(onStopPart).toBe(`echo bye </dev/null >> "$HOME/.config/summon/logs/cleanup-chapa.log" 2>&1`);
+    const onStopPart = parts.find((part) => part.includes("echo bye"))!;
+    expect(onStopPart).toBe(`mkdir "${dir}/${ID}.onstop" 2>/dev/null && /bin/sh -c 'echo bye' </dev/null >> "$HOME/.config/summon/logs/cleanup-chapa.log" 2>&1`);
   });
 
   it("cleanupTrapLine removes the liveness files before the slower hook and snapshot (F21)", () => {
@@ -153,8 +153,14 @@ describe("shell fragments", () => {
     const parts = line.slice(line.indexOf("{ ") + 2, line.lastIndexOf("; }")).split("; ");
     const rmIndex = parts.findIndex((part) => part.startsWith("rm -f "));
     expect(rmIndex).toBeGreaterThanOrEqual(0);
-    expect(rmIndex).toBeLessThan(parts.findIndex((part) => part.startsWith("echo bye")));
+    expect(rmIndex).toBeLessThan(parts.findIndex((part) => part.includes("echo bye")));
     expect(rmIndex).toBeLessThan(parts.findIndex((part) => part.includes("snapshot save")));
+  });
+
+  it("cleanupTrapLine runs on-stop as one single-quoted /bin/sh script, so ! and quotes reach it unchanged (BE-M3)", () => {
+    const hook = `echo "it's done!" | tee -a /tmp/x`;
+    expect(cleanupTrapLine("chapa", ID, { onStop: hook })).toContain(`/bin/sh -c 'echo "it'\\''s done!" | tee -a /tmp/x' </dev/null`);
+    expect(cleanupTrapLine("chapa", ID, { onStop: "printf '%s\\n' a\\b", fish: true })).toContain(`/bin/sh -c 'printf '\\''%s\\\\n'\\'' a\\\\b' </dev/null`);
   });
 
   it("cleanupTrapLine omits on-stop and snapshot parts when not configured", () => {
@@ -198,8 +204,8 @@ describe("launchArtifactFiles", () => {
   it("groups the liveness sidecars, the pane files and the manifest, and lists them as one", () => {
     const paths = launchArtifactPaths("chapa", ID);
     const files = launchArtifactFiles("chapa", ID, ["editor", "shell"]);
-    expect(files).toEqual({ liveness: [paths.pid, paths.active], panes: [paths.pane("editor").tmp, paths.pane("shell").file, paths.pane("shell").tmp], manifest: paths.manifest, token: paths.pane("editor").file });
-    expect(launchFileList(files)).toEqual([...files.liveness, ...files.panes, paths.manifest, paths.pane("editor").file]);
+    expect(files).toEqual({ liveness: [paths.pid, paths.active], panes: [paths.pane("editor").tmp, paths.pane("shell").file, paths.pane("shell").tmp], manifest: paths.manifest, token: paths.pane("editor").file, markers: [paths.onStop] });
+    expect(launchFileList(files)).toEqual([...files.liveness, ...files.panes, paths.onStop, paths.manifest, paths.pane("editor").file]);
     expect(launchFileList({ liveness: files.liveness, panes: [] })).toEqual(files.liveness);
   });
 });
@@ -323,3 +329,4 @@ describe("the trap runs the binary that created the launch (guide F4)", () => {
     expect(cleanupTrapLine("chapa", ID, { targetDir: "/tmp/chapa" })).toContain("; summon snapshot save");
   });
 });
+

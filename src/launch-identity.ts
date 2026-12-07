@@ -50,6 +50,8 @@ export interface LaunchArtifactPaths {
   pid: string;
   /** Holds the launch id; written by the bootstrap, removed by the trap. */
   active: string;
+  /** Directory the trap creates (atomic `mkdir`) right before on-stop, so a second trap run skips the hook (BE-M2). */
+  onStop: string;
   /** Per-pane `<session ID>\n<REX_BLOCK>\n` file and its atomic-publication temp name. */
   pane(name: string): { file: string; tmp: string };
 }
@@ -67,6 +69,7 @@ export function launchArtifactPaths(project: string, launchId: string): LaunchAr
     manifest: join(dir, `${launchId}.json`),
     pid: join(dir, `${launchId}.pid`),
     active: join(dir, `${launchId}.active`),
+    onStop: join(dir, `${launchId}.onstop`),
     pane(name: string) {
       const file = confinedPath(dir, `${launchId}.pane.${name}`, "pane");
       return { file, tmp: `${file}.tmp` };
@@ -84,6 +87,8 @@ export interface LaunchFileSet {
   manifest?: string;
   /** The root pane's file: the proof of which session the launch created (P13 token); absent when it must stay. */
   token?: string;
+  /** The on-stop marker directory (BE-M2); absent while a trap may still run, since removing it lets on-stop run again. */
+  markers?: string[];
 }
 
 /** Every file a launch generation may own: the liveness sidecars, and (Rex) the pane files, the manifest and the token. */
@@ -95,12 +100,13 @@ export function launchArtifactFiles(project: string, launchId: string, paneOrder
     panes: paneOrder.flatMap((name, i) => (i === 0 ? [paths.pane(name).tmp] : [paths.pane(name).file, paths.pane(name).tmp])),
     manifest: paths.manifest,
     token: rootName === undefined ? undefined : paths.pane(rootName).file,
+    markers: [paths.onStop],
   };
 }
 
 /** The set as one list (listing, presence checks). */
 export function launchFileList(files: LaunchFileSet): string[] {
-  return [...files.liveness, ...files.panes, files.manifest, files.token].filter((file): file is string => file !== undefined);
+  return [...files.liveness, ...files.panes, ...(files.markers ?? []), files.manifest, files.token].filter((file): file is string => file !== undefined);
 }
 
 // --- Workspace environment (both backends) ---
@@ -158,8 +164,8 @@ function shellLaunchDir(project: string): string {
   return `"${SHELL_STATUS_DIR}/${shellDoubleQuote(project)}.launches"`;
 }
 
-/** Quoted path of this launch's pid or active file. */
-function shellArtifact(project: string, launchId: string, suffix: "pid" | "active"): string {
+/** Quoted path of this launch's pid or active file, or its on-stop marker directory. */
+function shellArtifact(project: string, launchId: string, suffix: "pid" | "active" | "onstop"): string {
   return `"${SHELL_STATUS_DIR}/${shellDoubleQuote(project)}.launches/${shellLaunchId(launchId)}.${suffix}"`;
 }
 
@@ -216,7 +222,7 @@ export function paneFileLine(project: string, launchId: string, paneName: string
 
 export interface CleanupTrapOptions {
   fish?: boolean;
-  /** Trusted shell fragment from validated config; inlined, never quoted. */
+  /** Trusted shell fragment from validated config; run by `/bin/sh -c` as one single-quoted argument. */
   onStop?: string;
   targetDir?: string;
   layout?: string;
@@ -230,9 +236,15 @@ export interface CleanupTrapOptions {
  * SE-L1: the trap runs inside the root pane with the project directory as cwd and the pane's
  * login environment. That shell is interactive, so history expansion is on: the paths in this
  * line are single-quoted, and paths with control characters are refused (typedPath). `onStop`
- * comes from a trusted `.summon` file (trust gate) and has passed confirmDangerousCommands; it is inlined as a shell fragment so pipes and redirects work, and
- * its output goes to the cleanup log, never to the terminal. escapeAppleScript is applied by
- * the AppleScript emitter at the outer boundary.
+ * comes from a trusted `.summon` file (trust gate) and has passed confirmDangerousCommands; it runs
+ * as the single-quoted script of `/bin/sh -c` (BE-M3), so pipes and redirects work, history
+ * expansion never touches it and bash, zsh and fish run it alike. Its output goes to the cleanup
+ * log, never to the terminal.
+ *
+ * BE-M2: on a hangup the trap runs twice (HUP, then EXIT). The second run repairs a first run cut
+ * short, so the removal and the snapshot stay repeatable, but on-stop runs only in the run that
+ * creates the per-launch `<id>.onstop` directory (`mkdir` is atomic). A hook killed mid-run is not
+ * run again. The marker is removed with the launch's other files.
  *
  * The trap runs after `rex kill` or a window close, when the pane's pty is already hung up. Node
  * aborts at startup when a standard descriptor is such a pty (PlatformInit saves the tty modes of
@@ -258,7 +270,9 @@ export function cleanupTrapLine(project: string, launchId: string, options: Clea
   if (options.onStop) {
     parts.push(`: >> ${shellLogFile(project)}`);
     parts.push(`chmod 600 ${shellLogFile(project)}`);
-    parts.push(`${options.onStop} </dev/null >> ${shellLogFile(project)} 2>&1`); // lint-allow-escape: onStop is a trusted command fragment from validated config (SE-L1 above)
+    // BE-M2: only the first trap run that creates the marker runs the hook; removal and the snapshot stay repeatable.
+    // BE-M3: the hook runs as one single-quoted /bin/sh argument, the same in bash, zsh and fish, with no history expansion.
+    parts.push(`mkdir ${shellArtifact(project, launchId, "onstop")} 2>/dev/null && /bin/sh -c ${shellQuote(options.onStop, options.fish)} </dev/null >> ${shellLogFile(project)} 2>&1`);
   }
 
   if (options.targetDir) {
