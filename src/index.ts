@@ -186,10 +186,11 @@ async function main(): Promise<void> {
 
     // Load config dynamically — only needed for launch/subcommand paths (not --version/--help).
     const { isFirstRun, markFirstRunSkipped } = await import("./config.js");
+    const { isInteractiveTerminal } = await import("./utils.js");
 
     // UX-H3 (#372): First-run wizard fires when no subcommand was supplied OR when targeting a directory.
     // UX-L5 (#744): only on a terminal at both ends; a scripted or piped run never starts it.
-    if (isFirstRun() && process.stdin.isTTY && process.stdout.isTTY) {
+    if (isFirstRun() && isInteractiveTerminal()) {
       const isDirectoryTarget = parsed.subcommand !== undefined && !isCommand(parsed.subcommand);
       if (parsed.subcommand === undefined || isDirectoryTarget) {
         console.log("Press Ctrl+C at any time to skip setup. Re-run later with: summon setup");

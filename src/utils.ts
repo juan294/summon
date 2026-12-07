@@ -393,6 +393,11 @@ export function debugLog(...args: unknown[]): void {
  *   - FORCE_COLOR, any other value (1, 2, 3, "true", empty) → true
  *   - Otherwise: stream.isTTY
  */
+/** Both stdin and stdout are terminals, so a prompt can be shown and answered (the first-run wizard, the trust prompt). */
+export function isInteractiveTerminal(): boolean {
+  return !!process.stdin.isTTY && !!process.stdout.isTTY;
+}
+
 export function supportsColor(stream: { isTTY?: boolean } = process.stdout): boolean {
   if (process.env["NO_COLOR"] !== undefined) return false;
   const force = process.env["FORCE_COLOR"];

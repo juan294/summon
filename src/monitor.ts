@@ -10,7 +10,7 @@ import { listProjects } from "./config.js";
 import { bold, dim, green, red, yellow, cyan, invert } from "./ui/ansi.js";
 import { getDisplayWidth, truncate } from "./ui/width.js";
 import { escapeControlChars } from "./ui/sanitize.js";
-import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled, debugLog, isDebug } from "./utils.js";
+import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled, debugLog, isDebug, isInteractiveTerminal } from "./utils.js";
 import { createMonitorInputDecoder, type MonitorInput } from "./monitor-input.js";
 import { createMonitorVisibility, type VisibilityEffects } from "./monitor-visibility.js";
 import { selfInvocation } from "./self.js";
@@ -753,7 +753,7 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     const owner: Session = {
       generation: ++generation, disposed: false, hidden: false, fallback: false, dirty: true,
       wasRaw: !!process.stdin.isRaw, decoder: createMonitorInputDecoder(),
-      visibility: createMonitorVisibility(!!process.stdin.isTTY && !!process.stdout.isTTY && process.env["SUMMON_NO_VISIBILITY"] !== "1"),
+      visibility: createMonitorVisibility(isInteractiveTerminal() && process.env["SUMMON_NO_VISIBILITY"] !== "1"),
       refreshTimer: null, visibilityTimer: null, inputTimer: null,
       onSigint: () => onSignal(owner, 130),
       onSigterm: () => onSignal(owner, 143),

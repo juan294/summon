@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { atomicWrite, confirm, PromptCancelled } from "./utils.js";
+import { atomicWrite, confirm, isInteractiveTerminal, PromptCancelled } from "./utils.js";
 import { TRUST_FILE, CONFIG_DIR } from "./paths.js";
 import { readCappedRegularFile } from "./config.js";
 import { withFileLock } from "./file-lock.js";
@@ -246,7 +246,7 @@ export interface TrustPromptIO {
 }
 
 const terminalIO = (): TrustPromptIO => ({
-  interactive: !!process.stdin.isTTY && !!process.stdout.isTTY,
+  interactive: isInteractiveTerminal(),
   confirm,
   write: (text) => { process.stdout.write(text); },
 });
