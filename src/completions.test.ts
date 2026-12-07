@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateZshCompletion, generateBashCompletion, generateFishCompletion, SUBCOMMAND_SPECS, COMMAND_FLAG_SPECS } from "./completions.js";
 import { SUBCOMMAND_NAMES } from "./commands/subcommand-names.js";
-import { VALID_KEYS, CLI_FLAGS } from "./config.js";
+import { VALID_KEYS, CLI_FLAGS, LAYOUT_NAME_RE } from "./config.js";
+import { PROJECT_NAME_RE } from "./validation.js";
 import { getPresetNames } from "./layout.js";
 
 describe("generateZshCompletion", () => {
@@ -219,6 +220,24 @@ describe("export subcommand completions", () => {
 });
 
 describe("generateFishCompletion", () => {
+  test("name filter patterns hold no fish-quote specials, so one escaping level is enough", () => {
+    for (const re of [LAYOUT_NAME_RE, PROJECT_NAME_RE]) {
+      expect(re.source).not.toMatch(/['\\]/);
+    }
+  });
+
+  test("a backslash in a filter is escaped for fish before the quote", () => {
+    const result = generateFishCompletion();
+    // Every `-a '...'` value that carries a filter must not end a fish single-quoted string early: no unescaped `'`
+    // and no lone `\` before the closing quote.
+    const filterLines = result.split("\n").filter((l) => l.includes("command grep -E"));
+    expect(filterLines.length).toBeGreaterThan(0);
+    for (const line of filterLines) {
+      const arg = line.slice(line.indexOf("-a '") + 4, line.lastIndexOf("' -d"));
+      expect(arg.replaceAll("\\\\", "").replaceAll("\\'", "")).not.toMatch(/['\\]/);
+    }
+  });
+
   test("returns a string containing 'complete -c summon'", () => {
     const result = generateFishCompletion();
     expect(result).toContain("complete -c summon");

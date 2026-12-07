@@ -490,9 +490,10 @@ complete -c summon -n '__fish_seen_subcommand_from freeze' -n '__fish_is_nth_tok
 `
     : "";
   const configKeys = VALID_KEYS.join(" ");
-  // Inside the fish single-quoted `-a` argument, so each pattern's own quotes are written `\'`. The filters keep only
-  // the names Summon accepts (FE-M3 follow-up), as bash and zsh do.
-  const fishFilter = (filter: string): string => filter.replaceAll("'", "\\'");
+  // Inside the fish single-quoted `-a` argument, where only `\` and `'` are special, so both are escaped (`\` first).
+  // The filters keep only the names Summon accepts (FE-M3 follow-up), as bash and zsh do. The name patterns hold
+  // neither character (tested), so the nested quoting inside the command substitution needs no more escaping.
+  const fishFilter = (filter: string): string => filter.replaceAll("\\", "\\\\").replaceAll("'", "\\'");
   const projects = `(cut -d= -f1 ~/.config/summon/projects 2>/dev/null | ${fishFilter(BASH_PROJECT_FILTER)})`;
   const sessions = `(ls ~/.config/summon/sessions 2>/dev/null | ${fishFilter(BASH_LAYOUT_FILTER)})`;
 
