@@ -938,8 +938,8 @@ When summon launches, config values are resolved in this order (first wins):
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `editor` | string | *(set during setup)* | Command launched in each editor pane. Set to empty for a plain shell. |
-| `sidebar` | string | `lazygit` | Command launched in the sidebar pane. Set to empty for a plain shell. |
+| `editor` | string | *(set during setup)* | Command launched in each editor pane. An empty value counts as unset; with no editor from any source, `summon` starts the setup wizard. |
+| `sidebar` | string | `lazygit` | Command launched in the sidebar pane. An empty value counts as unset, so the default applies. For a plain-shell sidebar on one launch, pass `--sidebar ""`. |
 | `panes` | integer | `2` | Number of editor panes. |
 | `editor-size` | integer | `75` | Width percentage allocated to the editor grid. The sidebar gets the remainder. |
 | `shell` | string | `true` | Shell pane toggle: `true` (shell), `false` (none), or a command to run. |
