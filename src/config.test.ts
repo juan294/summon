@@ -12,6 +12,7 @@ import {
   readKVFromString,
   resetConfigCache,
   isFirstRun,
+  markFirstRunSkipped,
   LAYOUTS_DIR,
   listCustomLayouts,
   readCustomLayout,
@@ -548,6 +549,25 @@ describe("UX-L5 (#744): first run is decided by real state, not consumed by a re
     expect(removeProject("missing")).toBe(false);
     expect(await files()).toEqual([]);
     expect(isFirstRun()).toBe(true);
+  });
+
+  it("N3: markFirstRunSkipped writes an empty config file with mode 0o600 in a 0o700 directory", async () => {
+    const fs = await import("node:fs");
+    const writeSpy = fs.writeFileSync as ReturnType<typeof vi.fn>;
+    const mkdirSpy = fs.mkdirSync as ReturnType<typeof vi.fn>;
+    writeSpy.mockClear();
+    mkdirSpy.mockClear();
+    markFirstRunSkipped();
+    expect(isFirstRun()).toBe(false);
+    expect((await files()).map((f) => f.split("/").at(-1))).toEqual(["config"]);
+    expect(mkdirSpy).toHaveBeenCalledWith(expect.any(String), { recursive: true, mode: 0o700 });
+    expect(writeSpy).toHaveBeenCalledWith(expect.stringMatching(/\/config$/), "", { mode: 0o600, flag: "wx" });
+  });
+
+  it("N3: markFirstRunSkipped never touches an existing config", () => {
+    setConfig("editor", "vim");
+    markFirstRunSkipped();
+    expect(listConfig().get("editor")).toBe("vim");
   });
 
   it("a saved setting ends first run, and an emptied config file keeps it ended", async () => {

@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { resolve, dirname, join, relative, isAbsolute } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -2058,6 +2058,54 @@ describe("CLI integration", () => {
     it("an emptied config file still counts as set up (no wizard on every run)", () => {
       const result = bareAfter([["set", "editor", "vim"], ["set", "editor"]], terminal);
       expect(result.stdout).not.toContain(SKIP_HINT);
+    });
+
+    it("N3: a skipped wizard (Ctrl+C or EOF, exit 130) counts as setup; the next bare summon shows the short usage", () => {
+      const home = mkdtempSync(join(tmpdir(), "summon-firstrun-skip-"));
+      try {
+        const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" };
+        for (const key of Object.keys(env)) if (/^(REX_|SUMMON_)/.test(key)) delete env[key];
+        const preload = join(home, "tty.mjs");
+        writeFileSync(preload, "process.stdin.isTTY = true; process.stdout.isTTY = true;\n");
+        const bare = () => spawnSync("node", ["--import", pathToFileURL(preload).href, CLI_PATH], { encoding: "utf-8", cwd: home, env, input: "", timeout: 30_000 });
+        const configDir = join(home, ".config", "summon");
+        const first = bare(); // the wizard starts; empty stdin cancels its first prompt
+        expect(first.stdout).toContain(SKIP_HINT);
+        expect(first.status).toBe(130);
+        expect(readFileSync(join(configDir, "config"), "utf-8")).toBe("");
+        expect(statSync(join(configDir, "config")).mode & 0o777).toBe(0o600);
+        expect(statSync(configDir).mode & 0o777).toBe(0o700);
+        const second = bare();
+        expect(second.status).toBe(0);
+        expect(second.stdout).not.toContain(SKIP_HINT);
+        expect(second.stdout).toContain("Usage: summon <path>");
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+
+    it("N3: a crash inside the wizard (exit 1) is not a skip and writes nothing", () => {
+      const home = mkdtempSync(join(tmpdir(), "summon-firstrun-crash-"));
+      try {
+        const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" };
+        for (const key of Object.keys(env)) if (/^(REX_|SUMMON_)/.test(key)) delete env[key];
+        // Terminals at both ends, and the wizard's first prompt throws an ordinary error.
+        const preload = join(home, "crash.mjs");
+        writeFileSync(preload, [
+          'import { createRequire, syncBuiltinESMExports } from "node:module";',
+          "process.stdin.isTTY = true; process.stdout.isTTY = true;",
+          'const readline = createRequire(import.meta.url)("node:readline");',
+          'readline.createInterface = () => { throw new Error("synthetic wizard crash"); };',
+          "syncBuiltinESMExports();",
+        ].join("\n"));
+        const result = spawnSync("node", ["--import", pathToFileURL(preload).href, CLI_PATH], { encoding: "utf-8", cwd: home, env, input: "", timeout: 30_000 });
+        expect(result.stdout).toContain(SKIP_HINT);
+        expect(result.stderr).toContain("synthetic wizard crash");
+        expect(result.status).toBe(1);
+        expect(existsSync(join(home, ".config", "summon", "config"))).toBe(false);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
     });
 
     it("stdout not a terminal (scripted or piped): no wizard and nothing written", () => {

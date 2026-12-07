@@ -185,7 +185,7 @@ async function main(): Promise<void> {
     }
 
     // Load config dynamically — only needed for launch/subcommand paths (not --version/--help).
-    const { isFirstRun } = await import("./config.js");
+    const { isFirstRun, markFirstRunSkipped } = await import("./config.js");
 
     // UX-H3 (#372): First-run wizard fires when no subcommand was supplied OR when targeting a directory.
     // UX-L5 (#744): only on a terminal at both ends; a scripted or piped run never starts it.
@@ -193,6 +193,12 @@ async function main(): Promise<void> {
       const isDirectoryTarget = parsed.subcommand !== undefined && !isCommand(parsed.subcommand);
       if (parsed.subcommand === undefined || isDirectoryTarget) {
         console.log("Press Ctrl+C at any time to skip setup. Re-run later with: summon setup");
+        // UX-L5 (N3): a skip (Ctrl+C, Esc or EOF at any wizard prompt) exits 130 and counts as setup, so the wizard
+        // does not return on every run. A crash exits 1 and writes nothing; a completed wizard has already saved.
+        process.once("exit", (code) => {
+          if (code !== 130 || !isFirstRun()) return;
+          try { markFirstRunSkipped(); } catch { /* best effort: the wizard simply shows again next time */ }
+        });
         const { runSetup } = await import("./setup.js");
         const { detectedSetupBackend } = await import("./commands/setup.js");
         // A directory target launches right after the wizard, and the launch prints the detection notices itself.

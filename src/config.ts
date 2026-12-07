@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, statSync, readdirSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { isPresetName } from "./layout.js";
 import { CONFIG_DIR, LAYOUTS_DIR } from "./paths.js";
@@ -41,6 +41,19 @@ export function resetConfigCache(): void {
  */
 export function isFirstRun(): boolean {
   return !existsSync(CONFIG_FILE);
+}
+
+/**
+ * UX-L5 (N3): an explicit skip of the first-run wizard counts as setup. Creates the config file empty, with the
+ * same directory and file modes as a normal write; an existing file is never touched.
+ */
+export function markFirstRunSkipped(): void {
+  ensureConfig();
+  try {
+    writeFileSync(CONFIG_FILE, "", { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
 }
 
 // --- Memoization cache keyed by file path ---
