@@ -10,6 +10,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -17,7 +18,8 @@ import { O_CREAT, O_EXCL, O_NOFOLLOW, O_WRONLY } from "node:constants";
 import { randomUUID } from "node:crypto";
 import { join, resolve, sep } from "node:path";
 import { SESSIONS_DIR } from "./paths.js";
-import { LAYOUT_NAME_RE } from "./config.js";
+import { LAYOUT_NAME_RE, MAX_CONFIG_FILE_BYTES } from "./config.js";
+import { PROJECT_NAME_RE } from "./validation.js";
 
 const SESSION_NAME_RE = LAYOUT_NAME_RE;
 const SESSIONS_DIR_RESOLVED = resolve(SESSIONS_DIR) + sep;
@@ -37,26 +39,40 @@ export function sessionPath(name: string): string {
 
 export function listSessions(): string[] {
   if (!existsSync(SESSIONS_DIR)) return [];
-  // BE-M4 #605: filter out orphaned .tmp files and dotfiles so they never appear as phantom entries
+  // BE-M4 #605: orphaned .tmp files and dotfiles never appear as phantom entries. SE-L3 (#741): only valid session names
+  // are listed (that rule excludes both), so a foreign file name is never printed raw and every listed name can be read.
   return readdirSync(SESSIONS_DIR)
-    .filter(f => !f.startsWith(".") && !f.endsWith(".tmp"))
+    .filter(f => isValidSessionName(f))
     .sort();
 }
 
+/**
+ * SE-L3 (#741): a session file is read like Summon's other config files. A symlink to a regular file is followed (a
+ * dotfiles checkout, see the user manual), but a FIFO, device or directory is refused before it is opened, a file over
+ * MAX_CONFIG_FILE_BYTES is refused, and each line must be a project name: a foreign file is refused by line number,
+ * never echoed. Comment and blank lines are skipped. Returns null when there is no file.
+ */
 export function readSession(name: string): string[] | null {
   const p = sessionPath(name);
   let content: string;
   try {
+    const stat = statSync(p);
+    if (!stat.isFile()) throw new Error(`Session file ${p} is not a regular file. A session must be a regular file (a symlink to one is fine).`);
+    if (stat.size > MAX_CONFIG_FILE_BYTES) throw new Error(`Session file ${p} is larger than 1 MiB.`);
     content = readFileSync(p, "utf-8");
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw err;
   }
   const projects: string[] = [];
-  for (const raw of content.replace(/\r\n?/g, "\n").split("\n")) {
+  const lines = content.replace(/\r\n?/g, "\n").split("\n");
+  for (const [index, raw] of lines.entries()) {
     const line = raw.trim();
     if (!line) continue;
     if (line.startsWith("#")) continue;
+    if (!PROJECT_NAME_RE.test(line)) {
+      throw new Error(`Session file ${p}, line ${index + 1}: not a project name (letters, digits and "_.-", 1-64 characters).`);
+    }
     projects.push(line);
   }
   return projects;

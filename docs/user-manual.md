@@ -373,7 +373,7 @@ summon ports
 
 Launch multiple registered projects at once: one Ghostty tab per project, or one Rex session per project under Rex.
 
-A *session* is a named list of registered project names stored at `~/.config/summon/sessions/<name>`. The order of projects in the file defines the launch order (the tab order under Ghostty). The file can be a symlink, for example into a dotfiles checkout: `list`, `show` and a launch read it, and `summon session add` refuses to replace it.
+A *session* is a named list of registered project names stored at `~/.config/summon/sessions/<name>`. The order of projects in the file defines the launch order (the tab order under Ghostty). The file can be a symlink, for example into a dotfiles checkout: `list`, `show` and a launch read it, and `summon session add` refuses to replace it. The file (or the file the symlink points to) must be a regular file of at most 1 MiB with one project name per line; `#` comment lines and blank lines are skipped. Summon refuses any other file with an error that names the file, and the line number for a line that is not a project name. `summon session list` shows only files whose names are valid session names.
 
 ```bash
 # Save a session

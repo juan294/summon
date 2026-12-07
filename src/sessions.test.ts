@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 import * as fs from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
 import { SESSIONS_DIR as TEST_SESSIONS_DIR } from "./paths.js";
 
 vi.mock("./paths.js", async (importOriginal) => {
@@ -252,11 +253,78 @@ describe("sessionPath traversal guard (QA-L2 #555)", () => {
   });
 });
 
+// SE-L3 (#741): a session file is Summon's own config. A symlink to a regular file stays supported (dotfiles, documented
+// in the user manual), but what the link reaches is checked like `.summon`: not a FIFO, device or directory, at most
+// 1 MiB, and every line a project name, so a foreign file is refused by line number and never printed raw.
+describe("readSession refuses what is not a session file (SE-L3, #741)", () => {
+  const outside = (label: string) => pathResolve(TEST_SESSIONS_DIR, "..", `summon-session-${label}-${process.pid}`);
+
+  it("refuses a symlink to a directory, naming the file", () => {
+    const target = outside("dir");
+    fs.mkdirSync(target, { recursive: true });
+    fs.symlinkSync(target, sessionPath("todir"));
+    try {
+      expect(() => readSession("todir")).toThrow(`Session file ${sessionPath("todir")} is not a regular file`);
+    } finally {
+      fs.rmSync(sessionPath("todir"), { force: true });
+      fs.rmSync(target, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a symlink to a FIFO without reading from it", () => {
+    const fifo = outside("fifo");
+    fs.rmSync(fifo, { force: true });
+    execFileSync("mkfifo", [fifo]);
+    fs.symlinkSync(fifo, sessionPath("tofifo"));
+    // A writer, so an unguarded read returns its line instead of blocking the test worker forever.
+    const writer = spawn("/bin/sh", ["-c", 'printf "api\\n" > "$1"', "sh", fifo], { stdio: "ignore" });
+    try {
+      expect(() => readSession("tofifo")).toThrow(`Session file ${sessionPath("tofifo")} is not a regular file`);
+    } finally {
+      writer.kill("SIGKILL");
+      fs.rmSync(sessionPath("tofifo"), { force: true });
+      fs.rmSync(fifo, { force: true });
+    }
+  });
+
+  it("refuses a file larger than 1 MiB", () => {
+    fs.writeFileSync(sessionPath("huge"), "api\n".repeat(300_000));
+    expect(() => readSession("huge")).toThrow(`Session file ${sessionPath("huge")} is larger than 1 MiB`);
+  });
+
+  it("refuses a line that is not a project name, by line number, without echoing it", () => {
+    fs.writeFileSync(sessionPath("foreign"), "# comment\napi\n\u001b]0;pwned\u0007\nweb\n");
+    let message = "";
+    try {
+      readSession("foreign");
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toBe(`Session file ${sessionPath("foreign")}, line 3: not a project name (letters, digits and "_.-", 1-64 characters).`);
+    expect(message).not.toContain("pwned");
+  });
+
+  it("accepts every registrable project name: a leading digit or underscore, dots (invariant)", () => {
+    fs.writeFileSync(sessionPath("names"), "1api\n_tools\nmy.app\nweb-2\n");
+    expect(readSession("names")).toEqual(["1api", "_tools", "my.app", "web-2"]);
+  });
+
+  it("lists only names that are valid session names, so none is printed raw", () => {
+    fs.writeFileSync(`${TEST_SESSIONS_DIR}/ok`, "api\n");
+    fs.writeFileSync(`${TEST_SESSIONS_DIR}/bad name`, "api\n");
+    fs.writeFileSync(`${TEST_SESSIONS_DIR}/evil\u001b[31m`, "api\n");
+    fs.writeFileSync(`${TEST_SESSIONS_DIR}/1digit`, "api\n");
+    expect(listSessions()).toEqual(["ok"]);
+  });
+});
+
 // QA-L2 #555: readSession non-ENOENT rethrow (lines 32-34 of sessions.ts)
 // When readFileSync throws something other than ENOENT (e.g. EACCES permission denied),
 // readSession must rethrow — it must not swallow the error or return null.
 describe("readSession non-ENOENT rethrow (QA-L2 #555)", () => {
   it("rethrows EACCES permission denied error", () => {
+    // SE-L3: the file exists (readSession checks it before reading); the read itself fails.
+    fs.writeFileSync(sessionPath("mysession"), "api\n");
     const permError = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
     vi.mocked(fs.readFileSync).mockImplementationOnce(() => {
       throw permError;
@@ -266,6 +334,7 @@ describe("readSession non-ENOENT rethrow (QA-L2 #555)", () => {
   });
 
   it("rethrows a generic Error with no .code property", () => {
+    fs.writeFileSync(sessionPath("mysession"), "api\n");
     const genericError = new Error("Unexpected I/O failure");
     vi.mocked(fs.readFileSync).mockImplementationOnce(() => {
       throw genericError;
