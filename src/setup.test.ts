@@ -4166,6 +4166,50 @@ describe("numberedSelect as shared helper (FE-M3)", () => {
     expect(result).toBe(WIZARD_BACK);
   });
 
+  /** Answers in order, then "1", so a rejected answer ends in a selection instead of an endless retry. */
+  function answerSequence(...answers: string[]): void {
+    mockQuestion.mockImplementation((_q: string, cb: (a: string) => void) => cb(answers.shift() ?? "1"));
+  }
+
+  it.each(["B", "BACK", "Back", " b "])("UX-M3: returns WIZARD_BACK for %j (case-insensitive, like the tool step)", async (input) => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    answerSequence(input);
+    const options = [{ label: "A", value: "a" }, { label: "B", value: "b" }];
+    try {
+      expect(await numberedSelect(options, "Pick: ")).toBe(WIZARD_BACK);
+    } finally { logSpy.mockRestore(); stdoutSpy.mockRestore(); }
+  });
+
+  it("UX-M3: 'B' goes back on every wizard choice step", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      answerSequence("B");
+      expect(await selectLayout()).toBe(WIZARD_BACK);
+      answerSequence("B");
+      expect(await selectShell()).toBe(WIZARD_BACK);
+      answerSequence("B");
+      expect(await selectToolFromCatalog([{ cmd: "vim", name: "Vim", desc: "Editor" }], "Editor")).toBe(WIZARD_BACK);
+    } finally { logSpy.mockRestore(); stdoutSpy.mockRestore(); }
+  });
+
+  it("UX-M3: lowercasing keeps '0' as back and numeric parsing unchanged", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const options = [{ label: "A", value: "a" }, { label: "B", value: "b" }];
+    try {
+      mockQuestion.mockImplementation((_q: string, cb: (a: string) => void) => cb("0"));
+      expect(await numberedSelect(options, "Pick: ")).toBe(WIZARD_BACK);
+      mockQuestion.mockImplementation((_q: string, cb: (a: string) => void) => cb("2"));
+      expect(await numberedSelect(options, "Pick: ")).toBe(1);
+      // A letter that is not back is still invalid, then a number is accepted.
+      answerSequence("X", "1");
+      expect(await numberedSelect(options, "Pick: ")).toBe(0);
+      expect(logSpy.mock.calls.some((c) => String(c[0]).includes("Invalid selection"))).toBe(true);
+    } finally { logSpy.mockRestore(); stdoutSpy.mockRestore(); }
+  });
+
   it("still returns index for normal numeric input", async () => {
     mockQuestion.mockImplementation((_q: string, cb: (a: string) => void) => cb("1"));
     const options = [{ label: "A", value: "a" }, { label: "B", value: "b" }];

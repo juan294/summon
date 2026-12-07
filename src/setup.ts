@@ -515,7 +515,7 @@ export const WIZARD_BACK = Symbol("WIZARD_BACK");
  * Show numbered options and prompt for selection.
  * Re-prompts on invalid input. Returns 0-based index.
  * Empty input selects defaultIdx.
- * Returns WIZARD_BACK if the user enters 'b' or 'back'.
+ * Returns WIZARD_BACK if the user enters '0', 'b' or 'back' (any letter case).
  */
 /**
  * Count the number of physical terminal rows a printed line occupies.
@@ -589,7 +589,8 @@ export async function numberedSelect(
       }
     }
 
-    const trimmed = await promptUser(promptText);
+    // UX-M3: case-insensitive like the tool step, so `B` goes back on every wizard step
+    const trimmed = (await promptUser(promptText)).toLowerCase();
 
     if (trimmed === "0" || trimmed === "b" || trimmed === "back") {
       return WIZARD_BACK;
