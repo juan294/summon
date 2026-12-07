@@ -235,6 +235,23 @@ describe("summon open --dry-run lists the rows summon open lists (review D2, D4)
     expect(run.stdout).toContain("-- summon dry-run: a real run refuses: [lost] could not be verified: unverified launch. Open the Rex app and retry, or run summon doctor.");
   });
 
+  // BE-L1 follow-up: an unregistered project whose only trace is an unreadable record is a row of the real picker; the
+  // dry run lists it too, at the same number.
+  it("lists an unregistered project whose only record is unreadable, as the real picker does", () => {
+    const seedLone = ({ root, status, register }: Sandbox) => {
+      mkdirSync(join(root, "alpha"));
+      register([["alpha", join(root, "alpha")]]);
+      writeFileSync(join(status, "lone.json"), "{");
+    };
+    const real = runOpen([], "0", seedLone);
+    const dry = runOpen(["--dry-run"], "0", seedLone);
+    expect(real.status, real.stderr).toBe(130);
+    expect(dry.status, dry.stderr).toBe(130);
+    expect(pickerRows(real.stdout)).toEqual(["1 ○ alpha stopped", "2 ○ lone unknown"]);
+    expect(pickerRows(dry.stdout)).toEqual(pickerRows(real.stdout));
+    expect(dry.wrote).toBe(false);
+  });
+
   it("a Rex launch without a record is an unknown row; the dry run runs no rex for it and writes nothing", () => {
     const run = runOpen(["--dry-run"], "1", ({ root, status }) => {
       mkdirSync(join(root, "lost"));

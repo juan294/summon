@@ -216,20 +216,13 @@ function scanStatusDir(): { recorded: string[]; launchDirProjects: string[] } {
   };
 }
 
-/** File-only picker targets for a dry run, including workspaces launched without registration. */
-export function recordedProjectDirectories(): Array<[name: string, directory: string]> {
+/**
+ * Every project a status read can list a row for (a record, launches, or a record file that does not parse, BE-L1),
+ * from one listing of STATUS_DIR: the dry-run picker reads each with PREVIEW_READ.
+ */
+export function recordedProjectNames(): string[] {
   const { recorded, launchDirProjects } = scanStatusDir();
-  const targets: Array<[string, string]> = [];
-  for (const project of new Set([...recorded, ...launchDirProjects])) {
-    const record = readStatusRecord(project);
-    if (record) {
-      targets.push([project, record.directory]);
-    } else {
-      const directories = new Set(listLaunchManifests(project).map((manifest) => manifest.directory));
-      for (const directory of directories) targets.push([project, directory]);
-    }
-  }
-  return targets;
+  return [...new Set([...recorded, ...launchDirProjects])];
 }
 
 /** A read of a record or manifest of this backend may run a process (the record port's `spawnsProcess`). */

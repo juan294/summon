@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import type { Socket } from "node:net";
 import { sym } from "./ui/symbols.js";
-import { readMaySpawn, readAllStatuses, rexBinaryPath, readProjectStatus, getGitBranch, statusesMaySpawn, recordedProjectDirectories, compareStatuses, readProjectStatuses } from "./status.js";
+import { readMaySpawn, readAllStatuses, rexBinaryPath, readProjectStatus, getGitBranch, statusesMaySpawn, recordedProjectNames, compareStatuses, readProjectStatuses } from "./status.js";
 import { isLiveState as isLiveWorkspaceState, unknownCause, unverifiedMessage } from "./status-record.js";
 import type { UnknownCause } from "./status-record.js";
 import type { ProgramState } from "./backends/rex/status.js";
@@ -377,8 +377,7 @@ const PREVIEW_READ = { reconcile: false, recordedOnly: true } as const;
  * workspaces, live first), each read with PREVIEW_READ.
  */
 export function loadPreviewRows(): ProjectRow[] {
-  const recorded = new Set(recordedProjectDirectories().map(([name]) => name));
-  const statuses = [...recorded].flatMap((name) => readProjectStatuses(name, PREVIEW_READ));
+  const statuses = recordedProjectNames().flatMap((name) => readProjectStatuses(name, PREVIEW_READ));
   // readAllStatuses' own order places the rows of unregistered workspaces as `summon open` places them.
   return rowsFromStatuses(statuses.sort(compareStatuses));
 }
