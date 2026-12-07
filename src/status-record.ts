@@ -1,6 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { STATUS_DIR } from "./paths.js";
 import { debugLog, atomicWrite, confinedPath } from "./utils.js";
+import { escapeControlChars, isDisplaySafe } from "./ui/sanitize.js";
+import { shellQuote } from "./shell-escape.js";
 import { withFileLock } from "./file-lock.js";
 import { isLaunchId, isPaneNameList, launchArtifactPaths } from "./launch-identity.js";
 import type { LaunchFileSet } from "./launch-identity.js";
@@ -82,6 +84,18 @@ export type WorkspaceState = "active" | "partial" | "stopped" | "unknown";
 /** The one reason every reader gives for a Rex record whose identity the parser discarded (plan P10). */
 export function rexIdentityMissing(project: string): string {
   return `the record has no Rex identity; run summon ${project} --new-window to relaunch`;
+}
+
+/**
+ * BE-L1: the reason given for a project whose record file exists but does not parse (invalid JSON, a failed shape
+ * check, a newer schema). A launch replaces it ("replace"); no other write treats it as absent. With the recorded
+ * directory the fix is `summon <directory>`, which works whether or not the project is registered (a registered
+ * directory launches under its registered name); a directory that is not an absolute, display-safe path is left out.
+ */
+export function recordUnreadable(project: string, directory?: string): string {
+  return isDisplaySafe(directory) && directory.startsWith("/")
+    ? `record unreadable; run summon ${shellQuote(directory)} to replace it`
+    : `record unreadable; launch ${project} again to replace it`;
 }
 
 /** The one wording every consumer prints for an `unknown` workspace (plan P10). */
@@ -173,22 +187,45 @@ function pidFilePath(projectName: string): string {
 
 // --- Write ---
 
-/** Read the record as JSON only: no liveness, no probes, no side effects. */
-export function readStatusRecord(projectName: string): WorkspaceStatus | null {
+/**
+ * BE-L1: the record file as a reader finds it: a parsed record, no file, or a file that does not parse
+ * (`modifiedAt` is its modification time, for ordering, the epoch when it cannot be read either; `directory` is the
+ * raw `directory` string of a JSON object, unvalidated, for the fix hint only).
+ */
+export type RecordFile =
+  | { kind: "record"; record: WorkspaceStatus }
+  | { kind: "absent" }
+  | { kind: "unreadable"; modifiedAt: string; directory?: string };
+
+/** Read the record file as JSON only: no liveness, no probes, no side effects. */
+export function readRecordFile(projectName: string): RecordFile {
   const filePath = statusFilePath(projectName);
+  const unreadable = (data?: unknown): RecordFile => {
+    let modifiedAt = new Date(0).toISOString();
+    try { modifiedAt = statSync(filePath).mtime.toISOString(); } catch { /* keep the epoch */ }
+    const directory = typeof data === "object" && data !== null ? (data as Record<string, unknown>)["directory"] : undefined;
+    return { kind: "unreadable", modifiedAt, ...(typeof directory === "string" ? { directory } : {}) };
+  };
   let raw: string;
   try {
     raw = readFileSync(filePath, "utf-8");
-  } catch {
-    return null;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "absent" } : unreadable();
   }
   let data: unknown;
   try {
     data = JSON.parse(raw);
   } catch {
-    return null;
+    return unreadable();
   }
-  return parseWorkspaceStatus(data);
+  const record = parseWorkspaceStatus(data, filePath);
+  return record ? { kind: "record", record } : unreadable(data);
+}
+
+/** The parsed record, or null when there is none or it does not parse (`readRecordFile` tells the two apart). */
+export function readStatusRecord(projectName: string): WorkspaceStatus | null {
+  const file = readRecordFile(projectName);
+  return file.kind === "record" ? file.record : null;
 }
 
 /**
@@ -389,17 +426,18 @@ export function ghosttyLiveness(projectName: string, status: WorkspaceStatus): "
 /**
  * Validates the raw JSON parsed from a status file. Returns a typed WorkspaceStatus
  * if all required fields have the correct types, or null if the shape is invalid.
+ * `file` is the record's path; every warning names it (BE-L3), escaped.
  */
-export function parseWorkspaceStatus(raw: unknown): WorkspaceStatus | null {
+export function parseWorkspaceStatus(raw: unknown, file = "status record"): WorkspaceStatus | null {
   if (typeof raw !== "object" || raw === null) return null;
 
   const d = raw as Record<string, unknown>;
+  const shownFile = escapeControlChars(file);
 
   // BE-M2 #491: gracefully handle future schema versions — warn and return null
   // BE-M5 #606: emit an unconditional stderr warning so users know to upgrade
   if (typeof d["version"] === "number" && d["version"] > 1) {
-    const file = typeof d["project"] === "string" ? `${d["project"]}.json` : "status file";
-    process.stderr.write(`summon: warning: ${file} was written by a newer summon; upgrade to read it\n`);
+    process.stderr.write(`summon: warning: ${shownFile} was written by a newer summon; upgrade to read it\n`);
     debugLog(`parseWorkspaceStatus: unrecognised future schema version ${d["version"]}; returning null`);
     return null;
   }
@@ -416,7 +454,7 @@ export function parseWorkspaceStatus(raw: unknown): WorkspaceStatus | null {
   // Otherwise the record keeps empty panes rather than being rejected.
   const validPanes = isPaneNameList(d["panes"]) ? d["panes"] : [];
 
-  const warn = (message: string) => process.stderr.write(`summon: warning: ${message}\n`);
+  const warn = (message: string) => process.stderr.write(`summon: warning: ${shownFile}: ${message}\n`);
 
   let launchId: string | undefined;
   if (d["launchId"] !== undefined) {

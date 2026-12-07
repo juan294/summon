@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
 import type { LaunchArtifactPaths, LaunchManifest } from "../../launch-identity.js";
-import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, readStatusRecord, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
+import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, readRecordFile, readStatusRecord, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import { inspectLock } from "../../file-lock.js";
 import type { LaunchRemoval } from "../../status-record.js";
 import type { RexWorkspaceStatus, WorkspaceState, WorkspaceStatus } from "../../status-record.js";
@@ -538,7 +538,8 @@ function plain(texts: string[]): LaunchNotice[] {
 
 function adoptNotices(project: string, deps: AdoptDeps, options: { reportLeftovers?: boolean; forLaunch?: boolean; targetDir?: string }): LaunchNotice[] {
   const reportLeftovers = options.reportLeftovers ?? true;
-  const current = readStatusRecord(project);
+  const file = readRecordFile(project);
+  const current = file.kind === "record" ? file.record : null;
   if (current && !current.launchId) return options.forLaunch ? [] : plain([`${project} has a record from an older Summon; run summon ${project} to replace it`]);
   const gen = current?.launchId ?? null;
   // One `ls` per server for the whole call, the current record included (PE-L1).
@@ -624,7 +625,10 @@ function adoptNotices(project: string, deps: AdoptDeps, options: { reportLeftove
 
   // PASS 2: mutations in startedAt order, each under the lock with the generation read above.
   const notices: LaunchNotice[] = [];
-  const superseded = `another launch of ${project} published meanwhile; nothing adopted or removed`;
+  // BE-L1: a record file that does not parse refuses every write but a launch's; no other launch is involved.
+  const superseded = file.kind === "unreadable"
+    ? `${project} record unreadable; nothing adopted or removed until a launch of ${project} replaces it`
+    : `another launch of ${project} published meanwhile; nothing adopted or removed`;
   // Preserve oldest-first recovery within a checkout. An explicit launch prefers a confirmed live orphan of that checkout.
   const requested = options.targetDir;
   const preferred = requested && decisions.find(d => d.kind === "adopt" && sameProjectDirectory(d.manifest.directory, requested));

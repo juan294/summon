@@ -11,9 +11,9 @@ import { randomBytes } from "node:crypto";
 export const SAFE_COMMAND_RE = /^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$/;
 
 /**
- * Write `content` to `path` atomically: first write to `${path}.tmp`, then
- * rename (which is atomic on POSIX) to the final path. This prevents a crash
- * mid-write from leaving a truncated or corrupt file.
+ * Write `content` to `path` atomically: first write to a temporary file unique to this
+ * call (`<path>.<pid>.<random hex>.tmp`), then rename it (atomic on POSIX) to the final
+ * path. This prevents a crash mid-write from leaving a truncated or corrupt file.
  *
  * Accepts the same optional options as `writeFileSync` (mode, encoding, etc.).
  */
