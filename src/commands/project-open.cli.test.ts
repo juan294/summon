@@ -44,7 +44,8 @@ type Run = { status: number | null; stdout: string; stderr: string; rexCalled: b
 /**
  * Registered: alpha (never launched), beta (a Rex record that ended), gamma (a Rex record without an end: live as
  * recorded). Recorded but unregistered: delta (a Ghostty record whose launch sidecars are gone: stopped) and echo (a
- * Rex record without an identity: unknown, as every reader treats it).
+ * Rex record without an identity: unknown, as every reader treats it); zeta (a stopped Ghostty record in delta's
+ * folder, so its recorded name differs from the folder name).
  */
 function runOpen(args: string[], answer: string): Run {
   const root = join(tempRoot, `case-${caseIndex++}`);
@@ -61,6 +62,7 @@ function runOpen(args: string[], answer: string): Run {
   writeFileSync(join(status, "beta.json"), record("beta", join(root, "beta"), "2026-12-01T10:00:00.000Z", { backend: "rex", rex: REX_IDENTITY, endedAt: "2026-12-01T11:00:00.000Z" }));
   writeFileSync(join(status, "gamma.json"), record("gamma", join(root, "gamma"), new Date(Date.now() - 60_000).toISOString(), { backend: "rex", rex: REX_IDENTITY }));
   writeFileSync(join(status, "delta.json"), record("delta", join(root, "delta"), "2026-12-02T10:00:00.000Z", { backend: "ghostty", launchId: "00000000-0000-4000-8000-000000000001" }));
+  writeFileSync(join(status, "zeta.json"), record("zeta", join(root, "delta"), "2026-12-01T09:00:00.000Z", { backend: "ghostty", launchId: "00000000-0000-4000-8000-000000000002" }));
   writeFileSync(join(status, "echo.json"), record("echo", join(root, "delta"), "2026-12-03T10:00:00.000Z", { backend: "rex" }));
   writeFakeRex(join(binDir, "rex"), `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "x"); process.exit(1);\n`);
   const before = tree(home);
@@ -80,8 +82,8 @@ describe("summon open --dry-run (UX-M1)", () => {
     const run = runOpen(["--dry-run"], "1");
     expect(run.status, run.stderr).toBe(0);
     const rows = run.stdout.split("\n").filter((line) => /^\s+\d\s{2}/.test(line)).map((line) => line.trim().split(/\s+/).slice(0, 4).join(" "));
-    expect(rows).toEqual(["1 ● gamma active", "2 ○ alpha stopped", "3 ○ beta stopped", "4 ○ delta stopped", "5 ○ echo unknown"]);
-    expect(run.stdout).toContain("1 active / 5 total");
+    expect(rows).toEqual(["1 ● gamma active", "2 ○ alpha stopped", "3 ○ beta stopped", "4 ○ delta stopped", "5 ○ zeta stopped", "6 ○ echo unknown"]);
+    expect(run.stdout).toContain("1 active / 6 total");
     expect(run.stdout).toContain("-- summon dry-run: a real run switches to [gamma] (as recorded; a dry run asks Rex nothing) and launches nothing");
     expect(run.stdout).not.toContain("-- Target:");
     expect(run.stderr).not.toContain("is recorded but not registered");
@@ -98,10 +100,19 @@ describe("summon open --dry-run (UX-M1)", () => {
   });
 
   it("says a real run refuses an unknown row, and previews nothing", () => {
-    const run = runOpen(["--dry-run"], "5");
+    const run = runOpen(["--dry-run"], "6");
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toContain("-- summon dry-run: a real run refuses: [echo] could not be verified:");
     expect(run.stdout).not.toContain("-- Target:");
+    expect(run.rexCalled).toBe(false);
+    expect(run.wrote).toBe(false);
+  });
+
+  it("previews a stopped unregistered row under its recorded name, not its folder name, as a real run launches it", () => {
+    const run = runOpen(["--dry-run"], "5");
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toContain("SUMMON_TAB_TITLE=zeta");
+    expect(run.stdout).not.toContain("SUMMON_TAB_TITLE=delta");
     expect(run.rexCalled).toBe(false);
     expect(run.wrote).toBe(false);
   });
