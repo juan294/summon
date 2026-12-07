@@ -4,12 +4,13 @@
  * the exact native identity, Rex through the shared pre-flight (plan P10) and the caller's app (P7).
  */
 import { recordedDirectoryConflict } from "./project-directory.js";
-import { readStatus } from "./status.js";
+import { resolveRecordStatus } from "./status.js";
 import { workspaceBackendFor } from "./backends/workspace.js";
 import type { FocusResult } from "./backends/port.js";
 import { PROJECT_NAME_RE } from "./validation.js";
 import { listLaunchManifests } from "./launch-identity.js";
 import { readRecordFile, recordUnreadable, unverifiedMessage } from "./status-record.js";
+import type { RecordFile, WorkspaceStatus } from "./status-record.js";
 
 /**
  * AR-M2: what `focus`, `inspect` and `title` say when nothing is recorded at all, before any backend is chosen (a
@@ -23,22 +24,25 @@ export function noRecordMessage(project: string): string {
 
 /**
  * BE-L1: what `focus`, `inspect` and `title` say when the record file exists but does not parse (the `unknown` row a
- * status read lists, with its fix); undefined when the file parses or is absent.
+ * status read lists, with its fix); undefined when the file parses or is absent. `file` is the caller's one read.
  */
-export function unreadableRecordMessage(project: string): string | undefined {
-  const file = readRecordFile(project);
+export function unreadableRecordMessage(project: string, file: RecordFile): string | undefined {
   return file.kind === "unreadable" ? unverifiedMessage(project, recordUnreadable(project, file.directory), "record-unreadable") : undefined;
+}
+
+/** Focus a record the caller already read; a different selected directory is refused before the backend runs. */
+export function focusRecorded(projectName: string, record: WorkspaceStatus, paneName?: string, directory?: string): FocusResult {
+  const status = resolveRecordStatus(projectName, record);
+  const conflict = directory ? recordedDirectoryConflict(projectName, status.directory, directory) : undefined;
+  if (conflict) return { kind: "unavailable", code: "unavailable", reason: conflict };
+  return workspaceBackendFor(status.backend).focus(projectName, status, paneName);
 }
 
 /** Focus only a recorded exact identity. Legacy/stale records never launch implicitly. */
 export function focusWorkspace(projectName: string, paneName?: string, directory?: string): FocusResult {
-  const valid = PROJECT_NAME_RE.test(projectName);
-  const status = valid ? readStatus(projectName) : null;
-  if (valid && !status) {
-    const unreadable = unreadableRecordMessage(projectName);
-    return unreadable ? { kind: "unavailable", code: "unavailable", reason: unreadable } : { kind: "unavailable", code: "missing", reason: noRecordMessage(projectName) };
-  }
-  const conflict = directory && status ? recordedDirectoryConflict(projectName, status.directory, directory) : undefined;
-  if (conflict) return { kind: "unavailable", code: "unavailable", reason: conflict };
-  return workspaceBackendFor(status?.backend).focus(projectName, status, paneName);
+  if (!PROJECT_NAME_RE.test(projectName)) return workspaceBackendFor(undefined).focus(projectName, null, paneName);
+  const file = readRecordFile(projectName);
+  if (file.kind === "record") return focusRecorded(projectName, file.record, paneName, directory);
+  const unreadable = unreadableRecordMessage(projectName, file);
+  return unreadable ? { kind: "unavailable", code: "unavailable", reason: unreadable } : { kind: "unavailable", code: "missing", reason: noRecordMessage(projectName) };
 }

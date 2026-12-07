@@ -102,6 +102,14 @@ export function readStatus(projectName: string, options: ReadOptions = {}): Reso
   return resolveStatus(projectName, newStatusRead(options));
 }
 
+/**
+ * The status of a record the caller already read (`readRecordFile`), as `readStatus` gives it: a caller that branches
+ * on the record file (focus, inspect, title) reads it once, so its warnings print once.
+ */
+export function resolveRecordStatus(projectName: string, record: WorkspaceStatus, options: ReadOptions = {}): ResolvedStatus {
+  return newStatusRead(options).resolveRecord(projectName, record, []);
+}
+
 const UNVERIFIED_LAUNCH = "unverified launch";
 
 type UnreadableRecord = Extract<RecordFile, { kind: "unreadable" }>;
