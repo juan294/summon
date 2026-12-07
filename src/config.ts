@@ -133,7 +133,8 @@ function parseCommentsFromString(content: string): Array<{ line: string; beforeK
   return comments;
 }
 
-const MAX_CONFIG_FILE_BYTES = 1_048_576; // 1 MiB
+/** The largest config file Summon reads (1 MiB); `.summon` (trust.ts) and a project's package.json (ports.ts) share it. */
+export const MAX_CONFIG_FILE_BYTES = 1_048_576;
 
 export function readKVFile(path: string): Map<string, string> {
   let content: string;

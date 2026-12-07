@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync, promises as fsPromises } from "node:fs";
 import { join } from "node:path";
-import { readKVFromString, listProjects } from "./config.js";
+import { MAX_CONFIG_FILE_BYTES, readKVFromString, listProjects } from "./config.js";
 import { readAllStatuses } from "./status.js";
 import type { ResolvedStatus } from "./status.js";
 import { isLiveState } from "./status-record.js";
@@ -94,7 +94,7 @@ export async function detectProjectPorts(
     try {
       // BE-H2 (#591): skip files larger than 1MB to prevent DoS via oversized package.json
       const pkgStat = statSync(pkgPath);
-      if (pkgStat.size <= 1_048_576) {
+      if (pkgStat.size <= MAX_CONFIG_FILE_BYTES) {
         const pkg = JSON.parse(readFileSync(pkgPath, "utf-8")) as {
           scripts?: Record<string, string>;
         };
