@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
 import { join, sep } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -28,6 +28,11 @@ const {
   writeLaunchManifest,
   readLaunchManifest,
   listLaunchManifests,
+  ghosttyRootSetup,
+  rootSetupLine,
+  writeRootSetup,
+  removeRootSetup,
+  exportLine,
 } = await import("./launch-identity.js");
 import type { LaunchManifest } from "./launch-identity.js";
 
@@ -330,3 +335,86 @@ describe("the trap runs the binary that created the launch (guide F4)", () => {
   });
 });
 
+describe("Ghostty root-pane setup script (SE-M2, BE-M3)", () => {
+  const TRICKY = `it's "quoted" \\ back$slash \`tick\` !bang`;
+  const setupInput = (loginShell: string) => ({
+    projectName: "chapa",
+    launchId: ID,
+    targetDir: "/tmp/chapa",
+    onStop: "echo bye",
+    envVars: { API_TOKEN: "s3cr3t-value", TRICKY },
+    starshipConfigPath: "/tmp/star ship.toml",
+    loginShell,
+  });
+
+  it("is written 0600 inside the 0700 launch directory, and removed when the launch fails before the shell read it", () => {
+    writeRootSetup("chapa", ID, ghosttyRootSetup(setupInput("/bin/zsh")));
+    const paths = launchArtifactPaths("chapa", ID);
+    expect(statSync(paths.dir).mode & 0o777).toBe(0o700);
+    expect(statSync(paths.setup).mode & 0o777).toBe(0o600);
+    removeRootSetup("chapa", ID);
+    expect(existsSync(paths.setup)).toBe(false);
+    removeRootSetup("chapa", ID); // a missing file is fine
+  });
+
+  it("the typed line names only the per-launch file, never a value", () => {
+    const line = rootSetupLine("chapa", ID);
+    expect(line).toBe(` . '${launchArtifactPaths("chapa", ID).setup}'`);
+    expect(rootSetupLine("chapa", ID, true)).toBe(` source '${launchArtifactPaths("chapa", ID).setup}'`);
+  });
+
+  it("holds the exports, then the bootstrap, then the trap, in the POSIX form for bash and zsh", () => {
+    const script = ghosttyRootSetup(setupInput("/bin/zsh"));
+    expect(ghosttyRootSetup(setupInput("/bin/bash"))).toBe(script);
+    const lines = script.trimEnd().split("\n");
+    expect(lines[0]).toBe(`rm -f '${launchArtifactPaths("chapa", ID).setup}'`);
+    expect(lines.slice(1, 6)).toEqual([
+      "export SUMMON_WORKSPACE='1'",
+      "export SUMMON_TAB_TITLE='chapa'",
+      "export STARSHIP_CONFIG='/tmp/star ship.toml'",
+      "export API_TOKEN='s3cr3t-value'",
+      `export TRICKY=${shellQuoteForTest(TRICKY)}`,
+    ]);
+    expect(lines[6]).toBe(bootstrapLine("chapa", ID));
+    expect(lines[7]).toBe(cleanupTrapLine("chapa", ID, { onStop: "echo bye", targetDir: "/tmp/chapa" }));
+    expect(lines).toHaveLength(8);
+  });
+
+  it("uses the fish form when the login shell is fish (BE-M3; generated text only, fish itself is not run here)", () => {
+    const script = ghosttyRootSetup(setupInput("/opt/homebrew/bin/fish"));
+    expect(script).toContain("set -gx API_TOKEN 's3cr3t-value'\n");
+    expect(script).toContain(`set -gx TRICKY ${shellQuoteForTest(TRICKY.replaceAll("\\", "\\\\"))}\n`);
+    expect(script).toContain('"$fish_pid"');
+    expect(script).not.toContain('"$$"');
+    expect(script).toContain("function __summon_cleanup --on-event fish_exit --on-signal HUP;");
+    expect(script).not.toContain("trap '__summon_cleanup'");
+  });
+
+  it("refuses an environment key that is not an identifier", () => {
+    expect(() => exportLine("BAD KEY=x")).toThrow("Invalid environment variable");
+    expect(() => exportLine("NOEQUALS")).toThrow("Invalid environment variable");
+  });
+
+  for (const shell of [["bash", "--norc", "--noprofile", "-i"], ["zsh", "-f", "-i"]] as const) {
+    const available = spawnSync(shell[0], ["-c", "exit 0"]).status === 0;
+    it.skipIf(!available)(`${shell[0]}: the typed line exports every value unchanged and removes the file (SE-M2)`, () => {
+      const home = mkdtempSync(join(tmpdir(), "summon-setup-home-"));
+      try {
+        writeRootSetup("chapa", ID, ghosttyRootSetup(setupInput(`/bin/${shell[0]}`)));
+        const input = [rootSetupLine("chapa", ID), 'printf "<%s>\\n" "$API_TOKEN" "$TRICKY" "$STARSHIP_CONFIG" "$SUMMON_WORKSPACE"', "exit", ""].join("\n");
+        const result = spawnSync(shell[0], shell.slice(1), { input, encoding: "utf-8", env: { PATH: process.env["PATH"], HOME: home, TERM: "dumb" }, timeout: 20_000 });
+        expect(result.stdout, result.stderr).toContain(`<s3cr3t-value>\n<${TRICKY}>\n</tmp/star ship.toml>\n<1>\n`);
+        expect(existsSync(launchArtifactPaths("chapa", ID).setup)).toBe(false);
+        // The bootstrap ran in that shell; its trap removed the sidecars again at exit.
+        expect(existsSync(join(home, ".config", "summon", "status", "chapa.launches"))).toBe(true);
+        expect(existsSync(join(home, ".config", "summon", "status", "chapa.launches", `${ID}.active`))).toBe(false);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+function shellQuoteForTest(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}

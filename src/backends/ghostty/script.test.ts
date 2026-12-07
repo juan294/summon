@@ -1,13 +1,14 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { generateAppleScript, generateTreeAppleScript, generateFocusScript } from "./script.js";
 import * as scriptModule from "./script.js";
 import { planLayout, getPreset } from "../../layout.js";
 import { collectLeaves, buildTreePlan } from "../../tree.js";
 import type { TreeLayoutPlan, LayoutNode } from "../../tree.js";
+import { ghosttyRootSetup, launchArtifactPaths, resolveLoginShell, rootSetupLine } from "../../launch-identity.js";
+import { escapeAppleScript } from "../../shell-escape.js";
 
 /** Fixed launch id for script expectations (plan P12: every per-launch path carries it). */
 const LAUNCH_ID = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f";
-const LAUNCH_DIR = `$HOME/.config/summon/status/myapp.launches`;
 
 describe("generateAppleScript", () => {
   it("generates valid AppleScript structure", () => {
@@ -29,21 +30,12 @@ describe("generateAppleScript", () => {
     expect(script).toContain('set initial working directory of cfg to "/Users/me/code/myapp"');
   });
 
-  it("repairs cleanup directory and log permissions before running on-stop", () => {
-    const plan = planLayout();
-    const script = generateAppleScript(
-      plan,
-      "/tmp/project",
-      null,
-      undefined,
-      "project",
-      "echo done",
-      LAUNCH_ID,
-    );
+  it("repairs cleanup directory and log permissions before running on-stop (in the root-pane setup script)", () => {
+    const setup = ghosttyRootSetup({ projectName: "project", launchId: LAUNCH_ID, targetDir: "/tmp/project", onStop: "echo done", envVars: undefined, starshipConfigPath: null, loginShell: "/bin/zsh" });
 
-    expect(script).toMatch(/chmod 700 .*\.config\/summon.*\.config\/summon\/logs/);
-    expect(script).toMatch(/chmod 600 .*cleanup-project\.log/);
-    expect(script.indexOf("chmod 600")).toBeLessThan(script.indexOf("echo done"));
+    expect(setup).toMatch(/chmod 700 .*\.config\/summon.*\.config\/summon\/logs/);
+    expect(setup).toMatch(/chmod 600 .*cleanup-project\.log/);
+    expect(setup.indexOf("chmod 600")).toBeLessThan(setup.indexOf("echo done"));
   });
 
   it("full preset creates correct splits", () => {
@@ -1677,115 +1669,133 @@ describe("tab title", () => {
   });
 });
 
-describe("status trap", () => {
-  it("generateAppleScript injects trap when projectName provided", () => {
-    const plan = planLayout();
-    const script = generateAppleScript(plan, "/tmp/test", null, undefined, "myapp", undefined, LAUNCH_ID);
-    expect(script).toContain("trap");
-    expect(script).toContain(`${LAUNCH_ID}.active`);
-    expect(script).toContain(`${LAUNCH_ID}.pid`);
-    expect(script).toContain("EXIT HUP");
+/** The text typed into a pane: every `input text` payload sent to `pane`, AppleScript escaping undone. */
+function typedInto(script: string, pane: string): string[] {
+  const typed: string[] = [];
+  for (const line of script.split("\n")) {
+    const match = /^\s*input text "(.*)" to (\S+)$/.exec(line);
+    if (match && match[2] === pane) typed.push(match[1]!.replace(/\\(["\\])/g, "$1"));
+  }
+  return typed;
+}
+
+function twoPaneTree(): TreeLayoutPlan {
+  const tree: LayoutNode = {
+    type: "split",
+    direction: "right",
+    first: { type: "pane", name: "a", command: "vim" },
+    second: { type: "pane", name: "b", command: "bash" },
+  };
+  return {
+    tree,
+    leaves: collectLeaves(tree),
+    focusPane: "a",
+    autoResize: false,
+    editorSize: 75,
+    fontSize: null,
+    newWindow: false,
+    newTab: false,
+    fullscreen: false,
+    maximize: false,
+    float: false,
+    cleanRestoredPanes: false,
+  };
+}
+
+describe("root pane setup of a tracked launch (SE-M2)", () => {
+  const ENV = { API_TOKEN: "s3cr3t-value", QUOTED: `it's "x" \\ $y` };
+
+  it("types one fixed line that sources the per-launch setup script, then cd and clear", () => {
+    const script = generateAppleScript(planLayout(), "/tmp/test", "/tmp/star.toml", ENV, "myapp", "echo bye", LAUNCH_ID, "/bin/zsh");
+    expect(typedInto(script, "paneRoot")).toEqual([rootSetupLine("myapp", LAUNCH_ID), "cd '/tmp/test'", "clear"]);
+    expect(rootSetupLine("myapp", LAUNCH_ID)).toBe(` . '${launchArtifactPaths("myapp", LAUNCH_ID).setup}'`);
   });
 
-  it("generateAppleScript omits trap when no projectName", () => {
-    const plan = planLayout();
-    const script = generateAppleScript(plan, "/tmp/test");
-    expect(script).not.toContain("myapp.launches");
+  it("never types an environment value, the bootstrap, the trap or the on-stop hook into any pane", () => {
+    for (const script of [
+      generateAppleScript(planLayout({ newWindow: true }), "/tmp/test", "/tmp/star.toml", ENV, "myapp", "echo bye", LAUNCH_ID, "/bin/zsh"),
+      generateTreeAppleScript(twoPaneTree(), "/tmp/test", "/tmp/star.toml", ENV, "myapp", "echo bye", LAUNCH_ID, "/bin/zsh"),
+    ]) {
+      const typed = script.split("\n").filter((line) => line.includes("input text") || line.includes("initial input")).join("\n");
+      for (const forbidden of ["s3cr3t-value", "QUOTED", "export ", "STARSHIP_CONFIG", "__summon_cleanup", "echo bye", "printf"]) {
+        expect(typed).not.toContain(forbidden);
+      }
+    }
+  });
+
+  it("the tree root pane sources its setup before its cd and command", () => {
+    const script = generateTreeAppleScript(twoPaneTree(), "/tmp/test", null, ENV, "myproject", undefined, LAUNCH_ID, "/bin/zsh");
+    const rootVar = script.match(/set (\S+) to terminal 1 of selected tab of win/)![1]!;
+    expect(typedInto(script, rootVar)).toEqual([rootSetupLine("myproject", LAUNCH_ID), "cd '/tmp/test'", "clear", "vim"]);
+  });
+
+  it("an untracked script (no project) keeps typing its exports and has no setup line or trap", () => {
+    const script = generateAppleScript(planLayout(), "/tmp/test", null, { NODE_ENV: "dev" }, undefined, undefined, undefined, "/bin/zsh");
+    expect(typedInto(script, "paneRoot")).toEqual(["export SUMMON_WORKSPACE='1'", "export NODE_ENV='dev'", "cd '/tmp/test'", "clear"]);
     expect(script).not.toContain("__summon_cleanup");
+    expect(script).not.toContain(".setup");
   });
 
-  it("generateAppleScript requires a launchId when projectName is provided", () => {
-    const plan = planLayout();
-    expect(() => generateAppleScript(plan, "/tmp/test", null, undefined, "myapp")).toThrow("launchId is required");
+  it("requires a launchId when projectName is provided", () => {
+    expect(() => generateAppleScript(planLayout(), "/tmp/test", null, undefined, "myapp")).toThrow("launchId is required");
   });
 
-  it("generateTreeAppleScript injects trap when projectName provided", () => {
-    const tree: LayoutNode = {
-      type: "split",
-      direction: "right",
-      first: { type: "pane", name: "a", command: "vim" },
-      second: { type: "pane", name: "b", command: "bash" },
-    };
-    const leaves = collectLeaves(tree);
-    const plan: TreeLayoutPlan = {
-      tree,
-      leaves,
-      focusPane: "a",
-      autoResize: false,
-      editorSize: 75,
-      fontSize: null,
-      newWindow: false,
-      newTab: false,
-      fullscreen: false,
-      maximize: false,
-      float: false,
-      cleanRestoredPanes: false,
-    };
-    const script = generateTreeAppleScript(plan, "/tmp/test", null, undefined, "myproject", undefined, LAUNCH_ID);
-    expect(script).toContain("trap");
-    expect(script).toContain(`myproject.launches/${LAUNCH_ID}.active`);
-    expect(script).toContain(`myproject.launches/${LAUNCH_ID}.pid`);
+  it("quotes the setup path whatever the project name holds", () => {
+    for (const projectName of ['my"app', "my`app`", "my$app", "my\\app", "it's"]) {
+      const script = generateAppleScript(planLayout(), "/tmp/p", null, undefined, projectName, undefined, LAUNCH_ID, "/bin/zsh");
+      expect(typedInto(script, "paneRoot")[0]).toBe(rootSetupLine(projectName, LAUNCH_ID));
+      expect(script).toContain(`input text "${escapeAppleScript(rootSetupLine(projectName, LAUNCH_ID))}" to paneRoot`);
+    }
   });
 
-  it("writes the root shell pid sidecar under the launch directory when projectName provided", () => {
-    const plan = planLayout();
-    const script = generateAppleScript(plan, "/tmp/test", null, undefined, "myapp", undefined, LAUNCH_ID);
-    expect(script).toContain(`mkdir -p \\"${LAUNCH_DIR}\\" && chmod 700 \\"${LAUNCH_DIR}\\"`);
-    expect(script).toContain(`printf '%s\\\\n' \\"$$\\" > \\"${LAUNCH_DIR}/${LAUNCH_ID}.pid\\"`);
-  });
-
-  it("writes the active marker (holding the launch id) after the pid sidecar (pid-then-marker ordering)", () => {
-    const plan = planLayout();
-    const script = generateAppleScript(plan, "/tmp/test", null, undefined, "myapp", undefined, LAUNCH_ID);
-    expect(script).toContain(`printf '%s\\\\n' '${LAUNCH_ID}' > \\"${LAUNCH_DIR}/${LAUNCH_ID}.active\\"`);
-    // pid must appear before marker in the script
-    const pidIdx = script.indexOf(`${LAUNCH_ID}.pid`);
-    const markerIdx = script.indexOf(`${LAUNCH_ID}.active`);
-    expect(pidIdx).toBeLessThan(markerIdx);
-  });
-
-  it("the trap removes only this launch's pid and active files and passes --launch to snapshot save", () => {
-    const plan = planLayout();
-    const script = generateAppleScript(plan, "/tmp/test", null, undefined, "myapp", undefined, LAUNCH_ID);
-    expect(script).toContain(`rm -f \\"${LAUNCH_DIR}/${LAUNCH_ID}.pid\\" \\"${LAUNCH_DIR}/${LAUNCH_ID}.active\\" 2>/dev/null`);
-    expect(script).toContain(`--launch '${LAUNCH_ID}'`);
-    // The legacy per-project paths and the record are never named by the new trap (P12).
-    expect(script).not.toContain("status/myapp.active");
-    expect(script).not.toContain("status/myapp.pid");
-    expect(script).not.toContain("myapp.json");
-  });
-
-  it("routes project name through shellDoubleQuote in pid-then-marker bootstrap", () => {
-    const plan = planLayout();
-    const script = generateAppleScript(plan, "/tmp/test", null, undefined, 'my"proj', undefined, LAUNCH_ID);
-    // shellDoubleQuote('my"proj') → my\"proj; escapeAppleScript → my\\\"proj (3 backslashes + quote)
-    expect(script).toContain(`my\\\\\\"proj.launches/${LAUNCH_ID}.pid`);
-    expect(script).toContain(`my\\\\\\"proj.launches/${LAUNCH_ID}.active`);
+  it("quotes a target directory holding a double quote in the typed cd", () => {
+    const script = generateAppleScript(planLayout(), '/tmp/a"b', null, undefined, "proj", undefined, LAUNCH_ID, "/bin/zsh");
+    expect(script).toContain(`input text "cd '/tmp/a\\"b'" to paneRoot`);
   });
 });
 
-describe("emitCleanupTrap — meta-char payloads", () => {
-  const cases: Array<{ field: string; raw: string; expectedSub: string }> = [
-    { field: "projectName", raw: 'my"app',   expectedSub: 'my\\"app' },
-    // shellDoubleQuote adds one backslash; escapeAppleScript doubles it → 2 backslashes in script
-    { field: "projectName", raw: "my`app`",  expectedSub: "my\\\\`app\\\\`" },
-    { field: "projectName", raw: "my$app",   expectedSub: "my\\\\$app" },
-    { field: "projectName", raw: "my\\app",  expectedSub: "my\\\\\\\\app" },
-    { field: "targetDir",   raw: '/tmp/a"b', expectedSub: 'a\\"b' },
-    // onStop is inlined directly: " → \" (escapeAppleScript only, no eval wrapper)
-    { field: "onStop",      raw: 'echo "x"', expectedSub: 'echo \\"x\\"' },
-  ];
+describe("login shell form of the typed lines (BE-M3)", () => {
+  const FISH = "/opt/homebrew/bin/fish";
 
-  for (const c of cases) {
-    it(`escapes ${c.field} containing ${JSON.stringify(c.raw)}`, () => {
-      const plan = planLayout();
-      const targetDir = c.field === "targetDir" ? c.raw : "/tmp/p";
-      const projectName = c.field === "projectName" ? c.raw : "proj";
-      const onStop = c.field === "onStop" ? c.raw : undefined;
-      const script = generateAppleScript(plan, targetDir, null, undefined, projectName, onStop, LAUNCH_ID);
-      expect(script).toContain(c.expectedSub);
-    });
-  }
+  it("bash and zsh produce the same script, the one the default SHELL gives", () => {
+    vi.stubEnv("SHELL", "/bin/zsh");
+    try {
+      const cases: Array<(shell?: string) => string> = [
+        (shell) => generateAppleScript(planLayout(getPreset("full")), "/tmp/my dir", "/tmp/star.toml", { A: "b" }, "myapp", "echo bye", LAUNCH_ID, shell),
+        (shell) => generateAppleScript(planLayout(), "/tmp/it's here!\\x", null, { A: "b\\c" }, undefined, undefined, undefined, shell),
+        (shell) => generateTreeAppleScript(twoPaneTree(), "/tmp/test", null, undefined, "myapp", undefined, LAUNCH_ID, shell),
+      ];
+      for (const make of cases) {
+        expect(make("/bin/bash")).toBe(make("/bin/zsh"));
+        expect(make(undefined)).toBe(make("/bin/zsh"));
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("a fish login shell gets `source` and fish quoting in the typed lines (generated text only; fish is not run here)", () => {
+    const script = generateAppleScript(planLayout(), "/tmp/a\\b c", null, undefined, "myapp", undefined, LAUNCH_ID, FISH);
+    expect(typedInto(script, "paneRoot")).toEqual([rootSetupLine("myapp", LAUNCH_ID, true), "cd '/tmp/a\\\\b c'", "clear"]);
+    expect(rootSetupLine("myapp", LAUNCH_ID, true).startsWith(" source '")).toBe(true);
+  });
+
+  it("an untracked fish script types `set -gx` exports", () => {
+    const script = generateAppleScript(planLayout(), "/tmp/test", null, { NODE_ENV: "dev" }, undefined, undefined, undefined, FISH);
+    expect(typedInto(script, "paneRoot").slice(0, 2)).toEqual(["set -gx SUMMON_WORKSPACE '1'", "set -gx NODE_ENV 'dev'"]);
+  });
+
+  it("follows $SHELL by default, like the Rex path", () => {
+    vi.stubEnv("SHELL", FISH);
+    try {
+      // resolveLoginShell falls back to zsh for a SHELL that does not exist; this Mac may not have fish.
+      const expected = resolveLoginShell().endsWith("/fish");
+      const script = generateAppleScript(planLayout(), "/tmp/test", null, undefined, "myapp", undefined, LAUNCH_ID);
+      expect(typedInto(script, "paneRoot")[0]).toBe(rootSetupLine("myapp", LAUNCH_ID, expected));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe("generateFocusScript", () => {

@@ -837,7 +837,7 @@ Use cases:
 
 Environment variables are layered: CLI flags override `.summon`, which overrides machine config.
 
-**Environment values run before the shell starts.** Both backends apply `env.<KEY>` values (from machine config, a trusted `.summon` file and `--env`) to each pane before its login shell starts, so a variable can change what the shell and the tools in it run. Summon ignores the keys that load startup files, run a command or inject options, and prints `summon: warning: ignoring denylisted env var key "<KEY>" from <source>.` for each one: `ENV`, `BASH_ENV`, `SHELL`, `PS1`, `PROMPT`, `PROMPT_COMMAND`, `CDPATH`, `IFS`, `NODE_OPTIONS`, `PERL5OPT`, `RUBYOPT`, `PYTHONSTARTUP`, `PAGER`, `EDITOR`, `VISUAL`, `GIT_EDITOR`, `GIT_PAGER`, `GIT_SSH_COMMAND`, `GIT_EXTERNAL_DIFF`, `GIT_ASKPASS`, `SSH_ASKPASS`, `LESSOPEN`, `LESSCLOSE`, and every key that starts with `DYLD_`, `LD_` or `GIT_CONFIG`. `HOME` stays allowed. `PATH`, `PYTHONPATH` and `ZDOTDIR` also stay allowed because users set them on purpose, but they change what runs: `PATH` and `PYTHONPATH` decide which programs and Python modules the panes find, and `ZDOTDIR` decides which zsh startup files run. Review them in a trusted `.summon` file just as you review its commands.
+**Environment values run before the shell starts.** Summon applies `env.<KEY>` values (from machine config, a trusted `.summon` file and `--env`) to each pane before its login shell starts, so a variable can change what the shell and the tools in it run. This is true for every pane under Rex and for every Ghostty pane except the first. The first Ghostty pane is a shell that already runs (the front window, or the window or tab Summon opened), so Summon writes its values to a private per-launch file (mode 600, in a directory only you can read) and types one short line that loads it; the file deletes itself when the shell reads it. In that pane the values are set after the shell's startup files and before the pane's command, and they are never typed, so they do not appear in shell history. Summon ignores the keys that load startup files, run a command or inject options, and prints `summon: warning: ignoring denylisted env var key "<KEY>" from <source>.` for each one: `ENV`, `BASH_ENV`, `SHELL`, `PS1`, `PROMPT`, `PROMPT_COMMAND`, `CDPATH`, `IFS`, `NODE_OPTIONS`, `PERL5OPT`, `RUBYOPT`, `PYTHONSTARTUP`, `PAGER`, `EDITOR`, `VISUAL`, `GIT_EDITOR`, `GIT_PAGER`, `GIT_SSH_COMMAND`, `GIT_EXTERNAL_DIFF`, `GIT_ASKPASS`, `SSH_ASKPASS`, `LESSOPEN`, `LESSCLOSE`, and every key that starts with `DYLD_`, `LD_` or `GIT_CONFIG`. `HOME` stays allowed. `PATH`, `PYTHONPATH` and `ZDOTDIR` also stay allowed because users set them on purpose, but they change what runs: `PATH` and `PYTHONPATH` decide which programs and Python modules the panes find, and `ZDOTDIR` decides which zsh startup files run. Review them in a trusted `.summon` file just as you review its commands.
 
 ## Window Management
 
@@ -1096,8 +1096,9 @@ All config files are at `~/.config/summon/`:
   layouts/    custom layout files (one file per layout)
   starship/   cached Starship preset TOML files (auto-generated)
   status/     workspace status JSON per project, plus <project>.launches/ with
-              per-launch manifests, pane files, liveness (.pid, .active) files
-              and the on-stop marker (.onstop)
+              per-launch manifests, pane files, liveness (.pid, .active) files,
+              the on-stop marker (.onstop) and, until the first Ghostty pane
+              reads it, that pane's setup file (.setup)
   snapshots/  context snapshot JSON files per project
   logs/       cleanup-<project>.log: on-stop command output, written by the
               cleanup trap when a workspace closes (debug output is not logged here)
