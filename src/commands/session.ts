@@ -13,7 +13,7 @@ import { SummonError } from "../trust.js";
 import { TabOpenError } from "../errors.js";
 import { exitCodeFor, exitWithUsageHint, getErrorMessage, supportsColor, PromptCancelled } from "../utils.js";
 import { sym } from "../ui/symbols.js";
-import { fail, err } from "../ui/output.js";
+import { fail, err, warn } from "../ui/output.js";
 import { printProjectSuggestions } from "../cli/resolve-target.js";
 import type { CommandContext } from "./types.js";
 
@@ -168,15 +168,16 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
     } catch (caught) {
       // Trust failures are recoverable: warn, tell user how to fix, continue.
       if (caught instanceof SummonError) {
-        console.warn(`[${i + 1}/${total}] Skipped ${proj} — untrusted .summon file.`);
-        console.warn(`  Run 'summon trust ${dir}' to allow it, then re-run.`);
+        // UX-L1 (#729): unmarked warnings, so the Rex launcher-tab watch (D1) keeps the tab open to read them.
+        warn(`[${i + 1}/${total}] Skipped ${proj} — untrusted .summon file.`);
+        err(`  Run 'summon trust ${dir}' to allow it, then re-run.`);
         skippedUntrusted.push(proj);
         continue;
       }
       // Tab-open failures are recoverable: the existing window is intact,
       // warn and continue so remaining projects still get their tabs.
       if (caught instanceof TabOpenError) {
-        console.warn(`[${i + 1}/${total}] ${proj}: tab failed to open — continuing.`);
+        warn(`[${i + 1}/${total}] ${proj}: tab failed to open — continuing.`);
         failedTab.push(proj);
         continue;
       }

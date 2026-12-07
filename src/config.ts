@@ -5,6 +5,8 @@ import { CONFIG_DIR, LAYOUTS_DIR } from "./paths.js";
 import { PROJECT_NAME_RE as STRICT_PROJECT_NAME_RE } from "./validation.js";
 import { atomicWrite } from "./utils.js";
 import { withFileLock } from "./file-lock.js";
+import { warn } from "./ui/output.js";
+import { escapeControlChars } from "./ui/sanitize.js";
 
 // Re-export path constants for backward compatibility
 export { CONFIG_DIR, LAYOUTS_DIR, STATUS_DIR, SNAPSHOTS_DIR } from "./paths.js";
@@ -79,7 +81,8 @@ export function readKVFromString(content: string): Map<string, string> {
       const trimmedLine = line.trim();
       if (trimmedLine.length > 0) {
         if (warnCount < MAX_MALFORMED_WARNINGS) {
-          process.stderr.write("summon: warning: ignored malformed config line: " + trimmedLine + "\n");
+          // SE-L2 (#727): config text is shown with its control characters escaped.
+          warn(`ignored malformed config line: ${escapeControlChars(trimmedLine)}`);
           warnCount++;
         } else {
           skippedCount++;
@@ -92,7 +95,7 @@ export function readKVFromString(content: string): Map<string, string> {
     map.set(key, value);
   }
   if (skippedCount > 0) {
-    process.stderr.write("summon: warning: " + skippedCount + " additional malformed config line(s) suppressed\n");
+    warn(`${skippedCount} additional malformed config line(s) suppressed`);
   }
   return map;
 }
@@ -304,7 +307,7 @@ export function listConfig(): Map<string, string> {
   for (const key of config.keys()) {
     // env.<KEY> entries are valid (see handleSetCommand) — don't flag them.
     if (!KNOWN_CONFIG_KEYS.has(key) && !key.startsWith("env.")) {
-      console.warn(`summon: unknown config key: ${key}`);
+      warn(`unknown config key: ${escapeControlChars(key)}`);
     }
   }
   return config;

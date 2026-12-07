@@ -913,8 +913,8 @@ describe("CLI integration", () => {
       // With temp HOME, no Ghostty config exists → recommendations missing → exit 2 (diagnostic)
       const result = run("doctor");
       expect(result.status).toBe(2);
-      // FE-M5: diagnostic output goes to stderr, not stdout
-      expect(result.stderr).toContain("Checking Ghostty configuration");
+      // UX-L3 (#731): the doctor report goes to stdout
+      expect(result.stdout).toContain("Checking Ghostty configuration");
     });
 
     it("summon doctor --help shows usage", () => {
@@ -927,11 +927,11 @@ describe("CLI integration", () => {
       const result = run("doctor");
       // Exit 2 (diagnostic) when recommendations are missing, not a crash
       expect(result.status === 0 || result.status === 2).toBe(true);
-      // FE-M5: diagnostic output goes to stderr
-      expect(result.stderr).toContain("Checking permissions");
+      // UX-L3 (#731): the doctor report goes to stdout
+      expect(result.stdout).toContain("Checking permissions");
       // The result depends on OS permissions, so check that one of the two messages appears
-      const hasGranted = result.stderr.includes("Accessibility permission is granted");
-      const hasNotGranted = result.stderr.includes("Accessibility permission is required");
+      const hasGranted = result.stdout.includes("Accessibility permission is granted");
+      const hasNotGranted = result.stdout.includes("Accessibility permission is required");
       expect(hasGranted || hasNotGranted).toBe(true);
     });
 
@@ -939,8 +939,8 @@ describe("CLI integration", () => {
       rmSync(join(TEMP_HOME, ".config", "ghostty"), { recursive: true, force: true });
       const result = run("doctor", "--fix");
       expect([0, 2]).toContain(result.status);
-      expect(result.stderr).not.toContain("Added ");
-      expect(result.stderr).toContain("- No Ghostty config");
+      expect(result.stdout).not.toContain("Added ");
+      expect(result.stdout).toContain("- No Ghostty config");
       expect(existsSync(join(TEMP_HOME, ".config", "ghostty", "config"))).toBe(false);
     });
 
@@ -952,8 +952,8 @@ describe("CLI integration", () => {
       writeFileSync(ghosttyConfig, original);
       const result = run("doctor", "--fix");
       expect([0, 2]).toContain(result.status);
-      expect(result.stderr).not.toContain("Added ");
-      expect(result.stderr).not.toContain("Backed up");
+      expect(result.stdout).not.toContain("Added ");
+      expect(result.stdout).not.toContain("Backed up");
       expect(readdirSync(ghosttyDir).filter(f => f.startsWith("config.bak"))).toHaveLength(0);
       expect(readFileSync(ghosttyConfig, "utf-8")).toBe(original);
     });
@@ -967,8 +967,8 @@ describe("CLI integration", () => {
       const result = run("doctor", "--fix");
       // Exit 0 if accessibility granted, or 2 if not
       expect(result.status === 0 || result.status === 2).toBe(true);
-      expect(result.stderr).not.toContain("Added");
-      expect(result.stderr).not.toContain("Backed up");
+      expect(result.stdout).not.toContain("Added");
+      expect(result.stdout).not.toContain("Backed up");
     });
 
     it("doctor --help mentions --fix", () => {
@@ -1435,18 +1435,18 @@ describe("CLI integration", () => {
       run("set", "editor", "nonexistent-editor-xyz-191");
       const result = run("doctor");
       expect(result.status === 0 || result.status === 2).toBe(true);
-      // FE-M5: diagnostic output goes to stderr
-      expect(result.stderr).toContain("nonexistent-editor-xyz-191");
-      expect(result.stderr).toContain("not found");
+      // UX-L3 (#731): the doctor report goes to stdout
+      expect(result.stdout).toContain("nonexistent-editor-xyz-191");
+      expect(result.stdout).toContain("not found");
     });
 
     it("doctor reports when configured sidebar command is not found", () => {
       run("set", "sidebar", "nonexistent-sidebar-xyz-191");
       const result = run("doctor");
       expect(result.status === 0 || result.status === 2).toBe(true);
-      // FE-M5: diagnostic output goes to stderr
-      expect(result.stderr).toContain("nonexistent-sidebar-xyz-191");
-      expect(result.stderr).toContain("not found");
+      // UX-L3 (#731): the doctor report goes to stdout
+      expect(result.stdout).toContain("nonexistent-sidebar-xyz-191");
+      expect(result.stdout).toContain("not found");
     });
 
     it("doctor reports configured commands that are found", () => {
@@ -1454,9 +1454,9 @@ describe("CLI integration", () => {
       run("set", "editor", "sh");
       const result = run("doctor");
       expect(result.status === 0 || result.status === 2).toBe(true);
-      // FE-M5: diagnostic output goes to stderr
-      expect(result.stderr).toContain("sh");
-      expect(result.stderr).toContain("found");
+      // UX-L3 (#731): the doctor report goes to stdout
+      expect(result.stdout).toContain("sh");
+      expect(result.stdout).toContain("found");
     });
   });
 
@@ -1522,7 +1522,7 @@ describe("CLI integration", () => {
       });
       rmSync(freshHome, { recursive: true, force: true });
       expect(result.status).toBe(2);
-      expect(result.stderr).toContain("Exit code 2");
+      expect(result.stdout).toContain("Exit code 2");
     });
   });
 
@@ -1612,25 +1612,25 @@ describe("CLI integration", () => {
     it("add missing args shows usage hint", () => {
       const result = run("add");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toContain("summon add --help");
     });
 
     it("remove missing name shows usage hint", () => {
       const result = run("remove");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toContain("summon remove --help");
     });
 
     it("set missing key shows usage hint", () => {
       const result = run("set");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toContain("summon set --help");
     });
 
     it("unknown config key shows usage hint", () => {
       const result = run("set", "foobar", "value");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toContain("summon set --help");
     });
 
     it("unsupported shell shows usage hint", () => {
@@ -1642,13 +1642,13 @@ describe("CLI integration", () => {
     it("completions missing shell shows usage hint", () => {
       const result = run("completions");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toContain("summon completions --help");
     });
 
     it("layout no action shows usage hint", () => {
       const result = run("layout");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toContain("summon layout --help");
     });
 
     it("unknown layout action shows usage hint", () => {
@@ -1705,8 +1705,8 @@ describe("CLI integration", () => {
       rmSync(freshHome, { recursive: true, force: true });
       expect(result.status).toBe(2);
       // Should NOT have leading \n  before "Exit code 2"
-      expect(result.stderr).not.toMatch(/\n\s+Exit code 2/);
-      expect(result.stderr).toContain("Exit code 2:");
+      expect(result.stdout).not.toMatch(/\n\s+Exit code 2/);
+      expect(result.stdout).toContain("Exit code 2:");
     });
   });
 
@@ -1722,11 +1722,11 @@ describe("CLI integration", () => {
         timeout: 30_000,
       });
       rmSync(freshHome, { recursive: true, force: true });
-      // FE-M5: diagnostic output goes to stderr, not stdout
+      // UX-L3 (#731): the doctor report goes to stdout
       // Should NOT use ! prefix
-      expect(result.stderr).not.toMatch(/^\s+!/m);
+      expect(result.stdout).not.toMatch(/^\s+!/m);
       // Should use - prefix for the missing config message
-      expect(result.stderr).toContain("- No Ghostty config");
+      expect(result.stdout).toContain("- No Ghostty config");
     });
   });
 

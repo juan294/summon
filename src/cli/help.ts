@@ -69,6 +69,64 @@ async function buildHelp(): Promise<string> {
   // PE-L1 (#553): lazy-import setup-gallery only when help is actually requested
   // FE-L2 (#552): build layout lines dynamically from LAYOUT_INFO (removes hardcoded duplicate block)
   const { LAYOUT_INFO } = await import("../setup-gallery.js");
+  const commandGroups: Array<[string, Array<[string, string]>]> = [
+    ["LAUNCH", [
+      ["summon <target>", `Launch workspace (project name, path, or '.')`],
+      ["summon title <project> [pane]", `Read/set/reset native titles`],
+      ["summon focus <project> [pane]", `Focus an exact existing pane`],
+      ["summon inspect <project>", `Inspect native panes (--json)`],
+      ["summon open [project]", `Focus a running workspace or launch a stopped one ${note("(alias: switch; no name: pick)")}`],
+    ]],
+    ["SESSIONS", [
+      ["summon session <name>", `Launch a saved multi-project session`],
+      ["summon session --all", `Launch every registered project`],
+      ["summon session add <name> ...", `Save a session`],
+      ["summon session remove <name>", `Delete a session`],
+      ["summon session list", `List saved sessions`],
+      ["summon session show <name>", `Print the project list for a session`],
+    ]],
+    ["PROJECTS", [
+      ["summon add <name> <path>", `Register a project name -> path mapping`],
+      ["summon remove <name>", `Remove a registered project`],
+      ["summon list", `List all registered projects (--json)`],
+    ]],
+    ["CONFIG", [
+      ["summon set <key> [value]", `Set a machine-level config value`],
+      ["summon config", `Show current machine configuration`],
+      ["summon setup", `Configure workspace defaults interactively`],
+      ["summon freeze <name>", `Save current resolved config as a reusable layout`],
+      ["summon export [path]", `Export config as a .summon project file`],
+    ]],
+    ["LAYOUT", [
+      ["summon layout <action>", `Manage custom layouts (create, save, list, show, delete, edit)`],
+      ["summon keybindings", `Generate Ghostty key table for workspace navigation`],
+      ["summon keybindings --vim", `Use vim-style keys (hjkl) instead of arrows`],
+      ["summon keybindings rex", `Print the Rex palette action that opens a workspace`],
+    ]],
+    ["MONITORING", [
+      ["summon status", `Interactive workspace status dashboard`],
+      ["summon status --once", `Print status table once and exit`],
+      ["summon briefing", `Morning briefing across all projects`],
+      ["summon ports", `Show port assignments and detect conflicts (--json)`],
+      ["summon snapshot <action>", `Manage context snapshots (save, show, clear)`],
+    ]],
+    ["TOOLS", [
+      ["summon doctor", `Check terminal setup (Ghostty config, Rex server)`],
+      ["summon doctor --fix", `Auto-add missing settings, remove stale locks (backs up first)`],
+      ["summon completions <shell>", `Generate shell completion script (zsh, bash, fish)`],
+      ["summon trust [path]", `Trust the .summon file in the given directory (default: current)`],
+      ["summon clean <project>", `Close an empty Rex session and clear its launch files (--orphans: earlier launches)`],
+    ]],
+  ];
+  // UX-L2 (#730): every command description starts at one column, two spaces past the longest
+  // name. Names keep single spaces, so wrapHelpLine finds the column at the first 2+ space gap.
+  const nameWidth = Math.max(...commandGroups.flatMap(([, rows]) => rows.map(([name]) => name.length)));
+  const commandLines = commandGroups.flatMap(([heading, rows]) => [
+    h(heading),
+    ...rows.map(([name, desc]) => wrap(`  ${cmd(name)}${" ".repeat(nameWidth - name.length + 2)}${desc}`)),
+    "",
+  ]);
+
   const layoutLines = Object.entries(LAYOUT_INFO).map(([name, info]) => {
     const nameCol = name.padEnd(14);
     return wrap(`  ${nameCol}${info.desc}`);
@@ -79,53 +137,7 @@ async function buildHelp(): Promise<string> {
     "",
     wrap(`${bold("Usage:")} summon <command|target> [options]`),
     "",
-    h("LAUNCH"),
-    wrap(`  ${cmd("summon <target>")}             Launch workspace (project name, path, or '.')`),
-    wrap(`  ${cmd("summon title <project> [pane]")}  Read/set/reset native titles`),
-    wrap(`  ${cmd("summon focus <project> [pane]")}  Focus an exact existing pane`),
-    wrap(`  ${cmd("summon inspect <project>")}       Inspect native panes (--json)`),
-    wrap(`  ${cmd("summon open [project]")}       Focus a running workspace or launch a stopped one ${note("(alias: switch; no name: pick)")}`),
-    "",
-    h("SESSIONS"),
-    wrap(`  ${cmd("summon session <name>")}          Launch a saved multi-project session`),
-    wrap(`  ${cmd("summon session --all")}           Launch every registered project`),
-    wrap(`  ${cmd("summon session add <name> ...")}  Save a session`),
-    wrap(`  ${cmd("summon session remove <name>")}   Delete a session`),
-    wrap(`  ${cmd("summon session list")}            List saved sessions`),
-    wrap(`  ${cmd("summon session show <name>")}     Print the project list for a session`),
-    "",
-    h("PROJECTS"),
-    wrap(`  ${cmd("summon add <name> <path>")}    Register a project name -> path mapping`),
-    wrap(`  ${cmd("summon remove <name>")}        Remove a registered project`),
-    wrap(`  ${cmd("summon list")}                 List all registered projects (--json)`),
-    "",
-    h("CONFIG"),
-    wrap(`  ${cmd("summon set <key> [value]")}    Set a machine-level config value`),
-    wrap(`  ${cmd("summon config")}               Show current machine configuration`),
-    wrap(`  ${cmd("summon setup")}                Configure workspace defaults interactively`),
-    wrap(`  ${cmd("summon freeze <name>")}        Save current resolved config as a reusable layout`),
-    wrap(`  ${cmd("summon export [path]")}        Export config as a .summon project file`),
-    "",
-    h("LAYOUT"),
-    wrap(`  ${cmd("summon layout <action>")}      Manage custom layouts (create, save, list, show, delete, edit)`),
-    wrap(`  ${cmd("summon keybindings")}          Generate Ghostty key table for workspace navigation`),
-    wrap(`  ${cmd("summon keybindings --vim")}    Use vim-style keys (hjkl) instead of arrows`),
-    wrap(`  ${cmd("summon keybindings rex")}      Print the Rex palette action that opens a workspace`),
-    "",
-    h("MONITORING"),
-    wrap(`  ${cmd("summon status")}               Interactive workspace status dashboard`),
-    wrap(`  ${cmd("summon status --once")}        Print status table once and exit`),
-    wrap(`  ${cmd("summon briefing")}             Morning briefing across all projects`),
-    wrap(`  ${cmd("summon ports")}                Show port assignments and detect conflicts (--json)`),
-    wrap(`  ${cmd("summon snapshot <action>")}    Manage context snapshots (save, show, clear)`),
-    "",
-    h("TOOLS"),
-    wrap(`  ${cmd("summon doctor")}               Check terminal setup (Ghostty config, Rex server)`),
-    wrap(`  ${cmd("summon doctor --fix")}         Auto-add missing settings, remove stale locks (backs up first)`),
-    wrap(`  ${cmd("summon completions <shell>")}  Generate shell completion script (zsh, bash, fish)`),
-    wrap(`  ${cmd("summon trust [path]")}         Trust the .summon file in the given directory (default: current)`),
-    wrap(`  ${cmd("summon clean <project>")}      Close an empty Rex session and clear its launch files (--orphans: earlier launches)`),
-    "",
+    ...commandLines,
     bold("Options:"),
     wrap(`  -h, --help                  Show this help message`),
     wrap(`  -v, --version               Show version number`),
@@ -150,7 +162,8 @@ async function buildHelp(): Promise<string> {
     wrap(`  --fullscreen                Start workspace in fullscreen mode`),
     wrap(`  --maximize                  Start workspace maximized`),
     wrap(`  --float                     Float workspace window on top`),
-    wrap(`  -n, --dry-run               Print the generated launch script or request`),
+    wrap(`  -n, --dry-run               Print the generated launch script or request without launching`),
+    wrap(`                              ${note("Launches only (a target, open, switch, a session); other commands refuse it")}`),
     "",
     bold("Config keys:") + note(" (set via 'summon set <key> <value>' or in .summon file)"),
     wrap(`  editor          Command for coding panes (set during setup)`),
@@ -164,6 +177,7 @@ async function buildHelp(): Promise<string> {
     wrap(`  clean           Auto-close restored panes on launch (default: off)`),
     wrap(`  starship-preset Starship prompt theme preset (per-workspace)`),
     wrap(`  new-window      Open workspace in a new window (default: false)`),
+    wrap(`  new-tab         Open workspace in a new tab (default: false)`),
     wrap(`  fullscreen      Start workspace in fullscreen (default: false)`),
     wrap(`  maximize        Start workspace maximized (default: false)`),
     wrap(`  float           Float workspace window on top (default: false)`),
@@ -194,7 +208,7 @@ async function buildHelp(): Promise<string> {
     wrap(`  summon set editor vim           Set the editor command`),
     wrap(`  summon . --layout minimal       Launch with minimal preset`),
     wrap(`  summon . --shell "npm run dev"  Launch with custom shell command`),
-    wrap(`  summon doctor                   Check config and fix issues`),
+    wrap(`  summon doctor                   Check terminal setup`),
     wrap(`  summon freeze mysetup           Save current config as reusable layout`),
     "",
     note("Run 'summon <command> --help' for details on each command."),
@@ -215,7 +229,7 @@ Remove a previously registered project by name.`,
 
 Set a machine-level config value. Omit value to remove the key (resets to default).
 
-Valid keys: ${VALID_KEYS.join(", ")}`,
+Valid keys: ${VALID_KEYS.join(", ")}, env.<KEY>`,
 
   list: `Usage: summon list [--json]
 
@@ -354,11 +368,10 @@ rex  Print the Rex palette action "Summon: Open workspace…" (a Lua file).
      to ~/.config/rex/init.lua, then run: rex config reload
 
 Options:
-  --vim  Use vim-style keys (hjkl) instead of arrow keys
-
---detach-tab  Add summon-nav:n = move_tab_to_new_window (Ghostty 1.4+ capability required).
-Moves the whole tab into its own window. Drag handles remain a Ghostty user preference.
-Only prints a snippet; no configuration file is changed.`,
+  --vim         Use vim-style keys (hjkl) instead of arrow keys
+  --detach-tab  Add summon-nav:n = move_tab_to_new_window (Ghostty 1.4+ capability required).
+                Moves the whole tab into its own window. Drag handles remain a Ghostty user
+                preference. Only prints a snippet; no configuration file is changed.`,
 
   freeze: `Usage: summon freeze <name>
 

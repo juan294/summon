@@ -629,14 +629,14 @@ describe("rex cli e2e", () => {
 
   it("C17: doctor reports the Rex section from a Rex shell", { timeout: 60_000 }, (ctx) => {
     if (!harness.gate(ctx)) return;
-    // The doctor report is written to stderr; its exit code reflects unrelated checks (ports, commands).
+    // The doctor report is written to stdout; its exit code reflects unrelated checks (ports, commands).
     // The app client line needs a labelled app (the prerequisite check only needs a connected one).
     const doctor = summon(["doctor"]);
-    contains(doctor.out, "Checking Rex...");
-    contains(doctor.out, `Rex CLI found at ${binary}`);
-    contains(doctor.out, `Rex server reachable at ${server}`);
-    expect(doctor.out).toMatch(/app client client:\S+ .* connected/);
-    contains(doctor.out, "this shell launches in rex");
+    contains(doctor.stdout, "Checking Rex...");
+    contains(doctor.stdout, `Rex CLI found at ${binary}`);
+    contains(doctor.stdout, `Rex server reachable at ${server}`);
+    expect(doctor.stdout).toMatch(/app client client:\S+ .* connected/);
+    contains(doctor.stdout, "this shell launches in rex");
   });
 
   it("C18: the detection table through --dry-run", { timeout: 120_000 }, (ctx) => {
@@ -846,11 +846,11 @@ describe("rex cli e2e", () => {
     expect(inspected.panes.find((p) => p.name === "server")!.ports!.map((p) => p.port)).toContain(port);
     expect(record.rex!.blocks.some((b) => b.name === "server")).toBe(true);
 
-    // A held conflict is a failed check, so doctor exits 2 whatever its other checks find; the report is on stderr.
+    // A held conflict is a failed check, so doctor exits 2 whatever its other checks find; the report is on stdout.
     const doctor = summon(["doctor"]);
     expect(doctor.status, doctor.out).toBe(2);
-    const heldFail = doctor.stderr.split("\n").find((line) => line.includes(`Port ${port} is held by ${holder}/server (${row.process}); ${claimant} (package.json) claims it`));
-    expect(heldFail, doctor.stderr).toMatch(/FAIL/);
+    const heldFail = doctor.stdout.split("\n").find((line) => line.includes(`Port ${port} is held by ${holder}/server (${row.process}); ${claimant} (package.json) claims it`));
+    expect(heldFail, doctor.stdout).toMatch(/FAIL/);
   });
 
   it("C19: summon open <project> focuses a live workspace, launches a stopped or never-launched one, refuses an unknown one and names a mistyped project", { timeout: 180_000 }, async (ctx) => {

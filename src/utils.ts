@@ -119,24 +119,31 @@ export async function promptUser(question: string): Promise<string> {
  * UX-H1 (#598): centralises the error prefix so callers don't embed it inline.
  */
 export function formatUserError(msg: string): string {
-  if (supportsColor()) {
+  // Errors go to stderr, so stderr decides the color (UX-L3 #731).
+  if (supportsColor(process.stderr)) {
     // red ✗ (U+2717) + "summon: error:" prefix in bold-red
     return `\x1b[31m✗ summon: error:\x1b[0m ${msg}`;
   }
   return `summon: error: ${msg}`;
 }
 
+/** The command a "Usage: summon <command> ..." message is about (UX-L1 #729). */
+const USAGE_COMMAND_RE = /^Usage: summon ([a-z][a-z-]*)\b/;
+
 /**
  * Print an error message followed by a usage hint, then exit with code 1.
  * Consolidates the repeated `console.error(msg); console.error("Run 'summon --help'..."); process.exit(1)` pattern.
  * When called without a message, only the usage hint is printed before exiting.
  * The message is emitted via formatUserError so it carries the branded prefix (#598).
+ * The hint names the command's own help (`summon <command> --help`): the command given, or the one a
+ * "Usage: summon <command>" message names; otherwise the global help (UX-L1 #729).
  */
-export function exitWithUsageHint(message?: string): never {
+export function exitWithUsageHint(message?: string, command?: string): never {
   if (message) {
     process.stderr.write(`${formatUserError(message)}\n`);
   }
-  process.stderr.write("Run 'summon --help' for usage information.\n");
+  const helpCommand = command ?? USAGE_COMMAND_RE.exec(message ?? "")?.[1];
+  process.stderr.write(`Run 'summon ${helpCommand ? `${helpCommand} ` : ""}--help' for usage information.\n`);
   process.exit(1);
 }
 
@@ -374,21 +381,23 @@ export function debugLog(...args: unknown[]): void {
 }
 
 /**
- * Lazily check whether the current environment supports ANSI color output.
+ * Lazily check whether output written to `stream` may carry ANSI color.
  * Evaluated at call time so that FORCE_COLOR / NO_COLOR changes after module
- * load are respected (e.g. piped output, testing).
+ * load are respected (e.g. piped output, testing). A stderr writer passes
+ * process.stderr, so `summon x 2> file` gets no escape codes while stdout is a
+ * terminal, and the reverse (UX-L3 #731).
  *
  * Priority:
- *   - NO_COLOR (any value) → false  (https://no-color.org/)
- *   - FORCE_COLOR=1        → true
- *   - FORCE_COLOR=0        → false
- *   - Otherwise: process.stdout.isTTY
+ *   - NO_COLOR (any value)       → false  (https://no-color.org/)
+ *   - FORCE_COLOR=0 or "false"   → false
+ *   - FORCE_COLOR, any other value (1, 2, 3, "true", empty) → true
+ *   - Otherwise: stream.isTTY
  */
-export function supportsColor(): boolean {
+export function supportsColor(stream: { isTTY?: boolean } = process.stdout): boolean {
   if (process.env["NO_COLOR"] !== undefined) return false;
-  if (process.env["FORCE_COLOR"] === "1") return true;
-  if (process.env["FORCE_COLOR"] === "0") return false;
-  return !!process.stdout.isTTY;
+  const force = process.env["FORCE_COLOR"];
+  if (force !== undefined) return force !== "0" && force !== "false";
+  return !!stream.isTTY;
 }
 
 /**

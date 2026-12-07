@@ -488,8 +488,8 @@ describe("live ports through the built CLI and a fake rex (plan 2026-11-19-rex-l
 
     // doctor: the held conflict is a FAIL and the run exits 2, whatever else it checks.
     const doctor = cli("doctor");
-    expect(doctor.status, doctor.stderr).toBe(2);
-    expect(doctor.stderr.split("\n").find((line) => line.includes("Port 3000 is held by theta/editor (node); web (package.json) claims it"))).toMatch(/FAIL/);
+    expect(doctor.status, doctor.stdout).toBe(2);
+    expect(doctor.stdout.split("\n").find((line) => line.includes("Port 3000 is held by theta/editor (node); web (package.json) claims it"))).toMatch(/FAIL/);
   });
 
   it("a server without the method: static table, the API 16 note, exit 0 and no ports call", () => {

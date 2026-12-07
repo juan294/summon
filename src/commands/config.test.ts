@@ -14,7 +14,7 @@ const mockOptsToConfigMap = vi.fn();
 const mockReadTrustedSummonFile = vi.fn((..._args: unknown[]): string | undefined => "panes=3\n");
 const mockValidateFloatFlag = vi.fn();
 const mockValidateIntFlag = vi.fn();
-const mockExitWithUsageHint = vi.fn((message?: string) => {
+const mockExitWithUsageHint = vi.fn((message?: string, _command?: string) => {
   throw new Error(`usage:${message ?? ""}`);
 });
 const mockValidateLayoutNameOrExit = vi.fn();
@@ -78,7 +78,7 @@ vi.mock("../utils.js", async (importOriginal) => {
   return {
     ...actual,
     SAFE_COMMAND_RE: /^[A-Za-z0-9._-]+$/,
-    exitWithUsageHint: (message?: string) => mockExitWithUsageHint(message),
+    exitWithUsageHint: (message?: string, command?: string) => mockExitWithUsageHint(message, command),
   };
 });
 
@@ -123,6 +123,11 @@ describe("handleSetCommand", () => {
     await expect(handleSetCommand(makeContext())).rejects.toThrow(
       "usage:Usage: summon set <key> [value]",
     );
+  });
+
+  it("points an unknown key to summon set --help (UX-L1 #729)", async () => {
+    await expect(handleSetCommand(makeContext({ args: ["unknown", "x"] }))).rejects.toThrow("usage:");
+    expect(mockExitWithUsageHint).toHaveBeenLastCalledWith(expect.stringContaining('Unknown config key "unknown"'), "set");
   });
 
   it("rejects unknown keys", async () => {
@@ -292,6 +297,17 @@ describe("handleConfigCommand", () => {
 describe("handleFreezeCommand", () => {
   it("requires a layout name", async () => {
     await expect(handleFreezeCommand(makeContext({ args: [] }))).rejects.toThrow("usage:");
+  });
+
+  // UX-L1 (#729): the usage line carries the summon: error: prefix and points to freeze --help.
+  it("reports a missing name through the usage hint only", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(handleFreezeCommand(makeContext({ args: [] }))).rejects.toThrow("usage:Usage: summon freeze <name>");
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it("rejects freezing over an existing custom layout", async () => {

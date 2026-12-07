@@ -23,39 +23,39 @@ export interface RexDoctorInput {
 
 export function printRexChecks({ discovery, detection, record, ignoredConfigKeys, pass: PASS, fail: FAIL }: RexDoctorInput): void {
   if (discovery.path === null) {
-    console.error(`  - Rex CLI not found (searched ${discovery.searched.join(", ")}); not applicable`);
+    console.log(`  - Rex CLI not found (searched ${discovery.searched.join(", ")}); not applicable`);
     return;
   }
   const rexContext = detection.ok && detection.backend === "rex" ? detection : null;
   const server = rexContext?.server ?? defaultRexServer();
   const cli = createRexCli(discovery.path, server);
-  console.error(`  ${PASS}  Rex CLI found at ${discovery.path}`);
+  console.log(`  ${PASS}  Rex CLI found at ${discovery.path}`);
   const version = cli.call("version", ["version"]);
   const versionLines = version.ok ? version.stdout.split("\n").map(escapeControlChars) : [];
   record(version.ok);
-  console.error(version.ok
+  console.log(version.ok
     ? `  ${PASS}  ${versionLines[0] ?? ""} (${versionLines.find((line) => line.startsWith("api:")) ?? "api revision unknown"})`
     : `  ${FAIL}  rex version failed: ${version.reason}`);
   const who = whoamiOf(cli);
   // The server is required only when Rex is the backend of this shell; otherwise it is informational.
   record(rexContext ? who.answers : true);
-  if (who.answers) console.error(`  ${PASS}  Rex server reachable at ${server} (host ${who.hostId})`);
-  else console.error(`  ${rexContext ? FAIL : "INFO"}  Rex server not reachable at ${server} (${who.reason}); open the Rex app to start it`);
+  if (who.answers) console.log(`  ${PASS}  Rex server reachable at ${server} (host ${who.hostId})`);
+  else console.log(`  ${rexContext ? FAIL : "INFO"}  Rex server not reachable at ${server} (${who.reason}); open the Rex app to start it`);
   if (who.answers) {
     const clients = listAppClients(cli, { includeLost: true });
     if (!clients.ok) {
-      console.error(`  INFO  app clients unavailable (${clients.reason})`);
+      console.log(`  INFO  app clients unavailable (${clients.reason})`);
     } else if (clients.clients.length === 0) {
-      console.error("  INFO  no Rex app connected; open Rex to show workspaces");
+      console.log("  INFO  no Rex app connected; open Rex to show workspaces");
     } else {
       for (const client of clients.clients) {
-        console.error(`    app client ${client.clientId} ${client.label ? `(${client.label}) ` : ""}${client.connectionState}`);
+        console.log(`    app client ${client.clientId} ${client.label ? `(${client.label}) ` : ""}${client.connectionState}`);
       }
     }
   }
-  console.error(detection.ok
+  console.log(detection.ok
     ? `  INFO  this shell launches in ${detection.backend} (placement ${detection.placement}${detection.backend === "rex" ? `, server ${detection.server}` : ""})`
     : `  INFO  this shell cannot launch: ${detection.reason}`);
   const ignored = ignoredConfigKeys();
-  if (ignored.length > 0) console.error(`  INFO  Rex ignores these Ghostty settings from your config: ${ignored.join(", ")}`);
+  if (ignored.length > 0) console.log(`  INFO  Rex ignores these Ghostty settings from your config: ${ignored.join(", ")}`);
 }

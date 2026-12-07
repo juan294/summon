@@ -1327,3 +1327,109 @@ describe("gitOutput killSignal (BE-L3 #619)", () => {
     expect(capturedOpts!["killSignal"]).toBe("SIGKILL");
   });
 });
+
+// UX-L1 (#729): a usage error points to the command's own help.
+describe("exitWithUsageHint names the command's help (UX-L1 #729)", () => {
+  function hintFor(...args: Parameters<typeof exitWithUsageHint>): string[] {
+    vi.stubEnv("NO_COLOR", "1");
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation(() => { throw new Error("exit"); });
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(() => exitWithUsageHint(...args)).toThrow("exit");
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      return writeSpy.mock.calls.map((c) => String(c[0]));
+    } finally {
+      exitSpy.mockRestore();
+      writeSpy.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  }
+
+  it("reads the command from a usage line", () => {
+    expect(hintFor("Usage: summon set <key> [value]")).toEqual([
+      "summon: error: Usage: summon set <key> [value]\n",
+      "Run 'summon set --help' for usage information.\n",
+    ]);
+  });
+
+  it("reads the command from a multi-word usage line", () => {
+    expect(hintFor("Usage: summon session add <name> <project> [<project> ...]")[1]).toBe(
+      "Run 'summon session --help' for usage information.\n",
+    );
+    expect(hintFor("Usage: summon completions <shell>\nSupported shells: zsh, bash, fish")[1]).toBe(
+      "Run 'summon completions --help' for usage information.\n",
+    );
+  });
+
+  it("takes the command from its caller", () => {
+    expect(hintFor('Unknown config key "x".', "set")).toEqual([
+      'summon: error: Unknown config key "x".\n',
+      "Run 'summon set --help' for usage information.\n",
+    ]);
+  });
+
+  it("keeps the global hint when no command is known", () => {
+    expect(hintFor("--panes must be at least 1")[1]).toBe("Run 'summon --help' for usage information.\n");
+  });
+});
+
+// UX-L3 (#731): color is decided per stream, and FORCE_COLOR follows the common convention.
+describe("supportsColor per stream and FORCE_COLOR levels (UX-L3 #731)", () => {
+  const ttyState = { stdout: process.stdout.isTTY, stderr: process.stderr.isTTY };
+
+  function setTTY(stdout: boolean, stderr: boolean): void {
+    Object.defineProperty(process.stdout, "isTTY", { value: stdout, configurable: true, writable: true });
+    Object.defineProperty(process.stderr, "isTTY", { value: stderr, configurable: true, writable: true });
+  }
+
+  beforeEach(() => {
+    vi.stubEnv("NO_COLOR", undefined);
+    vi.stubEnv("FORCE_COLOR", undefined);
+  });
+
+  afterEach(() => {
+    Object.defineProperty(process.stdout, "isTTY", { value: ttyState.stdout, configurable: true, writable: true });
+    Object.defineProperty(process.stderr, "isTTY", { value: ttyState.stderr, configurable: true, writable: true });
+    vi.unstubAllEnvs();
+  });
+
+  it("checks the stream it is given", () => {
+    setTTY(true, false);
+    expect(supportsColor()).toBe(true);
+    expect(supportsColor(process.stdout)).toBe(true);
+    expect(supportsColor(process.stderr)).toBe(false);
+    setTTY(false, true);
+    expect(supportsColor()).toBe(false);
+    expect(supportsColor(process.stderr)).toBe(true);
+  });
+
+  it("colors an error by stderr: piped stdout keeps a red error on the terminal", () => {
+    setTTY(false, true);
+    // eslint-disable-next-line no-control-regex
+    expect(formatUserError("boom")).toMatch(/^\x1b\[31m/);
+  });
+
+  it("does not color an error when stderr is redirected", () => {
+    setTTY(true, false);
+    expect(formatUserError("boom")).toBe("summon: error: boom");
+  });
+
+  it.each(["1", "2", "3", "true", ""])("FORCE_COLOR=%j turns color on", (value) => {
+    setTTY(false, false);
+    vi.stubEnv("FORCE_COLOR", value);
+    expect(supportsColor()).toBe(true);
+    expect(supportsColor(process.stderr)).toBe(true);
+  });
+
+  it.each(["0", "false"])("FORCE_COLOR=%j turns color off", (value) => {
+    setTTY(true, true);
+    vi.stubEnv("FORCE_COLOR", value);
+    expect(supportsColor()).toBe(false);
+  });
+
+  it("NO_COLOR still wins over FORCE_COLOR", () => {
+    vi.stubEnv("FORCE_COLOR", "3");
+    vi.stubEnv("NO_COLOR", "1");
+    expect(supportsColor()).toBe(false);
+  });
+});
