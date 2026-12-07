@@ -54,7 +54,7 @@ summon --version
 
 ## First Launch — Setup Wizard
 
-The first time you run `summon` or `summon <path>` in a terminal (when no config file exists at `~/.config/summon/config`), an interactive setup wizard launches automatically. Other commands, such as `summon list` or `summon add`, do not use it up: the config file is created only when a setting is saved (by the wizard or by `summon set`) or when you skip the wizard with Ctrl+C, so a skipped wizard does not come back. Run `summon setup` to start it again. A scripted or piped run never starts the wizard:
+The first time you run `summon` or `summon <path>` in a terminal (when no config file exists at `~/.config/summon/config`), an interactive setup wizard launches automatically. Other commands, such as `summon list` or `summon add`, do not use it up: the config file is created only when a setting is saved (by the wizard or by `summon set`) or when you press Ctrl+C at one of the wizard's prompts, so a wizard skipped that way does not come back. Ctrl+C pressed between prompts, while Summon is still loading, ends Summon before the skip is recorded, and the wizard shows again on the next run. Run `summon setup` to start it again. A scripted or piped run never starts the wizard:
 
 ```bash
 cd ~/code/myapp
@@ -315,14 +315,14 @@ Layout names must start with a letter and contain only letters, digits, hyphens,
 
 Interactive workspace status dashboard showing all registered projects with real-time updates. Displays project name, state, uptime, and current git branch.
 
-A Ghostty workspace is `active` or `stopped`. A Rex workspace has one of four states, with a reason when it is not `active`:
+A Ghostty workspace is `active` or `stopped` (or `unknown` when its status record file cannot be read). A Rex workspace has one of four states, with a reason when it is not `active`:
 
 | State | Meaning |
 |---|---|
 | `active` | The Rex session exists and the root pane's block is present (other recorded panes may be closed) |
 | `partial` | The session exists, but the root pane's block is gone while other recorded panes are alive (for example, after `exit` in the root shell) |
 | `stopped` | The session no longer exists, or it exists with no live recorded pane (reason `empty Rex session remains; run summon clean <project>` or `no live panes`) |
-| `unknown` | Summon could not read the workspace's liveness: the Rex server did not answer, its answer had a shape Summon cannot read, the record's Rex identity could not be read, or the `rex` CLI is missing. Summon assumes nothing and never launches over it |
+| `unknown` | Summon could not read the workspace's liveness: the Rex server did not answer, its answer had a shape Summon cannot read, the record's Rex identity could not be read, the `rex` CLI is missing, or the status record file itself cannot be read (any backend; for example, a newer Summon wrote it). Summon assumes nothing and never launches over it. For an unreadable record the reason gives the fix, `record unreadable; run summon '<directory>' to replace it`: a launch from that directory replaces the record |
 
 A registered project that was never launched has no record and is `stopped`. For a Rex workspace, a glyph before the project name shows the program status that the root pane's program announced through OSC 7501 (`blocked`, `error`, `working`, `done`). A Rex workspace that ended outside Summon (for example, `rex kill`) is reconciled on the next status read: Summon saves a snapshot, marks the record as ended and removes the launch's files. `summon status --once` (and `summon status` with piped output) prints one notice for what its own read ended.
 
@@ -420,7 +420,7 @@ Close a project's empty Rex session and remove the files of its launch. `summon 
 
 `summon clean <project>` closes the recorded Rex session only when Summon's own check (`session.view`) shows it empty: no blocks at all. The check runs twice, the second time immediately before the close. After the close, Summon saves a snapshot, marks the record as ended and removes the launch's files, in that order. A step that fails is reported and retried on the next status read.
 
-It refuses with exit code 2 when the session cannot be verified (for example, the Rex server does not answer) or still has panes. The refusal names the recorded panes that are alive and counts the unrecorded blocks. A project with no workspace record also exits 2. For a Ghostty workspace there is nothing to close.
+It refuses with exit code 2 when the session cannot be verified (for example, the Rex server does not answer) or still has panes. The refusal names the recorded panes that are alive and counts the unrecorded blocks. A project with no workspace record (or with a record file that cannot be read) also exits 2. For a Ghostty workspace there is nothing to close.
 
 Rex has no conditional destroy. Anything added to the session between the second check and the close is closed with it; the command says so in its output.
 
@@ -430,6 +430,8 @@ With `--orphans`, Summon reviews every earlier launch of the project (every laun
 - An empty session is closed and its files are removed.
 - A session that still has blocks is left alone, and Summon prints the exact `rex kill` command.
 - A launch that never confirmed its session, or that left an unreadable pane file, is left in place as evidence, and Summon prints the exact `rm` command. Summon never deletes these files itself.
+
+When the project's record is from an older Summon or its record file cannot be read, `--orphans` reviews nothing: Summon cannot tell which launch is the current one, so it prints a note with the command that replaces the record (for an unreadable record, `run summon '<directory>' to replace it, then review its launches`).
 
 Both forms also remove the liveness files of earlier Ghostty launches whose recorded process is proven dead. A Rex record, and every `--orphans` review, needs the `rex` CLI; without it the command exits 2.
 
