@@ -1,7 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
 import { tmpdir } from "node:os";
 
 const TEST_STATUS_DIR = join(tmpdir(), `summon-launch-identity-${process.pid}`);
@@ -126,7 +129,7 @@ describe("shell fragments", () => {
     const line = cleanupTrapLine("chapa", ID, { onStop: "echo bye", targetDir: "/tmp/chapa", layout: "full" });
     expect(line.startsWith("__summon_cleanup() { ")).toBe(true);
     expect(line.endsWith("; }; trap '__summon_cleanup' EXIT HUP")).toBe(true);
-    expect(line).toContain(`mkdir "${dir}/${ID}.onstop" 2>/dev/null && /bin/sh -c 'echo bye' </dev/null >> "$HOME/.config/summon/logs/cleanup-chapa.log" 2>&1`);
+    expect(line).toContain(`[ -n "\${__summon_onstop-}" ] || { __summon_onstop=1; /bin/sh -c 'echo bye' </dev/null >> "$HOME/.config/summon/logs/cleanup-chapa.log" 2>&1; }`);
     expect(line).toContain(`summon snapshot save --dir '/tmp/chapa' --project "chapa" --layout "full" --launch '${ID}' </dev/null >/dev/null 2>&1`);
     expect(line).toContain(`rm -f "${dir}/${ID}.pid" "${dir}/${ID}.active" 2>/dev/null`);
     // Never named: pane files, manifest, shared record, legacy paths.
@@ -148,7 +151,7 @@ describe("shell fragments", () => {
     const snapshotPart = parts.find((part) => part.includes("snapshot save"))!;
     expect(snapshotPart.endsWith(" </dev/null >/dev/null 2>&1")).toBe(true);
     const onStopPart = parts.find((part) => part.includes("echo bye"))!;
-    expect(onStopPart).toBe(`mkdir "${dir}/${ID}.onstop" 2>/dev/null && /bin/sh -c 'echo bye' </dev/null >> "$HOME/.config/summon/logs/cleanup-chapa.log" 2>&1`);
+    expect(onStopPart).toBe(`/bin/sh -c 'echo bye' </dev/null >> "$HOME/.config/summon/logs/cleanup-chapa.log" 2>&1`);
   });
 
   it("cleanupTrapLine removes the liveness files before the slower hook and snapshot (F21)", () => {
@@ -166,6 +169,14 @@ describe("shell fragments", () => {
     const hook = `echo "it's done!" | tee -a /tmp/x`;
     expect(cleanupTrapLine("chapa", ID, { onStop: hook })).toContain(`/bin/sh -c 'echo "it'\\''s done!" | tee -a /tmp/x' </dev/null`);
     expect(cleanupTrapLine("chapa", ID, { onStop: "printf '%s\\n' a\\b", fish: true })).toContain(`/bin/sh -c 'printf '\\''%s\\\\n'\\'' a\\\\b' </dev/null`);
+  });
+
+  it("cleanupTrapLine guards on-stop with a shell variable in bash/zsh only; the fish function erases itself (BE-M2)", () => {
+    const fish = cleanupTrapLine("chapa", ID, { onStop: "echo bye", fish: true });
+    expect(fish).not.toContain("__summon_onstop");
+    expect(fish).toContain(`; /bin/sh -c 'echo bye' </dev/null >> "$HOME/.config/summon/logs/cleanup-chapa.log" 2>&1; end`);
+    expect(fish).toContain("functions -e __summon_cleanup;");
+    expect(cleanupTrapLine("chapa", ID)).not.toContain("__summon_onstop");
   });
 
   it("cleanupTrapLine omits on-stop and snapshot parts when not configured", () => {
@@ -209,8 +220,8 @@ describe("launchArtifactFiles", () => {
   it("groups the liveness sidecars, the pane files and the manifest, and lists them as one", () => {
     const paths = launchArtifactPaths("chapa", ID);
     const files = launchArtifactFiles("chapa", ID, ["editor", "shell"]);
-    expect(files).toEqual({ liveness: [paths.pid, paths.active], panes: [paths.pane("editor").tmp, paths.pane("shell").file, paths.pane("shell").tmp], manifest: paths.manifest, token: paths.pane("editor").file, markers: [paths.onStop] });
-    expect(launchFileList(files)).toEqual([...files.liveness, ...files.panes, paths.onStop, paths.manifest, paths.pane("editor").file]);
+    expect(files).toEqual({ liveness: [paths.pid, paths.active, paths.setup], panes: [paths.pane("editor").tmp, paths.pane("shell").file, paths.pane("shell").tmp], manifest: paths.manifest, token: paths.pane("editor").file });
+    expect(launchFileList(files)).toEqual([...files.liveness, ...files.panes, paths.manifest, paths.pane("editor").file]);
     expect(launchFileList({ liveness: files.liveness, panes: [] })).toEqual(files.liveness);
   });
 });
@@ -378,6 +389,22 @@ describe("Ghostty root-pane setup script (SE-M2, BE-M3)", () => {
     expect(lines[6]).toBe(bootstrapLine("chapa", ID));
     expect(lines[7]).toBe(cleanupTrapLine("chapa", ID, { onStop: "echo bye", targetDir: "/tmp/chapa" }));
     expect(lines).toHaveLength(8);
+  });
+
+  it("the bash/zsh exports and bootstrap equal the lines Ghostty typed before (fixture 890db69); the trap is today's cleanupTrapLine", () => {
+    const fixture = readFileSync(join(__dirname, "fixtures", "dry-run-ghostty-modes-890db69.txt"), "utf-8");
+    const block = fixture.split(/^=== /m).find((b) => b.startsWith("traditional default clean-restored\n"))!;
+    const typed = block.split("\n")
+      .map((line) => /^\s*input text "(.*)" to paneRoot$/.exec(line)?.[1]?.replace(/\\(["\\])/g, "$1"))
+      .filter((line): line is string => line !== undefined);
+    const setup = ghosttyRootSetup({ projectName: "myapp", launchId: ID, targetDir: "/tmp/my project", onStop: undefined, envVars: { FOO: "bar" }, starshipConfigPath: "/tmp/star.toml", loginShell: "/bin/zsh" })
+      .trimEnd().split("\n");
+    // typed before: 4 exports, the bootstrap, the trap, then cd and clear
+    expect(typed[6]).toBe("cd '/tmp/my project'");
+    expect(setup.slice(1, 6)).toEqual(typed.slice(0, 5).map((line) => line.replaceAll("0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", ID)));
+    expect(typed[5]).toContain("__summon_cleanup()");
+    expect(setup[6]).toBe(cleanupTrapLine("myapp", ID, { targetDir: "/tmp/my project" }));
+    expect(setup).toHaveLength(7);
   });
 
   it("uses the fish form when the login shell is fish (BE-M3; generated text only, fish itself is not run here)", () => {
