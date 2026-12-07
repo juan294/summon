@@ -1,8 +1,8 @@
 import type { CommandContext } from "./types.js";
 import { resolveRecordStatus } from "../status.js";
-import { readRecordFile } from "../status-record.js";
+import { readRecordFile, unreadableRecordMessage } from "../status-record.js";
 import type { RecordFile } from "../status-record.js";
-import { focusRecorded, noRecordMessage, unreadableRecordMessage } from "../workspace-focus.js";
+import { focusRecorded, noRecordMessage } from "../workspace-focus.js";
 import { validateTitleText } from "../ui/sanitize.js";
 import { projectArgOrExit } from "../validation.js";
 import { escapeControlChars } from "../ui/sanitize.js";

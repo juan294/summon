@@ -9,8 +9,8 @@ import { workspaceBackendFor } from "./backends/workspace.js";
 import type { FocusResult } from "./backends/port.js";
 import { PROJECT_NAME_RE } from "./validation.js";
 import { listLaunchManifests } from "./launch-identity.js";
-import { readRecordFile, recordUnreadable, unverifiedMessage } from "./status-record.js";
-import type { RecordFile, WorkspaceStatus } from "./status-record.js";
+import { readRecordFile, unreadableRecordMessage } from "./status-record.js";
+import type { WorkspaceStatus } from "./status-record.js";
 
 /**
  * AR-M2: what `focus`, `inspect` and `title` say when nothing is recorded at all, before any backend is chosen (a
@@ -20,14 +20,6 @@ import type { RecordFile, WorkspaceStatus } from "./status-record.js";
 export function noRecordMessage(project: string): string {
   if (listLaunchManifests(project).length > 0) return `[${project}] has no workspace record; an earlier launch is unverified. summon status lists it; summon clean ${project} --orphans reviews it.`;
   return `[${project}] was never launched: Summon has no workspace record for it.`;
-}
-
-/**
- * BE-L1: what `focus`, `inspect` and `title` say when the record file exists but does not parse (the `unknown` row a
- * status read lists, with its fix); undefined when the file parses or is absent. `file` is the caller's one read.
- */
-export function unreadableRecordMessage(project: string, file: RecordFile): string | undefined {
-  return file.kind === "unreadable" ? unverifiedMessage(project, recordUnreadable(project, file.directory), "record-unreadable") : undefined;
 }
 
 /** Focus a record the caller already read; a different selected directory is refused before the backend runs. */

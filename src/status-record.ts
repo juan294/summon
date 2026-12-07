@@ -233,10 +233,22 @@ export function readRecordFile(projectName: string): RecordFile {
   return record ? { kind: "record", record } : unreadable(data);
 }
 
+/** The record of a record file as `readRecordFile` gives it, or null when there is none or it does not parse. */
+export function recordOf(file: RecordFile): WorkspaceStatus | null {
+  return file.kind === "record" ? file.record : null;
+}
+
 /** The parsed record, or null when there is none or it does not parse (`readRecordFile` tells the two apart). */
 export function readStatusRecord(projectName: string): WorkspaceStatus | null {
-  const file = readRecordFile(projectName);
-  return file.kind === "record" ? file.record : null;
+  return recordOf(readRecordFile(projectName));
+}
+
+/**
+ * BE-L1: what a command that needs the record (`focus`, `inspect`, `title`, `clean`) says when the record file exists
+ * but does not parse: the `unknown` row a status read lists, with its fix. Undefined when the file parses or is absent.
+ */
+export function unreadableRecordMessage(project: string, file: RecordFile): string | undefined {
+  return file.kind === "unreadable" ? unverifiedMessage(project, recordUnreadable(project, file.directory), "record-unreadable") : undefined;
 }
 
 /**
