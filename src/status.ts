@@ -214,14 +214,15 @@ export function readAllStatuses(options: ReadOptions = {}): ResolvedStatus[] {
     if (status) statuses.push(status);
   }
   statuses.push(...unverifiedLaunchRows(launchDirProjects, recordedProjects, read));
+  return statuses.sort(compareStatuses);
+}
 
-  // Sort: live first (active, then partial; newest first), then the rest (newest first)
+/** The order of readAllStatuses: live first (active, then partial; newest first), then the rest (newest first). */
+export function compareStatuses(a: Pick<ResolvedStatus, "state" | "startedAt">, b: Pick<ResolvedStatus, "state" | "startedAt">): number {
   const rank = (state: WorkspaceState): number => (state === "active" ? 0 : state === "partial" ? 1 : 2);
-  return statuses.sort((a, b) => {
-    const byState = rank(a.state) - rank(b.state);
-    if (byState !== 0) return byState;
-    return Date.parse(b.startedAt) - Date.parse(a.startedAt);
-  });
+  const byState = rank(a.state) - rank(b.state);
+  if (byState !== 0) return byState;
+  return Date.parse(b.startedAt) - Date.parse(a.startedAt);
 }
 
 // --- Git ---

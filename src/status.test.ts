@@ -58,7 +58,7 @@ vi.mock("./snapshot.js", async (original) => ({
   writeSnapshotFile: (snapshot: unknown) => snapshotMocks.writeSnapshotFile(snapshot),
 }));
 
-const { recordedProjectDirectories, readMaySpawn, statusesMaySpawn, readStatus, readAllStatuses, readProjectStatus, getGitBranch, resetRexBinaryMemo } = await import("./status.js");
+const { compareStatuses, recordedProjectDirectories, readMaySpawn, statusesMaySpawn, readStatus, readAllStatuses, readProjectStatus, getGitBranch, resetRexBinaryMemo } = await import("./status.js");
 const { writeStatus, publishStatus, parseWorkspaceStatus, readStatusRecord, withOwnedRecord, statusTestHooks, removeLaunchFileSet } = await import("./status-record.js");
 const { NO_LIVE_PANES } = await import("./backends/rex/status.js");
 const { launchArtifactFiles } = await import("./launch-identity.js");
@@ -416,6 +416,18 @@ describe("readAllStatuses", () => {
     const results = readAllStatuses(RECONCILE);
 
     expect(results.map((status) => status.project)).toEqual(["newer", "older"]);
+  });
+
+  it("exports its order: active, partial, then the rest, each newest first (the open --dry-run picker reuses it)", () => {
+    const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    const rows = [
+      { id: "unknown-new", state: "unknown" as const, startedAt: at(1) },
+      { id: "stopped-old", state: "stopped" as const, startedAt: at(30) },
+      { id: "partial", state: "partial" as const, startedAt: at(5) },
+      { id: "active-old", state: "active" as const, startedAt: at(20) },
+      { id: "active-new", state: "active" as const, startedAt: at(2) },
+    ];
+    expect(rows.sort(compareStatuses).map((row) => row.id)).toEqual(["active-new", "active-old", "partial", "unknown-new", "stopped-old"]);
   });
 
   // PE-M1 #607: repeated calls with unchanged dir mtime return same results

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import type { Socket } from "node:net";
 import { sym } from "./ui/symbols.js";
-import { readMaySpawn, readAllStatuses, rexBinaryPath, readProjectStatus, getGitBranch, statusesMaySpawn, recordedProjectDirectories } from "./status.js";
+import { readMaySpawn, readAllStatuses, rexBinaryPath, readProjectStatus, getGitBranch, statusesMaySpawn, recordedProjectDirectories, compareStatuses } from "./status.js";
 import { isLiveState as isLiveWorkspaceState, liveUptime, readStatusRecord, rexIdentityMissing, unknownRow, unverifiedMessage } from "./status-record.js";
 import { recordReaderFor } from "./backends/read.js";
 import type { ProgramState } from "./backends/rex/status.js";
@@ -382,11 +382,8 @@ export function loadPreviewRows(): ProjectRow[] {
     const status = previewStatus(name);
     if (status) statuses.push(status);
   }
-  // The order readAllStatuses gives the statuses it returns (live first, then newest first), which places the rows of
-  // unregistered workspaces as `summon open` places them.
-  const rank = (state: ResolvedStatus["state"]): number => (state === "active" ? 0 : state === "partial" ? 1 : 2);
-  statuses.sort((a, b) => rank(a.state) - rank(b.state) || Date.parse(b.startedAt) - Date.parse(a.startedAt));
-  return rowsFromStatuses(statuses);
+  // readAllStatuses' own order places the rows of unregistered workspaces as `summon open` places them.
+  return rowsFromStatuses(statuses.sort(compareStatuses));
 }
 
 /** The monitor's status read: every row, with the Rex program status. */
