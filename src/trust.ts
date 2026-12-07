@@ -221,9 +221,11 @@ export function assertTrustedContent(targetDir: string, content: string): void {
  */
 export function assertTrusted(targetDir: string, opts?: { skip?: boolean }): void {
   if (opts?.skip) return;
-  // One read, then the check of exactly those bytes: an untrusted file's error (UntrustedSummonError) carries them, so
-  // `session --all` skips the project and the trust prompt trusts what was checked. Errors other than a refusal
-  // (EACCES, or a non-OS error) fail closed.
+  // A `.summon` the existence check cannot see (absent, a symlink loop, a directory without search permission) is no
+  // project config. Otherwise one read, then the check of exactly those bytes: an untrusted file's error
+  // (UntrustedSummonError) carries them, so `session --all` skips the project and the trust prompt trusts what was
+  // checked. Errors other than a refusal (EACCES on the file, or a non-OS error) fail closed.
+  if (!existsSync(join(targetDir, ".summon"))) return;
   let content: string | null;
   try {
     content = readSummonFile(targetDir);

@@ -3,7 +3,7 @@
 // process with a timeout: a regression fails the test instead of hanging the suite.
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -83,6 +83,21 @@ describe("SE-L1: reading .summon (in process)", () => {
     expect(hashSummonFile(none)).toBeNull();
     expect(isTrusted(none)).toBe(true);
     expect(() => assertTrusted(none)).not.toThrow();
+  });
+
+  // W3-S review: assertTrusted's single read stays behind the existence check. A `.summon` the check cannot see (a
+  // symlink loop, ELOOP; a directory without search permission, EACCES) is no project config, as before, never the
+  // "Cannot verify trust" error whose `summon trust` hint answers "No .summon file found".
+  it("passes a .summon it cannot see: a symlink loop, or a project directory without search permission", () => {
+    const loop = project((file) => symlinkSync(file, file));
+    expect(() => assertTrusted(loop)).not.toThrow();
+    const closed = project((file) => writeFileSync(file, "editor = vim\n"));
+    chmodSync(closed, 0o600);
+    try {
+      expect(() => assertTrusted(closed)).not.toThrow();
+    } finally {
+      chmodSync(closed, 0o700);
+    }
   });
 });
 
