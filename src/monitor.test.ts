@@ -1239,7 +1239,21 @@ describe("runMonitor", () => {
 
     const allWrites = tty.writeSpy.mock.calls.map((c: unknown[]) => String(c[0])).join("");
     expect(allWrites).toContain("Opening myapp...");
-    expect(mockLaunch).toHaveBeenCalledWith("/tmp/myapp");
+    expect(mockLaunch).toHaveBeenCalledWith("/tmp/myapp", undefined, { projectName: "myapp" });
+  });
+
+  it("launches an unregistered recorded workspace under its recorded name on Enter (UX-M1)", async () => {
+    listProjects.mockReturnValue([]);
+    readAllStatuses.mockReturnValue([
+      makeResolvedStatus({ project: "alpha-one", directory: "/src/one/alpha", state: "stopped", uptime: null }),
+    ]);
+
+    const monitorPromise = runMonitor();
+    process.stdin.emit("data", Buffer.from("\r"));
+    await monitorPromise;
+    await vi.dynamicImportSettled();
+
+    expect(mockLaunch).toHaveBeenCalledWith("/src/one/alpha", undefined, { projectName: "alpha-one" });
   });
 
   it("FE-L2: prints the launch feedback line AFTER leaving the alternate screen on Enter", async () => {
@@ -1691,7 +1705,7 @@ describe("handoff on the four states (plan P10, Phase 4)", () => {
     await vi.dynamicImportSettled();
     expect(mockWithTrustPrompt).toHaveBeenCalledTimes(1);
     expect(screenLeftBeforePrompt).toBe(true);
-    expect(mockLaunch).toHaveBeenCalledWith("/tmp/myapp");
+    expect(mockLaunch).toHaveBeenCalledWith("/tmp/myapp", undefined, { projectName: "myapp" });
 
     mockWithTrustPrompt.mockClear();
     readAllStatuses.mockReturnValue([makeResolvedStatus({ project: "myapp", state: "active", uptime: 60_000 })]);
@@ -2038,7 +2052,7 @@ describe("PE-H1: a slow status read never blocks the monitor", () => {
     process.stdin.emit("data", Buffer.from("\r"));
     await monitorPromise;
     await vi.dynamicImportSettled();
-    expect(mockLaunch).toHaveBeenCalledWith("/tmp/alpha");
+    expect(mockLaunch).toHaveBeenCalledWith("/tmp/alpha", undefined, { projectName: "alpha" });
     expect(abortedAtLaunch).toBe(true);
   });
 

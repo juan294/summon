@@ -409,6 +409,20 @@ describe("handleOpenCommand", () => {
     logSpy.mockRestore();
   });
 
+  it("launches an unregistered recorded workspace under its recorded name (UX-M1)", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockLoadProjectRows.mockReturnValue([
+      { name: "alpha-one", directory: "/src/one/alpha", state: "stopped", uptime: "\u2014", gitBranch: "\u2014" },
+    ]);
+    mockPromptUser.mockResolvedValueOnce("1");
+    try {
+      await handleOpenCommand(makeContext());
+      expect(mockLaunch).toHaveBeenCalledWith("/src/one/alpha", {}, { projectName: "alpha-one" });
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
   it("launches stopped workspaces with overrides", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     mockLoadProjectRows.mockReturnValue([
@@ -418,7 +432,7 @@ describe("handleOpenCommand", () => {
 
     await handleOpenCommand(makeContext({ overrides: { layout: "pair" } }));
 
-    expect(mockLaunch).toHaveBeenCalledWith("/tmp/web", { layout: "pair" });
+    expect(mockLaunch).toHaveBeenCalledWith("/tmp/web", { layout: "pair" }, { projectName: "web" });
     expect(mockFocusWorkspace).not.toHaveBeenCalled();
     expect(logSpy).toHaveBeenCalled();
   });
@@ -735,7 +749,7 @@ describe("summon open <project> (guide F1: the documented direct form)", () => {
   it("launches a stopped workspace with the forwarded overrides", async () => {
     mockLoadProjectRow.mockReturnValue({ name: "api", directory: "/tmp/api", state: "stopped", uptime: "—", gitBranch: "—" });
     await handleOpenCommand(makeContext({ args: ["api"], overrides: { layout: "minimal" } }));
-    expect(mockLaunch).toHaveBeenCalledWith("/tmp/api", { layout: "minimal" });
+    expect(mockLaunch).toHaveBeenCalledWith("/tmp/api", { layout: "minimal" }, { projectName: "api" });
     expect(mockFocusWorkspace).not.toHaveBeenCalled();
   });
 
@@ -828,7 +842,7 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
     expect(out).toContain("1 active / 3 total");
     expect(out).not.toContain("registration order");
     expect(errText).not.toContain("is recorded but not registered");
-    expect(mockLaunch).toHaveBeenCalledWith("/src/one/alpha", { dryRun: true });
+    expect(mockLaunch).toHaveBeenCalledWith("/src/one/alpha", { dryRun: true }, { projectName: "alpha-one" });
   });
 
   it("says a real run switches to a running row, and previews no launch and focuses nothing", async () => {
@@ -857,7 +871,7 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
   it("open <name> --dry-run previews the launch of a stopped workspace", async () => {
     mockLoadPreviewRow.mockReturnValue(stopped);
     await run({ args: ["alpha-one"], overrides: { dryRun: true, "new-window": "true" } });
-    expect(mockLaunch).toHaveBeenCalledWith("/src/one/alpha", { dryRun: true, "new-window": "true" });
+    expect(mockLaunch).toHaveBeenCalledWith("/src/one/alpha", { dryRun: true, "new-window": "true" }, { projectName: "alpha-one" });
   });
 
   it("open <name> --dry-run names an unregistered project as the real run does (exit 1)", async () => {

@@ -2749,6 +2749,26 @@ describe("resolveProjectName — basename sanitization", () => {
     expect(resolveProjectName("/tmp/@@@")).toBe("project");
     warn.mockRestore();
   });
+
+  it("uses a recorded name for an unregistered directory instead of the folder name (UX-M1)", () => {
+    expect(resolveProjectName("/tmp/checkout", "alpha-one")).toBe("alpha-one");
+  });
+
+  it("keeps the registered name of a registered directory over a recorded name (UX-M1)", () => {
+    vi.mocked(listProjects).mockReturnValue(new Map([["api", "/tmp/workspace"]]));
+    expect(resolveProjectName("/tmp/workspace", "alpha-one")).toBe("api");
+  });
+
+  it("ignores a recorded name that fails PROJECT_NAME_RE and derives the name as before (UX-M1)", () => {
+    const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(resolveProjectName("/tmp/checkout", "../evil")).toBe("checkout");
+      expect(resolveProjectName("/tmp/checkout", "a\x1b[2J")).toBe("checkout");
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
 
 describe("probePaneCount", () => {
@@ -3989,6 +4009,18 @@ describe("Rex dry run (plan P2, Phase 2)", () => {
     const json = output.split("\n").filter((line) => !line.startsWith("-- ")).join("\n");
     return JSON.parse(json);
   }
+
+  it("launches under the recorded name it is given for an unregistered directory (UX-M1)", async () => {
+    mockResolveBackendForLaunch.mockReturnValue(REX_CONTEXT);
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"]]));
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await launch("/tmp/workspace", { dryRun: true }, { projectName: "alpha-one" });
+      expect(requestOf(String(logSpy.mock.calls.at(-1)?.[0])).label).toBe("alpha-one");
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
 
   it("prints the header, the session.create request and the pane order instead of AppleScript, and runs nothing", async () => {
     const output = await dryRun({ env: ["FOO=bar"] });

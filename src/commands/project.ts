@@ -143,16 +143,17 @@ async function openRow(row: ProjectRow, overrides: CommandContext["overrides"]):
     armClose();
     return;
   }
-  await launchProject(row.directory, overrides);
+  // UX-M1: an unregistered recorded row launches under its recorded name (a registered directory keeps its own).
+  await launchProject(row.directory, overrides, row.name);
 }
 
 /** The prefix of what a dry run of `summon open` says instead of focusing or refusing. */
 const DRY_RUN = "-- summon dry-run:";
 
-async function launchProject(directory: string, overrides: CommandContext["overrides"]): Promise<void> {
+async function launchProject(directory: string, overrides: CommandContext["overrides"], projectName: string): Promise<void> {
   // AR-M2: only a launch loads the launcher; `list`, `add`, `remove` and a focus do not.
   const { launch } = await import("../launcher.js");
-  await withTrustPrompt(() => launch(directory, overrides));
+  await withTrustPrompt(() => launch(directory, overrides, { projectName }));
 }
 
 export async function handleOpenCommand({ args, overrides }: CommandContext): Promise<void> {
