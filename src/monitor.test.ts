@@ -318,6 +318,70 @@ describe("renderRow", () => {
     } finally { vi.unstubAllEnvs(); }
   });
 
+  /** The visible characters of `s` that render without reverse video, tracking SGR 7 on and SGR 0 off. */
+  function charsOutsideReverse(s: string): string {
+    let reverse = false;
+    let outside = "";
+    // eslint-disable-next-line no-control-regex
+    for (const part of s.split(/(\x1b\[[0-9;]*m)/)) {
+      // eslint-disable-next-line no-control-regex
+      const sgr = /^\x1b\[([0-9;]*)m$/.exec(part);
+      if (sgr) {
+        for (const code of sgr[1]!.split(";")) {
+          if (code === "7") reverse = true;
+          else if (code === "0" || code === "" || code === "27") reverse = false;
+        }
+      } else if (!reverse) {
+        outside += part;
+      }
+    }
+    return outside;
+  }
+
+  it("FE-M2: the selected row is one reverse-video bar across colored glyphs, state and detail", () => {
+    vi.stubEnv("NO_COLOR", undefined);
+    vi.stubEnv("FORCE_COLOR", "1");
+    try {
+      const rows = [
+        makeRow({ programStatus: "working" }),
+        makeRow({ state: "stopped", programStatus: "error" }),
+        makeRow({ state: "partial", reason: "root pane closed", programStatus: "blocked" }),
+        makeRow({ state: "active-long", programStatus: "done" }),
+      ];
+      for (const row of rows) {
+        const selected = renderRow(row, 80, true);
+        expect(charsOutsideReverse(selected)).toBe("");
+        // The bar covers the same columns as the plain row; colors stay inside it.
+        expect(visibleText(selected)).toBe(visibleText(renderRow(row, 80, false)).replace(/^ /, ">"));
+        expect(getDisplayWidth(visibleText(selected))).toBe(getDisplayWidth(visibleText(renderRow(row, 80, false))));
+      }
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("FE-M2: unselected and picker rows keep their exact escape sequences", () => {
+    vi.stubEnv("NO_COLOR", undefined);
+    vi.stubEnv("FORCE_COLOR", "1");
+    try {
+      expect(renderRow(makeRow({ programStatus: "working" }), 80, false)).toBe(
+        " \x1b[36m\u22EF\x1b[0m\x1b[32m\u25CF\x1b[0m myapp             \x1b[32mactive\x1b[0m    2h 15m    feat/auth",
+      );
+      expect(renderRow(makeRow({ programStatus: "working" }), 79, false, { leadingPad: false })).toBe(
+        "\x1b[36m\u22EF\x1b[0m\x1b[32m\u25CF\x1b[0m myapp             \x1b[32mactive\x1b[0m    2h 15m    feat/auth",
+      );
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("FE-M2: with NO_COLOR the selected row is the plain row with the > marker, no SGR", () => {
+    vi.stubEnv("NO_COLOR", "1");
+    vi.stubEnv("FORCE_COLOR", undefined);
+    try {
+      const row = makeRow({ state: "partial", reason: "root pane closed", programStatus: "blocked" });
+      const selected = renderRow(row, 80, true);
+      expect(selected).not.toContain("\x1b");
+      expect(selected).toBe(`>${renderRow(row, 80, false).slice(1)}`);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("non-selected row does not have inverted colors", () => {
     const row = makeRow();
     const result = renderRow(row, 80, false);
