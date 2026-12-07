@@ -841,7 +841,7 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     } finally {
       stderr.mockRestore();
     }
-    expect(notices).toEqual(["chapa record unreadable; nothing adopted or removed until summon chapa replaces it"]);
+    expect(notices).toEqual(["chapa record unreadable; nothing adopted or removed until a launch of chapa replaces it"]);
     expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
     expect(readFileSync(recordFile, "utf8")).toBe(raw);
   });

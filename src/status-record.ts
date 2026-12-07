@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { STATUS_DIR } from "./paths.js";
 import { debugLog, atomicWrite, confinedPath } from "./utils.js";
-import { escapeControlChars } from "./ui/sanitize.js";
+import { escapeControlChars, isDisplaySafe } from "./ui/sanitize.js";
+import { shellQuote } from "./shell-escape.js";
 import { withFileLock } from "./file-lock.js";
 import { isLaunchId, isPaneNameList, launchArtifactPaths } from "./launch-identity.js";
 import type { LaunchFileSet } from "./launch-identity.js";
@@ -87,10 +88,14 @@ export function rexIdentityMissing(project: string): string {
 
 /**
  * BE-L1: the reason given for a project whose record file exists but does not parse (invalid JSON, a failed shape
- * check, a newer schema). A launch replaces it ("replace"); no other write treats it as absent.
+ * check, a newer schema). A launch replaces it ("replace"); no other write treats it as absent. With the recorded
+ * directory the fix is `summon <directory>`, which works whether or not the project is registered (a registered
+ * directory launches under its registered name); a directory that is not an absolute, display-safe path is left out.
  */
-export function recordUnreadable(project: string): string {
-  return `record unreadable; run summon ${project} to replace it`;
+export function recordUnreadable(project: string, directory?: string): string {
+  return isDisplaySafe(directory) && directory.startsWith("/")
+    ? `record unreadable; run summon ${shellQuote(directory)} to replace it`
+    : `record unreadable; launch ${project} again to replace it`;
 }
 
 /** The one wording every consumer prints for an `unknown` workspace (plan P10). */
@@ -184,20 +189,22 @@ function pidFilePath(projectName: string): string {
 
 /**
  * BE-L1: the record file as a reader finds it: a parsed record, no file, or a file that does not parse
- * (`modifiedAt` is its modification time, for ordering; the epoch when it cannot be read either).
+ * (`modifiedAt` is its modification time, for ordering, the epoch when it cannot be read either; `directory` is the
+ * raw `directory` string of a JSON object, unvalidated, for the fix hint only).
  */
 export type RecordFile =
   | { kind: "record"; record: WorkspaceStatus }
   | { kind: "absent" }
-  | { kind: "unreadable"; modifiedAt: string };
+  | { kind: "unreadable"; modifiedAt: string; directory?: string };
 
 /** Read the record file as JSON only: no liveness, no probes, no side effects. */
 export function readRecordFile(projectName: string): RecordFile {
   const filePath = statusFilePath(projectName);
-  const unreadable = (): RecordFile => {
+  const unreadable = (data?: unknown): RecordFile => {
     let modifiedAt = new Date(0).toISOString();
     try { modifiedAt = statSync(filePath).mtime.toISOString(); } catch { /* keep the epoch */ }
-    return { kind: "unreadable", modifiedAt };
+    const directory = typeof data === "object" && data !== null ? (data as Record<string, unknown>)["directory"] : undefined;
+    return { kind: "unreadable", modifiedAt, ...(typeof directory === "string" ? { directory } : {}) };
   };
   let raw: string;
   try {
@@ -212,7 +219,7 @@ export function readRecordFile(projectName: string): RecordFile {
     return unreadable();
   }
   const record = parseWorkspaceStatus(data, filePath);
-  return record ? { kind: "record", record } : unreadable();
+  return record ? { kind: "record", record } : unreadable(data);
 }
 
 /** The parsed record, or null when there is none or it does not parse (`readRecordFile` tells the two apart). */

@@ -15,7 +15,7 @@ import type { ProgramStatus } from "./backends/rex/status.js";
 import type { StatusRead } from "./backends/port.js";
 import { recordReaderFor } from "./backends/read.js";
 import { liveUptime, readRecordFile, readStatusRecord, recordUnreadable, rexIdentityMissing, unknownRow } from "./status-record.js";
-import type { WorkspaceState, WorkspaceStatus } from "./status-record.js";
+import type { RecordFile, WorkspaceState, WorkspaceStatus } from "./status-record.js";
 
 // The monitor passes the `rex` binary its parent resolved to its child read (PE-H1); the memo is the Rex reader's.
 export { rexBinaryPath, seedRexBinaryPath, resetRexBinaryMemo } from "./backends/rex/read.js";
@@ -102,8 +102,10 @@ export function readStatus(projectName: string, options: ReadOptions = {}): Reso
 
 const UNVERIFIED_LAUNCH = "unverified launch";
 
+type UnreadableRecord = Extract<RecordFile, { kind: "unreadable" }>;
+
 /** One `unknown` row per manifest of a launch that has no record. */
-function manifestRows(manifests: readonly LaunchManifest[], reason: string, notices: string[]): ResolvedStatus[] {
+function manifestRows(manifests: readonly LaunchManifest[], reasonOf: (manifest: LaunchManifest) => string, notices: string[]): ResolvedStatus[] {
   return manifests.map((manifest) => {
     const row = {
       project: manifest.project,
@@ -117,7 +119,7 @@ function manifestRows(manifests: readonly LaunchManifest[], reason: string, noti
       launchId: manifest.launchId,
     };
     // The backend is the last key, as before; each branch is one member of the row union.
-    return unknownRow(manifest.backend === "rex" ? { ...row, backend: "rex" } : { ...row, backend: "ghostty" }, reason, notices);
+    return unknownRow(manifest.backend === "rex" ? { ...row, backend: "rex" } : { ...row, backend: "ghostty" }, reasonOf(manifest), notices);
   });
 }
 
@@ -125,19 +127,19 @@ function manifestRows(manifests: readonly LaunchManifest[], reason: string, noti
  * BE-L1: the row of a project whose record file exists but does not parse and that has no launch manifest. It has no
  * directory to show; the reason (and the file's modification time, for ordering) is all a reader can give.
  */
-function unreadableRecordRow(projectName: string, modifiedAt: string): ResolvedStatus {
-  const row = { project: projectName, directory: "", pid: null, startedAt: modifiedAt, layout: "", panes: [], source: "summon" as const, version: 1 as const };
-  return unknownRow(row, recordUnreadable(projectName));
+function unreadableRecordRow(projectName: string, file: UnreadableRecord): ResolvedStatus {
+  const row = { project: projectName, directory: "", pid: null, startedAt: file.modifiedAt, layout: "", panes: [], source: "summon" as const, version: 1 as const };
+  return unknownRow(row, recordUnreadable(projectName, file.directory));
 }
 
 /**
  * Launches that have a manifest but no record (unknown creation outcome, plan P13 §6).
  * A reconciling read first tries adoption; either way they are surfaced so `summon status` can
  * list them and never hide a session Summon may have created. `unreadable` maps each project whose record file does
- * not parse to the file's modification time (BE-L1): its launches are listed with that reason, without adoption (which
- * can never publish over a file it cannot read), and a project without launches gets one row of its own.
+ * not parse to that file (BE-L1): its launches are listed with that reason, without adoption (which can never publish
+ * over a file it cannot read), and a project without launches gets one row of its own.
  */
-function unverifiedLaunchRows(projects: Iterable<string>, recordedProjects: Set<string>, read: StatusRead, unreadable: ReadonlyMap<string, string> = new Map()): ResolvedStatus[] {
+function unverifiedLaunchRows(projects: Iterable<string>, recordedProjects: Set<string>, read: StatusRead, unreadable: ReadonlyMap<string, UnreadableRecord> = new Map()): ResolvedStatus[] {
   const rows: ResolvedStatus[] = [];
   for (const projectName of projects) {
     if (recordedProjects.has(projectName)) continue;
@@ -147,11 +149,11 @@ function unverifiedLaunchRows(projects: Iterable<string>, recordedProjects: Set<
     } catch {
       manifests = [];
     }
-    const modifiedAt = unreadable.get(projectName);
-    if (modifiedAt !== undefined) {
+    const file = unreadable.get(projectName);
+    if (file !== undefined) {
       rows.push(...(manifests.length > 0
-        ? manifestRows(manifests, `${UNVERIFIED_LAUNCH}; ${recordUnreadable(projectName)}`, [])
-        : [unreadableRecordRow(projectName, modifiedAt)]));
+        ? manifestRows(manifests, (manifest) => `${UNVERIFIED_LAUNCH}; ${recordUnreadable(projectName, manifest.directory)}`, [])
+        : [unreadableRecordRow(projectName, file)]));
       continue;
     }
     if (manifests.length === 0) continue;
@@ -172,7 +174,7 @@ function unverifiedLaunchRows(projects: Iterable<string>, recordedProjects: Set<
         continue;
       }
     }
-    rows.push(...manifestRows(manifests, UNVERIFIED_LAUNCH, notices));
+    rows.push(...manifestRows(manifests, () => UNVERIFIED_LAUNCH, notices));
   }
   return rows;
 }
@@ -193,7 +195,7 @@ export function readProjectStatuses(projectName: string, options: ReadOptions = 
   const read = newStatusRead(options);
   const file = readRecordFile(projectName);
   if (file.kind === "record") return [read.resolveRecord(projectName, file.record, [])];
-  return unverifiedLaunchRows([projectName], new Set(), read, file.kind === "unreadable" ? new Map([[projectName, file.modifiedAt]]) : undefined);
+  return unverifiedLaunchRows([projectName], new Set(), read, file.kind === "unreadable" ? new Map([[projectName, file]]) : undefined);
 }
 
 /** The projects with a record and the projects with a launches directory, from one listing of STATUS_DIR. */
@@ -262,10 +264,10 @@ export function readAllStatuses(options: ReadOptions = {}): ResolvedStatus[] {
 
   const recordedProjects = new Set<string>();
   // BE-L1: a record file that does not parse is listed (unknown, with the fix), never hidden with its launches.
-  const unreadable = new Map<string, string>();
+  const unreadable = new Map<string, UnreadableRecord>();
   for (const projectName of recorded) {
     const file = readRecordFile(projectName);
-    if (file.kind === "unreadable") unreadable.set(projectName, file.modifiedAt);
+    if (file.kind === "unreadable") unreadable.set(projectName, file);
     if (file.kind !== "record") continue;
     recordedProjects.add(projectName);
     statuses.push(read.resolveRecord(projectName, file.record, []));

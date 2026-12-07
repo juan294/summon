@@ -627,7 +627,7 @@ function adoptNotices(project: string, deps: AdoptDeps, options: { reportLeftove
   const notices: LaunchNotice[] = [];
   // BE-L1: a record file that does not parse refuses every write but a launch's; no other launch is involved.
   const superseded = file.kind === "unreadable"
-    ? `${project} record unreadable; nothing adopted or removed until summon ${project} replaces it`
+    ? `${project} record unreadable; nothing adopted or removed until a launch of ${project} replaces it`
     : `another launch of ${project} published meanwhile; nothing adopted or removed`;
   // Preserve oldest-first recovery within a checkout. An explicit launch prefers a confirmed live orphan of that checkout.
   const requested = options.targetDir;

@@ -407,7 +407,7 @@ describe("readAllStatuses", () => {
     const results = readAllStatuses(RECONCILE);
     expect(results.map((r) => [r.project, r.state]).sort()).toEqual([["bad", "unknown"], ["good", "stopped"]]);
     const bad = results.find((r) => r.project === "bad")!;
-    expect(bad).toMatchObject({ pid: null, panes: [], uptime: null, reason: "record unreadable; run summon bad to replace it" });
+    expect(bad).toMatchObject({ pid: null, panes: [], uptime: null, reason: "record unreadable; launch bad again to replace it" });
     // Ordered by the file's modification time: a real date, so the sort stays total.
     expect(Number.isNaN(Date.parse(bad.startedAt))).toBe(false);
   });
@@ -1477,7 +1477,7 @@ describe("readAllStatuses discovery of unverified launches (plan P13 §6)", () =
       rexMocks.adoptOrphans.mockClear();
       const rows = readAllStatuses(RECONCILE);
       expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject({ project: "newer", launchId: GEN_A, backend: "rex", state: "unknown", directory: "/tmp/newer", reason: "unverified launch; record unreadable; run summon newer to replace it" });
+      expect(rows[0]).toMatchObject({ project: "newer", launchId: GEN_A, backend: "rex", state: "unknown", directory: "/tmp/newer", reason: "unverified launch; record unreadable; run summon '/tmp/newer' to replace it" });
       expect(readProjectStatus("newer", RECONCILE)).toMatchObject({ launchId: GEN_A, state: "unknown" });
       // Adoption could never publish over a file it cannot read: no Rex call is made for it.
       expect(rexMocks.adoptOrphans).not.toHaveBeenCalled();
@@ -1491,7 +1491,23 @@ describe("readAllStatuses discovery of unverified launches (plan P13 §6)", () =
   it("readProjectStatus gives the unknown row of an unreadable record without launches", () => {
     mkdirSync(TEST_STATUS_DIR, { recursive: true });
     writeFileSync(join(TEST_STATUS_DIR, "broken.json"), "{");
-    expect(readProjectStatus("broken", RECONCILE)).toMatchObject({ project: "broken", state: "unknown", reason: "record unreadable; run summon broken to replace it" });
+    expect(readProjectStatus("broken", RECONCILE)).toMatchObject({ project: "broken", state: "unknown", reason: "record unreadable; launch broken again to replace it" });
+  });
+
+  // The fix names the recorded directory when one is known, so it works for a project launched by path (not registered).
+  it.each([
+    ["/Users/me/it's here", "record unreadable; run summon '/Users/me/it'\\''s here' to replace it"],
+    ["relative/dir", "record unreadable; launch byhand again to replace it"],
+    ["/tmp/x\u001b[2Jy", "record unreadable; launch byhand again to replace it"],
+  ])("an unreadable record (directory case %#) gives its fix", (directory, reason) => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      mkdirSync(TEST_STATUS_DIR, { recursive: true });
+      writeFileSync(join(TEST_STATUS_DIR, "byhand.json"), JSON.stringify({ ...makeStatus({ project: "byhand", directory }), version: 2 }));
+      expect(readProjectStatus("byhand", RECONCILE)).toMatchObject({ project: "byhand", state: "unknown", reason });
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it("ignores launch directories without manifests and lock directories", () => {
