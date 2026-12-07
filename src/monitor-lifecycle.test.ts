@@ -473,6 +473,17 @@ describe("real monitor visibility lifecycle", () => {
       await vi.advanceTimersByTimeAsync(3500);
       expect(signals()).toBe(0);
     });
+    // U3-3 review R1: the line lands on the alternate screen under the frame, so the next frame repaints in full.
+    it.each([["1", true], ["", false]])("SUMMON_DEBUG=%j: the next refresh repaints in full: %s", async (debug, cleared) => {
+      vi.stubEnv("SUMMON_DEBUG", debug);
+      start();
+      send("\x1b[?2033;0$y");
+      await settle();
+      expect(signals()).toBe(debug ? 1 : 0);
+      const mark = writes.length;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(writes.slice(mark).join("").includes("\x1b[H\x1b[2J")).toBe(cleared);
+    });
     it("is not written without SUMMON_DEBUG (nothing on the user's stderr)", async () => {
       vi.stubEnv("SUMMON_DEBUG", "");
       start();

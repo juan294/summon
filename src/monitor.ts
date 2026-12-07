@@ -10,7 +10,7 @@ import { listProjects } from "./config.js";
 import { bold, dim, green, red, yellow, cyan, invert } from "./ui/ansi.js";
 import { getDisplayWidth, truncate } from "./ui/width.js";
 import { escapeControlChars } from "./ui/sanitize.js";
-import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled, debugLog } from "./utils.js";
+import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled, debugLog, isDebug } from "./utils.js";
 import { createMonitorInputDecoder, type MonitorInput } from "./monitor-input.js";
 import { createMonitorVisibility, type VisibilityEffects } from "./monitor-visibility.js";
 import { selfInvocation } from "./self.js";
@@ -684,7 +684,11 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     for (const wire of effects.writes) process.stdout.write(wire);
     if (effects.refresh) { refresh(); if (ui !== "dashboard") render(); }
     else if (!wasFallback && s.fallback) render();
-    if (!wasFallback && s.fallback) debugLog(VISIBILITY_FALLBACK_DEBUG);
+    if (!wasFallback && s.fallback && isDebug()) {
+      debugLog(VISIBILITY_FALLBACK_DEBUG);
+      // The line lands under the frame on the alternate screen: the next frame repaints in full (U3-3 review R1).
+      s.dirty = true;
+    }
   }
 
   function cleanup(): void {
