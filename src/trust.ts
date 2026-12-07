@@ -9,7 +9,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { atomicWrite, confirm, PromptCancelled } from "./utils.js";
 import { TRUST_FILE, CONFIG_DIR } from "./paths.js";
@@ -40,6 +40,58 @@ export class UntrustedSummonError extends SummonError {
 function untrustedMessage(dir: string, changed: boolean): string {
   const what = changed ? "This project's .summon file changed since you trusted it." : "This project has a .summon file.";
   return `${what}\nRun 'summon trust ${dir}' to allow it, or use --no-project-config to skip it.`;
+}
+
+/** SE-L1: the largest `.summon` Summon reads, the same cap as its own config files (config.ts). */
+export const SUMMON_FILE_MAX_BYTES = 1_048_576;
+
+/** SE-L1: `.summon` is not a regular file of at most 1 MiB, so it is refused without being read. */
+export class SummonFileRefusedError extends Error {
+  constructor(path: string, reason: string) {
+    super(`${escapeControlChars(path)}: ${reason}. A .summon must be a regular file of at most 1 MiB (a symlink to one is fine).`);
+    this.name = "SummonFileRefusedError";
+  }
+}
+
+/**
+ * SE-L1: the one way `.summon` is read. It opens without blocking (a FIFO), checks the opened file (a symlink to a
+ * regular file is followed, for dotfile managers) and reads at most SUMMON_FILE_MAX_BYTES from that descriptor, so a
+ * file swapped or grown meanwhile cannot hang or exhaust Summon. Returns null when there is no file (ENOENT). Throws
+ * SummonFileRefusedError for a FIFO, device, socket, directory or larger file; other errors (EACCES) propagate.
+ */
+export function readSummonFile(dir: string): string | null {
+  const path = join(dir, ".summon");
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return null;
+    // A socket cannot be opened at all.
+    if (code === "EOPNOTSUPP" || code === "ENXIO") throw new SummonFileRefusedError(path, "not a regular file");
+    throw error;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new SummonFileRefusedError(path, "not a regular file");
+    if (stat.size > SUMMON_FILE_MAX_BYTES) throw new SummonFileRefusedError(path, "larger than 1 MiB");
+    let buffer = Buffer.alloc(stat.size + 1);
+    let length = 0;
+    for (;;) {
+      if (length === buffer.length) {
+        if (length > SUMMON_FILE_MAX_BYTES) throw new SummonFileRefusedError(path, "larger than 1 MiB");
+        const grown = Buffer.alloc(Math.min(buffer.length * 2, SUMMON_FILE_MAX_BYTES + 1));
+        buffer.copy(grown);
+        buffer = grown;
+      }
+      const read = readSync(fd, buffer, length, buffer.length - length, null);
+      if (read === 0) break;
+      length += read;
+    }
+    return buffer.toString("utf-8", 0, length);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** Mtime-based cache: avoid rehashing on every launch when the file hasn't changed. */
@@ -88,10 +140,8 @@ export function hashContent(content: string): string {
  * Returns the hex digest, or null if the file does not exist.
  */
 export function hashSummonFile(dir: string): string | null {
-  const summonPath = join(dir, ".summon");
-  if (!existsSync(summonPath)) return null;
-  const content = readFileSync(summonPath, "utf-8");
-  return hashContent(content);
+  const content = readSummonFile(dir);
+  return content === null ? null : hashContent(content);
 }
 
 /**
@@ -121,7 +171,8 @@ export function isTrusted(dir: string): boolean {
   const cached = trustCache.get(normalizedDir);
   if (cached !== undefined && cached.mtimeMs === mtimeMs) return cached.trusted;
 
-  const content = readFileSync(summonPath, "utf-8");
+  const content = readSummonFile(normalizedDir);
+  if (content === null) return true; // vanished after the stat: absent
   const hash = hashContent(content);
   const db = loadTrustDb();
   const trusted = db[normalizedDir] === hash;
@@ -171,6 +222,11 @@ function storeTrust(normalizedDir: string, hash: string): void {
  * the trust check and command execution. assertTrusted re-reads the file from
  * disk and is NOT safe for acting callers.
  */
+/** SE-L1: whether exactly these `.summon` bytes are trusted for `dir`, for a read-only caller that parses the same bytes (ports). */
+export function isTrustedContent(dir: string, content: string): boolean {
+  return loadTrustDb()[normalizeDir(dir)] === hashContent(content);
+}
+
 export function assertTrustedContent(targetDir: string, content: string): void {
   const normalizedDir = normalizeDir(targetDir);
   const stored = loadTrustDb()[normalizedDir];
@@ -206,6 +262,7 @@ export function assertTrusted(targetDir: string, opts?: { skip?: boolean }): voi
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ENOENT") return; // file vanished between existsSync and read → nothing to check
+    if (err instanceof SummonFileRefusedError) throw err; // SE-L1: a FIFO, device or oversized file, said as such
     // All other errors (non-OS errors like TypeError, or OS errors like EACCES) → fail closed
     throw new Error(
       `Cannot verify trust for this project; run 'summon trust ${normalizedDir}' to re-establish`,

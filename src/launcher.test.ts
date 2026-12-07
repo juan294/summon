@@ -137,6 +137,15 @@ vi.mock("./setup.js", () => ({
 }));
 
 // Mock trust module — default no-op (trust passes), overridable per test
+// SE-L1: the one .summon read goes through the mocked node:fs readFileSync below (null for ENOENT).
+const mockReadSummonFile = vi.fn((dir: string): string | null => {
+  try {
+    return (mockedFs.readFileSync as (path: string, encoding: string) => string)(`${dir}/.summon`, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+});
 const mockAssertTrusted = vi.fn((_dir: string) => { /* no-op: trusted by default */ });
 const mockAssertTrustedContent = vi.fn((_dir: string, _content: string) => { /* no-op: trusted */ });
 vi.mock("./trust.js", () => ({
@@ -151,6 +160,8 @@ vi.mock("./trust.js", () => ({
   hashContent: vi.fn((s: string) => s),
   hashSummonFile: vi.fn(() => null),
   isTrusted: vi.fn(() => true),
+  SummonFileRefusedError: class SummonFileRefusedError extends Error {},
+  readSummonFile: (dir: string) => mockReadSummonFile(dir),
   trustProject: vi.fn(),
   handleTrustCommand: vi.fn(),
 }));
@@ -167,6 +178,7 @@ vi.mock("./backends/ghostty/script.js", () => ({
 }));
 
 // Import after mocks are set up
+const mockedFs = await import("node:fs");
 const { launch, resolveProjectName, layoutOptsToTreePlanOpts } = await import("./launcher.js");
 const { probePaneCount, decideCleanRestoredPanes } = await import("./backends/ghostty/backend.js");
 const { readTrustedSummonFile, resolveConfig } = await import("./config-resolve.js");
@@ -4598,5 +4610,66 @@ describe("absolute command paths and fix hints", () => {
       expect(await resolvedKeys((ctx) => GhosttyBackend.launch({ kind: "tree", plan: treePlan }, ctx))).toEqual(treeKeys);
       expect(["a", "b", "c"].map((name) => findPaneByName(treePlan.tree, name)?.command)).toEqual(["/r/vim", "", "/r/htop"]);
     });
+  });
+});
+
+// SE-L2 and v2.2.2 known issue 4: Rex refuses a tab in a pane command (or the switch to that workspace breaks), so a
+// Rex launch refuses it first, naming the key. Ghostty keeps accepting it, and on-start runs here, not in Rex.
+describe("SE-L2: a tab in a pane command", () => {
+  const REX_CONTEXT = { ok: true, backend: "rex", placement: "inside-rex", server: "unix:///tmp/rex.sock", rexBinary: "/usr/local/bin/rex", notices: [] };
+  let errSpy: ReturnType<typeof vi.spyOn>;
+  let logSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    errSpy.mockRestore();
+    logSpy.mockRestore();
+  });
+
+  it("is refused under Rex before adoption, the switch or a launch, naming the key", async () => {
+    mockResolveBackendForLaunch.mockReturnValue(REX_CONTEXT);
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"], ["sidebar", "lazygit\t--debug"]]));
+    await expect(launch("/tmp/workspace")).rejects.toThrow("Rex does not accept a tab in a pane command (sidebar). Replace the tab with spaces.");
+    await expect(launch("/tmp/workspace", { dryRun: true })).rejects.toThrow("(sidebar)");
+    expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
+    expect(mockMaybeSwitch).not.toHaveBeenCalled();
+    expect(rexLaunches).toEqual([]);
+
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"]]));
+    mockIsCustomLayout.mockReturnValue(true);
+    mockReadCustomLayout.mockReturnValue(new Map([["tree", "editor | server"], ["pane.editor", "vim"], ["pane.server", "npm\trun dev"]]));
+    await expect(launch("/tmp/workspace", { layout: "mywork" })).rejects.toThrow("(pane.server)");
+    mockReadCustomLayout.mockReturnValue(new Map([["tree", "editor | \"htop\t-d 5\""], ["pane.editor", "vim"]]));
+    await expect(launch("/tmp/workspace", { layout: "mywork" })).rejects.toThrow("(pane.htop)");
+    expect(rexLaunches).toEqual([]);
+  });
+
+  it("is checked again after the setup wizard under Rex", async () => {
+    mockResolveBackendForLaunch.mockReturnValue(REX_CONTEXT);
+    vi.mocked(listConfig).mockReturnValue(new Map());
+    mockRunSetup.mockImplementation(async () => { vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim\t-p"]])); });
+    const origIsTTY = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    try {
+      await expect(launch("/tmp/workspace")).rejects.toThrow("(editor)");
+    } finally {
+      Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+    }
+    expect(rexLaunches).toEqual([]);
+  });
+
+  it("stays allowed under Rex in on-start, and under Ghostty in pane commands", async () => {
+    mockResolveBackendForLaunch.mockReturnValue(REX_CONTEXT);
+    await expect(launch("/tmp/workspace", { "on-start": "echo\thi" })).resolves.toBe("launched");
+    expect(rexLaunches).toHaveLength(1);
+
+    mockResolveBackendForLaunch.mockReturnValue({ ok: true, backend: "ghostty", placement: "outside", notices: [] });
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim\t-p"]]));
+    await expect(launch("/tmp/workspace")).resolves.toBe("launched");
+    expect(mockGenerateAppleScript).toHaveBeenCalled();
+    // The plan's editor is the resolved binary with its arguments, the tab kept.
+    expect(mockGenerateAppleScript.mock.calls[0]![0].editor).toBe("/usr/bin/stub\t-p");
   });
 });
