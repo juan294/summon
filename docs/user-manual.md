@@ -285,7 +285,7 @@ The generated key table provides:
 - Zoom toggle (`z`)
 - Escape to exit key table
 
-Rex key bindings are not generated: `summon keybindings` produces Ghostty configuration only. Configure Rex pane navigation in `~/.config/rex/init.lua`.
+Rex key bindings are not generated: `summon keybindings` without `rex` produces Ghostty configuration only. Configure Rex pane navigation in `~/.config/rex/init.lua`. `summon keybindings rex` prints the Rex palette action "Summon: Open workspace…"; see [docs/rex.md](rex.md).
 
 ### `summon layout <action>`
 

@@ -244,8 +244,9 @@ export function probePaneCount(): number | null {
 
 /**
  * Decide whether to auto-clean restored panes from the front window's selected tab.
- * Only cleans panes when the front tab title contains a summon project marker `[<projectName>]`.
- * This prevents destroying non-summon panes.
+ * Runs only when clean is enabled (--clean or clean=true), outside a summon workspace,
+ * without --new-window, and when the tab has more than one pane. It does not check the
+ * tab's title, so every pane but the first is closed.
  * When all trigger conditions are met, sets opts.cleanRestoredPanes=true and prints a notice.
  */
 export function decideCleanRestoredPanes(

@@ -65,6 +65,20 @@ Titles accept ordinary Unicode and emoji up to 256 codepoints. Empty `--set`, co
 
 A mutation is confirmed by reading the resulting override. If the outcome is unknown after a timeout, read the title before retrying; Summon does not automatically repeat the mutation. Unsupported properties and missing targets exit 2 without a guessed selection.
 
+## Clear restored panes
+
+When Ghostty restores a multi-pane tab from a previous session, a launch from that tab builds the new layout inside the first pane. To close the other panes first, enable clean for one launch or for every launch:
+
+```bash
+summon <project> --clean     # this launch
+summon set clean true        # every launch
+summon <project> --no-clean  # skip it once when enabled in config
+```
+
+Clean is off by default. When enabled, Summon counts the panes in the front window's selected tab, prints `Clearing <n> stale panes from previous session...` and closes every pane except the first. It does nothing inside a running Summon workspace (`SUMMON_WORKSPACE` is set), with `--new-window`, or when the tab has one pane. A dry run skips the pane count and shows the close step only for an explicit `--clean`. Rex ignores clean.
+
+A program in a closed pane, such as LazyGit or vim, receives SIGHUP. Save your work before launching with clean from a restored tab.
+
 ## Optional detach binding
 
 ```bash

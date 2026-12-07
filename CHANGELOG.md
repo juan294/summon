@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The README is now a short overview: install, first run and links. The commands, flags, config keys, environment variables and trust model it listed are in the user manual and the Rex and Ghostty guides, and `SECURITY.md` links the manual's trust section. The Ghostty guide now explains `--clean`, which the README described as on by default; it has been off by default since #362.
+- `CONTRIBUTING.md` names Node 24 (`.nvmrc`) as the development line, because tsup 9 and ESLint 10 declare newer Node ranges than the published `>=22.12` floor, and shows how to check the floor with the built CLI.
+- Development tooling moved to Vitest 5 and `@vitest/coverage-v8` 5, ESLint 10.16, typescript-eslint 8.74 and Vite 8.4.1. Summon still has no runtime dependencies.
+
+### Security
+
+- Updated `minimatch` and `cross-spawn`, reached only through ESLint, to patched releases for GHSA-3924-r96c-gp9w, GHSA-ghv9-86vm-4v8m and GHSA-m6qr-m48x-3xhh.
+
 ## [2.2.2] - 2026-11-25
 
 ### Changed
