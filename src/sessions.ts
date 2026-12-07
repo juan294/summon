@@ -7,7 +7,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
+  readSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -21,6 +21,8 @@ import { join, resolve, sep } from "node:path";
 import { SESSIONS_DIR } from "./paths.js";
 import { LAYOUT_NAME_RE, MAX_CONFIG_FILE_BYTES } from "./config.js";
 import { PROJECT_NAME_RE } from "./validation.js";
+import { SummonError } from "./trust.js";
+import { escapeControlChars } from "./ui/sanitize.js";
 
 const SESSION_NAME_RE = LAYOUT_NAME_RE;
 const SESSIONS_DIR_RESOLVED = resolve(SESSIONS_DIR) + sep;
@@ -47,17 +49,49 @@ export function listSessions(): string[] {
     .sort();
 }
 
+/**
+ * SE-L3: a session file Summon refuses to read. A SummonError, so the top level prints it as a branded error without the
+ * debug hint, like an untrusted `.summon`; the path is escaped because the sessions directory comes from HOME.
+ */
+export class SessionFileRefusedError extends SummonError {
+  constructor(path: string, reason: string) {
+    super(`Session file ${escapeControlChars(path)}${reason}`);
+    this.name = "SessionFileRefusedError";
+  }
+}
+
+const NOT_REGULAR = " is not a regular file. A session must be a regular file (a symlink to one is fine).";
+const TOO_LARGE = " is larger than 1 MiB.";
+
 /** SE-L3: what a session file must be; checked on the path and again on the opened file. */
 function checkSessionFile(p: string, stat: { isFile(): boolean; size: number }): void {
-  if (!stat.isFile()) throw new Error(`Session file ${p} is not a regular file. A session must be a regular file (a symlink to one is fine).`);
-  if (stat.size > MAX_CONFIG_FILE_BYTES) throw new Error(`Session file ${p} is larger than 1 MiB.`);
+  if (!stat.isFile()) throw new SessionFileRefusedError(p, NOT_REGULAR);
+  if (stat.size > MAX_CONFIG_FILE_BYTES) throw new SessionFileRefusedError(p, TOO_LARGE);
+}
+
+/** Reads at most MAX_CONFIG_FILE_BYTES + 1 bytes from `fd`, so a file that grew after its check is refused, not read whole. */
+function readCapped(p: string, fd: number, size: number): string {
+  let buffer = Buffer.alloc(size + 1);
+  let length = 0;
+  for (;;) {
+    if (length === buffer.length) {
+      if (length > MAX_CONFIG_FILE_BYTES) throw new SessionFileRefusedError(p, TOO_LARGE);
+      const grown = Buffer.alloc(Math.min(buffer.length * 2, MAX_CONFIG_FILE_BYTES + 1));
+      buffer.copy(grown);
+      buffer = grown;
+    }
+    const read = readSync(fd, buffer, length, buffer.length - length, null);
+    if (read === 0) break;
+    length += read;
+  }
+  return buffer.toString("utf-8", 0, length);
 }
 
 /**
  * SE-L3 (#741): a session file is read like `.summon` (trust.ts readSummonFile). A symlink to a regular file is followed
  * (a dotfiles checkout, see the user manual). The path is checked first, so a FIFO, device or directory is refused
- * before it is opened; the open does not block and the opened file is checked again (the path can be swapped between
- * the two). A file over MAX_CONFIG_FILE_BYTES is refused, and each line must be a project name: a foreign file is
+ * before it is opened; the open does not block, the opened file is checked again (the path can be swapped between
+ * the two) and at most MAX_CONFIG_FILE_BYTES + 1 bytes are read. Each line must be a project name: a foreign file is
  * refused by line number, never echoed. Comment and blank lines are skipped. Returns null when there is no file.
  */
 export function readSession(name: string): string[] | null {
@@ -67,8 +101,9 @@ export function readSession(name: string): string[] | null {
     checkSessionFile(p, statSync(p));
     const fd = openSync(p, O_RDONLY | O_NONBLOCK | O_NOCTTY);
     try {
-      checkSessionFile(p, fstatSync(fd));
-      content = readFileSync(fd, "utf-8");
+      const stat = fstatSync(fd);
+      checkSessionFile(p, stat);
+      content = readCapped(p, fd, stat.size);
     } finally {
       closeSync(fd);
     }
@@ -83,7 +118,7 @@ export function readSession(name: string): string[] | null {
     if (!line) continue;
     if (line.startsWith("#")) continue;
     if (!PROJECT_NAME_RE.test(line)) {
-      throw new Error(`Session file ${p}, line ${index + 1}: not a project name (letters, digits and "_.-", 1-64 characters).`);
+      throw new SessionFileRefusedError(p, `, line ${index + 1}: not a project name (letters, digits and "_.-", 1-64 characters).`);
     }
     projects.push(line);
   }

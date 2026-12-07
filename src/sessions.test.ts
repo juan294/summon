@@ -13,7 +13,7 @@ vi.mock("./paths.js", async (importOriginal) => {
 
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
-  return { ...fs, readFileSync: vi.fn(fs.readFileSync), writeFileSync: vi.fn(fs.writeFileSync), renameSync: vi.fn(fs.renameSync), statSync: vi.fn(fs.statSync) };
+  return { ...fs, readFileSync: vi.fn(fs.readFileSync), writeFileSync: vi.fn(fs.writeFileSync), renameSync: vi.fn(fs.renameSync), statSync: vi.fn(fs.statSync), fstatSync: vi.fn(fs.fstatSync), readSync: vi.fn(fs.readSync) };
 });
 
 // Mock node:path so we can spy on resolve for the traversal-guard test
@@ -304,6 +304,31 @@ describe("readSession refuses what is not a session file (SE-L3, #741)", () => {
     }
   });
 
+  it("refuses a file that grew past 1 MiB after the checks, reading at most 1 MiB + 1 byte", () => {
+    fs.writeFileSync(sessionPath("grown"), "api\n".repeat(300_000));
+    // Both checks saw a 4-byte file; the file holds 1.2 MB when it is read.
+    const small = (() => ({ isFile: () => true, size: 4 })) as unknown as typeof fs.statSync;
+    vi.mocked(fs.statSync).mockImplementationOnce(small);
+    vi.mocked(fs.fstatSync).mockImplementationOnce(small as unknown as typeof fs.fstatSync);
+    vi.mocked(fs.readSync).mockClear();
+    expect(() => readSession("grown")).toThrow(`Session file ${sessionPath("grown")} is larger than 1 MiB`);
+    // readSync(fd, buffer, offset, length, position): the fourth argument is the byte count asked for.
+    const requested = vi.mocked(fs.readSync).mock.calls.reduce((sum, call) => sum + Number((call as unknown[])[3]), 0);
+    expect(requested).toBeLessThanOrEqual(1_048_577);
+  });
+
+  it("refuses with a SummonError, so the top level prints no debug hint (like an untrusted .summon)", async () => {
+    const { SummonError } = await import("./trust.js");
+    fs.writeFileSync(sessionPath("foreign2"), "api\nbad line\n");
+    let caught: unknown;
+    try {
+      readSession("foreign2");
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(SummonError);
+  });
+
   it("refuses a file larger than 1 MiB", () => {
     fs.writeFileSync(sessionPath("huge"), "api\n".repeat(300_000));
     expect(() => readSession("huge")).toThrow(`Session file ${sessionPath("huge")} is larger than 1 MiB`);
@@ -343,7 +368,7 @@ describe("readSession non-ENOENT rethrow (QA-L2 #555)", () => {
     // SE-L3: the file exists (readSession checks it before reading); the read itself fails.
     fs.writeFileSync(sessionPath("mysession"), "api\n");
     const permError = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
-    vi.mocked(fs.readFileSync).mockImplementationOnce(() => {
+    vi.mocked(fs.readSync).mockImplementationOnce(() => {
       throw permError;
     });
 
@@ -353,7 +378,7 @@ describe("readSession non-ENOENT rethrow (QA-L2 #555)", () => {
   it("rethrows a generic Error with no .code property", () => {
     fs.writeFileSync(sessionPath("mysession"), "api\n");
     const genericError = new Error("Unexpected I/O failure");
-    vi.mocked(fs.readFileSync).mockImplementationOnce(() => {
+    vi.mocked(fs.readSync).mockImplementationOnce(() => {
       throw genericError;
     });
 
