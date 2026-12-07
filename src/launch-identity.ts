@@ -324,23 +324,12 @@ export function exportLine(envVar: string, fish = false): string {
 }
 
 /**
- * SE-M2: the Ghostty root pane is an existing shell, so its workspace setup is sourced from this per-launch script
- * instead of typed: the environment values never reach the shell's history, and the long bootstrap and trap lines
- * never cross a terminal's input queue. Its first line removes the file (the shell has it open), so it lasts only
- * until the root pane starts reading it.
+ * The Ghostty root pane's setup script for a launch: the workspace environment, the bootstrap and the cleanup trap, in
+ * the login shell's form (BE-M3). SE-M2: the root pane is an existing shell, so its workspace setup is sourced from this
+ * per-launch script instead of typed: the environment values never reach the shell's history, and the long bootstrap
+ * and trap lines never cross a terminal's input queue. Its first line removes the file (the shell has it open), so it
+ * lasts only until the root pane starts reading it.
  */
-export function rootSetupScript(project: string, launchId: string, envVars: readonly string[], trap: CleanupTrapOptions = {}): string {
-  const fish = trap.fish === true;
-  return [
-    `rm -f ${shellQuote(typedPath(launchArtifactPaths(project, launchId).setup), fish)}`,
-    ...envVars.map((envVar) => exportLine(envVar, fish)),
-    bootstrapLine(project, launchId, fish),
-    cleanupTrapLine(project, launchId, trap),
-    "",
-  ].join("\n");
-}
-
-/** The Ghostty root pane's setup script for a launch: the workspace environment, the bootstrap and the cleanup trap, in the login shell's form (BE-M3). */
 export function ghosttyRootSetup(input: {
   projectName: string;
   launchId: string;
@@ -350,9 +339,15 @@ export function ghosttyRootSetup(input: {
   starshipConfigPath: string | null;
   loginShell?: string;
 }): string {
+  const { projectName: project, launchId } = input;
   const fish = isFishShell(input.loginShell ?? resolveLoginShell());
-  const envVars = buildEnvVarsList(input.starshipConfigPath, input.envVars, input.projectName);
-  return rootSetupScript(input.projectName, input.launchId, envVars, { onStop: input.onStop, targetDir: input.targetDir, fish });
+  return [
+    `rm -f ${shellQuote(typedPath(launchArtifactPaths(project, launchId).setup), fish)}`,
+    ...buildEnvVarsList(input.starshipConfigPath, input.envVars, project).map((envVar) => exportLine(envVar, fish)),
+    bootstrapLine(project, launchId, fish),
+    cleanupTrapLine(project, launchId, { onStop: input.onStop, targetDir: input.targetDir, fish }),
+    "",
+  ].join("\n");
 }
 
 /** The one fixed line typed into the Ghostty root pane to run its setup script; the leading space keeps it out of history where the shell ignores such lines. */
