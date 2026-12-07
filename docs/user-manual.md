@@ -1024,7 +1024,7 @@ All files use `key=value` format, one entry per line.
 
 | Variable | Description |
 |---|---|
-| `SHELL` | Login shell used to execute pane commands. Must be an absolute path (e.g., `/bin/zsh`). Falls back to `/bin/bash` if unset or invalid. |
+| `SHELL` | Your login shell. Under Rex, each pane starts this shell. Under Ghostty, panes run in the shell Ghostty starts, and `SHELL` only decides whether the line typed into the first pane uses the fish form (a path ending in `/fish`) or the bash and zsh form. It must be an absolute path to an existing file (e.g., `/bin/zsh`); otherwise Summon uses `/bin/zsh`. |
 | `NO_COLOR` | When set, disables ANSI colors in the setup wizard. Follows the [NO_COLOR](https://no-color.org) standard. |
 | `FORCE_COLOR` | `1` turns ANSI colors on and `0` turns them off, whether or not stdout is a terminal. `NO_COLOR` wins over it. |
 | `COLORTERM` | When set to `truecolor` or `24bit`, the setup wizard shows colored palette swatches for Starship presets. |
