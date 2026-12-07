@@ -331,6 +331,35 @@ describe("session launch — skip untrusted projects and continue", () => {
     writeSpy.mockRestore();
   });
 
+  it("skips a project whose .summon is refused (not a regular file, too large) and reports it (SE-L1 #726)", async () => {
+    const { SummonFileRefusedError } = await import("../trust.js");
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((code) => { throw new Error(`exit ${String(code)}`); });
+    try {
+      mockListProjects.mockReturnValue(new Map([["api", "/tmp/api"], ["web", "/tmp/web"], ["worker", "/tmp/worker"]]));
+      mockGetProject.mockImplementation((name: string) => ({ api: "/tmp/api", web: "/tmp/web", worker: "/tmp/worker" } as Record<string, string>)[name]);
+      mockLaunch
+        .mockResolvedValueOnce("launched")
+        .mockRejectedValueOnce(new SummonFileRefusedError("/tmp/web/.summon", "not a regular file"))
+        .mockRejectedValueOnce(new SummonFileRefusedError("/tmp/worker/.summon", "larger than 1 MiB"));
+
+      await handleSessionCommand(makeContext({ values: { all: true }, args: [] }));
+
+      expect(exitSpy).not.toHaveBeenCalled();
+      expect(mockLaunch).toHaveBeenCalledTimes(3);
+      const stderr = writeSpy.mock.calls.map((c) => String(c[0])).join("");
+      expect(stderr).toContain("summon: warning: [2/3] Skipped web \u2014 refused .summon file.\n  /tmp/web/.summon: not a regular file. A .summon must be a regular file of at most 1 MiB (a symlink to one is fine).\n");
+      expect(stderr).toContain("summon: warning: [3/3] Skipped worker \u2014 refused .summon file.\n  /tmp/worker/.summon: larger than 1 MiB.");
+      const logs = logSpy.mock.calls.map((c) => String(c[0])).join("\n");
+      expect(logs).toContain("Session complete: 1 launched, 2 skipped (refused .summon): web, worker.");
+    } finally {
+      logSpy.mockRestore();
+      writeSpy.mockRestore();
+      exitSpy.mockRestore();
+    }
+  });
+
 });
 
 describe("session launch — skip tab-open failures and continue", () => {
