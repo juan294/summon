@@ -1096,9 +1096,9 @@ All config files are at `~/.config/summon/`:
   layouts/    custom layout files (one file per layout)
   starship/   cached Starship preset TOML files (auto-generated)
   status/     workspace status JSON per project, plus <project>.launches/ with
-              per-launch manifests, pane files, liveness (.pid, .active) files,
-              the on-stop marker (.onstop) and, until the first Ghostty pane
-              reads it, that pane's setup file (.setup)
+              per-launch manifests, pane files, liveness (.pid, .active) files
+              and, until the first Ghostty pane reads it, that pane's setup
+              file (.setup)
   snapshots/  context snapshot JSON files per project
   logs/       cleanup-<project>.log: on-stop command output, written by the
               cleanup trap when a workspace closes (debug output is not logged here)

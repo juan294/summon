@@ -1365,16 +1365,6 @@ describe("removeLaunchFileSet keeps the retry proof", () => {
     expect(existsSync(files().manifest!)).toBe(true);
   });
 
-  it("removes the on-stop marker directory with the full set, and keeps it while the session may still run its trap (BE-M2)", () => {
-    const marker = files().markers![0]!;
-    mkdirSync(marker);
-    expect(removeLaunchFileSet({ liveness: files().liveness, panes: [] })).toEqual({ failures: [] });
-    expect(existsSync(marker)).toBe(true);
-    expect(removeLaunchFileSet(files())).toEqual({ failures: [] });
-    expect(existsSync(marker)).toBe(false);
-    expect(launchFileListExists()).toEqual([]);
-  });
-
   const launchFileListExists = () => [...files().liveness, ...files().panes, files().manifest!, files().token!].filter((f) => existsSync(f));
 });
 

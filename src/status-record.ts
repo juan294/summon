@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmdirSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { STATUS_DIR } from "./paths.js";
 import { debugLog, atomicWrite, confinedPath } from "./utils.js";
 import { withFileLock } from "./file-lock.js";
@@ -286,11 +286,11 @@ export function publishStatus(status: WorkspaceStatus): PublishOutcome {
 }
 
 /** Remove files, tolerating absent ones; returns `path: reason` for every other failure. */
-function removeFiles(files: readonly string[], remove: (path: string) => void = unlinkSync): string[] {
+function removeFiles(files: readonly string[]): string[] {
   const failures: string[] = [];
   for (const file of files) {
     try {
-      remove(file);
+      unlinkSync(file);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") failures.push(`${file}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -313,7 +313,7 @@ export interface LaunchRemoval {
  * own removal failed after the manifest went (`stranded`): nothing reads it, and no retry finds it.
  */
 export function removeLaunchFileSet(files: LaunchFileSet): LaunchRemoval {
-  const others = [...removeFiles([...files.liveness, ...files.panes]), ...removeFiles(files.markers ?? [], rmdirSync)];
+  const others = removeFiles([...files.liveness, ...files.panes]);
   if (others.length > 0) return { failures: others };
   if (files.manifest) {
     const manifest = removeFiles([files.manifest]);

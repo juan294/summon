@@ -51,8 +51,6 @@ export interface LaunchArtifactPaths {
   pid: string;
   /** Holds the launch id; written by the bootstrap, removed by the trap. */
   active: string;
-  /** Directory the trap creates (atomic `mkdir`) right before on-stop, so a second trap run skips the hook (BE-M2). */
-  onStop: string;
   /** Ghostty root-pane setup script: exports, bootstrap and trap; written 0600 by the launch, removed by its first line (SE-M2). */
   setup: string;
   /** Per-pane `<session ID>\n<REX_BLOCK>\n` file and its atomic-publication temp name. */
@@ -72,7 +70,6 @@ export function launchArtifactPaths(project: string, launchId: string): LaunchAr
     manifest: join(dir, `${launchId}.json`),
     pid: join(dir, `${launchId}.pid`),
     active: join(dir, `${launchId}.active`),
-    onStop: join(dir, `${launchId}.onstop`),
     setup: join(dir, `${launchId}.setup`),
     pane(name: string) {
       const file = confinedPath(dir, `${launchId}.pane.${name}`, "pane");
@@ -91,8 +88,6 @@ export interface LaunchFileSet {
   manifest?: string;
   /** The root pane's file: the proof of which session the launch created (P13 token); absent when it must stay. */
   token?: string;
-  /** The on-stop marker directory (BE-M2); absent while a trap may still run, since removing it lets on-stop run again. */
-  markers?: string[];
 }
 
 /**
@@ -107,13 +102,12 @@ export function launchArtifactFiles(project: string, launchId: string, paneOrder
     panes: paneOrder.flatMap((name, i) => (i === 0 ? [paths.pane(name).tmp] : [paths.pane(name).file, paths.pane(name).tmp])),
     manifest: paths.manifest,
     token: rootName === undefined ? undefined : paths.pane(rootName).file,
-    markers: [paths.onStop],
   };
 }
 
 /** The set as one list (listing, presence checks). */
 export function launchFileList(files: LaunchFileSet): string[] {
-  return [...files.liveness, ...files.panes, ...(files.markers ?? []), files.manifest, files.token].filter((file): file is string => file !== undefined);
+  return [...files.liveness, ...files.panes, files.manifest, files.token].filter((file): file is string => file !== undefined);
 }
 
 // --- Workspace environment (both backends) ---
@@ -187,8 +181,8 @@ function shellLaunchDir(project: string): string {
   return `"${SHELL_STATUS_DIR}/${shellDoubleQuote(project)}.launches"`;
 }
 
-/** Quoted path of this launch's pid or active file, or its on-stop marker directory. */
-function shellArtifact(project: string, launchId: string, suffix: "pid" | "active" | "onstop"): string {
+/** Quoted path of this launch's pid or active file. */
+function shellArtifact(project: string, launchId: string, suffix: "pid" | "active"): string {
   return `"${SHELL_STATUS_DIR}/${shellDoubleQuote(project)}.launches/${shellLaunchId(launchId)}.${suffix}"`;
 }
 
@@ -266,10 +260,12 @@ export interface CleanupTrapOptions {
  * file, Rex evals it from an environment value), so history expansion never applies; the quoting
  * also keeps `!` literal where a test types it. Its output goes to the cleanup log, never to the terminal.
  *
- * BE-M2: on a hangup the trap runs twice (HUP, then EXIT). The second run repairs a first run cut
- * short, so the removal and the snapshot stay repeatable, but on-stop runs only in the run that
- * creates the per-launch `<id>.onstop` directory (`mkdir` is atomic). A hook killed mid-run is not
- * run again. The marker is removed with the launch's other files.
+ * BE-M2: on a hangup the bash/zsh trap runs twice in the same shell (HUP, then EXIT). The second run
+ * repairs a first run cut short, so the removal and the snapshot stay repeatable, but on-stop runs
+ * only in the first: that run sets the shell variable `__summon_onstop` before it starts the hook.
+ * The guard lives in the shell, so nothing outside it (a status read that removes this launch's
+ * files between the two runs) can re-arm it. A hook killed mid-run is not run again. The fish
+ * function erases itself, so it runs once anyway.
  *
  * The trap runs after `rex kill` or a window close, when the pane's pty is already hung up. Node
  * aborts at startup when a standard descriptor is such a pty (PlatformInit saves the tty modes of
@@ -295,8 +291,9 @@ export function cleanupTrapLine(project: string, launchId: string, options: Clea
   if (options.onStop) {
     parts.push(`: >> ${shellLogFile(project)}`);
     parts.push(`chmod 600 ${shellLogFile(project)}`);
-    // BE-M2: only the first trap run that creates the marker runs the hook; removal and the snapshot stay repeatable.
-    parts.push(`mkdir ${shellArtifact(project, launchId, "onstop")} 2>/dev/null && eval ${shellQuote(options.onStop, options.fish)} </dev/null >> ${shellLogFile(project)} 2>&1`);
+    const hook = `eval ${shellQuote(options.onStop, options.fish)} </dev/null >> ${shellLogFile(project)} 2>&1`;
+    // BE-M2: bash/zsh run the trap twice; the guard, set before the hook starts, lets only the first run start it.
+    parts.push(options.fish ? hook : `[ -n "\${__summon_onstop-}" ] || { __summon_onstop=1; ${hook}; }`); // lint-allow-escape: hook is the checked line above; the rest is fixed text
   }
 
   if (options.targetDir) {
