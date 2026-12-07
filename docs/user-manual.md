@@ -69,7 +69,7 @@ The wizard walks you through five choices:
 4. **Shell pane** — plain shell, disabled, or a custom command (e.g. `npm run dev`)
 5. **Starship prompt theme** — choose a Starship preset for per-workspace prompt theming (requires [Starship](https://starship.rs) installed). Color palette swatches are shown for presets with custom colors. Includes a "Random (surprise me!)" option.
 
-At any step, press `b` or `B` to go back to the previous choice. Press `Ctrl+C` or `Escape` to exit the wizard without saving.
+At any choice, type `b`, `back` or `0` (any letter case) and press Enter to go back to the previous choice. Press `Ctrl+C` to exit the wizard without saving.
 
 After confirming, the wizard:
 - Saves your choices to `~/.config/summon/config`
@@ -174,11 +174,11 @@ Under Rex, the wizard says that Rex was detected and skips the Ghostty install a
 
 ### `summon set <key> [value]`
 
-Set a machine-level config value. Omit the value to reset to a plain shell.
+Set a machine-level config value. Omit the value to remove the key, so the default applies again (for example, the sidebar default is `lazygit`). An empty value (`""`) is refused for `editor`, `sidebar`, `shell`, `on-start` and `on-stop`. For a plain-shell sidebar on one launch, pass `--sidebar ""`.
 
 ```bash
 summon set editor vim           # use vim as the editor
-summon set sidebar              # sidebar becomes a plain shell
+summon set sidebar              # remove the sidebar key: back to the default (lazygit)
 summon set panes 4              # four editor panes
 summon set editor-size 80       # editor grid takes 80% width
 summon set shell false         # disable the shell pane
