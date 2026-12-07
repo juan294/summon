@@ -19,8 +19,16 @@ const ONCE_ALLOWED_SUBCOMMANDS = new Set(["status"]);
 // FE-L1 (#621): Subcommands that legitimately consume --vim / --fix.
 const VIM_ALLOWED_SUBCOMMANDS = new Set(["keybindings"]);
 const FIX_ALLOWED_SUBCOMMANDS = new Set(["doctor"]);
-// Flags consumed by exactly one subcommand; any other use (including a launch target) gets a warning.
-const SINGLE_OWNER_FLAGS: Array<[flag: "orphans", owner: string]> = [["orphans", "clean"]];
+// Flags consumed only by the listed subcommands; any other use (including a launch target) gets a warning.
+const SINGLE_OWNER_FLAGS: Array<[flag: "orphans" | "json" | "names", owners: readonly string[]]> = [
+  ["orphans", ["clean"]],
+  ["json", ["list", "inspect", "ports"]],
+  // FE-M1 (#715): `summon layout list --names` prints bare names for the completion scripts.
+  ["names", ["layout"]],
+];
+
+// UX-H1 (#714): the `summon session` actions that do not launch, so cannot preview.
+const SESSION_NON_LAUNCH_ACTIONS = new Set(["add", "remove", "list", "show"]);
 
 // PE-H2 (#369): Lazy-import registry — handlers are only loaded when the subcommand is used.
 const registry: Record<string, () => Promise<CommandHandler>> = {
@@ -52,6 +60,21 @@ const registry: Record<string, () => Promise<CommandHandler>> = {
 
 function isCommand(name: string): boolean {
   return Object.hasOwn(registry, name);
+}
+
+/**
+ * UX-H1 (#714): only a launch previews. A launch target, `open`/`switch` and a session launch read `--dry-run`;
+ * every other command would ignore it and do the real work. Returns the refusal for those, undefined when allowed.
+ */
+function dryRunRefusal(subcommand: string | undefined, args: readonly string[]): string | undefined {
+  if (subcommand === undefined) return "--dry-run needs a launch target, for example: summon . --dry-run";
+  if (!isCommand(subcommand) || subcommand === "open" || subcommand === "switch") return undefined;
+  if (subcommand === "session") {
+    const action = args[0];
+    if (action === undefined || !SESSION_NON_LAUNCH_ACTIONS.has(action)) return undefined;
+    return `summon session ${action} has no --dry-run; nothing was changed`;
+  }
+  return `summon ${subcommand} has no --dry-run; nothing was changed`;
 }
 
 async function main(): Promise<void> {
@@ -101,7 +124,16 @@ async function main(): Promise<void> {
   }
 
   // UX-M2: every flag warning below carries the "summon: warning:" prefix (stderr).
-  const { warn } = await import("./ui/output.js");
+  const { warn, fail } = await import("./ui/output.js");
+
+  // UX-H1 (#714): refuse --dry-run before any handler runs, so a preview flag never performs the real action.
+  if (parsed.values["dry-run"]) {
+    const refusal = dryRunRefusal(parsed.subcommand, parsed.args);
+    if (refusal) {
+      fail(refusal);
+      process.exit(1);
+    }
+  }
 
   // UX-M8 (#314): Warn if --once is used with a non-launch subcommand that doesn't support it.
   // UX-H3 (#372): Skip warning for subcommands that legitimately consume --once.
@@ -123,10 +155,12 @@ async function main(): Promise<void> {
     }
   }
 
-  for (const [flag, owner] of SINGLE_OWNER_FLAGS) {
+  for (const [flag, owners] of SINGLE_OWNER_FLAGS) {
     if (!parsed.values[flag]) continue;
     const sub = parsed.subcommand;
-    if (sub !== owner) warn(`--${flag} has no effect with the '${sub ?? ""}' command. --${flag} is only valid with 'summon ${owner}'.`);
+    if (sub !== undefined && owners.includes(sub)) continue;
+    const valid = owners.map((owner) => `'summon ${owner}'`).join(", ");
+    warn(`--${flag} has no effect with the '${sub ?? ""}' command. --${flag} is only valid with ${valid}.`);
   }
 
   // FE-L1 (#621): Warn if --fix is used with a command that doesn't consume it.
