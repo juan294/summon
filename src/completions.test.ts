@@ -1,9 +1,9 @@
 import { describe, test, expect, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { generateZshCompletion, generateBashCompletion, generateFishCompletion, SUBCOMMAND_SPECS } from "./completions.js";
+import { generateZshCompletion, generateBashCompletion, generateFishCompletion, SUBCOMMAND_SPECS, COMMAND_FLAG_SPECS } from "./completions.js";
 import { SUBCOMMAND_NAMES } from "./commands/subcommand-names.js";
 import { VALID_KEYS, CLI_FLAGS } from "./config.js";
 import { getPresetNames } from "./layout.js";
@@ -891,5 +891,25 @@ describe("completion tables follow the CLI", () => {
     const names = SUBCOMMAND_SPECS.map((spec) => spec.name);
     expect(new Set(names).size).toBe(names.length);
     expect([...names].sort()).toEqual([...SUBCOMMAND_NAMES].sort());
+  });
+
+  /** The commands src/index.ts accepts each single-command flag with (read as text: importing the entry point runs the CLI). */
+  function indexFlagOwners(): Map<string, string[]> {
+    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    const setOf = (constant: string): string[] => {
+      const match = source.match(new RegExp(`const ${constant} = new Set\\(\\[([^\\]]*)\\]\\)`));
+      if (!match) throw new Error(`${constant} not found in src/index.ts`);
+      return [...match[1]!.matchAll(/"([\w-]+)"/g)].map((m) => m[1]!);
+    };
+    const all = source.match(/parsed\.values\.all && parsed\.subcommand && parsed\.subcommand !== "([\w-]+)"/);
+    if (!all) throw new Error("the --all owner check was not found in src/index.ts");
+    return new Map([["vim", setOf("VIM_ALLOWED_SUBCOMMANDS")], ["fix", setOf("FIX_ALLOWED_SUBCOMMANDS")], ["all", [all[1]!]]]);
+  }
+
+  test("COMMAND_FLAG_SPECS offers each command flag after exactly the commands index.ts accepts it with", () => {
+    const offered = new Map<string, string[]>();
+    for (const spec of COMMAND_FLAG_SPECS) offered.set(spec.long, [...(offered.get(spec.long) ?? []), spec.command].sort());
+    const accepted = new Map([...indexFlagOwners()].map(([flag, owners]) => [flag, [...owners].sort()]));
+    expect(offered).toEqual(accepted);
   });
 });

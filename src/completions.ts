@@ -105,8 +105,9 @@ const FLAG_SPECS: FlagSpec[] = [
 /**
  * Flags that only one subcommand reads (FE-M3 #728). They are not launch flags, so they stay out
  * of CLI_FLAGS and FLAG_SPECS; bash and fish offer each one only after its own command.
+ * completions.test.ts checks the owners against the ones src/index.ts accepts without a warning.
  */
-const COMMAND_FLAG_SPECS: Array<{ command: string; long: string; desc: string }> = [
+export const COMMAND_FLAG_SPECS: ReadonlyArray<{ command: string; long: string; desc: string }> = [
   { command: "doctor",      long: "fix", desc: "Apply recommended settings and remove stale locks" },
   { command: "keybindings", long: "vim", desc: "Use vim-style keys (hjkl)" },
   { command: "session",     long: "all", desc: "Launch every registered project" },
