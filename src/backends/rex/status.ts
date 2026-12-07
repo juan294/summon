@@ -394,13 +394,13 @@ export function inspectRex(cli: RexCli, identity: RexIdentity, panes: readonly s
 }
 
 /** One pane's `ports` answer (undefined: not asked after a timeout), kept for the summary; the pane's ports when it answered. */
-function panePorts(answer: RexResult | undefined, pane: string, replies: PaneReply[]): ReplyPort[] | undefined {
-  if (!answer) return undefined;
-  if (!answer.ok) {
-    replies.push(NO_PORTS_METHOD_RE.test(answer.reason) ? { pane, noMethod: true } : { pane, failed: answer.reason });
+function panePorts(result: RexResult | undefined, pane: string, replies: PaneReply[]): ReplyPort[] | undefined {
+  if (!result) return undefined;
+  if (!result.ok) {
+    replies.push(NO_PORTS_METHOD_RE.test(result.reason) ? { pane, noMethod: true } : { pane, failed: result.reason });
     return undefined;
   }
-  const parsed = parsePortsReply(answer.json);
+  const parsed = parsePortsReply(result.json);
   replies.push({ pane, parsed });
   return parsed.status === "unsupported" ? undefined : parsed.ports;
 }
