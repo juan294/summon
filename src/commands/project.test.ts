@@ -64,9 +64,13 @@ vi.mock("../utils.js", async (importOriginal) => {
 });
 
 const mockLoadProjectRow = vi.fn();
+const mockLoadPreviewRows = vi.fn();
+const mockLoadPreviewRow = vi.fn();
 vi.mock("../monitor.js", () => ({
   loadProjectRows: (...args: unknown[]) => mockLoadProjectRows(...args),
   loadProjectRow: (...args: unknown[]) => mockLoadProjectRow(...args),
+  loadPreviewRows: (...args: unknown[]) => mockLoadPreviewRows(...args),
+  loadPreviewRow: (...args: unknown[]) => mockLoadPreviewRow(...args),
   renderRow: (...args: unknown[]) => mockRenderRow(...args),
   isLiveState: (state: string) => state === "active" || state === "active-long" || state === "partial",
 }));
@@ -793,31 +797,80 @@ describe("summon open <project> (guide F1: the documented direct form)", () => {
   });
 });
 
-describe("handleOpenCommand --dry-run picker", () => {
-  const status = { recorded: [["alpha-one", "/src/one/alpha"], ["beta", "/src/beta"]] as Array<[string, string]> };
-  vi.doMock("../status.js", () => ({ recordedProjectDirectories: () => status.recorded, rexBinaryPath: () => null }));
-  const run = async (answer: string): Promise<{ out: string; errText: string }> => {
-    mockListProjects.mockReturnValue(new Map([["beta", "/src/beta"], ["alpha", "/src/two/alpha"]]));
+describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
+  const live = { name: "gamma", directory: "/src/gamma", state: "active", uptime: "1h", gitBranch: "\u2026" };
+  const stopped = { name: "alpha-one", directory: "/src/one/alpha", state: "stopped", uptime: "\u2014", gitBranch: "\u2014" };
+  const unknown = { name: "web", directory: "/src/web", state: "unknown", uptime: "\u2014", gitBranch: "\u2014", reason: "unverified launch" };
+  beforeEach(() => {
+    vi.spyOn(process, "exit").mockImplementation(((code: number) => {
+      throw new Error(`exit:${code}`);
+    }) as never);
+    mockLoadPreviewRows.mockReturnValue([live, stopped, unknown]);
+  });
+  const run = async (context: Partial<Parameters<typeof handleOpenCommand>[0]>, answer = "1"): Promise<{ out: string; errText: string }> => {
     mockPromptUser.mockResolvedValue(answer);
     const out = vi.spyOn(console, "log").mockImplementation(() => {});
     const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    await handleOpenCommand(makeContext({ overrides: { dryRun: true } }));
-    const text = { out: out.mock.calls.map(String).join("\n"), errText: errSpy.mock.calls.map((call) => String(call[0])).join("") };
-    out.mockRestore();
-    errSpy.mockRestore();
-    return text;
+    try {
+      await handleOpenCommand(makeContext(context));
+      return { out: out.mock.calls.map(String).join("\n"), errText: errSpy.mock.calls.map((call) => String(call[0])).join("") };
+    } finally {
+      out.mockRestore();
+      errSpy.mockRestore();
+    }
   };
 
-  it("says that its order differs from the real picker", async () => {
-    const { out } = await run("1");
-    expect(out).toContain("registration order; 'summon open' lists running workspaces first, so its numbers can differ");
-    expect(mockLaunch).toHaveBeenLastCalledWith("/src/beta", { dryRun: true });
+  it("lists the real picker's rows in its order, rendered as it renders them, without a reconciling read", async () => {
+    const { out, errText } = await run({ overrides: { dryRun: true } }, "2");
+    expect(mockLoadProjectRows).not.toHaveBeenCalled();
+    expect(mockRenderRow.mock.calls.map((call) => call[0])).toEqual([live, stopped, unknown]);
+    expect(mockRenderRow).toHaveBeenCalledWith(live, 75, false, { leadingPad: false });
+    expect(out).toContain("1 active / 3 total");
+    expect(out).not.toContain("registration order");
+    expect(errText).not.toContain("is recorded but not registered");
+    expect(mockLaunch).toHaveBeenCalledWith("/src/one/alpha", { dryRun: true });
   });
 
-  it("explains an unregistered recorded workspace before its preview, and only that one", async () => {
-    const unregistered = await run("3");
-    expect(unregistered.errText).toContain("[alpha-one] is recorded but not registered: a real run switches to it while it is running, refuses when it cannot be verified, and otherwise launches from /src/one/alpha as previewed.");
-    expect(mockLaunch).toHaveBeenLastCalledWith("/src/one/alpha", { dryRun: true });
-    expect((await run("2")).errText).not.toContain("is recorded but not registered");
+  it("says a real run switches to a running row, and previews no launch and focuses nothing", async () => {
+    const { out } = await run({ overrides: { dryRun: true } }, "1");
+    expect(out).toContain("-- summon dry-run: a real run switches to [gamma] and launches nothing");
+    expect(mockLaunch).not.toHaveBeenCalled();
+    expect(mockFocusWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("says a real run refuses an unknown row, and previews no launch", async () => {
+    const { out } = await run({ overrides: { dryRun: true } }, "3");
+    expect(out).toContain("-- summon dry-run: a real run refuses: [web] could not be verified: unverified launch");
+    expect(mockLaunch).not.toHaveBeenCalled();
+    expect(mockFocusWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("open <name> --new-window --dry-run on a running workspace says it switches, as the real run does", async () => {
+    mockLoadPreviewRow.mockReturnValue(live);
+    const { out } = await run({ args: ["gamma"], overrides: { dryRun: true, "new-window": "true" } });
+    expect(mockLoadPreviewRow).toHaveBeenCalledWith("gamma");
+    expect(mockLoadProjectRow).not.toHaveBeenCalled();
+    expect(out).toContain("-- summon dry-run: a real run switches to [gamma] and launches nothing");
+    expect(mockLaunch).not.toHaveBeenCalled();
+  });
+
+  it("open <name> --dry-run previews the launch of a stopped workspace", async () => {
+    mockLoadPreviewRow.mockReturnValue(stopped);
+    await run({ args: ["alpha-one"], overrides: { dryRun: true, "new-window": "true" } });
+    expect(mockLaunch).toHaveBeenCalledWith("/src/one/alpha", { dryRun: true, "new-window": "true" });
+  });
+
+  it("open <name> --dry-run names an unregistered project as the real run does (exit 1)", async () => {
+    mockLoadPreviewRow.mockReturnValue(undefined);
+    await expect(run({ args: ["nope"], overrides: { dryRun: true } })).rejects.toThrow("exit:1");
+    expect(mockLaunch).not.toHaveBeenCalled();
+  });
+
+  it("escapes a recorded name and reason in what it prints (SE-M1)", async () => {
+    mockLoadPreviewRow.mockReturnValue({ ...unknown, name: "w\x1b[2Jb", reason: "gone\x07" });
+    const { out } = await run({ args: ["web"], overrides: { dryRun: true } });
+    // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
+    expect(out).not.toMatch(/[\x07\x1b]/);
+    expect(out).toContain("[w\\u001b[2Jb] could not be verified: gone\\u0007");
   });
 });

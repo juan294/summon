@@ -1,13 +1,12 @@
 import { existsSync } from "node:fs";
 import {
   addProject,
-  getProject,
   removeProject,
   listProjects,
 } from "../config.js";
 import { withTrustPrompt } from "../trust.js";
 import { promptUser, exitWithUsageHint, PromptCancelled, CANCELLED_EXIT_CODE } from "../utils.js";
-import { fail, note, warn } from "../ui/output.js";
+import { fail, warn } from "../ui/output.js";
 import { unverifiedMessage } from "../status-record.js";
 import { parseMenuNumber, projectArgOrExit } from "../validation.js";
 import type { ProjectRow } from "../monitor.js";
@@ -113,26 +112,42 @@ async function watchSwitch(project: string): Promise<() => void> {
 /**
  * Focus a live workspace, launch a stopped one, refuse an unknown one: the picker and `open <project>` agree.
  * A launch offers to trust a new or changed `.summon` on a terminal, as a direct launch does (UX-M4).
+ * UX-M1: a dry run takes the same decision and says what a real run would do; only a launch is previewed.
  */
 async function openRow(row: ProjectRow, overrides: CommandContext["overrides"]): Promise<void> {
   const { isLiveState } = await import("../monitor.js");
+  const dryRun = overrides.dryRun === true;
+  const name = escapeControlChars(row.name);
   // Plan P10: an unknown workspace is never launched over or focused.
   if (row.state === "unknown") {
-    fail(unverifiedMessage(row.name, row.reason));
+    const refusal = escapeControlChars(unverifiedMessage(row.name, row.reason));
+    if (dryRun) {
+      console.log(`${DRY_RUN} a real run refuses: ${refusal}`);
+      return;
+    }
+    fail(refusal);
     process.exit(2);
   }
   if (isLiveState(row.state)) {
+    // A running workspace is focused whatever the launch flags say (--new-window included).
+    if (dryRun) {
+      console.log(`${DRY_RUN} a real run switches to [${name}]${row.reason ? ` (${escapeControlChars(row.reason)})` : ""} and launches nothing`);
+      return;
+    }
     // Loaded here so `list`, `add` and `remove` never load the status reader or the record backends (PE-L2).
     const { focusWorkspace } = await import("../workspace-focus.js");
     const armClose = await watchSwitch(row.name);
     const result = focusWorkspace(row.name, undefined, row.directory);
-    if (result.kind !== "focused") { fail(result.reason); process.exit(2); }
-    console.log(`Switched to [${row.name}]`);
+    if (result.kind !== "focused") { fail(escapeControlChars(result.reason)); process.exit(2); }
+    console.log(`Switched to [${name}]`);
     armClose();
     return;
   }
   await launchProject(row.directory, overrides);
 }
+
+/** The prefix of what a dry run of `summon open` says instead of focusing or refusing. */
+const DRY_RUN = "-- summon dry-run:";
 
 async function launchProject(directory: string, overrides: CommandContext["overrides"]): Promise<void> {
   // AR-M2: only a launch loads the launcher; `list`, `add`, `remove` and a focus do not.
@@ -141,45 +156,27 @@ async function launchProject(directory: string, overrides: CommandContext["overr
 }
 
 export async function handleOpenCommand({ args, overrides }: CommandContext): Promise<void> {
+  // UX-M1: a dry run reads the same rows from the records alone: it reconciles nothing and runs no Rex command.
+  const dryRun = overrides.dryRun === true;
   if (args.length > 0) {
     const target = projectArgOrExit(args, 1, "Usage: summon open [project]");
-    if (overrides.dryRun) {
-      const directory = getProject(target);
-      if (directory !== undefined) return launchProject(directory, overrides);
-    } else {
-      const { loadProjectRow } = await import("../monitor.js");
-      const row = loadProjectRow(target);
-      if (row) return openRow(row, overrides);
-    }
+    const { loadProjectRow, loadPreviewRow } = await import("../monitor.js");
+    const row = dryRun ? loadPreviewRow(target) : loadProjectRow(target);
+    if (row) return openRow(row, overrides);
     fail(`"${target}" is not a registered project. See available: summon list`);
     printProjectSuggestions(target);
     process.exit(1);
   }
 
-  if (overrides.dryRun) {
-    // Listing live rows reconciles records. A preview selects its directory entirely from disk.
-    const { recordedProjectDirectories } = await import("../status.js");
-    const projects = listProjects();
-    const choices = [...projects, ...recordedProjectDirectories().filter(([name]) => !projects.has(name))];
-    if (choices.length === 0) noProjects();
-    console.log("  summon — select a project to preview");
-    console.log("  (registration order; 'summon open' lists running workspaces first, so its numbers can differ)\n");
-    for (const [i, [name, directory]] of choices.entries()) console.log(`  ${i + 1}  ${escapeControlChars(name)} → ${escapeControlChars(directory)}`);
-    const [name, directory] = choices[await pickProjectIndex(choices.length)]!;
-    // A preview cannot know whether it runs, and a launch from its directory uses the name that directory resolves to.
-    if (!projects.has(name)) note(`[${escapeControlChars(name)}] is recorded but not registered: a real run switches to it while it is running, refuses when it cannot be verified, and otherwise launches from ${escapeControlChars(directory)} as previewed.`);
-    return launchProject(directory, overrides);
-  }
+  const { loadProjectRows, loadPreviewRows, renderRow, isLiveState } = await import("../monitor.js");
 
-  const { loadProjectRows, renderRow, isLiveState } = await import("../monitor.js");
-
-  const rows = loadProjectRows();
+  const rows = dryRun ? loadPreviewRows() : loadProjectRows();
   if (rows.length === 0) noProjects();
 
   const activeCount = rows.filter((row) => isLiveState(row.state)).length;
   const { nameWidth } = computeColumnWidths(rows);
   const colPad = " ".repeat(Math.max(0, nameWidth - "name".length));
-  console.log(`  summon — select a project${colPad}  ${activeCount} active / ${rows.length} total\n`);
+  console.log(`  summon — select a project${dryRun ? " to preview" : ""}${colPad}  ${activeCount} active / ${rows.length} total\n`);
   const width = process.stdout.columns || 80;
   const numWidth = String(rows.length).length;
   const prefixWidth = 2 + numWidth + 2; // "  N  "
