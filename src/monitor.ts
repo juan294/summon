@@ -68,6 +68,7 @@ function rowPrefix(glyph: string, dot: string, name: string, state: string, upti
 const PREFIX_COLS = rowPrefix(" ", " ", " ".repeat(NAME_WIDTH), " ".repeat(STATE_WIDTH), " ".repeat(UPTIME_WIDTH)).length;
 const FIXED_COLS = ROW_PAD.length + PREFIX_COLS;
 const MIN_COLS = 60; // below this width, show the narrow-terminal guard
+const MIN_ROWS = 5; // header, separator, one row, separator, footer; below this, show the short-terminal guard (FE-L1)
 
 // Terminal control sequences
 const ENTER_ALT_SCREEN = "\x1b[?1049h";
@@ -194,6 +195,10 @@ export function renderScreen(rows: ProjectRow[], selectedIndex: number, width: n
   // UX-L1 (#616): when terminal is too narrow, render a guard message instead of a clamped grid
   if (width < MIN_COLS) {
     return `Terminal too narrow \u2014 widen to \u2265${MIN_COLS} cols`;
+  }
+  // FE-L1: a shorter frame would scroll, and the CURSOR_HOME repaint would draw over itself.
+  if (height < MIN_ROWS) {
+    return `Terminal too short \u2014 enlarge to \u2265${MIN_ROWS} rows`;
   }
 
   const activeCount = rows.filter(r => isLiveState(r.state)).length;

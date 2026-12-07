@@ -1152,7 +1152,8 @@ describe("runMonitor", () => {
     expect(hasFullClearOnResize).toBe(true);
   });
 
-  it("scrollStart persists and scrolls down when selectedIndex moves beyond viewport", async () => {
+  // FE-L1: the same navigation in application cursor mode, where the terminal sends SS3 arrows (ESC O B).
+  it.each([["CSI", "\x1b[B"], ["SS3", "\x1bOB"]])("scrollStart persists and scrolls down when selectedIndex moves beyond viewport (%s arrows)", async (_mode, down) => {
     // 8 rows, height 8 = 4 chrome + 4 visible
     const names = ["a", "b", "c", "d", "e", "f", "g", "h"];
     listProjects.mockReturnValue(names.map((n) => [n, `/tmp/${n}`]));
@@ -1168,10 +1169,10 @@ describe("runMonitor", () => {
 
     // Navigate down past the visible viewport (4 visible rows, indices 0-3)
     // pressing down 4 times moves selectedIndex to 4, which is beyond viewport
-    process.stdin.emit("data", Buffer.from("\x1b[B")); // index 1
-    process.stdin.emit("data", Buffer.from("\x1b[B")); // index 2
-    process.stdin.emit("data", Buffer.from("\x1b[B")); // index 3
-    process.stdin.emit("data", Buffer.from("\x1b[B")); // index 4 -- beyond viewport
+    process.stdin.emit("data", Buffer.from(down)); // index 1
+    process.stdin.emit("data", Buffer.from(down)); // index 2
+    process.stdin.emit("data", Buffer.from(down)); // index 3
+    process.stdin.emit("data", Buffer.from(down)); // index 4 -- beyond viewport
     process.stdin.emit("data", Buffer.from("q"));
     await monitorPromise;
 
@@ -1617,6 +1618,24 @@ describe("UX-L1 (#616): narrow terminal renders single-line guard message", () =
     const screen = renderScreen(rows, 0, 80, 24);
     expect(screen).toContain("summon status");
     expect(screen).not.toContain("Terminal too narrow");
+  });
+
+  it("FE-L1: below 5 rows renders a one-line guard instead of a frame that scrolls over itself", () => {
+    for (const height of [1, 2, 4]) {
+      const screen = renderScreen([makeRow()], 0, 80, height);
+      expect(screen.split("\n")).toHaveLength(1);
+      expect(screen).toContain("Terminal too short");
+      expect(screen).toContain("5");
+      expect(screen).not.toContain("summon status");
+    }
+  });
+
+  it("FE-L1: at exactly 5 rows the full frame fits the height", () => {
+    const screen = renderScreen([makeRow(), makeRow({ name: "api" })], 0, 80, 5);
+    const lines = screen.split("\n");
+    expect(lines).toHaveLength(5);
+    expect(screen).toContain("summon status");
+    expect(screen).not.toContain("Terminal too short");
   });
 });
 

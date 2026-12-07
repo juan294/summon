@@ -113,4 +113,40 @@ describe("monitor byte stream decoder", () => {
       { type: "key", bytes: "r" },
     ]);
   });
+  it("FE-L1: application cursor mode arrows (SS3) decode as the same arrow keys, split or coalesced", () => {
+    const decoder = createMonitorInputDecoder();
+    expect(decoder.push("\x1bOA\x1bOBq", 0)).toEqual([
+      { type: "key", bytes: "\x1b[A" },
+      { type: "key", bytes: "\x1b[B" },
+      { type: "key", bytes: "q" },
+    ]);
+    for (const wire of ["\x1bOA", "\x1bOB"]) {
+      for (let split = 1; split < wire.length; split++) {
+        const fresh = createMonitorInputDecoder();
+        expect(fresh.push(wire.slice(0, split), 0)).toEqual([]);
+        expect(fresh.push(wire.slice(split), 50)).toEqual([{ type: "key", bytes: `\x1b[${wire.at(-1)}` }]);
+        expect(fresh.pendingDeadline()).toBeNull();
+      }
+    }
+  });
+  it("FE-L1: any other SS3 final is discarded with its prefix, never released as a key", () => {
+    const decoder = createMonitorInputDecoder();
+    // F1 (ESC O P), an SS3 Enter (ESC O M) and ESC O q: none reaches the key handler, the next key does.
+    expect(decoder.push("\x1bOP\x1bOM\x1bOq", 0)).toEqual([]);
+    expect(decoder.push("q", 1)).toEqual([{ type: "key", bytes: "q" }]);
+  });
+  it("FE-L1: an ESC O that expires is consumed (Alt+O), and the next key is kept", () => {
+    const decoder = createMonitorInputDecoder();
+    decoder.push("\x1bO", 0);
+    expect(decoder.expire(100)).toEqual([]);
+    expect(decoder.pendingDeadline()).toBeNull();
+    expect(decoder.push("A", 101)).toEqual([{ type: "key", bytes: "A" }]);
+  });
+  it("FE-L1: the SS3 path does not change reply quarantine after a lone Esc expiry", () => {
+    const decoder = createMonitorInputDecoder();
+    decoder.push("\x1b", 0);
+    expect(decoder.expire(100)).toEqual([{ type: "key", bytes: "\x1b" }]);
+    expect(decoder.push("[?999;1n", 101)).toEqual([]);
+    expect(decoder.push("\x1bOA", 102)).toEqual([{ type: "key", bytes: "\x1b[A" }]);
+  });
 });
