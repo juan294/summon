@@ -203,7 +203,9 @@ export function readCappedRegularFile(path: string, refuse: (reason: CappedReadR
 export function readKVFile(path: string): Map<string, string> {
   let content: string;
   try {
-    const stat = statSync(path);
+    // An absent file is the common case (no config yet): stat returns undefined instead of throwing.
+    const stat = statSync(path, { throwIfNoEntry: false });
+    if (!stat) return new Map<string, string>();
     if (stat.size > MAX_CONFIG_FILE_BYTES) {
       process.stderr.write(
         `summon: warning: config file too large (${stat.size} bytes), skipping: ${path}\n`,
@@ -212,6 +214,7 @@ export function readKVFile(path: string): Map<string, string> {
     }
     content = readFileSync(path, "utf-8");
   } catch (err: unknown) {
+    // Removed between the stat and the read.
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return new Map<string, string>();
     throw err;
   }
@@ -225,11 +228,14 @@ export function readKVFile(path: string): Map<string, string> {
  * gain over reading these small files (45.05 ms vs 44.34 ms median per `summon list`) and wrote on every exit.
  */
 function readKVCached(file: string): Map<string, string> {
-  let mtime: number;
+  let mtime: number | undefined;
   try {
-    mtime = statSync(file).mtimeMs;
+    mtime = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
   } catch {
-    // File doesn't exist — bypass cache, let readKVFile handle it
+    mtime = undefined;
+  }
+  if (mtime === undefined) {
+    // No file (or it cannot be checked): bypass the cache, let readKVFile handle it
     fileCache.delete(file);
     return readKVFile(file);
   }
