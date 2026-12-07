@@ -33,15 +33,15 @@ export function canonicalDirectory(path: string): string {
 }
 
 /**
- * UX-M2: the registered name of `dir`, however its path is typed. An exact path match wins; otherwise both sides are
- * compared canonically, so another letter case or a symlink finds the same project. Directories that differ only in
- * case on a case-sensitive volume stay distinct, and a registered path that does not exist matches only exactly.
+ * UX-M2: the registered name of `dir`, however its path is typed. An exact path match wins; otherwise the first
+ * registered path that is the same directory (sameProjectDirectory), so another letter case or a symlink finds the same
+ * project. Directories that differ only in case on a case-sensitive volume stay distinct, and a registered path that
+ * does not exist matches only exactly.
  */
 export function registeredProjectName(dir: string, projects: ReadonlyMap<string, string>): string | undefined {
   const resolved = resolve(dir);
   for (const [name, path] of projects) if (resolve(path) === resolved) return name;
-  const canonical = canonicalDirectory(resolved);
-  for (const [name, path] of projects) if (canonicalDirectory(path) === canonical) return name;
+  for (const [name, path] of projects) if (sameProjectDirectory(path, resolved)) return name;
   return undefined;
 }
 
