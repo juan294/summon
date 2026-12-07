@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
+import { STATUS_DIR, TRUST_FILE } from "./paths.js";
 
 const pause = new Int32Array(new SharedArrayBuffer(4));
 
@@ -166,15 +167,13 @@ function release(file: string, attempt: LockAttempt): void {
 }
 
 /**
- * BE-L3: what a synchronous lock guards, from the name of its file: a status record (`<project>.json`), a launch
- * (`<project>.launch`), the trust DB (`trust.json`), else a key=value config file (`config`, `projects`).
+ * BE-L3: what a synchronous lock guards, from the full path of its file (a project may be named `trust` or `config`):
+ * a file in the status directory is a launch (`<project>.launch`) or a status record, the trust DB is `TRUST_FILE`,
+ * anything else a key=value config file (`config`, `projects`).
  */
 function lockLabel(file: string): string {
-  const name = basename(file);
-  if (name === "trust.json") return "trust lock";
-  if (name.endsWith(".json")) return "status record lock";
-  if (name.endsWith(".launch")) return "launch lock";
-  return "config lock";
+  if (dirname(file) === STATUS_DIR) return file.endsWith(".launch") ? "launch lock" : "status record lock";
+  return file === TRUST_FILE ? "trust lock" : "config lock";
 }
 
 /** Serialize synchronous read-modify-write transactions across processes, per file. */

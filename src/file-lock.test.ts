@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { build } from "tsup";
@@ -20,6 +20,13 @@ vi.mock("node:fs", async (original) => {
   };
   return { ...fs, readdirSync: wrap("readdirSync"), renameSync: wrap("renameSync"), unlinkSync: wrap("unlinkSync"), rmdirSync: wrap("rmdirSync"), lstatSync: wrap("lstatSync") };
 });
+
+// The lock label compares the full lock path with the known files (BE-L3): they live under a private root here.
+const known = vi.hoisted(() => {
+  const config = `${(process.env["TMPDIR"] ?? "/tmp").replace(/\/+$/, "")}/summon-file-lock-paths-${process.pid}/config-dir`;
+  return { CONFIG_DIR: config, STATUS_DIR: `${config}/status`, TRUST_FILE: `${config}/trust.json` };
+});
+vi.mock("./paths.js", async (original) => ({ ...(await original<typeof import("./paths.js")>()), ...known }));
 
 import { describeLock, inspectLock, recoverStaleLock, STALE_LOCK_MS, withFileLock, withFileLockAsync } from "./file-lock.js";
 
@@ -58,15 +65,21 @@ describe("per-file transaction lock", () => {
     expect(readdirSync(`${file}.lock`)).toEqual([token]);
   });
 
-  // BE-L3 (#739): the timeout names the lock it waited for (status record, launch, trust DB, config) and keeps the doctor hint.
+  // BE-L3 (#739): the timeout names the lock it waited for (status record, launch, trust DB, config) and keeps the doctor
+  // hint. The label comes from the full path, so a project named `trust` or `config` keeps its status record label.
   it.each([
-    ["config", "config lock"],
-    ["projects", "config lock"],
-    ["chapa.json", "status record lock"],
-    ["chapa.launch", "launch lock"],
-    ["trust.json", "trust lock"],
-  ])("a timeout on %s names the %s", (name, label) => {
-    const dir = fixture(), file = join(dir, name);
+    [known.CONFIG_DIR, "config", "config lock"],
+    [known.CONFIG_DIR, "projects", "config lock"],
+    [known.CONFIG_DIR, "trust.json", "trust lock"],
+    [known.STATUS_DIR, "chapa.json", "status record lock"],
+    [known.STATUS_DIR, "trust.json", "status record lock"],
+    [known.STATUS_DIR, "config.json", "status record lock"],
+    [known.STATUS_DIR, "chapa.launch", "launch lock"],
+    [`${known.CONFIG_DIR}/elsewhere`, "trust.json", "config lock"],
+  ])("a timeout on %s/%s names the %s", (dir, name, label) => {
+    mkdirSync(dir, { recursive: true });
+    dirs.push(dirname(known.CONFIG_DIR));
+    const file = join(dir, name);
     owner(file, process.pid);
     let message = "";
     try { withFileLock(file, () => 1, 20); } catch (error) { message = (error as Error).message; }
