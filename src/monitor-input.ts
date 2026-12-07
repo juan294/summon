@@ -1,11 +1,15 @@
-/** Terminal replies and user keys share one byte stream. Never dispatch CSI payload as keys. */
+/**
+ * Terminal replies and user keys share one byte stream. Never dispatch CSI payload as keys.
+ * FE-L1: in application cursor mode (DECCKM) arrows arrive as SS3 (`ESC O A`/`ESC O B`); they are reported in
+ * their CSI form, so the monitor binds one spelling. Every other SS3 byte is dropped with its prefix.
+ */
 export type MonitorInput =
   | { type: "key"; bytes: string }
   | { type: "mode"; status: number }
   | { type: "visibility"; status: number };
 
 export function createMonitorInputDecoder() {
-  let state: "key" | "escape" | "csi" | "discard" | "discard-escape" = "key";
+  let state: "key" | "escape" | "csi" | "ss3" | "discard" | "discard-escape" = "key";
   let pending = "";
   let deadline: number | null = null;
   const reset = () => {
@@ -16,6 +20,11 @@ export function createMonitorInputDecoder() {
   /** A lone ESC that expires is the Esc key; a late `[` after it is still quarantined as a reply. */
   const expire = (now: number): MonitorInput[] => {
     if (deadline === null || now < deadline) return [];
+    // An `ESC O` with nothing after it is Alt+O, consumed as before; replies are CSI, so nothing is quarantined.
+    if (state === "ss3") {
+      reset();
+      return [];
+    }
     const lone = state === "escape";
     state = lone ? "discard-escape" : "discard";
     pending = "";
@@ -56,7 +65,13 @@ export function createMonitorInputDecoder() {
           if (byte === "[") {
             state = "csi";
             pending += byte;
-          } else reset(); // Unknown escape is consumed together, including Alt+q.
+          } else if (byte === "O") state = "ss3";
+          else reset(); // Unknown escape is consumed together, including Alt+q.
+          continue;
+        }
+        if (state === "ss3") {
+          if (byte === "A" || byte === "B") events.push({ type: "key", bytes: `\x1b[${byte}` });
+          reset(); // Any other SS3 byte (F1-F4, keypad) is consumed with its prefix.
           continue;
         }
         const code = byte.charCodeAt(0);

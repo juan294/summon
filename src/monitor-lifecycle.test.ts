@@ -26,7 +26,7 @@ vi.mock("node:os", async (original) => ({
 }));
 vi.mock("node:child_process", () => child);
 home = fs.mkdtempSync(join(tmpdir(), "summon-monitor-lifecycle-"));
-const { runMonitor, resetGitBranchCache } = await import("./monitor.js");
+const { runMonitor, resetGitBranchCache, VISIBILITY_FALLBACK_DEBUG } = await import("./monitor.js");
 const { resetConfigCache } = await import("./config.js");
 const { resetGitOutputCache } = await import("./utils.js");
 // Match execFile's stdlib custom promisify result, not the generic first callback value.
@@ -132,6 +132,13 @@ function negotiate(mode = 2, visibility = 1) {
   send(`\x1b[?2033;${mode}$y\x1b[?999;${visibility}n`);
 }
 const frames = () => writes.filter((value) => value.includes("\x1b[H"));
+/** UX-L6: the polling fallback keeps the normal footer, with `r refresh` and no protocol wording. */
+function expectPlainFooter() {
+  const last = frames().at(-1) ?? "";
+  expect(last).toContain("r refresh");
+  expect(writes.join("")).not.toContain("Visibility unavailable");
+  expect(writes.join("")).not.toContain("polling");
+}
 
 describe("real monitor visibility lifecycle", () => {
   it.each([
@@ -277,7 +284,7 @@ describe("real monitor visibility lifecycle", () => {
     send("\x1b[?999;2n");
     await vi.advanceTimersByTimeAsync(30_500);
     expect(writes).toContain("\x1b[?2033l");
-    expect(writes.join("")).toContain("Visibility unavailable");
+    expectPlainFooter();
     readSpy.mockClear();
     await vi.advanceTimersByTimeAsync(3000);
     expect(readSpy).toHaveBeenCalled();
@@ -428,10 +435,55 @@ describe("real monitor visibility lifecycle", () => {
     send(" ");
     expect(frames().at(-1)).toContain("summon status");
   });
+  it("UX-L6: the polling fallback is explained in the ? help, not in the footer", async () => {
+    start();
+    send("?");
+    expect(frames().at(-1)).not.toContain("Auto-refresh: every 3s, also while the monitor is hidden");
+    send(" ");
+    await vi.advanceTimersByTimeAsync(500);
+    expectPlainFooter();
+    send("?");
+    expect(frames().at(-1)).toContain("Key bindings");
+    expect(frames().at(-1)).toContain("Auto-refresh: every 3s, also while the monitor is hidden");
+  });
+  // B1: the Ghostty native E2E child detects a fallback by this exact SUMMON_DEBUG text on stderr (src/e2e/ghostty-native.test.ts).
+  describe("fallback debug signal", () => {
+    let stderr: string[];
+    beforeEach(() => {
+      stderr = [];
+      vi.spyOn(process.stderr, "write").mockImplementation((data) => { stderr.push(String(data)); return true; });
+    });
+    const signals = () => stderr.filter((text) => text.includes(VISIBILITY_FALLBACK_DEBUG)).length;
+    it.each([
+      ["no reply to the mode query", async () => { await vi.advanceTimersByTimeAsync(500); }],
+      ["mode not supported", async () => { send("\x1b[?2033;0$y"); await settle(); }],
+      ["no visibility report after enable", async () => { send("\x1b[?2033;2$y"); await vi.advanceTimersByTimeAsync(500); }],
+      ["watchdog unanswered while hidden", async () => { negotiate(2, 2); await vi.advanceTimersByTimeAsync(30_500); }],
+    ])("is written once on fallback (%s)", async (_case, drive) => {
+      vi.stubEnv("SUMMON_DEBUG", "1");
+      start();
+      await drive();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(signals()).toBe(1);
+    });
+    it("is not written when negotiation succeeds", async () => {
+      vi.stubEnv("SUMMON_DEBUG", "1");
+      start();
+      negotiate();
+      await vi.advanceTimersByTimeAsync(3500);
+      expect(signals()).toBe(0);
+    });
+    it("is not written without SUMMON_DEBUG (nothing on the user's stderr)", async () => {
+      vi.stubEnv("SUMMON_DEBUG", "");
+      start();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(signals()).toBe(0);
+    });
+  });
   it("negotiation timeout falls back, ignores late reports and retains polling", async () => {
     start();
     await vi.advanceTimersByTimeAsync(500);
-    expect(writes.join("")).toContain("Visibility unavailable");
+    expectPlainFooter();
     send("\x1b[?999;2n");
     readSpy.mockClear();
     await vi.advanceTimersByTimeAsync(3000);

@@ -102,7 +102,7 @@ After installing the snippet and its activation binding in your Ghostty config, 
 
 The interactive monitor negotiates terminal visibility reports. A reported hidden state pauses regular status reads, PID/Git work and frames while input remains responsive. A visible report refreshes the current state immediately. Unknown visibility is treated as visible.
 
-If reporting is unsupported or replies are lost, the monitor returns to normal three-second polling and displays a fallback notice. A bounded watchdog also recovers from a lost visible report. Help/error overlays are not dismissed by protocol replies, and leaving the monitor restores the visibility mode it changed.
+If reporting is unsupported or replies are lost, the monitor returns to normal three-second polling. The footer does not change; the `?` help adds a line saying that the monitor refreshes every 3 seconds, also while it is hidden, and `SUMMON_DEBUG=1` logs the fallback to stderr. A bounded watchdog also recovers from a lost visible report. Help/error overlays are not dismissed by protocol replies, and leaving the monitor restores the visibility mode it changed.
 
 To use ordinary polling explicitly:
 

@@ -3,6 +3,8 @@ import type { BackendLaunchContext } from "./backends/port.js";
 import type { CLIOverrides } from "./config-resolve.js";
 
 // Mock child_process before importing launcher
+/** UX-L5: the setup wizard needs a terminal on stdin and stdout; tests that reach it set both and restore this. */
+const ORIG_STDOUT_IS_TTY = process.stdout.isTTY;
 const mockExecSync = vi.fn();
 const mockExecFileSync = vi.fn();
 vi.mock("node:child_process", () => ({
@@ -488,13 +490,35 @@ describe("command dependency checks", () => {
   it("triggers wizard when editor and sidebar are empty strings in config (TTY)", async () => {
     vi.mocked(listConfig).mockReturnValue(new Map([["editor", ""], ["sidebar", ""]]));
     const origIsTTY = process.stdin.isTTY;
+    const origOutIsTTY = process.stdout.isTTY;
     Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
 
-    await launch("/tmp/workspace");
+    try {
+      await launch("/tmp/workspace");
 
-    // Empty editor triggers the setup wizard
-    expect(mockRunSetup).toHaveBeenCalled();
-    Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+      // Empty editor triggers the setup wizard
+      expect(mockRunSetup).toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: origOutIsTTY, configurable: true });
+    }
+  });
+
+  it("UX-L5 (#744): no wizard when stdout is piped, even with a terminal on stdin", async () => {
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", ""], ["sidebar", ""]]));
+    const origIsTTY = process.stdin.isTTY;
+    const origOutIsTTY = process.stdout.isTTY;
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
+
+    try {
+      await expect(launch("/tmp/workspace")).rejects.toThrow("No editor configured");
+      expect(mockRunSetup).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: origOutIsTTY, configurable: true });
+    }
   });
 
   it("exits with error when editor is empty in non-TTY mode", async () => {
@@ -1161,12 +1185,14 @@ describe("shell metacharacter confirmation (#90)", () => {
   beforeEach(() => {
     origIsTTY = process.stdin.isTTY;
     Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
     savedSummonWorkspace = process.env.SUMMON_WORKSPACE;
     delete process.env.SUMMON_WORKSPACE;
   });
 
   afterEach(() => {
     Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+    Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });
     if (savedSummonWorkspace === undefined) {
       delete process.env.SUMMON_WORKSPACE;
     } else {
@@ -1481,6 +1507,7 @@ describe("shell metacharacter confirmation (#90)", () => {
     );
     const origIsTTY = process.stdin.isTTY;
     Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
     mockQuestion.mockImplementation((_q: string, cb: (a: string) => void) => {
       cb("y");
     });
@@ -1495,6 +1522,7 @@ describe("shell metacharacter confirmation (#90)", () => {
       expect(metaWarning).toContain("shell");
     } finally {
       Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });
       warnSpy.mockRestore();
     }
   });
@@ -3667,7 +3695,11 @@ describe("SE-M1: every .summon read is content-pinned", () => {
   async function withTTY<T>(fn: () => Promise<T>): Promise<T> {
     const origIsTTY = process.stdin.isTTY;
     Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
-    try { return await fn(); } finally { Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true }); }
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+    try { return await fn(); } finally {
+      Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });
+    }
   }
 
   it("after the setup wizard, a .summon changed meanwhile is checked again and refused before anything runs", async () => {
@@ -4139,10 +4171,12 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
     vi.mocked(listConfig).mockReturnValue(new Map());
     const origIsTTY = process.stdin.isTTY;
     Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
     try {
       await launch("/tmp/workspace", { "on-start": "echo hi", clean: "true" });
     } finally {
       Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });
     }
     expect(order).toEqual(["adopt", "switch", "setup", "on-start"]);
     expect(mockRunSetup).toHaveBeenCalledWith({ backend: "rex" });
@@ -4336,12 +4370,14 @@ describe("AR-M1: launches dispatch through the backend port", () => {
     const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const origIsTTY = process.stdin.isTTY;
     Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
     try {
       await expect(launch("/tmp/workspace", { "on-start": "echo hi", clean: "true" })).resolves.toBe("launched");
       const stderr = errSpy.mock.calls.map((c) => String(c[0])).join("");
       expect(stderr).toContain("summon: note: Rex session [workspace] session:0123 is still running; rex kill session:0123 closes it");
     } finally {
       Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });
       errSpy.mockRestore();
     }
     expect(order).toEqual(["trust", "config", "detect", "rex-state", "setup", "trust", "probe", "on-start", "script"]);
@@ -4695,10 +4731,12 @@ describe("SE-L2: a tab in a pane command", () => {
     mockRunSetup.mockImplementation(async () => { vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim\t-p"]])); });
     const origIsTTY = process.stdin.isTTY;
     Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
     try {
       await expect(launch("/tmp/workspace")).rejects.toThrow("(editor)");
     } finally {
       Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });
     }
     expect(rexLaunches).toEqual([]);
   });

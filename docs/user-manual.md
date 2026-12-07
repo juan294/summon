@@ -54,7 +54,7 @@ summon --version
 
 ## First Launch — Setup Wizard
 
-The first time you run summon (when no config file exists at `~/.config/summon/config`), an interactive setup wizard launches automatically:
+The first time you run `summon` or `summon <path>` in a terminal (when no config file exists at `~/.config/summon/config`), an interactive setup wizard launches automatically. Other commands, such as `summon list` or `summon add`, do not use it up: the config file is created only when a setting is saved (by the wizard or by `summon set`) or when you skip the wizard with Ctrl+C, so a skipped wizard does not come back. Run `summon setup` to start it again. A scripted or piped run never starts the wizard:
 
 ```bash
 cd ~/code/myapp
@@ -332,13 +332,13 @@ summon status --once              # print status table once and exit
 ```
 
 The TUI refreshes every 3 seconds and supports keyboard navigation:
-- `↑`/`↓` or `j`/`k` — navigate projects
+- `↑`/`↓` or `j`/`k` — navigate projects (arrow keys also work when the terminal is in application cursor mode)
 - `Enter` — focus an active or partial workspace, or launch a stopped one (an `unknown` workspace is refused with the reason)
 - `r` — force refresh
-- `?` — show the key bindings and the state legend
+- `?` — show the key bindings and the state legend (when the terminal cannot report that the monitor is hidden, the help also says that it refreshes every 3 seconds even then)
 - `q` — quit
 
-Any key, such as Esc, closes the help screen and an error screen and returns to the dashboard. When a status read takes longer than one refresh, the header shows `updating…`; after a failed read it shows `last updated Ns ago` (for example `last updated 12s ago`) instead of showing old rows silently.
+Any key, such as Esc, closes the help screen and an error screen and returns to the dashboard. A terminal narrower than 60 columns or shorter than 5 rows shows a one-line message instead of the dashboard until it is resized. When a status read takes longer than one refresh, the header shows `updating…`; after a failed read it shows `last updated Ns ago` (for example `last updated 12s ago`) instead of showing old rows silently.
 
 When stdout is not a TTY (e.g., piped), `--once` mode is used automatically.
 

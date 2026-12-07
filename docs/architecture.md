@@ -567,7 +567,7 @@ flowchart TD
     showhelp --> exit0h["exit 0"]
 
     helpcheck -->|no| firstrun{"isFirstRun()
-    && stdin.isTTY?"}
+    && stdin.isTTY && stdout.isTTY?"}
 
     firstrun -->|yes| wizard["setup.ts: runSetup()
     interactive wizard

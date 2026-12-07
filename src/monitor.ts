@@ -9,7 +9,7 @@ import { listProjects } from "./config.js";
 import { bold, dim, green, red, yellow, cyan, invert } from "./ui/ansi.js";
 import { getDisplayWidth, truncate } from "./ui/width.js";
 import { escapeControlChars } from "./ui/sanitize.js";
-import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled } from "./utils.js";
+import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled, debugLog } from "./utils.js";
 import { createMonitorInputDecoder, type MonitorInput } from "./monitor-input.js";
 import { createMonitorVisibility, type VisibilityEffects } from "./monitor-visibility.js";
 import { selfInvocation } from "./self.js";
@@ -56,6 +56,11 @@ export function isLiveState(state: ProjectState): boolean {
 
 const LONG_RUNNING_MS = 4 * 60 * 60 * 1000; // 4 hours
 const REFRESH_INTERVAL_MS = 3000;
+/**
+ * UX-L6: the polling fallback is no longer named in the footer. This SUMMON_DEBUG line is its one machine-readable
+ * signal (the Ghostty native E2E suite asserts that a real Ghostty never falls back).
+ */
+export const VISIBILITY_FALLBACK_DEBUG = `monitor: visibility reports unavailable; polling every ${REFRESH_INTERVAL_MS / 1000}s`;
 const NAME_WIDTH = 16;
 const STATE_WIDTH = 8;
 const UPTIME_WIDTH = 8;
@@ -68,6 +73,7 @@ function rowPrefix(glyph: string, dot: string, name: string, state: string, upti
 const PREFIX_COLS = rowPrefix(" ", " ", " ".repeat(NAME_WIDTH), " ".repeat(STATE_WIDTH), " ".repeat(UPTIME_WIDTH)).length;
 const FIXED_COLS = ROW_PAD.length + PREFIX_COLS;
 const MIN_COLS = 60; // below this width, show the narrow-terminal guard
+const MIN_ROWS = 5; // header, separator, one row, separator, footer; below this, show the short-terminal guard (FE-L1)
 
 // Terminal control sequences
 const ENTER_ALT_SCREEN = "\x1b[?1049h";
@@ -172,10 +178,9 @@ export function renderHeader(activeCount: number, totalCount: number, width: num
   return left + " ".repeat(padding) + dim(right);
 }
 
-export function renderFooter(width: number, visibilityUnavailable = false): string {
-  const keys = visibilityUnavailable
-    ? "  ↑↓/jk navigate  ⏎ open  ? help  q quit | Visibility unavailable; polling"
-    : "  \u2191\u2193/jk navigate  \u23CE open  r refresh  ? help  q quit";
+/** UX-L6: one footer in every mode; the polling fallback is explained in the `?` help instead. */
+export function renderFooter(width: number): string {
+  const keys = "  \u2191\u2193/jk navigate  \u23CE open  r refresh  ? help  q quit";
   const padded = keys.length < width ? keys + " ".repeat(width - keys.length) : keys.slice(0, width);
   return dim(padded);
 }
@@ -183,23 +188,25 @@ export function renderFooter(width: number, visibilityUnavailable = false): stri
 export interface RenderScreenOptions {
   /** The first row shown (the list scrolls). */
   scrollStart?: number;
-  /** The footer says visibility tracking is off and the monitor polls. */
-  visibilityUnavailable?: boolean;
   /** Said in the header when the rows are stale ("updating…", "last updated 6s ago"). */
   staleNote?: string | undefined;
 }
 
 export function renderScreen(rows: ProjectRow[], selectedIndex: number, width: number, height: number, options: RenderScreenOptions = {}): string {
-  const { scrollStart = 0, visibilityUnavailable = false, staleNote } = options;
+  const { scrollStart = 0, staleNote } = options;
   // UX-L1 (#616): when terminal is too narrow, render a guard message instead of a clamped grid
   if (width < MIN_COLS) {
     return `Terminal too narrow \u2014 widen to \u2265${MIN_COLS} cols`;
+  }
+  // FE-L1: a shorter frame would scroll, and the CURSOR_HOME repaint would draw over itself.
+  if (height < MIN_ROWS) {
+    return `Terminal too short \u2014 enlarge to \u2265${MIN_ROWS} rows`;
   }
 
   const activeCount = rows.filter(r => isLiveState(r.state)).length;
   const header = renderHeader(activeCount, rows.length, width, staleNote);
   const separator = dim("\u2500".repeat(width));
-  const footer = renderFooter(width, visibilityUnavailable);
+  const footer = renderFooter(width);
 
   // Available rows: height minus header, 2 separators, footer
   const availableRows = Math.max(1, height - 4);
@@ -596,9 +603,11 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     const availableRows = Math.max(1, getHeight() - 4);
     if (selectedIndex >= scrollStart + availableRows) scrollStart = selectedIndex - availableRows + 1;
     else if (selectedIndex < scrollStart) scrollStart = selectedIndex;
-    const screen = ui === "help" ? helpLines.join("\n")
+    // UX-L6: the polling fallback is told here, in plain words, not in the footer.
+    const pollNote = session.fallback ? [`  ${dim(`Auto-refresh: every ${REFRESH_INTERVAL_MS / 1000}s, also while the monitor is hidden`)}`, ""] : [];
+    const screen = ui === "help" ? [...helpLines.slice(0, -1), ...pollNote, ...helpLines.slice(-1)].join("\n")
       : ui === "error" ? errorLines.join("\n")
-      : renderScreen(rows, selectedIndex, getWidth(), getHeight(), { scrollStart, visibilityUnavailable: session.fallback, staleNote: staleNote() });
+      : renderScreen(rows, selectedIndex, getWidth(), getHeight(), { scrollStart, staleNote: staleNote() });
     if (!fullClear && !session.dirty && screen === prevFrame) return;
     process.stdout.write((fullClear || session.dirty ? CLEAR_SCREEN : CURSOR_HOME) + screen);
     session.dirty = false;
@@ -672,6 +681,7 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     for (const wire of effects.writes) process.stdout.write(wire);
     if (effects.refresh) { refresh(); if (ui !== "dashboard") render(); }
     else if (!wasFallback && s.fallback) render();
+    if (!wasFallback && s.fallback) debugLog(VISIBILITY_FALLBACK_DEBUG);
   }
 
   function cleanup(): void {

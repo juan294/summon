@@ -160,14 +160,18 @@ async function checkMonitorVisibility(dir: string, root: string, recover: () => 
   const statePath = join(dir, "visibility-state.json");
   const childPath = join(dir, "visibility-child.mjs");
   writeFileSync(childPath, `import {writeFileSync,renameSync} from 'node:fs';
-import {runMonitor} from './monitor-bundle/monitor.js';
+import {runMonitor,VISIBILITY_FALLBACK_DEBUG} from './monitor-bundle/monitor.js';
 import {createMonitorInputDecoder} from './monitor-bundle/monitor-input.js';
 const statePath=${JSON.stringify(statePath)};
 const state={childPid:process.pid,reports:[],events:[],fallback:false,startedAt:Date.now(),frames:0,initialMode:null,finalMode:null,ready:false,done:false};
 const save=()=>{writeFileSync(statePath+'.tmp',JSON.stringify(state));renameSync(statePath+'.tmp',statePath);};
 save();
 const original=process.stdout.write.bind(process.stdout);
-process.stdout.write=(bytes,...args)=>{const text=String(bytes);for(const [tag,wire] of [['query','\\x1b[?2033$p'],['enable','\\x1b[?2033h'],['disable','\\x1b[?2033l']])if(text===wire){state.events.push({tag,at:Date.now()-state.startedAt});save();}if(text.includes('Visibility unavailable')){state.fallback=true;save();}if(text.includes('\\x1b[H')){state.events.push({tag:'frame',at:Date.now()-state.startedAt});state.frames++;save();}return original(bytes,...args);};
+// UX-L6: the footer no longer names the fallback; the monitor's SUMMON_DEBUG line on stderr does (asserted in monitor-lifecycle.test.ts).
+process.env.SUMMON_DEBUG='1';
+const originalError=process.stderr.write.bind(process.stderr);
+process.stderr.write=(bytes,...args)=>{if(String(bytes).includes(VISIBILITY_FALLBACK_DEBUG)){state.fallback=true;save();}return originalError(bytes,...args);};
+process.stdout.write=(bytes,...args)=>{const text=String(bytes);for(const [tag,wire] of [['query','\\x1b[?2033$p'],['enable','\\x1b[?2033h'],['disable','\\x1b[?2033l']])if(text===wire){state.events.push({tag,at:Date.now()-state.startedAt});save();}if(text.includes('\\x1b[H')){state.events.push({tag:'frame',at:Date.now()-state.startedAt});state.frames++;save();}return original(bytes,...args);};
 const reportDecoder=createMonitorInputDecoder();
 process.stdin.on('data',bytes=>{for(const event of reportDecoder.push(bytes,Date.now())){if(event.type!=='key'){state.events.push({tag:event.type,status:event.status,at:Date.now()-state.startedAt});if(event.type==='visibility')state.reports.push(event.status);save();}}});
 const mode=()=>new Promise((resolve,reject)=>{let pending='';const timer=setTimeout(()=>{process.stdin.off('data',listen);reject(new Error('mode query timed out'));},2000);const listen=bytes=>{pending=(pending+bytes).slice(-256);const match=/\\x1b\\[\\?2033;(\\d+)\\$y/.exec(pending);if(match){clearTimeout(timer);process.stdin.off('data',listen);resolve(Number(match[1]));}};process.stdin.on('data',listen);original('\\x1b[?2033$p');});
