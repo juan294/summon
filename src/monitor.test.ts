@@ -288,6 +288,35 @@ describe("renderRow", () => {
     expect(result).toContain("/Users/dev/project");
   });
 
+  describe("escapes control and bidi characters before truncating (SE-M1)", () => {
+    // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
+    const CONTROL = /[\x07\u202e]|\x1b(?!\[[0-9;]*m)/;
+    it.each([
+      ["a stopped row's directory", makeRow({ state: "stopped", directory: "/tmp/\x1b]0;pwned\x07dir" }), "/tmp/\\u001b]0;pwned\\u0007dir"],
+      ["a live row's branch", makeRow({ state: "active", gitBranch: "main\u202Eevil" }), "main\\u202eevil"],
+      ["a row's name", makeRow({ name: "a\x1b[2Jb" }), "a\\u001b[2Jb"],
+      ["a row's reason", makeRow({ state: "unknown", reason: "gone\x1b[1A" }), "gone\\u001b[1A"],
+    ])("%s", (_what, row, shown) => {
+      vi.stubEnv("NO_COLOR", "1");
+      const result = renderRow(row, 120, false);
+      expect(result).not.toMatch(CONTROL);
+      expect(result).toContain(shown);
+    });
+
+    it("measures the escaped text, so a row never overflows its width", () => {
+      vi.stubEnv("NO_COLOR", "1");
+      const result = renderRow(makeRow({ state: "stopped", directory: `/tmp/${"\x1b".repeat(40)}` }), 80, false);
+      expect(getDisplayWidth(result)).toBeLessThanOrEqual(80);
+      expect(result).toContain("\\u001b");
+      expect(result).not.toMatch(CONTROL);
+    });
+
+    it("shows other unicode unchanged", () => {
+      vi.stubEnv("NO_COLOR", "1");
+      expect(renderRow(makeRow({ state: "stopped", directory: "/tmp/caf\u00e9-\u65e5\u672c" }), 80, false)).toContain("/tmp/caf\u00e9-\u65e5\u672c");
+    });
+  });
+
   it("active workspace shows git branch, not directory (#429)", () => {
     const row = makeRow({ state: "active", directory: "/tmp/myapp", gitBranch: "feature/login" });
     const result = renderRow(row, 80, false);
@@ -924,6 +953,25 @@ describe("printStatusOnce", () => {
     expect(lines.some((l) => l.includes("reason: Rex session no longer exists"))).toBe(false);
   });
 
+  it("escapes control characters in a full reason and in notices (SE-M1)", async () => {
+    const columns = process.stdout.columns;
+    Object.defineProperty(process.stdout, "columns", { value: 80, configurable: true });
+    listProjects.mockReturnValue([["rc", "/tmp/rc"]]);
+    readAllStatuses.mockReturnValue([
+      makeResolvedStatus({ project: "rc", directory: "/tmp/rc", state: "stopped", uptime: null, reason: `${"x".repeat(80)}\x1b]0;t\x07`, notices: ["adopted \x1b[2J"] }),
+    ]);
+    try {
+      await printStatusOnce();
+    } finally {
+      Object.defineProperty(process.stdout, "columns", { value: columns, configurable: true });
+    }
+    const output = vi.mocked(console.log).mock.calls.map((c) => String(c[0])).join("\n");
+    // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
+    expect(output).not.toMatch(/[\x07]|\x1b(?!\[[0-9;]*m)/);
+    expect(output).toContain("\\u001b]0;t\\u0007");
+    expect(output).toContain("note: adopted \\u001b[2J");
+  });
+
   it("prints each row for multiple projects", async () => {
     listProjects.mockReturnValue([
       ["alpha", "/tmp/alpha"],
@@ -1191,7 +1239,21 @@ describe("runMonitor", () => {
 
     const allWrites = tty.writeSpy.mock.calls.map((c: unknown[]) => String(c[0])).join("");
     expect(allWrites).toContain("Opening myapp...");
-    expect(mockLaunch).toHaveBeenCalledWith("/tmp/myapp");
+    expect(mockLaunch).toHaveBeenCalledWith("/tmp/myapp", undefined, { projectName: "myapp" });
+  });
+
+  it("launches an unregistered recorded workspace under its recorded name on Enter (UX-M1)", async () => {
+    listProjects.mockReturnValue([]);
+    readAllStatuses.mockReturnValue([
+      makeResolvedStatus({ project: "alpha-one", directory: "/src/one/alpha", state: "stopped", uptime: null }),
+    ]);
+
+    const monitorPromise = runMonitor();
+    process.stdin.emit("data", Buffer.from("\r"));
+    await monitorPromise;
+    await vi.dynamicImportSettled();
+
+    expect(mockLaunch).toHaveBeenCalledWith("/src/one/alpha", undefined, { projectName: "alpha-one" });
   });
 
   it("FE-L2: prints the launch feedback line AFTER leaving the alternate screen on Enter", async () => {
@@ -1643,7 +1705,7 @@ describe("handoff on the four states (plan P10, Phase 4)", () => {
     await vi.dynamicImportSettled();
     expect(mockWithTrustPrompt).toHaveBeenCalledTimes(1);
     expect(screenLeftBeforePrompt).toBe(true);
-    expect(mockLaunch).toHaveBeenCalledWith("/tmp/myapp");
+    expect(mockLaunch).toHaveBeenCalledWith("/tmp/myapp", undefined, { projectName: "myapp" });
 
     mockWithTrustPrompt.mockClear();
     readAllStatuses.mockReturnValue([makeResolvedStatus({ project: "myapp", state: "active", uptime: 60_000 })]);
@@ -1990,7 +2052,7 @@ describe("PE-H1: a slow status read never blocks the monitor", () => {
     process.stdin.emit("data", Buffer.from("\r"));
     await monitorPromise;
     await vi.dynamicImportSettled();
-    expect(mockLaunch).toHaveBeenCalledWith("/tmp/alpha");
+    expect(mockLaunch).toHaveBeenCalledWith("/tmp/alpha", undefined, { projectName: "alpha" });
     expect(abortedAtLaunch).toBe(true);
   });
 

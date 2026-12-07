@@ -7,6 +7,7 @@ import type { PlannedLayout } from "./tree.js";
 import type { BackendLaunchContext, TerminalBackend } from "./backends/port.js";
 import { getPresetConfigPath } from "./starship.js";
 import { note } from "./ui/output.js";
+import { escapeControlChars } from "./ui/sanitize.js";
 
 /** What a dry run prints from: the launch context, the backend and the Starship preset. */
 export interface DryRunInputs {
@@ -20,7 +21,7 @@ export interface DryRunInputs {
  * backend would run, then its notes.
  */
 export function printDryRun(layout: PlannedLayout, { ctx, backend, starshipPreset }: DryRunInputs): void {
-  const headerLines = ["-- summon dry-run", layoutHeader(layout), `-- Target: ${ctx.targetDir}`];
+  const headerLines = ["-- summon dry-run", layoutHeader(layout), `-- Target: ${escapeControlChars(ctx.targetDir)}`];
   const starshipConfigPath = starshipPreset ? getPresetConfigPath(starshipPreset) : null;
   if (starshipPreset) headerLines.push(`-- Starship preset: ${starshipPreset} (${starshipConfigPath})`);
   headerLines.push(`-- Backend: ${backend.id}`);

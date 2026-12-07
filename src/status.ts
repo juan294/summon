@@ -140,8 +140,14 @@ function unverifiedLaunchRows(launchDirProjects: string[], recordedProjects: Set
  * of a manifest without a record (after one late-adoption attempt when the read reconciles), or null when there is nothing.
  */
 export function readProjectStatus(projectName: string, options: ReadOptions = {}): ResolvedStatus | null {
+  return readProjectStatuses(projectName, options)[0] ?? null;
+}
+
+/** Every row `readAllStatuses` would list for one project: its record, or one unverified-launch row per manifest. */
+export function readProjectStatuses(projectName: string, options: ReadOptions = {}): ResolvedStatus[] {
   const read = newStatusRead(options);
-  return resolveStatus(projectName, read) ?? unverifiedLaunchRows([projectName], new Set(), read)[0] ?? null;
+  const status = resolveStatus(projectName, read);
+  return status ? [status] : unverifiedLaunchRows([projectName], new Set(), read);
 }
 
 /** The projects with a record and the projects with a launches directory, from one listing of STATUS_DIR. */
@@ -214,14 +220,15 @@ export function readAllStatuses(options: ReadOptions = {}): ResolvedStatus[] {
     if (status) statuses.push(status);
   }
   statuses.push(...unverifiedLaunchRows(launchDirProjects, recordedProjects, read));
+  return statuses.sort(compareStatuses);
+}
 
-  // Sort: live first (active, then partial; newest first), then the rest (newest first)
+/** The order of readAllStatuses: live first (active, then partial; newest first), then the rest (newest first). */
+export function compareStatuses(a: Pick<ResolvedStatus, "state" | "startedAt">, b: Pick<ResolvedStatus, "state" | "startedAt">): number {
   const rank = (state: WorkspaceState): number => (state === "active" ? 0 : state === "partial" ? 1 : 2);
-  return statuses.sort((a, b) => {
-    const byState = rank(a.state) - rank(b.state);
-    if (byState !== 0) return byState;
-    return Date.parse(b.startedAt) - Date.parse(a.startedAt);
-  });
+  const byState = rank(a.state) - rank(b.state);
+  if (byState !== 0) return byState;
+  return Date.parse(b.startedAt) - Date.parse(a.startedAt);
 }
 
 // --- Git ---

@@ -32,11 +32,13 @@ import { commandExecutable, replaceCommandExecutable } from "./command-spec.js";
 
 /**
  * Resolve a human-readable project name from a target directory. UX-M2: the registered name however the path is typed
- * (letter case, symlinks); otherwise the directory's name as stored on disk.
+ * (letter case, symlinks); otherwise a valid `recordedName` (UX-M1); otherwise the directory's name as stored on disk.
  */
-export function resolveProjectName(targetDir: string): string {
+export function resolveProjectName(targetDir: string, recordedName?: string): string {
   const registered = registeredProjectName(targetDir, listProjects());
   if (registered !== undefined) return registered;
+  // UX-M1: an unregistered workspace picked by its record keeps the recorded name when it is a valid project name.
+  if (recordedName !== undefined && PROJECT_NAME_RE.test(recordedName)) return recordedName;
   const derived = basename(canonicalDirectory(targetDir));
   if (PROJECT_NAME_RE.test(derived)) return derived;
   const sanitized = sanitizeProjectName(derived);
@@ -210,7 +212,8 @@ function resolveLaunchBackend(dryRun: boolean | undefined): LaunchContext {
 /** What a launch did: created a workspace, tried to show a live Rex workspace, or printed a dry run. */
 export type LaunchOutcome = "launched" | "switched" | "unshown" | "dry-run";
 
-export async function launch(targetDir: string, cliOverrides?: CLIOverrides): Promise<LaunchOutcome> {
+/** `projectName`: the recorded name of an unregistered workspace (UX-M1); see resolveProjectName. */
+export async function launch(targetDir: string, cliOverrides?: CLIOverrides, options: { projectName?: string } = {}): Promise<LaunchOutcome> {
   // UX-L3: thrown errors are printed once, by the caller (reportError, `session --all`, the monitor).
   if (!existsSync(targetDir)) throw new Error(`Directory not found: ${targetDir}`);
 
@@ -229,7 +232,7 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides): Pr
   const launchContext = resolveLaunchBackend(dryRun);
   for (const notice of launchContext.notices) err(notice);
   refuseRexPaneTabs(config, launchContext.backend);
-  const projectName = resolveProjectName(targetDir);
+  const projectName = resolveProjectName(targetDir, options.projectName);
   const backend: TerminalBackend = await createTerminalBackend(launchContext, { newWindow: cliOverrides?.["new-window"] === "true" });
   if (!dryRun) {
     // A dry run skips this (P2) and runs no backend command. Rex: late adoption and the P2 switch, before the wizard,

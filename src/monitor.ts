@@ -1,13 +1,15 @@
 import { spawn } from "node:child_process";
 import type { Socket } from "node:net";
 import { sym } from "./ui/symbols.js";
-import { readMaySpawn, readAllStatuses, rexBinaryPath, readProjectStatus, getGitBranch, statusesMaySpawn } from "./status.js";
-import { isLiveState as isLiveWorkspaceState, unverifiedMessage } from "./status-record.js";
+import { readMaySpawn, readAllStatuses, rexBinaryPath, readProjectStatus, getGitBranch, statusesMaySpawn, recordedProjectDirectories, compareStatuses, readProjectStatuses } from "./status.js";
+import { isLiveState as isLiveWorkspaceState, liveUptime, readStatusRecord, rexIdentityMissing, unknownRow, unverifiedMessage } from "./status-record.js";
+import { recordReaderFor } from "./backends/read.js";
 import type { ProgramState } from "./backends/rex/status.js";
 import type { ResolvedStatus } from "./status.js";
 import { listProjects } from "./config.js";
 import { bold, dim, green, red, yellow, cyan, invert } from "./ui/ansi.js";
 import { getDisplayWidth, truncate } from "./ui/width.js";
+import { escapeControlChars } from "./ui/sanitize.js";
 import { runPool, IO_CONCURRENCY, PromptCancelled } from "./utils.js";
 import { createMonitorInputDecoder, type MonitorInput } from "./monitor-input.js";
 import { createMonitorVisibility, type VisibilityEffects } from "./monitor-visibility.js";
@@ -124,9 +126,9 @@ function displayPadEnd(str: string, targetWidth: number): string {
   return w < targetWidth ? str + " ".repeat(targetWidth - w) : str;
 }
 
-/** The reason a non-active row shows in its detail column (Rex: partial, stopped, unknown), if any. */
+/** The reason a non-active row shows in its detail column (Rex: partial, stopped, unknown), if any; escaped (SE-M1). */
 function rowDetail(row: ProjectRow): string | undefined {
-  return row.state !== "active" && row.state !== "active-long" && row.reason ? row.reason : undefined;
+  return row.state !== "active" && row.state !== "active-long" && row.reason ? escapeControlChars(row.reason) : undefined;
 }
 
 /** `leadingPad: false` drops the pad before the glyph (the picker); the row still fills `width`. */
@@ -134,7 +136,9 @@ export function renderRow(row: ProjectRow, width: number, selected: boolean, { l
   const pad = leadingPad ? (selected ? ">" : ROW_PAD) : "";
   const colorFn = stateColor(row.state);
   const dot = colorFn(stateDot(row.state));
-  const name = displayPadEnd(truncate(row.name, NAME_WIDTH), NAME_WIDTH);
+  // SE-M1: names, directories, branches and reasons come from disk or repositories. Each is escaped before it is
+  // truncated and padded, so the widths measure what the terminal shows.
+  const name = displayPadEnd(truncate(escapeControlChars(row.name), NAME_WIDTH), NAME_WIDTH);
   // UX-H2 (#599): active-long gets "active*" label so it is distinguishable without color
   const stateText = row.state === "active-long" ? "active*" : row.state;
   const stateLabel = colorFn(stateText);
@@ -147,7 +151,7 @@ export function renderRow(row: ProjectRow, width: number, selected: boolean, { l
   // any non-active state with a reason (Rex: partial, stopped, unknown) shows the reason instead.
   const isStopped = row.state === "stopped" || row.state === "unknown";
   const detail = rowDetail(row);
-  const rawBranchText = detail ?? (isStopped ? row.directory : row.gitBranch);
+  const rawBranchText = detail ?? escapeControlChars(isStopped ? row.directory : row.gitBranch);
   const branchText = truncate(rawBranchText, branchWidth);
   const branch = isStopped || detail ? dim(branchText) : branchText;
 
@@ -334,10 +338,49 @@ function neverLaunchedRow(name: string, directory: string): ProjectRow {
  * A launch with a manifest but no record is `unknown` here as in the full listing (never launched over).
  */
 export function loadProjectRow(name: string): ProjectRow | undefined {
+  return registeredRow(name, readProjectStatus);
+}
+
+/** `summon open --dry-run <project>` (UX-M1): the row `loadProjectRow` gives, from the records alone. */
+export function loadPreviewRow(name: string): ProjectRow | undefined {
+  return registeredRow(name, (project) => previewStatuses(project)[0] ?? null);
+}
+
+function registeredRow(name: string, statusOf: (name: string) => ResolvedStatus | null): ProjectRow | undefined {
   const directory = listProjects().get(name);
   if (directory === undefined) return undefined;
-  const status = readProjectStatus(name);
+  const status = statusOf(name);
   return status ? statusToRow(name, directory, status) : neverLaunchedRow(name, directory);
+}
+
+/** Said on a live row whose state a dry run took from its record, without asking the backend. */
+const RECORDED_LIVE = "as recorded; a dry run asks Rex nothing";
+
+/**
+ * UX-M1: one project's rows as a dry run predicts them. It reconciles nothing, writes nothing and runs no Rex command
+ * (finding the `rex` binary for a Rex manifest may run `which`, as a real read does). A record whose backend reads
+ * liveness without a process (Ghostty: the per-launch sidecars) is read as `summon open` reads it. A record whose read
+ * runs one (Rex) is taken as stored: ended, without an identity (unknown, as every reader treats it) or live. A project
+ * with manifests but no record gives one `unknown` row per launch, as a real read does when late adoption finds
+ * nothing; the dry run attempts no adoption.
+ */
+function previewStatuses(name: string): ResolvedStatus[] {
+  const record = readStatusRecord(name);
+  if (!record || !recordReaderFor(record.backend).spawnsProcess) return readProjectStatuses(name, { reconcile: false });
+  if (record.endedAt) return [{ ...record, state: "stopped", uptime: null }];
+  if (record.backend === "rex" && !record.rex) return [unknownRow(record, rexIdentityMissing(name))];
+  return [{ ...record, state: "active", uptime: liveUptime("active", record.startedAt), reason: RECORDED_LIVE }];
+}
+
+/**
+ * `summon open --dry-run` (UX-M1): the rows `loadProjectRows` lists, in the same order (registered, then recorded
+ * workspaces, live first), with each state from `previewStatuses`.
+ */
+export function loadPreviewRows(): ProjectRow[] {
+  const recorded = new Set(recordedProjectDirectories().map(([name]) => name));
+  const statuses = [...recorded].flatMap(previewStatuses);
+  // readAllStatuses' own order places the rows of unregistered workspaces as `summon open` places them.
+  return rowsFromStatuses(statuses.sort(compareStatuses));
 }
 
 /** The monitor's status read: every row, with the Rex program status. */
@@ -466,7 +509,7 @@ export async function printStatusOnce(): Promise<void> {
     // A reason the detail column cuts off is printed in full: it often ends with the command to run (F16).
     const detail = rowDetail(row);
     if (detail && getDisplayWidth(detail) > Math.max(0, width - FIXED_COLS)) console.log(`      ${dim(`reason: ${detail}`)}`);
-    for (const line of row.notices ?? []) console.log(`      ${dim(`note: ${line}`)}`);
+    for (const line of row.notices ?? []) console.log(`      ${dim(`note: ${escapeControlChars(line)}`)}`);
   }
 }
 
@@ -730,7 +773,7 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     const visible = !session.hidden;
     cleanup();
     // On the normal screen, after leaving the alternate one, so it stays visible during the handoff (FE-L2).
-    if (visible) process.stdout.write(`Opening ${selected.name}...\n`);
+    if (visible) process.stdout.write(`Opening ${escapeControlChars(selected.name)}...\n`);
     const isActive = isLiveState(selected.state);
     try {
       // Plan P10: an unknown workspace is never launched over or focused; the reason is shown.
@@ -743,7 +786,8 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
         const { launch } = await import("./launcher.js");
         const { withTrustPrompt } = await import("./trust.js");
         // UX-M4: a new or changed `.summon` is shown and offered for trust here, on the normal screen.
-        await withTrustPrompt(() => launch(selected.directory));
+        // UX-M1: an unregistered recorded row launches under its recorded name (a registered directory keeps its own).
+        await withTrustPrompt(() => launch(selected.directory, undefined, { projectName: selected.name }));
       }
       finish();
     } catch (error) {
@@ -756,7 +800,7 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
         return;
       }
       errorLines = ["", `  ${bold(selected.state === "unknown" ? "Cannot open (state unknown):" : isActive ? "Focus failed:" : "Launch failed:")}`,
-        `  ${red(error instanceof Error ? error.message : String(error))}`, "",
+        `  ${red(escapeControlChars(error instanceof Error ? error.message : String(error)))}`, "",
         `  ${dim("Press any key to continue...")}`];
       enter();
     }
