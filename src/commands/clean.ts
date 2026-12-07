@@ -1,7 +1,7 @@
 import type { CommandContext } from "./types.js";
 import { fail, note, out } from "../ui/output.js";
 import { projectArgOrExit } from "../validation.js";
-import { readStatusRecord } from "../status-record.js";
+import { readRecordFile, readStatusRecord, recordUnreadable } from "../status-record.js";
 import { printProjectSuggestions } from "../cli/resolve-target.js";
 import { allWorkspaceBackends, workspaceBackendFor } from "../backends/workspace.js";
 
@@ -31,7 +31,13 @@ async function cleanCurrent(project: string): Promise<void> {
 async function cleanOrphans(project: string): Promise<void> {
   const backends = allWorkspaceBackends();
   for (const backend of backends) backend.prepareReview?.();
-  const current = readStatusRecord(project);
+  const file = readRecordFile(project);
+  // BE-L1: a record that does not parse hides the current launch, so any launch could be the workspace it records.
+  if (file.kind === "unreadable") {
+    note(`${project} ${recordUnreadable(project, file.directory)}, then review its launches`);
+    return;
+  }
+  const current = file.kind === "record" ? file.record : null;
   if (current && !current.launchId) {
     note(`${project} has a record from an older Summon; run summon ${project} to replace it, then review its launches`);
     return;

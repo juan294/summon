@@ -413,6 +413,22 @@ describe("summon clean --orphans <project>", () => {
     expect(rex.calls.filter((c) => c.op === "ls").length).toBe(0);
   });
 
+  // BE-L1 follow-up: with a record file that does not parse, the current launch is unknown; a review could name the
+  // workspace the record belongs to as an earlier launch. It stops with the fix, as a legacy record does.
+  it("an unreadable current record stops the review with the replace hint and probes nothing", async () => {
+    const raw = JSON.stringify({ ...record(), pid: "x" });
+    writeFileSync(join(TEST_STATUS_DIR, "chapa.json"), raw);
+    writeLaunchManifest(manifest(GEN2));
+    writePane(GEN2, SESSION2);
+    server({ [SESSION2]: [BLOCK] });
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stderr()).toBe("summon: note: chapa record unreadable; run summon '/tmp/chapa' to replace it, then review its launches\n");
+    expect(stdout()).toBe("");
+    expect(rex.calls).toEqual([]);
+    expect(existsSync(paths(GEN2).manifest)).toBe(true);
+    expect(readFileSync(join(TEST_STATUS_DIR, "chapa.json"), "utf-8")).toBe(raw);
+  });
+
   it("says so when there is nothing to review", async () => {
     writeStatus(record());
     server({ [SESSION]: [BLOCK] });
