@@ -8,7 +8,7 @@ import { withTrustPrompt } from "../trust.js";
 import { promptUser, exitWithUsageHint, PromptCancelled, CANCELLED_EXIT_CODE } from "../utils.js";
 import { fail, warn } from "../ui/output.js";
 import { readStatusRecord, unverifiedMessage } from "../status-record.js";
-import { sameProjectDirectory, workspaceDirectoryConflict } from "../project-directory.js";
+import { recordedDirectoryConflict } from "../project-directory.js";
 import { parseMenuNumber, projectArgOrExit } from "../validation.js";
 import type { ProjectRow } from "../monitor.js";
 import { validateProjectNameOrExit } from "../validation.js";
@@ -126,9 +126,8 @@ async function openRow(row: ProjectRow, overrides: CommandContext["overrides"]):
     if (dryRun) {
       // As focusWorkspace does first: a record from another checkout of the name is refused (v2.2.0 F2, review D1).
       const recorded = readStatusRecord(row.name)?.directory;
-      if (recorded !== undefined && !sameProjectDirectory(recorded, row.directory)) {
-        refuse(workspaceDirectoryConflict(row.name, recorded, row.directory), true);
-      }
+      const conflict = recorded === undefined ? undefined : recordedDirectoryConflict(row.name, recorded, row.directory);
+      if (conflict) refuse(conflict, true);
       console.log(`${DRY_RUN} a real run switches to [${name}]${row.reason ? ` (${escapeControlChars(row.reason)})` : ""} and launches nothing`);
       return;
     }
