@@ -519,7 +519,7 @@ summon completions fish | source
 - `summon --starship-preset <TAB>` — Starship preset names (dynamic)
 - `summon --<TAB>` — all CLI flags
 
-`summon open <TAB>`, `summon switch <TAB>` and `summon clean <TAB>` complete registered project names, and `summon clean` also completes `--orphans`. In zsh and bash, `summon set <boolean key> <TAB>` completes `true` and `false`, and `summon layout show|delete|edit <TAB>` and `summon freeze <TAB>` complete custom layout names only, because those commands reject the built-in presets.
+`summon open <TAB>`, `summon switch <TAB>` and `summon clean <TAB>` complete registered project names, and `summon clean` also completes `--orphans`. A command's own flag completes after that command in every shell: `summon doctor --fix`, `summon keybindings --vim` and `summon session --all`. `summon layout show|delete|edit <TAB>` and `summon freeze <TAB>` complete custom layout names only, because those commands reject the built-in presets. In zsh and bash, `summon set <boolean key> <TAB>` also completes `true` and `false`.
 
 zsh and bash read custom layouts each time you press Tab. Fish lists only the custom layouts that existed when the script was generated, so after `summon layout save <name>`, regenerate it (open a new fish shell, or run `summon completions fish | source` again).
 

@@ -705,3 +705,113 @@ describe("layout preset parity across shells (FE-M3)", () => {
     });
   });
 });
+
+// FE-M3 (#728): the three shells offer the same completions. Fish completes the launch target
+// (projects and directories) on the first word only, and gains the command-specific lines zsh
+// and bash have; bash offers a command's own flag also when the word starts with a dash.
+describe("completion parity across shells (FE-M3 #728)", () => {
+  function bash(...line: string[]): string[] {
+    const home = mkdtempSync(join(tmpdir(), "summon-completion-"));
+    try {
+      const program = [
+        generateBashCompletion(),
+        "summon() { :; }",
+        `COMP_WORDS=(${line.map((w) => `'${w}'`).join(" ")})`,
+        "COMP_CWORD=$(( ${#COMP_WORDS[@]} - 1 ))",
+        "_summon",
+        'printf "%s\\n" "${COMPREPLY[@]}"',
+      ].join("\n");
+      const out = execFileSync("bash", ["--norc", "--noprofile", "-c", program], {
+        encoding: "utf8",
+        env: { PATH: process.env["PATH"] ?? "", HOME: home },
+      });
+      return out.split("\n").filter(Boolean);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
+
+  test.each([
+    [["summon", "doctor", "--f"], "--fix"],
+    [["summon", "keybindings", "--v"], "--vim"],
+    [["summon", "session", "--a"], "--all"],
+  ])("bash %j offers %s after a dash", (line, flag) => {
+    expect(bash(...line)).toContain(flag);
+  });
+
+  test("bash keeps the launch flags beside a command flag", () => {
+    expect(bash("summon", "keybindings", "--d")).toContain("--detach-tab");
+    expect(bash("summon", "doctor", "--v")).toContain("--verbose");
+  });
+
+  test("bash offers a command flag only after its own command", () => {
+    const launch = bash("summon", "--f");
+    expect(launch).toContain("--font-size");
+    expect(launch).not.toContain("--fix");
+    expect(bash("summon", "--a")).not.toContain("--all");
+    expect(bash("summon", "doctor", "--v")).not.toContain("--vim");
+    expect(bash("summon", "clean", "--o")).toEqual(["--orphans"]);
+  });
+
+  test("command flags stay out of CLI_FLAGS (they are not launch flags)", () => {
+    for (const flag of ["--fix", "--vim", "--all"]) expect(CLI_FLAGS).not.toContain(flag);
+  });
+
+  const fishLines = () => generateFishCompletion().split("\n");
+  const fishLine = (pattern: RegExp) => fishLines().find((line) => pattern.test(line));
+
+  test("fish completes projects and directories on the first word", () => {
+    expect(fishLine(/-n '__fish_use_subcommand' -a '\(cut -d= -f1 ~\/\.config\/summon\/projects 2>\/dev\/null\)'/)).toBeDefined();
+    expect(fishLine(/-n '__fish_use_subcommand' -a '\(__fish_complete_directories\)'/)).toBeDefined();
+  });
+
+  test("fish completes projects after remove, but not after session remove", () => {
+    expect(
+      fishLine(/__fish_seen_subcommand_from remove' -n 'not __fish_seen_subcommand_from session' -a '\(cut -d= -f1/),
+    ).toBeDefined();
+  });
+
+  test("fish keeps file completion off except where a path is expected", () => {
+    expect(fishLines()).toContain("complete -c summon -f");
+    const pathLines = fishLines().filter((line) => /__fish_complete_directories|\s-F(\s|$)/.test(line));
+    expect(pathLines.length).toBeGreaterThan(0);
+    for (const line of pathLines) {
+      expect(line, line).toMatch(/-n '(__fish_use_subcommand|__fish_seen_subcommand_from (add|trust|export))'/);
+    }
+  });
+
+  test.each([
+    ["snapshot actions", /__fish_seen_subcommand_from snapshot' -n '__fish_is_nth_token 2' -a 'save show clear'/],
+    ["layout actions", /__fish_seen_subcommand_from layout' -n '__fish_is_nth_token 2' -a 'create save list show delete edit'/],
+    ["completions shells", /__fish_seen_subcommand_from completions' -n '__fish_is_nth_token 2' -a 'zsh bash fish'/],
+    ["session show/remove names", /__fish_seen_subcommand_from session' -n '__fish_seen_subcommand_from show remove' -n '__fish_is_nth_token 3' -a '\(ls ~\/\.config\/summon\/sessions 2>\/dev\/null\)'/],
+    ["session names to launch", /__fish_seen_subcommand_from session' -n '__fish_is_nth_token 2' -a '\(ls ~\/\.config\/summon\/sessions 2>\/dev\/null\)'/],
+    ["doctor --fix", /__fish_seen_subcommand_from doctor' -l fix /],
+    ["keybindings --vim", /__fish_seen_subcommand_from keybindings' -l vim /],
+    ["session --all", /__fish_seen_subcommand_from session' -l all /],
+    ["add directory", /__fish_seen_subcommand_from add' -n '__fish_is_nth_token 3' -n 'not __fish_seen_subcommand_from session' -a '\(__fish_complete_directories\)'/],
+    ["trust directory", /__fish_seen_subcommand_from trust' -a '\(__fish_complete_directories\)'/],
+    ["export file", /__fish_seen_subcommand_from export' -F/],
+  ])("fish completes %s", (_name, pattern) => {
+    expect(fishLine(pattern)).toBeDefined();
+  });
+
+  test("fish offers --fix and --vim only after their command", () => {
+    for (const [flag, command] of [["fix", "doctor"], ["vim", "keybindings"], ["all", "session"]] as const) {
+      const lines = fishLines().filter((line) => line.includes(` -l ${flag} `));
+      expect(lines.length, flag).toBe(1);
+      expect(lines[0]).toContain(`__fish_seen_subcommand_from ${command}'`);
+    }
+  });
+
+  test("fish completes custom layout names after layout show/delete/edit and freeze", async () => {
+    const config = await import("./config.js");
+    const spy = vi.spyOn(config, "listCustomLayouts").mockReturnValue(["mywork"]);
+    try {
+      expect(fishLine(/__fish_seen_subcommand_from layout' -n '__fish_seen_subcommand_from show delete edit' -n '__fish_is_nth_token 3' -a 'mywork'/)).toBeDefined();
+      expect(fishLine(/__fish_seen_subcommand_from freeze' -n '__fish_is_nth_token 2' -a 'mywork'/)).toBeDefined();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
