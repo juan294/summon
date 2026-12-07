@@ -18,7 +18,10 @@ import { withFileLock } from "./file-lock.js";
 import { escapeControlChars, unicodeEscape } from "./ui/sanitize.js";
 import { fail } from "./ui/output.js";
 
-/** Error thrown when a .summon file exists but is not trusted. */
+/**
+ * A user-facing refusal whose message is complete (an untrusted or refused `.summon`, a refused session file): it is
+ * printed as one `summon: error:` line, without the debug hint.
+ */
 export class SummonError extends Error {
   constructor(message: string) {
     super(message);
@@ -43,8 +46,12 @@ function untrustedMessage(dir: string, changed: boolean): string {
   return `${what}\nRun 'summon trust ${dir}' to allow it, or use --no-project-config to skip it.`;
 }
 
-/** SE-L1: `.summon` is not a regular file of at most 1 MiB, so it is refused without being read. */
-export class SummonFileRefusedError extends Error {
+/**
+ * SE-L1: `.summon` is not a regular file of at most 1 MiB, so it is refused without being read. A SummonError: its
+ * message says what is wrong and what a `.summon` must be, so no debug hint follows it. Only UntrustedSummonError
+ * offers the trust prompt or the untrusted skip of `session --all`.
+ */
+export class SummonFileRefusedError extends SummonError {
   constructor(path: string, reason: string) {
     super(`${escapeControlChars(path)}: ${reason}. A .summon must be a regular file of at most 1 MiB (a symlink to one is fine).`);
     this.name = "SummonFileRefusedError";
