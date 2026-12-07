@@ -1620,7 +1620,7 @@ describe("generateTreeAppleScript", () => {
 describe("tab title", () => {
   it("generateAppleScript includes project name in tab title when provided", () => {
     const plan = planLayout();
-    const script = generateAppleScript(plan, "/tmp/test", null, undefined, "myapp", undefined, LAUNCH_ID);
+    const script = generateAppleScript(plan, "/tmp/test", null, undefined, "myapp", LAUNCH_ID);
     expect(script).toContain("set_tab_title:[myapp]");
   });
 
@@ -1652,13 +1652,13 @@ describe("tab title", () => {
       float: false,
       cleanRestoredPanes: false,
     };
-    const script = generateTreeAppleScript(plan, "/tmp/test", null, undefined, "myproject", undefined, LAUNCH_ID);
+    const script = generateTreeAppleScript(plan, "/tmp/test", null, undefined, "myproject", LAUNCH_ID);
     expect(script).toContain("set_tab_title:[myproject]");
   });
 
   it("sets SUMMON_TAB_TITLE env var when projectName provided", () => {
     const plan = planLayout();
-    const script = generateAppleScript(plan, "/tmp/test", null, undefined, "myapp", undefined, LAUNCH_ID);
+    const script = generateAppleScript(plan, "/tmp/test", null, undefined, "myapp", LAUNCH_ID);
     expect(script).toContain("SUMMON_TAB_TITLE=myapp");
   });
 
@@ -1706,15 +1706,15 @@ describe("root pane setup of a tracked launch (SE-M2)", () => {
   const ENV = { API_TOKEN: "s3cr3t-value", QUOTED: `it's "x" \\ $y` };
 
   it("types one fixed line that sources the per-launch setup script, then cd and clear", () => {
-    const script = generateAppleScript(planLayout(), "/tmp/test", "/tmp/star.toml", ENV, "myapp", "echo bye", LAUNCH_ID, "/bin/zsh");
+    const script = generateAppleScript(planLayout(), "/tmp/test", "/tmp/star.toml", ENV, "myapp", LAUNCH_ID, "/bin/zsh");
     expect(typedInto(script, "paneRoot")).toEqual([rootSetupLine("myapp", LAUNCH_ID), "cd '/tmp/test'", "clear"]);
     expect(rootSetupLine("myapp", LAUNCH_ID)).toBe(` . '${launchArtifactPaths("myapp", LAUNCH_ID).setup}'`);
   });
 
   it("never types an environment value, the bootstrap, the trap or the on-stop hook into any pane", () => {
     for (const script of [
-      generateAppleScript(planLayout({ newWindow: true }), "/tmp/test", "/tmp/star.toml", ENV, "myapp", "echo bye", LAUNCH_ID, "/bin/zsh"),
-      generateTreeAppleScript(twoPaneTree(), "/tmp/test", "/tmp/star.toml", ENV, "myapp", "echo bye", LAUNCH_ID, "/bin/zsh"),
+      generateAppleScript(planLayout({ newWindow: true }), "/tmp/test", "/tmp/star.toml", ENV, "myapp", LAUNCH_ID, "/bin/zsh"),
+      generateTreeAppleScript(twoPaneTree(), "/tmp/test", "/tmp/star.toml", ENV, "myapp", LAUNCH_ID, "/bin/zsh"),
     ]) {
       const typed = script.split("\n").filter((line) => line.includes("input text") || line.includes("initial input")).join("\n");
       for (const forbidden of ["s3cr3t-value", "QUOTED", "export ", "STARSHIP_CONFIG", "__summon_cleanup", "echo bye", "printf"]) {
@@ -1724,13 +1724,13 @@ describe("root pane setup of a tracked launch (SE-M2)", () => {
   });
 
   it("the tree root pane sources its setup before its cd and command", () => {
-    const script = generateTreeAppleScript(twoPaneTree(), "/tmp/test", null, ENV, "myproject", undefined, LAUNCH_ID, "/bin/zsh");
+    const script = generateTreeAppleScript(twoPaneTree(), "/tmp/test", null, ENV, "myproject", LAUNCH_ID, "/bin/zsh");
     const rootVar = script.match(/set (\S+) to terminal 1 of selected tab of win/)![1]!;
     expect(typedInto(script, rootVar)).toEqual([rootSetupLine("myproject", LAUNCH_ID), "cd '/tmp/test'", "clear", "vim"]);
   });
 
   it("an untracked script (no project) keeps typing its exports and has no setup line or trap", () => {
-    const script = generateAppleScript(planLayout(), "/tmp/test", null, { NODE_ENV: "dev" }, undefined, undefined, undefined, "/bin/zsh");
+    const script = generateAppleScript(planLayout(), "/tmp/test", null, { NODE_ENV: "dev" }, undefined, undefined, "/bin/zsh");
     expect(typedInto(script, "paneRoot")).toEqual(["export SUMMON_WORKSPACE='1'", "export NODE_ENV='dev'", "cd '/tmp/test'", "clear"]);
     expect(script).not.toContain("__summon_cleanup");
     expect(script).not.toContain(".setup");
@@ -1742,14 +1742,14 @@ describe("root pane setup of a tracked launch (SE-M2)", () => {
 
   it("quotes the setup path whatever the project name holds", () => {
     for (const projectName of ['my"app', "my`app`", "my$app", "my\\app", "it's"]) {
-      const script = generateAppleScript(planLayout(), "/tmp/p", null, undefined, projectName, undefined, LAUNCH_ID, "/bin/zsh");
+      const script = generateAppleScript(planLayout(), "/tmp/p", null, undefined, projectName, LAUNCH_ID, "/bin/zsh");
       expect(typedInto(script, "paneRoot")[0]).toBe(rootSetupLine(projectName, LAUNCH_ID));
       expect(script).toContain(`input text "${escapeAppleScript(rootSetupLine(projectName, LAUNCH_ID))}" to paneRoot`);
     }
   });
 
   it("quotes a target directory holding a double quote in the typed cd", () => {
-    const script = generateAppleScript(planLayout(), '/tmp/a"b', null, undefined, "proj", undefined, LAUNCH_ID, "/bin/zsh");
+    const script = generateAppleScript(planLayout(), '/tmp/a"b', null, undefined, "proj", LAUNCH_ID, "/bin/zsh");
     expect(script).toContain(`input text "cd '/tmp/a\\"b'" to paneRoot`);
   });
 });
@@ -1761,9 +1761,9 @@ describe("login shell form of the typed lines (BE-M3)", () => {
     vi.stubEnv("SHELL", "/bin/zsh");
     try {
       const cases: Array<(shell?: string) => string> = [
-        (shell) => generateAppleScript(planLayout(getPreset("full")), "/tmp/my dir", "/tmp/star.toml", { A: "b" }, "myapp", "echo bye", LAUNCH_ID, shell),
-        (shell) => generateAppleScript(planLayout(), "/tmp/it's here!\\x", null, { A: "b\\c" }, undefined, undefined, undefined, shell),
-        (shell) => generateTreeAppleScript(twoPaneTree(), "/tmp/test", null, undefined, "myapp", undefined, LAUNCH_ID, shell),
+        (shell) => generateAppleScript(planLayout(getPreset("full")), "/tmp/my dir", "/tmp/star.toml", { A: "b" }, "myapp", LAUNCH_ID, shell),
+        (shell) => generateAppleScript(planLayout(), "/tmp/it's here!\\x", null, { A: "b\\c" }, undefined, undefined, shell),
+        (shell) => generateTreeAppleScript(twoPaneTree(), "/tmp/test", null, undefined, "myapp", LAUNCH_ID, shell),
       ];
       for (const make of cases) {
         expect(make("/bin/bash")).toBe(make("/bin/zsh"));
@@ -1775,13 +1775,13 @@ describe("login shell form of the typed lines (BE-M3)", () => {
   });
 
   it("a fish login shell gets `source` and fish quoting in the typed lines (generated text only; fish is not run here)", () => {
-    const script = generateAppleScript(planLayout(), "/tmp/a\\b c", null, undefined, "myapp", undefined, LAUNCH_ID, FISH);
+    const script = generateAppleScript(planLayout(), "/tmp/a\\b c", null, undefined, "myapp", LAUNCH_ID, FISH);
     expect(typedInto(script, "paneRoot")).toEqual([rootSetupLine("myapp", LAUNCH_ID, true), "cd '/tmp/a\\\\b c'", "clear"]);
     expect(rootSetupLine("myapp", LAUNCH_ID, true).startsWith(" source '")).toBe(true);
   });
 
   it("an untracked fish script types `set -gx` exports", () => {
-    const script = generateAppleScript(planLayout(), "/tmp/test", null, { NODE_ENV: "dev" }, undefined, undefined, undefined, FISH);
+    const script = generateAppleScript(planLayout(), "/tmp/test", null, { NODE_ENV: "dev" }, undefined, undefined, FISH);
     expect(typedInto(script, "paneRoot").slice(0, 2)).toEqual(["set -gx SUMMON_WORKSPACE '1'", "set -gx NODE_ENV 'dev'"]);
   });
 
@@ -1790,7 +1790,7 @@ describe("login shell form of the typed lines (BE-M3)", () => {
     try {
       // resolveLoginShell falls back to zsh for a SHELL that does not exist; this Mac may not have fish.
       const expected = resolveLoginShell().endsWith("/fish");
-      const script = generateAppleScript(planLayout(), "/tmp/test", null, undefined, "myapp", undefined, LAUNCH_ID);
+      const script = generateAppleScript(planLayout(), "/tmp/test", null, undefined, "myapp", LAUNCH_ID);
       expect(typedInto(script, "paneRoot")[0]).toBe(rootSetupLine("myapp", LAUNCH_ID, expected));
     } finally {
       vi.unstubAllEnvs();
@@ -1820,8 +1820,8 @@ describe("generateFocusScript", () => {
 describe("escapeTabTitle — no module-global mutable state (BE-H2, BE-L2)", () => {
   it("repeated generateAppleScript calls with the same tab title produce identical output (cache not needed)", () => {
     const plan = planLayout(getPreset("full"));
-    const script1 = generateAppleScript(plan, "/tmp/proj", null, undefined, "stable-title", undefined, LAUNCH_ID);
-    const script2 = generateAppleScript(plan, "/tmp/proj", null, undefined, "stable-title", undefined, LAUNCH_ID);
+    const script1 = generateAppleScript(plan, "/tmp/proj", null, undefined, "stable-title", LAUNCH_ID);
+    const script2 = generateAppleScript(plan, "/tmp/proj", null, undefined, "stable-title", LAUNCH_ID);
     // Pure function: same inputs → same outputs, no state required
     expect(script1).toBe(script2);
     expect(script1).toContain("set_tab_title:[stable-title]");
@@ -1829,7 +1829,7 @@ describe("escapeTabTitle — no module-global mutable state (BE-H2, BE-L2)", () 
 
   it("tab title is correctly escaped on each call without caching", () => {
     const plan = planLayout();
-    const script = generateAppleScript(plan, "/tmp/proj", null, undefined, 'my"app', undefined, LAUNCH_ID);
+    const script = generateAppleScript(plan, "/tmp/proj", null, undefined, 'my"app', LAUNCH_ID);
     // projectName wraps in brackets: [my"app] → escapeAppleScript → [my\"app]
     expect(script).toContain('set_tab_title:[my\\"app]');
   });
@@ -1943,20 +1943,20 @@ describe("AR-M2: generateAppleScript is pure stateless (no cache)", () => {
 describe("#563: escapeTabTitle removed — inlined escapeAppleScript produces identical output", () => {
   it("plain project name tab title is unchanged", () => {
     const plan = planLayout();
-    const script = generateAppleScript(plan, "/tmp/proj", null, undefined, "myapp", undefined, LAUNCH_ID);
+    const script = generateAppleScript(plan, "/tmp/proj", null, undefined, "myapp", LAUNCH_ID);
     expect(script).toContain('perform action "set_tab_title:[myapp]" on paneRoot');
   });
 
   it("project name with double-quote is correctly escaped in tab title (same as pre-refactor)", () => {
     const plan = planLayout();
-    const script = generateAppleScript(plan, "/tmp/proj", null, undefined, 'my"app', undefined, LAUNCH_ID);
+    const script = generateAppleScript(plan, "/tmp/proj", null, undefined, 'my"app', LAUNCH_ID);
     // escapeAppleScript turns " into \" — identical to what escapeTabTitle produced
     expect(script).toContain('perform action "set_tab_title:[my\\"app]" on paneRoot');
   });
 
   it("project name with backslash is correctly escaped in tab title (same as pre-refactor)", () => {
     const plan = planLayout();
-    const script = generateAppleScript(plan, "/tmp/proj", null, undefined, "my\\app", undefined, LAUNCH_ID);
+    const script = generateAppleScript(plan, "/tmp/proj", null, undefined, "my\\app", LAUNCH_ID);
     expect(script).toContain('perform action "set_tab_title:[my\\\\app]" on paneRoot');
   });
 
@@ -1979,10 +1979,10 @@ describe("#563: escapeTabTitle removed — inlined escapeAppleScript produces id
 
     // generateAppleScript path — assert tab title value (no special chars, straightforward)
     const tradPlan = planLayout({ editor: "vim" });
-    const tradScript = generateAppleScript(tradPlan, "/tmp/proj", null, undefined, projectName, undefined, LAUNCH_ID);
+    const tradScript = generateAppleScript(tradPlan, "/tmp/proj", null, undefined, projectName, LAUNCH_ID);
 
     // generateTreeAppleScript path
-    const treeScript = generateTreeAppleScript(plan, "/tmp/proj", null, undefined, projectName, undefined, LAUNCH_ID);
+    const treeScript = generateTreeAppleScript(plan, "/tmp/proj", null, undefined, projectName, LAUNCH_ID);
 
     // Both must contain the same set_tab_title action value: [myproject]
     // (pane var differs: paneRoot vs pane_editor — that's intentional, not a title difference)

@@ -504,9 +504,9 @@ function launchIdentity(projectName: string | undefined, launchId: string | unde
 
 /**
  * `loginShell` (default: resolveLoginShell, the rule the Rex path uses) picks the fish or the POSIX form of the typed
- * lines and of the setup script (BE-M3). `onStop` reaches the root pane through that script (rootSetupScript).
+ * lines (BE-M3). The launcher passes the same value to ghosttyRootSetup, which writes the setup script (with on-stop).
  */
-export function generateAppleScript(plan: LayoutPlan, targetDir: string, starshipConfigPath?: string | null, envVars?: Record<string, string>, projectName?: string, _onStop?: string, launchId?: string, loginShell?: string): string {
+export function generateAppleScript(plan: LayoutPlan, targetDir: string, starshipConfigPath?: string | null, envVars?: Record<string, string>, projectName?: string, launchId?: string, loginShell?: string): string {
   const lines: string[] = [];
   const identity = launchIdentity(projectName, launchId);
   const fish = isFishShell(loginShell ?? resolveLoginShell());
@@ -572,7 +572,6 @@ export function generateTreeAppleScript(
   starshipConfigPath?: string | null,
   envVars?: Record<string, string>,
   projectName?: string,
-  _onStop?: string,
   launchId?: string,
   loginShell?: string,
 ): string {

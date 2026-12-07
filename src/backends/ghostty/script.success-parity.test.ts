@@ -38,13 +38,13 @@ function tree(newWindow: boolean, newTab: boolean) {
 }
 
 const CASES: Array<{ name: string; mode: "default" | "newWindow" | "newTab"; script: () => string }> = [
-  { name: "traditional default", mode: "default", script: () => generateAppleScript(planLayout(), TARGET, null, undefined, "myapp", "echo bye", LAUNCH_ID) },
+  { name: "traditional default", mode: "default", script: () => generateAppleScript(planLayout(), TARGET, null, undefined, "myapp", LAUNCH_ID) },
   { name: "traditional default full untracked", mode: "default", script: () => generateAppleScript(planLayout(getPreset("full")), TARGET) },
-  { name: "traditional default clean-restored", mode: "default", script: () => generateAppleScript(planLayout({ cleanRestoredPanes: true }), TARGET, "/tmp/star.toml", { FOO: "bar" }, "myapp", undefined, LAUNCH_ID) },
-  { name: "traditional new-window", mode: "newWindow", script: () => generateAppleScript(planLayout({ newWindow: true, fullscreen: true }), TARGET, null, undefined, "myapp", "echo bye", LAUNCH_ID) },
-  { name: "traditional new-tab", mode: "newTab", script: () => generateAppleScript(planLayout({ ...getPreset("full"), newTab: true }), TARGET, null, undefined, "myapp", undefined, LAUNCH_ID) },
-  { name: "tree default", mode: "default", script: () => generateTreeAppleScript(tree(false, false), TARGET, null, undefined, "myapp", "echo bye", LAUNCH_ID) },
-  { name: "tree new-window", mode: "newWindow", script: () => generateTreeAppleScript(tree(true, false), TARGET, null, undefined, "myapp", undefined, LAUNCH_ID) },
+  { name: "traditional default clean-restored", mode: "default", script: () => generateAppleScript(planLayout({ cleanRestoredPanes: true }), TARGET, "/tmp/star.toml", { FOO: "bar" }, "myapp", LAUNCH_ID) },
+  { name: "traditional new-window", mode: "newWindow", script: () => generateAppleScript(planLayout({ newWindow: true, fullscreen: true }), TARGET, null, undefined, "myapp", LAUNCH_ID) },
+  { name: "traditional new-tab", mode: "newTab", script: () => generateAppleScript(planLayout({ ...getPreset("full"), newTab: true }), TARGET, null, undefined, "myapp", LAUNCH_ID) },
+  { name: "tree default", mode: "default", script: () => generateTreeAppleScript(tree(false, false), TARGET, null, undefined, "myapp", LAUNCH_ID) },
+  { name: "tree new-window", mode: "newWindow", script: () => generateTreeAppleScript(tree(true, false), TARGET, null, undefined, "myapp", LAUNCH_ID) },
   { name: "tree new-tab", mode: "newTab", script: () => generateTreeAppleScript(tree(false, true), TARGET) },
 ];
 

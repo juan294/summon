@@ -16,17 +16,17 @@ import { escapeAppleScript } from "../../shell-escape.js";
 import { isStaticLaunchSpinner, transientLine } from "../../ui/progress.js";
 import { fail, err, warn } from "../../ui/output.js";
 import { TabOpenError } from "../../errors.js";
-import { ghosttyRootSetup, removeRootSetup, writeRootSetup } from "../../launch-identity.js";
+import { ghosttyRootSetup, removeRootSetup, resolveLoginShell, writeRootSetup } from "../../launch-identity.js";
 
 function asResult(native: NativeMetadata | undefined): BackendLaunchResult {
   return native ? { backend: "ghostty", native } : { backend: "ghostty" };
 }
 
 /** The AppleScript for a planned layout (a real launch and the dry run generate it the same way). */
-function scriptFor(layout: PlannedLayout, ctx: BackendLaunchContext, starshipConfigPath: string | null): string {
+function scriptFor(layout: PlannedLayout, ctx: BackendLaunchContext, starshipConfigPath: string | null, loginShell: string): string {
   return layout.kind === "tree"
-    ? generateTreeAppleScript(layout.plan, ctx.targetDir, starshipConfigPath, ctx.envVars, ctx.projectName, ctx.onStop, ctx.launchId)
-    : generateAppleScript(layout.plan, ctx.targetDir, starshipConfigPath, ctx.envVars, ctx.projectName, ctx.onStop, ctx.launchId);
+    ? generateTreeAppleScript(layout.plan, ctx.targetDir, starshipConfigPath, ctx.envVars, ctx.projectName, ctx.launchId, loginShell)
+    : generateAppleScript(layout.plan, ctx.targetDir, starshipConfigPath, ctx.envVars, ctx.projectName, ctx.launchId, loginShell);
 }
 
 // --- Spinner helpers (UX-L2 #519; the line itself and isStaticLaunchSpinner are in ui/progress.ts) ---
@@ -323,10 +323,12 @@ export const GhosttyBackend: TerminalBackend = {
     await resolveCommands(layout, ctx);
 
     const starshipConfigPath = ctx.resolveStarship();
-    const script = scriptFor(layout, ctx, starshipConfigPath);
+    // BE-M3: one login shell decides both the typed lines and the setup file's syntax.
+    const loginShell = resolveLoginShell();
+    const script = scriptFor(layout, ctx, starshipConfigPath, loginShell);
     const inventory = layout.kind === "tree" ? treeInventory(layout.plan) : traditionalInventory(layout.plan);
     // SE-M2: the root pane sources this file (the script types only its path); the file removes itself when read.
-    writeRootSetup(ctx.projectName, ctx.launchId, ghosttyRootSetup({ ...ctx, starshipConfigPath }));
+    writeRootSetup(ctx.projectName, ctx.launchId, ghosttyRootSetup({ ...ctx, starshipConfigPath, loginShell }));
     try {
       return asResult(executeScript(script, inventory, ctx.projectName));
     } catch (error) {
@@ -337,6 +339,6 @@ export const GhosttyBackend: TerminalBackend = {
 
   /** The AppleScript a real launch would run, and one note per command it would not resolve. */
   dryRun(layout: PlannedLayout, ctx: BackendLaunchContext, starshipConfigPath: string | null) {
-    return { body: scriptFor(layout, ctx, starshipConfigPath), notes: dryRunCommandNotes(layout) };
+    return { body: scriptFor(layout, ctx, starshipConfigPath, resolveLoginShell()), notes: dryRunCommandNotes(layout) };
   },
 };
