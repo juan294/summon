@@ -53,8 +53,9 @@ vi.mock("node:os", () => ({
 // SE-L5: a pass-through lock that records when the trust DB transaction starts and ends.
 const lockEvents = vi.hoisted(() => [] as string[]);
 vi.mock("./file-lock.js", () => ({
-  withFileLock: <T>(file: string, action: () => T): T => {
-    lockEvents.push(`lock ${file}`);
+  withFileLock: <T>(file: string, label: string, action: () => T): T => {
+    // W3-S G: the caller names its lock for the timeout message.
+    lockEvents.push(`lock ${file}`, `label ${label}`);
     try { return action(); } finally { lockEvents.push(`unlock ${file}`); }
   },
 }));
@@ -1113,7 +1114,7 @@ describe("SE-L5: a trust grant is one locked read-modify-write of trust.json", (
     }
     const start = lockEvents.indexOf(`lock ${TRUST_FILE}`);
     expect(start).toBeGreaterThanOrEqual(0);
-    expect(lockEvents.slice(start)).toEqual([`lock ${TRUST_FILE}`, "read db", `publish ${TRUST_FILE}`, `unlock ${TRUST_FILE}`]);
+    expect(lockEvents.slice(start)).toEqual([`lock ${TRUST_FILE}`, "label trust", "read db", `publish ${TRUST_FILE}`, `unlock ${TRUST_FILE}`]);
     expect(writtenTrustDbAfterLock()).toEqual({ ...other, "/proj": sha256("editor = vim\n") });
   });
 

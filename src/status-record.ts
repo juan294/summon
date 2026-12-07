@@ -278,7 +278,7 @@ export function withOwnedRecord(
   mkdirSync(STATUS_DIR, { recursive: true, mode: 0o700 });
   statusTestHooks.beforeLock?.();
   try {
-    return withFileLock(file, () => {
+    return withFileLock(file, "status record", () => {
       const exists = existsSync(file);
       const current = exists ? readStatusRecord(projectName) : null;
       if (expectation !== "replace") {

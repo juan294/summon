@@ -307,7 +307,7 @@ function writeKV(file: string, map: Map<string, string>): void {
 /** Read authoritative bytes and comments only after acquiring the per-file lock. */
 function mutateKV<T>(file: string, mutate: (map: Map<string, string>) => { result: T; changed: boolean }): T {
   ensureConfig();
-  return withFileLock(file, () => {
+  return withFileLock(file, "config", () => {
     const map = readKVFile(file);
     const { result, changed } = mutate(map);
     if (changed) writeKV(file, map);

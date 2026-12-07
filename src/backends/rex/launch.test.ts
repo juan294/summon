@@ -699,7 +699,7 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     const cli = fakeCli({ "ls": () => ok("ls", { sessions: [] }) });
     writeLaunchManifest(manifestFor());
     writePane(ID, "editor", SESSION, blockId(1));
-    const held = withFileLock(launchLockFile("chapa"), () => adoptOrphans("chapa", depsFor({ [SERVER]: cli })));
+    const held = withFileLock(launchLockFile("chapa"), "launch", () => adoptOrphans("chapa", depsFor({ [SERVER]: cli })));
     expect(held.join(" ")).not.toContain("removed the files");
     expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
     // Expired: this process's token, older than the launch lock's stale bound.

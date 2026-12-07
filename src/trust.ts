@@ -169,7 +169,7 @@ function normalizeDir(dir: string): string {
 /** The only trust DB writer: one locked read-modify-write (SE-L5), published atomically (BE-M3), so concurrent grants all persist. */
 function storeTrust(normalizedDir: string, hash: string): void {
   mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
-  withFileLock(TRUST_FILE, () => {
+  withFileLock(TRUST_FILE, "trust", () => {
     const db = loadTrustDb();
     db[normalizedDir] = hash;
     atomicWrite(TRUST_FILE, JSON.stringify(db, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });

@@ -1,7 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
-import { STATUS_DIR, TRUST_FILE } from "./paths.js";
 
 const pause = new Int32Array(new SharedArrayBuffer(4));
 
@@ -167,24 +166,18 @@ function release(file: string, attempt: LockAttempt): void {
 }
 
 /**
- * BE-L3: what a synchronous lock guards, from the full path of its file (a project may be named `trust` or `config`):
- * a file in the status directory is a launch (`<project>.launch`) or a status record, the trust DB is `TRUST_FILE`,
- * anything else a key=value config file (`config`, `projects`).
+ * Serialize synchronous read-modify-write transactions across processes, per file. BE-L3: `label` names what the lock
+ * guards in the timeout message (`status record`, `trust`, `config`), given by the caller as AsyncLockOptions'
+ * `timeoutMessage` is, so a project named `trust` or `config` can never be mislabeled.
  */
-function lockLabel(file: string): string {
-  if (dirname(file) === STATUS_DIR) return file.endsWith(".launch") ? "launch lock" : "status record lock";
-  return file === TRUST_FILE ? "trust lock" : "config lock";
-}
-
-/** Serialize synchronous read-modify-write transactions across processes, per file. */
-export function withFileLock<T>(file: string, action: () => T, timeoutMs = 3000): T {
+export function withFileLock<T>(file: string, label: string, action: () => T, timeoutMs = 3000): T {
   const attempt = newAttempt(file);
   let result: T;
   try {
     const deadline = performance.now() + timeoutMs;
     while (!tryAcquire(attempt)) {
       if (performance.now() >= deadline) {
-        throw new Error(`Timed out waiting for ${lockLabel(file)}: ${attempt.directory}. Retry after the other summon process finishes; summon doctor names a lock that stays.`);
+        throw new Error(`Timed out waiting for ${label} lock: ${attempt.directory}. Retry after the other summon process finishes; summon doctor names a lock that stays.`);
       }
       Atomics.wait(pause, 0, 0, 10);
     }

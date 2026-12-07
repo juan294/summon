@@ -114,7 +114,7 @@ describe("summon clean --orphans review (BE-M1)", () => {
     writeLaunchManifest(manifest(GEN2));
     writePane(GEN2, SESSION2);
     server({ [SESSION]: [BLOCK] });
-    withFileLock(launchLockFile("chapa"), () => RexWorkspace.reviewLaunches!("chapa", GEN));
+    withFileLock(launchLockFile("chapa"), "launch", () => RexWorkspace.reviewLaunches!("chapa", GEN));
     expect(stdout()).toContain(`${where(GEN2)}: a launch of [chapa] is in progress; left in place.`);
     expect(existsSync(paths(GEN2).manifest)).toBe(true);
     RexWorkspace.reviewLaunches!("chapa", GEN);
