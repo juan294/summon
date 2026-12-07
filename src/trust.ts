@@ -248,7 +248,7 @@ export function assertTrustedContent(targetDir: string, content: string): void {
 
 /**
  * Assert that the .summon file in `targetDir` is trusted.
- * Throws SummonError if a .summon file exists and is not trusted.
+ * Throws UntrustedSummonError (with the bytes checked) if a .summon file exists and is not trusted.
  *
  * Call this early in the launch flow, before any project config values
  * are acted upon.
@@ -283,7 +283,16 @@ export function assertTrusted(targetDir: string, opts?: { skip?: boolean }): voi
   }
   if (trusted) return;
 
-  throw new SummonError(untrustedMessage(normalizedDir, loadTrustDb()[normalizedDir] !== undefined));
+  // Untrusted: the error carries bytes it checked (UntrustedSummonError), so `session --all` skips the project and the
+  // trust prompt trusts exactly those bytes. They are read once more and checked again: the file can change meanwhile.
+  let content: string | null;
+  try {
+    content = readSummonFile(targetDir);
+  } catch (err) {
+    if (err instanceof SummonFileRefusedError) throw err;
+    throw new Error(`Cannot verify trust for this project; run 'summon trust ${normalizedDir}' to re-establish`, { cause: err });
+  }
+  if (content !== null) assertTrustedContent(targetDir, content);
 }
 
 /** How `withTrustPrompt` talks to the user; injectable for tests. */
