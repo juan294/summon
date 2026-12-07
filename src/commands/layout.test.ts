@@ -326,18 +326,6 @@ describe("handleLayoutCommand", () => {
     );
   });
 
-  // FE-M4 (#388): --names flag outputs one bare name per line
-  it("outputs one bare layout name per line when --names flag is passed (FE-M4 #388)", async () => {
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-    mockListCustomLayouts.mockReturnValue(["team", "minimal", "devops"]);
-
-    await handleLayoutCommand(makeContext({ args: ["list", "--names"] }));
-
-    const calls = logSpy.mock.calls.map(c => c[0] as string);
-    expect(calls).toEqual(["team", "minimal", "devops"]);
-    logSpy.mockRestore();
-  });
-
   // FE-M1: the global parser delivers --names as a flag value, not as a positional.
   it("outputs one bare layout name per line when the parser sets the --names flag (FE-M1)", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -354,7 +342,7 @@ describe("handleLayoutCommand", () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     mockListCustomLayouts.mockReturnValue([]);
 
-    await handleLayoutCommand(makeContext({ args: ["list", "--names"] }));
+    await handleLayoutCommand(makeContext({ args: ["list"], values: { names: true } }));
 
     expect(logSpy).not.toHaveBeenCalled();
     logSpy.mockRestore();

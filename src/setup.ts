@@ -507,6 +507,12 @@ export function detectTools(
  */
 export const WIZARD_BACK = Symbol("WIZARD_BACK");
 
+/** UX-M3: `0`, `b` or `back` in any letter case goes back, on every wizard step. */
+function isWizardBackInput(answer: string): boolean {
+  const lower = answer.toLowerCase();
+  return lower === "0" || lower === "b" || lower === "back";
+}
+
 // ---------------------------------------------------------------------------
 // Interactive input helpers
 // ---------------------------------------------------------------------------
@@ -589,10 +595,9 @@ export async function numberedSelect(
       }
     }
 
-    // UX-M3: case-insensitive like the tool step, so `B` goes back on every wizard step
-    const trimmed = (await promptUser(promptText)).toLowerCase();
+    const trimmed = await promptUser(promptText);
 
-    if (trimmed === "0" || trimmed === "b" || trimmed === "back") {
+    if (isWizardBackInput(trimmed)) {
       return WIZARD_BACK;
     }
 
@@ -871,7 +876,7 @@ export async function selectToolFromCatalog(
       return available[0]!.cmd;
     }
     // #483 UX-M1: back navigation support in tool selection steps
-    if (trimmed === "b" || trimmed === "back" || trimmed === "0") {
+    if (isWizardBackInput(trimmed)) {
       return WIZARD_BACK;
     }
     if (trimmed === "c") {

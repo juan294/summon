@@ -17,7 +17,9 @@ import { fail, err } from "../ui/output.js";
 import { printProjectSuggestions } from "../cli/resolve-target.js";
 import type { CommandContext } from "./types.js";
 
-const RESERVED = new Set(["add", "remove", "list", "show", "all"]);
+/** The `summon session` actions that manage session files instead of launching (no --dry-run, UX-H1). */
+export const SESSION_ACTIONS: ReadonlySet<string> = new Set(["add", "remove", "list", "show"]);
+const RESERVED = new Set([...SESSION_ACTIONS, "all"]);
 
 /** Pause between per-project launches in a multi-project session, to reduce
  *  cross-process keystroke contention when Ghostty is creating tabs rapidly. */

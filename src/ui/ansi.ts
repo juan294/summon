@@ -35,7 +35,7 @@ export function cyan(s: string): string {
  */
 export function invert(s: string): string {
   // eslint-disable-next-line no-control-regex -- matches the SGR reset these helpers emit
-  return supportsColor() ? wrap("7", s.replace(/\x1b\[0m(?!$)/g, "\x1b[0m\x1b[7m")) : s;
+  return wrap("7", s.replace(/\x1b\[0m(?!$)/g, "\x1b[0m\x1b[7m"));
 }
 
 export function magenta(s: string): string {

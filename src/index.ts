@@ -6,6 +6,7 @@
 // entirely. Only subcommand/launch paths load the full graph.
 import type { CommandHandler } from "./commands/types.js";
 import type { CLIOverrides } from "./config-resolve.js";
+import type { ParsedValues } from "./cli/parse.js";
 
 const __argv = process.argv.slice(2);
 if (__argv.length === 1 && (__argv[0] === "--version" || __argv[0] === "-v")) {
@@ -20,15 +21,15 @@ const ONCE_ALLOWED_SUBCOMMANDS = new Set(["status"]);
 const VIM_ALLOWED_SUBCOMMANDS = new Set(["keybindings"]);
 const FIX_ALLOWED_SUBCOMMANDS = new Set(["doctor"]);
 // Flags consumed only by the listed subcommands; any other use (including a launch target) gets a warning.
-const SINGLE_OWNER_FLAGS: Array<[flag: "orphans" | "json" | "names", owners: readonly string[]]> = [
+const SINGLE_OWNER_FLAGS: Array<[flag: keyof ParsedValues, owners: readonly string[]]> = [
   ["orphans", ["clean"]],
   ["json", ["list", "inspect", "ports"]],
   // FE-M1 (#715): `summon layout list --names` prints bare names for the completion scripts.
   ["names", ["layout"]],
 ];
 
-// UX-H1 (#714): the `summon session` actions that do not launch, so cannot preview.
-const SESSION_NON_LAUNCH_ACTIONS = new Set(["add", "remove", "list", "show"]);
+// UX-H1 (#714): subcommands that preview a launch with --dry-run (besides a launch target and a session launch).
+const DRY_RUN_SUBCOMMANDS = new Set(["open", "switch"]);
 
 // PE-H2 (#369): Lazy-import registry — handlers are only loaded when the subcommand is used.
 const registry: Record<string, () => Promise<CommandHandler>> = {
@@ -66,15 +67,18 @@ function isCommand(name: string): boolean {
  * UX-H1 (#714): only a launch previews. A launch target, `open`/`switch` and a session launch read `--dry-run`;
  * every other command would ignore it and do the real work. Returns the refusal for those, undefined when allowed.
  */
-function dryRunRefusal(subcommand: string | undefined, args: readonly string[]): string | undefined {
+async function dryRunRefusal(subcommand: string | undefined, args: readonly string[]): Promise<string | undefined> {
   if (subcommand === undefined) return "--dry-run needs a launch target, for example: summon . --dry-run";
-  if (!isCommand(subcommand) || subcommand === "open" || subcommand === "switch") return undefined;
+  if (!isCommand(subcommand) || DRY_RUN_SUBCOMMANDS.has(subcommand)) return undefined;
+  let label = subcommand;
   if (subcommand === "session") {
     const action = args[0];
-    if (action === undefined || !SESSION_NON_LAUNCH_ACTIONS.has(action)) return undefined;
-    return `summon session ${action} has no --dry-run; nothing was changed`;
+    // Loaded only on this exit path: the entry keeps no static imports.
+    const { SESSION_ACTIONS } = await import("./commands/session.js");
+    if (action === undefined || !SESSION_ACTIONS.has(action)) return undefined;
+    label = `session ${action}`;
   }
-  return `summon ${subcommand} has no --dry-run; nothing was changed`;
+  return `summon ${label} has no --dry-run; nothing was changed`;
 }
 
 async function main(): Promise<void> {
@@ -128,7 +132,7 @@ async function main(): Promise<void> {
 
   // UX-H1 (#714): refuse --dry-run before any handler runs, so a preview flag never performs the real action.
   if (parsed.values["dry-run"]) {
-    const refusal = dryRunRefusal(parsed.subcommand, parsed.args);
+    const refusal = await dryRunRefusal(parsed.subcommand, parsed.args);
     if (refusal) {
       fail(refusal);
       process.exit(1);

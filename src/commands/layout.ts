@@ -22,11 +22,9 @@ import {
 } from "./layout-support.js";
 
 export async function handleLayoutCommand({ args, values }: CommandContext): Promise<void> {
-  // FE-M4 (#388), FE-M1 (#715): --names is a sub-flag for "layout list". The parser delivers it as a flag; a
-  // positional `--names` (after `--`) is still accepted.
-  const namesFlag = values.names === true || args.includes("--names");
-  const cleanArgs = args.includes("--names") ? args.filter(a => a !== "--names") : args;
-  const [action, layoutName] = cleanArgs;
+  // FE-M4 (#388), FE-M1 (#715): --names is a sub-flag for "layout list", delivered by the parser as a flag.
+  const namesFlag = values.names === true;
+  const [action, layoutName] = args;
   if (!action) {
     exitWithUsageHint("Usage: summon layout <create|save|list|show|delete|edit> [name]");
   }
