@@ -7,7 +7,8 @@ import {
 import { withTrustPrompt } from "../trust.js";
 import { promptUser, exitWithUsageHint, PromptCancelled, CANCELLED_EXIT_CODE } from "../utils.js";
 import { fail, warn } from "../ui/output.js";
-import { unverifiedMessage } from "../status-record.js";
+import { readStatusRecord, unverifiedMessage } from "../status-record.js";
+import { sameProjectDirectory, workspaceDirectoryConflict } from "../project-directory.js";
 import { parseMenuNumber, projectArgOrExit } from "../validation.js";
 import type { ProjectRow } from "../monitor.js";
 import { validateProjectNameOrExit } from "../validation.js";
@@ -119,18 +120,15 @@ async function openRow(row: ProjectRow, overrides: CommandContext["overrides"]):
   const dryRun = overrides.dryRun === true;
   const name = escapeControlChars(row.name);
   // Plan P10: an unknown workspace is never launched over or focused.
-  if (row.state === "unknown") {
-    const refusal = escapeControlChars(unverifiedMessage(row.name, row.reason));
-    if (dryRun) {
-      console.log(`${DRY_RUN} a real run refuses: ${refusal}`);
-      return;
-    }
-    fail(refusal);
-    process.exit(2);
-  }
+  if (row.state === "unknown") refuse(escapeControlChars(unverifiedMessage(row.name, row.reason)), dryRun);
   if (isLiveState(row.state)) {
     // A running workspace is focused whatever the launch flags say (--new-window included).
     if (dryRun) {
+      // As focusWorkspace does first: a record from another checkout of the name is refused (v2.2.0 F2, review D1).
+      const recorded = readStatusRecord(row.name)?.directory;
+      if (recorded !== undefined && !sameProjectDirectory(recorded, row.directory)) {
+        refuse(workspaceDirectoryConflict(row.name, recorded, row.directory), true);
+      }
       console.log(`${DRY_RUN} a real run switches to [${name}]${row.reason ? ` (${escapeControlChars(row.reason)})` : ""} and launches nothing`);
       return;
     }
@@ -149,6 +147,13 @@ async function openRow(row: ProjectRow, overrides: CommandContext["overrides"]):
 
 /** The prefix of what a dry run of `summon open` says instead of focusing or refusing. */
 const DRY_RUN = "-- summon dry-run:";
+
+/** A refusal (`message` already escaped): the real run's error, or a dry run's prediction of it; both exit 2. */
+function refuse(message: string, dryRun: boolean): never {
+  if (dryRun) console.log(`${DRY_RUN} a real run refuses: ${message}`);
+  else fail(message);
+  process.exit(2);
+}
 
 async function launchProject(directory: string, overrides: CommandContext["overrides"], projectName: string): Promise<void> {
   // AR-M2: only a launch loads the launcher; `list`, `add`, `remove` and a focus do not.

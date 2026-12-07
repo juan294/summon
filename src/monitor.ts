@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import type { Socket } from "node:net";
 import { sym } from "./ui/symbols.js";
-import { readMaySpawn, readAllStatuses, rexBinaryPath, readProjectStatus, getGitBranch, statusesMaySpawn, recordedProjectDirectories, compareStatuses } from "./status.js";
+import { readMaySpawn, readAllStatuses, rexBinaryPath, readProjectStatus, getGitBranch, statusesMaySpawn, recordedProjectDirectories, compareStatuses, readProjectStatuses } from "./status.js";
 import { isLiveState as isLiveWorkspaceState, liveUptime, readStatusRecord, rexIdentityMissing, unknownRow, unverifiedMessage } from "./status-record.js";
 import { recordReaderFor } from "./backends/read.js";
 import type { ProgramState } from "./backends/rex/status.js";
@@ -343,7 +343,7 @@ export function loadProjectRow(name: string): ProjectRow | undefined {
 
 /** `summon open --dry-run <project>` (UX-M1): the row `loadProjectRow` gives, from the records alone. */
 export function loadPreviewRow(name: string): ProjectRow | undefined {
-  return registeredRow(name, previewStatus);
+  return registeredRow(name, (project) => previewStatuses(project)[0] ?? null);
 }
 
 function registeredRow(name: string, statusOf: (name: string) => ResolvedStatus | null): ProjectRow | undefined {
@@ -357,31 +357,28 @@ function registeredRow(name: string, statusOf: (name: string) => ResolvedStatus 
 const RECORDED_LIVE = "as recorded; a dry run asks Rex nothing";
 
 /**
- * UX-M1: one project's status as a dry run predicts it, reconciling nothing and running no process. A record whose
- * backend reads liveness without one (Ghostty: the per-launch sidecars) is read as `summon open` reads it. A record
- * whose read runs a process (Rex) is taken as stored: ended, without an identity (unknown, as every reader treats
- * it) or live. A launch with a manifest but no record is the `unknown` row a real read lists when its late adoption
- * finds nothing; the dry run attempts no adoption.
+ * UX-M1: one project's rows as a dry run predicts them. It reconciles nothing, writes nothing and runs no Rex command
+ * (finding the `rex` binary for a Rex manifest may run `which`, as a real read does). A record whose backend reads
+ * liveness without a process (Ghostty: the per-launch sidecars) is read as `summon open` reads it. A record whose read
+ * runs one (Rex) is taken as stored: ended, without an identity (unknown, as every reader treats it) or live. A project
+ * with manifests but no record gives one `unknown` row per launch, as a real read does when late adoption finds
+ * nothing; the dry run attempts no adoption.
  */
-function previewStatus(name: string): ResolvedStatus | null {
+function previewStatuses(name: string): ResolvedStatus[] {
   const record = readStatusRecord(name);
-  if (!record || !recordReaderFor(record.backend).spawnsProcess) return readProjectStatus(name, { reconcile: false });
-  if (record.endedAt) return { ...record, state: "stopped", uptime: null };
-  if (record.backend === "rex" && !record.rex) return unknownRow(record, rexIdentityMissing(name));
-  return { ...record, state: "active", uptime: liveUptime("active", record.startedAt), reason: RECORDED_LIVE };
+  if (!record || !recordReaderFor(record.backend).spawnsProcess) return readProjectStatuses(name, { reconcile: false });
+  if (record.endedAt) return [{ ...record, state: "stopped", uptime: null }];
+  if (record.backend === "rex" && !record.rex) return [unknownRow(record, rexIdentityMissing(name))];
+  return [{ ...record, state: "active", uptime: liveUptime("active", record.startedAt), reason: RECORDED_LIVE }];
 }
 
 /**
  * `summon open --dry-run` (UX-M1): the rows `loadProjectRows` lists, in the same order (registered, then recorded
- * workspaces, live first), with each state from `previewStatus`: no reconciliation, no Rex command, no write.
+ * workspaces, live first), with each state from `previewStatuses`.
  */
 export function loadPreviewRows(): ProjectRow[] {
   const recorded = new Set(recordedProjectDirectories().map(([name]) => name));
-  const statuses: ResolvedStatus[] = [];
-  for (const name of recorded) {
-    const status = previewStatus(name);
-    if (status) statuses.push(status);
-  }
+  const statuses = [...recorded].flatMap(previewStatuses);
   // readAllStatuses' own order places the rows of unregistered workspaces as `summon open` places them.
   return rowsFromStatuses(statuses.sort(compareStatuses));
 }

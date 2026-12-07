@@ -140,8 +140,14 @@ function unverifiedLaunchRows(launchDirProjects: string[], recordedProjects: Set
  * of a manifest without a record (after one late-adoption attempt when the read reconciles), or null when there is nothing.
  */
 export function readProjectStatus(projectName: string, options: ReadOptions = {}): ResolvedStatus | null {
+  return readProjectStatuses(projectName, options)[0] ?? null;
+}
+
+/** Every row `readAllStatuses` would list for one project: its record, or one unverified-launch row per manifest. */
+export function readProjectStatuses(projectName: string, options: ReadOptions = {}): ResolvedStatus[] {
   const read = newStatusRead(options);
-  return resolveStatus(projectName, read) ?? unverifiedLaunchRows([projectName], new Set(), read)[0] ?? null;
+  const status = resolveStatus(projectName, read);
+  return status ? [status] : unverifiedLaunchRows([projectName], new Set(), read);
 }
 
 /** The projects with a record and the projects with a launches directory, from one listing of STATUS_DIR. */
