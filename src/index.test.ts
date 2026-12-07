@@ -2011,6 +2011,70 @@ describe("CLI integration", () => {
     });
   });
 
+  // UX-L5 (#744): first run is "no config file yet"; reads and `summon add` do not consume it, and only a terminal starts the wizard.
+  describe("first-run wizard after other commands (UX-L5 #744)", () => {
+    const SKIP_HINT = "Press Ctrl+C at any time to skip setup";
+    /** Runs `commands` in a fresh HOME, then bare `summon`; `tty` says which of stdin/stdout claim to be terminals. */
+    function bareAfter(commands: string[][], tty: { stdin: boolean; stdout: boolean }) {
+      const home = mkdtempSync(join(tmpdir(), "summon-firstrun-"));
+      try {
+        const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" };
+        for (const key of Object.keys(env)) if (/^(REX_|SUMMON_)/.test(key)) delete env[key];
+        for (const args of commands) {
+          const step = spawnSync("node", [CLI_PATH, ...args], { encoding: "utf-8", cwd: home, env, input: "", timeout: 30_000 });
+          expect(step.status, `${args.join(" ")}: ${step.stderr}`).toBe(0);
+        }
+        const preload = join(home, "tty.mjs");
+        writeFileSync(preload, `${tty.stdin ? "process.stdin.isTTY = true;" : ""} ${tty.stdout ? "process.stdout.isTTY = true;" : ""}\n`);
+        // Empty stdin: the wizard, when it starts, exits at its first prompt (130) without saving anything.
+        const result = spawnSync("node", ["--import", pathToFileURL(preload).href, CLI_PATH], {
+          encoding: "utf-8", cwd: home, env, input: "", timeout: 30_000,
+        });
+        return { ...result, configWritten: existsSync(join(home, ".config", "summon", "config")) };
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    }
+    const terminal = { stdin: true, stdout: true };
+
+    it("a read command first (list, status) leaves the welcome wizard for bare summon", () => {
+      const result = bareAfter([["list"], ["status"]], terminal);
+      expect(result.stdout).toContain(SKIP_HINT);
+      expect(result.stdout).not.toContain("Usage: summon <path>");
+    });
+
+    it("summon add first still leaves the welcome wizard for bare summon", () => {
+      const result = bareAfter([["add", "app", "."]], terminal);
+      expect(result.stdout).toContain(SKIP_HINT);
+    });
+
+    it("a saved setting ends first run: bare summon shows the short usage", () => {
+      const result = bareAfter([["set", "editor", "vim"]], terminal);
+      expect(result.status).toBe(0);
+      expect(result.stdout).not.toContain(SKIP_HINT);
+      expect(result.stdout).toContain("Usage: summon <path>");
+    });
+
+    it("an emptied config file still counts as set up (no wizard on every run)", () => {
+      const result = bareAfter([["set", "editor", "vim"], ["set", "editor"]], terminal);
+      expect(result.stdout).not.toContain(SKIP_HINT);
+    });
+
+    it("stdout not a terminal (scripted or piped): no wizard and nothing written", () => {
+      const result = bareAfter([], { stdin: true, stdout: false });
+      expect(result.status).toBe(0);
+      expect(result.stdout).not.toContain(SKIP_HINT);
+      expect(result.configWritten).toBe(false);
+    });
+
+    it("stdin not a terminal: no wizard and nothing written", () => {
+      const result = bareAfter([], { stdin: false, stdout: false });
+      expect(result.status).toBe(0);
+      expect(result.stdout).not.toContain(SKIP_HINT);
+      expect(result.configWritten).toBe(false);
+    });
+  });
+
   // DO-L1 (#547): SUMMON_DEBUG hint on unexpected errors
   describe("SUMMON_DEBUG hint on unexpected errors (DO-L1 #547)", () => {
     it("prints SUMMON_DEBUG=1 hint to stderr when an unexpected error is thrown", () => {

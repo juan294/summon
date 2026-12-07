@@ -300,30 +300,34 @@ describe("readKVFile", () => {
 });
 
 describe("ensureConfig caching (#25)", () => {
-  it("calls mkdirSync only once across multiple config reads", async () => {
+  it("calls mkdirSync only once across multiple config writes", async () => {
     const fs = await import("node:fs");
     const mkdirSpy = fs.mkdirSync as ReturnType<typeof vi.fn>;
     mkdirSpy.mockClear();
+    // The config directory (recursive); the file lock's own staging directories are not counted.
+    const configDirCalls = () => mkdirSpy.mock.calls.filter((c: unknown[]) => (c[1] as { recursive?: boolean } | undefined)?.recursive).length;
 
-    // Multiple config operations that each call readKV → ensureConfig
-    listConfig();
-    listProjects();
-    getProject("foo");
+    // Multiple config writes that each call mutateKV → ensureConfig
+    setConfig("editor", "vim");
+    addProject("foo", "/tmp/foo");
+    removeConfig("editor");
 
-    expect(mkdirSpy).toHaveBeenCalledTimes(1);
+    expect(configDirCalls()).toBe(1);
   });
 
   it("re-runs filesystem operations after resetConfigCache()", async () => {
     const fs = await import("node:fs");
     const mkdirSpy = fs.mkdirSync as ReturnType<typeof vi.fn>;
     mkdirSpy.mockClear();
+    // The config directory (recursive); the file lock's own staging directories are not counted.
+    const configDirCalls = () => mkdirSpy.mock.calls.filter((c: unknown[]) => (c[1] as { recursive?: boolean } | undefined)?.recursive).length;
 
-    listConfig();
-    expect(mkdirSpy).toHaveBeenCalledTimes(1);
+    setConfig("editor", "vim");
+    expect(configDirCalls()).toBe(1);
 
     resetConfigCache();
-    listConfig();
-    expect(mkdirSpy).toHaveBeenCalledTimes(2);
+    setConfig("editor", "nvim");
+    expect(configDirCalls()).toBe(2);
   });
 });
 
@@ -332,6 +336,7 @@ describe("mtime-based memoization (#291)", () => {
     const fs = await import("node:fs");
     const readFileSpy = fs.readFileSync as ReturnType<typeof vi.fn>;
     const mtimes = await getMtimes();
+    addProject("app", "/tmp/app"); // UX-L5: reads create no file, so the cache needs a real one
 
     // Warm the cache: first call reads the file and populates cache
     listProjects();
@@ -357,6 +362,7 @@ describe("mtime-based memoization (#291)", () => {
     const readFileSpy = fs.readFileSync as ReturnType<typeof vi.fn>;
     const store = await getStore();
     const mtimes = await getMtimes();
+    addProject("app", "/tmp/app"); // UX-L5: reads create no file, so the cache needs a real one
 
     listProjects(); // warm cache
     readFileSpy.mockClear();
@@ -379,7 +385,7 @@ describe("file permissions (#47)", () => {
     const mkdirSpy = fs.mkdirSync as ReturnType<typeof vi.fn>;
     mkdirSpy.mockClear();
 
-    listConfig();
+    setConfig("editor", "vim");
 
     expect(mkdirSpy).toHaveBeenCalledWith(
       expect.any(String),
@@ -387,22 +393,16 @@ describe("file permissions (#47)", () => {
     );
   });
 
-  it("writes config files with mode 0o600 during ensureConfig", async () => {
+  it("writes the projects file with mode 0o600", async () => {
     const fs = await import("node:fs");
     const writeSpy = fs.writeFileSync as ReturnType<typeof vi.fn>;
     writeSpy.mockClear();
 
-    listConfig();
+    addProject("app", "/tmp/app");
 
-    // Both initial file writes (projects + config) should include mode 0o600
-    const initWrites = writeSpy.mock.calls.filter(
-      (c: unknown[]) =>
-        String(c[0]).endsWith("/projects") || String(c[0]).endsWith("/config"),
-    );
-    expect(initWrites.length).toBeGreaterThanOrEqual(2);
-    for (const call of initWrites) {
-      expect(call[2]).toEqual({ mode: 0o600, flag: "wx" });
-    }
+    const lastCall = writeSpy.mock.calls[writeSpy.mock.calls.length - 1];
+    expect(String(lastCall![0])).toContain("/projects");
+    expect(lastCall![2]).toEqual({ mode: 0o600 });
   });
 
   it("writes files with mode 0o600 in writeKV", async () => {
@@ -525,13 +525,37 @@ describe("BOOLEAN_KEYS includes clean", () => {
   });
 });
 
-describe("ensureConfig initial content", () => {
-  it("creates empty config file on first run", async () => {
-    const store = await getStore();
-    listConfig(); // triggers ensureConfig
-    const configPath = [...store.keys()].find((k) => k.endsWith("/config"));
-    expect(configPath).toBeDefined();
-    expect(store.get(configPath!)).toBe("");
+describe("UX-L5 (#744): first run is decided by real state, not consumed by a read", () => {
+  const files = async () => [...(await getStore()).keys()].filter((k) => k.endsWith("/config") || k.endsWith("/projects"));
+
+  it("reads create neither the config nor the projects file, and first run stays true", async () => {
+    listConfig();
+    listProjects();
+    getProject("foo");
+    expect(await files()).toEqual([]);
+    expect(isFirstRun()).toBe(true);
+  });
+
+  it("registering a project writes only the projects file and keeps first run", async () => {
+    addProject("app", "/tmp/app");
+    expect((await files()).map((f) => f.split("/").at(-1))).toEqual(["projects"]);
+    expect(listProjects().get("app")).toBe("/tmp/app");
+    expect(isFirstRun()).toBe(true);
+  });
+
+  it("a mutation that changes nothing writes no file", async () => {
+    expect(removeConfig("editor")).toBe(false);
+    expect(removeProject("missing")).toBe(false);
+    expect(await files()).toEqual([]);
+    expect(isFirstRun()).toBe(true);
+  });
+
+  it("a saved setting ends first run, and an emptied config file keeps it ended", async () => {
+    setConfig("editor", "vim");
+    expect(isFirstRun()).toBe(false);
+    removeConfig("editor");
+    expect(listConfig().size).toBe(0);
+    expect(isFirstRun()).toBe(false);
   });
 });
 

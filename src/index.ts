@@ -188,7 +188,8 @@ async function main(): Promise<void> {
     const { isFirstRun } = await import("./config.js");
 
     // UX-H3 (#372): First-run wizard fires when no subcommand was supplied OR when targeting a directory.
-    if (isFirstRun() && process.stdin.isTTY) {
+    // UX-L5 (#744): only on a terminal at both ends; a scripted or piped run never starts it.
+    if (isFirstRun() && process.stdin.isTTY && process.stdout.isTTY) {
       const isDirectoryTarget = parsed.subcommand !== undefined && !isCommand(parsed.subcommand);
       if (parsed.subcommand === undefined || isDirectoryTarget) {
         console.log("Press Ctrl+C at any time to skip setup. Re-run later with: summon setup");

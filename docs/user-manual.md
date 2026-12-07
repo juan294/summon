@@ -54,7 +54,7 @@ summon --version
 
 ## First Launch — Setup Wizard
 
-The first time you run summon (when no config file exists at `~/.config/summon/config`), an interactive setup wizard launches automatically:
+The first time you run `summon` or `summon <path>` in a terminal (when no config file exists at `~/.config/summon/config`), an interactive setup wizard launches automatically. Other commands, such as `summon list` or `summon add`, do not use it up: the config file is created only when a setting is saved, by the wizard or by `summon set`. A scripted or piped run never starts the wizard:
 
 ```bash
 cd ~/code/myapp

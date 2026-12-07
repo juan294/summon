@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, readdirSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, readdirSync, unlinkSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { isPresetName } from "./layout.js";
 import { CONFIG_DIR, LAYOUTS_DIR } from "./paths.js";
@@ -16,14 +16,14 @@ const CONFIG_FILE = join(CONFIG_DIR, "config");
 
 let configEnsured = false;
 
+/**
+ * Create the config directory before a write. UX-L5 (#744): no file is created here. A read of a missing file
+ * is an empty map, and a file appears only when a change is written, so the config file's absence keeps
+ * meaning "never set up" (isFirstRun) whatever command a new user runs first.
+ */
 function ensureConfig(): void {
   if (configEnsured) return;
   mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
-  for (const file of [PROJECTS_FILE, CONFIG_FILE]) {
-    try { writeFileSync(file, "", { mode: 0o600, flag: "wx" }); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-  }
   configEnsured = true;
 }
 
@@ -35,8 +35,9 @@ export function resetConfigCache(): void {
 }
 
 /**
- * Check if this is a first-run scenario (config file does not exist yet).
- * Does NOT call ensureConfig() — must not create the file as a side effect.
+ * Check if this is a first-run scenario: no setting was ever saved, so the config file does not exist yet.
+ * Reads and `summon add` do not create it (UX-L5); a saved setting (the wizard, `summon set`) does.
+ * An emptied config file still counts as set up, so a deliberately empty config never brings the wizard back.
  */
 export function isFirstRun(): boolean {
   return !existsSync(CONFIG_FILE);
@@ -180,11 +181,6 @@ function readKVCached(file: string): Map<string, string> {
   return data;
 }
 
-function readKV(file: string): Map<string, string> {
-  ensureConfig();
-  return readKVCached(file);
-}
-
 function formatKVLines(map: Map<string, string>): string {
   const lines = [...map.entries()].map(
     ([k, v]) =>
@@ -277,11 +273,11 @@ export function removeProject(name: string): boolean {
 }
 
 export function getProject(name: string): string | undefined {
-  return readKV(PROJECTS_FILE).get(name);
+  return readKVCached(PROJECTS_FILE).get(name);
 }
 
 export function listProjects(): Map<string, string> {
-  return readKV(PROJECTS_FILE);
+  return readKVCached(PROJECTS_FILE);
 }
 
 // --- Machine config ---
@@ -304,7 +300,7 @@ export function removeConfig(key: string): boolean {
 }
 
 export function listConfig(): Map<string, string> {
-  const config = readKV(CONFIG_FILE);
+  const config = readKVCached(CONFIG_FILE);
   for (const key of config.keys()) {
     // env.<KEY> entries are valid (see handleSetCommand) — don't flag them.
     if (!KNOWN_CONFIG_KEYS.has(key) && !key.startsWith("env.")) {
