@@ -129,7 +129,7 @@ describe("shell fragments", () => {
     const line = cleanupTrapLine("chapa", ID, { onStop: "echo bye", targetDir: "/tmp/chapa", layout: "full" });
     expect(line.startsWith("__summon_cleanup() { ")).toBe(true);
     expect(line.endsWith("; }; trap '__summon_cleanup' EXIT HUP")).toBe(true);
-    expect(line).toContain(`[ -n "\${__summon_onstop-}" ] || { __summon_onstop=1; /bin/sh -c 'echo bye' </dev/null >> "$HOME/.config/summon/logs/cleanup-chapa.log" 2>&1; }`);
+    expect(line).toContain(`mkdir "${dir}/${ID}.onstop" 2>/dev/null && eval 'echo bye' </dev/null >> "$HOME/.config/summon/logs/cleanup-chapa.log" 2>&1`);
     expect(line).toContain(`summon snapshot save --dir '/tmp/chapa' --project "chapa" --layout "full" --launch '${ID}' </dev/null >/dev/null 2>&1`);
     expect(line).toContain(`rm -f "${dir}/${ID}.pid" "${dir}/${ID}.active" 2>/dev/null`);
     // Never named: pane files, manifest, shared record, legacy paths.
@@ -151,7 +151,7 @@ describe("shell fragments", () => {
     const snapshotPart = parts.find((part) => part.includes("snapshot save"))!;
     expect(snapshotPart.endsWith(" </dev/null >/dev/null 2>&1")).toBe(true);
     const onStopPart = parts.find((part) => part.includes("echo bye"))!;
-    expect(onStopPart).toBe(`/bin/sh -c 'echo bye' </dev/null >> "$HOME/.config/summon/logs/cleanup-chapa.log" 2>&1`);
+    expect(onStopPart).toBe(`mkdir "${dir}/${ID}.onstop" 2>/dev/null && eval 'echo bye' </dev/null >> "$HOME/.config/summon/logs/cleanup-chapa.log" 2>&1`);
   });
 
   it("cleanupTrapLine removes the liveness files before the slower hook and snapshot (F21)", () => {
@@ -165,18 +165,11 @@ describe("shell fragments", () => {
     expect(rmIndex).toBeLessThan(parts.findIndex((part) => part.includes("snapshot save")));
   });
 
-  it("cleanupTrapLine runs on-stop as one single-quoted /bin/sh script, so ! and quotes reach it unchanged (BE-M3)", () => {
-    const hook = `echo "it's done!" | tee -a /tmp/x`;
-    expect(cleanupTrapLine("chapa", ID, { onStop: hook })).toContain(`/bin/sh -c 'echo "it'\\''s done!" | tee -a /tmp/x' </dev/null`);
-    expect(cleanupTrapLine("chapa", ID, { onStop: "printf '%s\\n' a\\b", fish: true })).toContain(`/bin/sh -c 'printf '\\''%s\\\\n'\\'' a\\\\b' </dev/null`);
-  });
-
-  it("cleanupTrapLine guards on-stop with a shell variable in bash/zsh only; the fish function erases itself (BE-M2)", () => {
-    const fish = cleanupTrapLine("chapa", ID, { onStop: "echo bye", fish: true });
-    expect(fish).not.toContain("__summon_onstop");
-    expect(fish).toContain(`; /bin/sh -c 'echo bye' </dev/null >> "$HOME/.config/summon/logs/cleanup-chapa.log" 2>&1; end`);
-    expect(fish).toContain("functions -e __summon_cleanup;");
-    expect(cleanupTrapLine("chapa", ID)).not.toContain("__summon_onstop");
+  it("cleanupTrapLine evals on-stop in the pane shell as one single-quoted argument, so the guard and the log cover the whole hook", () => {
+    const hook = `echo "it's done!" | tee -a /tmp/x; true`;
+    expect(cleanupTrapLine("chapa", ID, { onStop: hook })).toContain(`2>/dev/null && eval 'echo "it'\\''s done!" | tee -a /tmp/x; true' </dev/null`);
+    expect(cleanupTrapLine("chapa", ID, { onStop: "printf '%s\\n' a\\b", fish: true })).toContain(`2>/dev/null && eval 'printf '\\''%s\\\\n'\\'' a\\\\b' </dev/null`);
+    expect(cleanupTrapLine("chapa", ID, { onStop: hook })).not.toContain("/bin/sh -c");
   });
 
   it("cleanupTrapLine omits on-stop and snapshot parts when not configured", () => {
@@ -220,8 +213,8 @@ describe("launchArtifactFiles", () => {
   it("groups the liveness sidecars, the pane files and the manifest, and lists them as one", () => {
     const paths = launchArtifactPaths("chapa", ID);
     const files = launchArtifactFiles("chapa", ID, ["editor", "shell"]);
-    expect(files).toEqual({ liveness: [paths.pid, paths.active, paths.setup], panes: [paths.pane("editor").tmp, paths.pane("shell").file, paths.pane("shell").tmp], manifest: paths.manifest, token: paths.pane("editor").file });
-    expect(launchFileList(files)).toEqual([...files.liveness, ...files.panes, paths.manifest, paths.pane("editor").file]);
+    expect(files).toEqual({ liveness: [paths.pid, paths.active, paths.setup], panes: [paths.pane("editor").tmp, paths.pane("shell").file, paths.pane("shell").tmp], manifest: paths.manifest, token: paths.pane("editor").file, markers: [paths.onStop] });
+    expect(launchFileList(files)).toEqual([...files.liveness, ...files.panes, paths.onStop, paths.manifest, paths.pane("editor").file]);
     expect(launchFileList({ liveness: files.liveness, panes: [] })).toEqual(files.liveness);
   });
 });
@@ -401,7 +394,7 @@ describe("Ghostty root-pane setup script (SE-M2, BE-M3)", () => {
       .trimEnd().split("\n");
     // typed before: 4 exports, the bootstrap, the trap, then cd and clear
     expect(typed[6]).toBe("cd '/tmp/my project'");
-    expect(setup.slice(1, 6)).toEqual(typed.slice(0, 5).map((line) => line.replaceAll("0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", ID)));
+    expect(setup.slice(1, 6)).toEqual(typed.slice(0, 5));
     expect(typed[5]).toContain("__summon_cleanup()");
     expect(setup[6]).toBe(cleanupTrapLine("myapp", ID, { targetDir: "/tmp/my project" }));
     expect(setup).toHaveLength(7);
@@ -435,6 +428,27 @@ describe("Ghostty root-pane setup script (SE-M2, BE-M3)", () => {
         // The bootstrap ran in that shell; its trap removed the sidecars again at exit.
         expect(existsSync(join(home, ".config", "summon", "status", "chapa.launches"))).toBe(true);
         expect(existsSync(join(home, ".config", "summon", "status", "chapa.launches", `${ID}.active`))).toBe(false);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+  }
+
+  for (const shell of [["bash", "--norc", "--noprofile", "-i"], ["zsh", "-f", "-i"]] as const) {
+    const available = spawnSync(shell[0], ["-c", "exit 0"]).status === 0;
+    it.skipIf(!available)(`${shell[0]}: an on-stop hook with ! and quotes, sourced from the setup file of an interactive shell, runs as written once (BE-M2, BE-M3)`, () => {
+      const home = mkdtempSync(join(tmpdir(), "summon-setup-home-"));
+      try {
+        const onStop = `echo "it's done!" 'a!b' !! ; printf '%s\\n' "$(echo nested!)"`;
+        writeRootSetup("chapa", ID, ghosttyRootSetup({ ...setupInput(`/bin/${shell[0]}`), onStop }));
+        // The probe proves history expansion is on in this shell (zsh reports "event not found"; bash 3.2 needs set -H).
+        const input = [shell[0] === "bash" ? "set -H" : "", 'echo "probe!probe"', rootSetupLine("chapa", ID), "__summon_cleanup", "exit", ""].join("\n");
+        const result = spawnSync(shell[0], shell.slice(1), { input, encoding: "utf-8", env: { PATH: process.env["PATH"], HOME: home, TERM: "dumb" }, timeout: 20_000 });
+        expect(result.stderr).toMatch(/event not found/);
+        const log = readFileSync(join(home, ".config", "summon", "logs", "cleanup-chapa.log"), "utf-8");
+        // The trap ran twice (explicit call, then exit); the hook ran once, with ! and quotes untouched.
+        expect(log).toBe("it's done! a!b !!\nnested!\n");
+        expect(existsSync(join(home, ".config", "summon", "status", "chapa.launches", `${ID}.onstop`))).toBe(true);
       } finally {
         rmSync(home, { recursive: true, force: true });
       }
