@@ -173,10 +173,9 @@ export function renderHeader(activeCount: number, totalCount: number, width: num
   return left + " ".repeat(padding) + dim(right);
 }
 
-export function renderFooter(width: number, visibilityUnavailable = false): string {
-  const keys = visibilityUnavailable
-    ? "  ↑↓/jk navigate  ⏎ open  ? help  q quit | Visibility unavailable; polling"
-    : "  \u2191\u2193/jk navigate  \u23CE open  r refresh  ? help  q quit";
+/** UX-L6: one footer in every mode; the polling fallback is explained in the `?` help instead. */
+export function renderFooter(width: number): string {
+  const keys = "  \u2191\u2193/jk navigate  \u23CE open  r refresh  ? help  q quit";
   const padded = keys.length < width ? keys + " ".repeat(width - keys.length) : keys.slice(0, width);
   return dim(padded);
 }
@@ -184,14 +183,12 @@ export function renderFooter(width: number, visibilityUnavailable = false): stri
 export interface RenderScreenOptions {
   /** The first row shown (the list scrolls). */
   scrollStart?: number;
-  /** The footer says visibility tracking is off and the monitor polls. */
-  visibilityUnavailable?: boolean;
   /** Said in the header when the rows are stale ("updating…", "last updated 6s ago"). */
   staleNote?: string | undefined;
 }
 
 export function renderScreen(rows: ProjectRow[], selectedIndex: number, width: number, height: number, options: RenderScreenOptions = {}): string {
-  const { scrollStart = 0, visibilityUnavailable = false, staleNote } = options;
+  const { scrollStart = 0, staleNote } = options;
   // UX-L1 (#616): when terminal is too narrow, render a guard message instead of a clamped grid
   if (width < MIN_COLS) {
     return `Terminal too narrow \u2014 widen to \u2265${MIN_COLS} cols`;
@@ -204,7 +201,7 @@ export function renderScreen(rows: ProjectRow[], selectedIndex: number, width: n
   const activeCount = rows.filter(r => isLiveState(r.state)).length;
   const header = renderHeader(activeCount, rows.length, width, staleNote);
   const separator = dim("\u2500".repeat(width));
-  const footer = renderFooter(width, visibilityUnavailable);
+  const footer = renderFooter(width);
 
   // Available rows: height minus header, 2 separators, footer
   const availableRows = Math.max(1, height - 4);
@@ -601,9 +598,11 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     const availableRows = Math.max(1, getHeight() - 4);
     if (selectedIndex >= scrollStart + availableRows) scrollStart = selectedIndex - availableRows + 1;
     else if (selectedIndex < scrollStart) scrollStart = selectedIndex;
-    const screen = ui === "help" ? helpLines.join("\n")
+    // UX-L6: the polling fallback is told here, in plain words, not in the footer.
+    const pollNote = session.fallback ? [`  ${dim(`Auto-refresh: every ${REFRESH_INTERVAL_MS / 1000}s, also while the monitor is hidden`)}`, ""] : [];
+    const screen = ui === "help" ? [...helpLines.slice(0, -1), ...pollNote, ...helpLines.slice(-1)].join("\n")
       : ui === "error" ? errorLines.join("\n")
-      : renderScreen(rows, selectedIndex, getWidth(), getHeight(), { scrollStart, visibilityUnavailable: session.fallback, staleNote: staleNote() });
+      : renderScreen(rows, selectedIndex, getWidth(), getHeight(), { scrollStart, staleNote: staleNote() });
     if (!fullClear && !session.dirty && screen === prevFrame) return;
     process.stdout.write((fullClear || session.dirty ? CLEAR_SCREEN : CURSOR_HOME) + screen);
     session.dirty = false;

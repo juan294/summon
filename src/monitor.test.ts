@@ -563,12 +563,10 @@ describe("renderScreen", () => {
     expect(screen).toContain("summon status");
   });
 
-  it("names the polling fallback in the footer and the staleness in the header, only when asked", () => {
+  it("names the staleness in the header, only when asked", () => {
     const plain = renderScreen([makeRow()], 0, 120, 10);
-    expect(plain).not.toContain("Visibility unavailable");
     expect(plain).not.toContain("updating");
-    const screen = renderScreen([makeRow()], 0, 120, 10, { visibilityUnavailable: true, staleNote: "updating\u2026" });
-    expect(screen).toContain("Visibility unavailable; polling");
+    const screen = renderScreen([makeRow()], 0, 120, 10, { staleNote: "updating\u2026" });
     expect(screen).toContain("updating\u2026");
   });
 });

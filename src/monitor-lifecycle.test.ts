@@ -132,6 +132,13 @@ function negotiate(mode = 2, visibility = 1) {
   send(`\x1b[?2033;${mode}$y\x1b[?999;${visibility}n`);
 }
 const frames = () => writes.filter((value) => value.includes("\x1b[H"));
+/** UX-L6: the polling fallback keeps the normal footer, with `r refresh` and no protocol wording. */
+function expectPlainFooter() {
+  const last = frames().at(-1) ?? "";
+  expect(last).toContain("r refresh");
+  expect(writes.join("")).not.toContain("Visibility unavailable");
+  expect(writes.join("")).not.toContain("polling");
+}
 
 describe("real monitor visibility lifecycle", () => {
   it.each([
@@ -277,7 +284,7 @@ describe("real monitor visibility lifecycle", () => {
     send("\x1b[?999;2n");
     await vi.advanceTimersByTimeAsync(30_500);
     expect(writes).toContain("\x1b[?2033l");
-    expect(writes.join("")).toContain("Visibility unavailable");
+    expectPlainFooter();
     readSpy.mockClear();
     await vi.advanceTimersByTimeAsync(3000);
     expect(readSpy).toHaveBeenCalled();
@@ -428,10 +435,21 @@ describe("real monitor visibility lifecycle", () => {
     send(" ");
     expect(frames().at(-1)).toContain("summon status");
   });
+  it("UX-L6: the polling fallback is explained in the ? help, not in the footer", async () => {
+    start();
+    send("?");
+    expect(frames().at(-1)).not.toContain("Auto-refresh: every 3s, also while the monitor is hidden");
+    send(" ");
+    await vi.advanceTimersByTimeAsync(500);
+    expectPlainFooter();
+    send("?");
+    expect(frames().at(-1)).toContain("Key bindings");
+    expect(frames().at(-1)).toContain("Auto-refresh: every 3s, also while the monitor is hidden");
+  });
   it("negotiation timeout falls back, ignores late reports and retains polling", async () => {
     start();
     await vi.advanceTimersByTimeAsync(500);
-    expect(writes.join("")).toContain("Visibility unavailable");
+    expectPlainFooter();
     send("\x1b[?999;2n");
     readSpy.mockClear();
     await vi.advanceTimersByTimeAsync(3000);
