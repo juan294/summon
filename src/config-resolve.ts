@@ -90,6 +90,11 @@ const ENV_DENYLIST_PREFIXES = [
   // SE-L3: GIT_CONFIG, GIT_CONFIG_COUNT/KEY_n/VALUE_n, _PARAMETERS, _GLOBAL and _SYSTEM inject git
   // config such as core.pager, core.fsmonitor or alias.* (each runs a command in git).
   "GIT_CONFIG",
+  // SE-L4 (#742): Summon's own launch identity. The P13 receipt reads REX_SESSION, REX_BLOCK and REX_SERVER from the pane
+  // Rex starts, and Summon sets SUMMON_WORKSPACE (nesting detection), SUMMON_TAB_TITLE and SUMMON_LAUNCH_ID; a configured
+  // value would replace them, so adoption, status and the nested-launch check would read the wrong session.
+  "REX_",
+  "SUMMON_",
 ];
 const ENV_DENYLIST_EXACT = new Set([
   "NODE_OPTIONS",

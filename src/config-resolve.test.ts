@@ -423,6 +423,37 @@ describe("env var collection (#108)", () => {
   });
 });
 
+// SE-L4 (#742): REX_* and SUMMON_* are the launch's own receipt and nesting inputs (REX_SESSION, REX_BLOCK, REX_SERVER
+// read by the P13 receipt; SUMMON_WORKSPACE, SUMMON_TAB_TITLE, SUMMON_LAUNCH_ID set by Summon). A configured value would
+// replace the one Rex or Summon gives the pane, so every source drops them with the existing denylist warning.
+describe("reserved REX_* and SUMMON_* env keys (SE-L4)", () => {
+  const RESERVED = ["REX_SESSION", "REX_BLOCK", "REX_SERVER", "SUMMON_WORKSPACE", "SUMMON_TAB_TITLE", "SUMMON_LAUNCH_ID"];
+
+  it.each(RESERVED)("drops %s from machine config, .summon and --env with the denylist warning", (envKey) => {
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"], [`env.${envKey}`, "machine"]]));
+    mockReadKVFile.mockReturnValue(new Map([[`env.${envKey}`, "project"]]));
+    const warnSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    const result = resolveConfigWithMockedSummon("/tmp/workspace", { env: [`${envKey}=cli`] });
+    expect(result.envVars).not.toHaveProperty(envKey);
+    expect(warnSpy).toHaveBeenCalledWith(`summon: warning: ignoring denylisted env var key "${envKey}" from machine config.\n`);
+    expect(warnSpy).toHaveBeenCalledWith(`summon: warning: ignoring denylisted env var key "${envKey}" from .summon file.\n`);
+    expect(warnSpy).toHaveBeenCalledWith(`summon: warning: ignoring denylisted env var key "${envKey}" from --env flag.\n`);
+    warnSpy.mockRestore();
+  });
+
+  it("keeps keys that only share a prefix without the underscore, and the allowed search paths", () => {
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"], ["env.REXX", "a"]]));
+    mockReadKVFile.mockReturnValue(new Map([["env.SUMMONER", "b"], ["env.ZDOTDIR", "/z"]]));
+    const warnSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    const result = resolveConfigWithMockedSummon("/tmp/workspace", { env: ["HOME=/h", "MY_REX_SERVER=c"] });
+    expect(result.envVars).toEqual({ REXX: "a", SUMMONER: "b", ZDOTDIR: "/z", HOME: "/h", MY_REX_SERVER: "c" });
+    expect(warnSpy).not.toHaveBeenCalled();
+    warnSpy.mockRestore();
+  });
+});
+
 describe("layout name validation from .summon files", () => {
   it("ignores path-traversal layout names from project config", () => {
     mockReadKVFile.mockReturnValue(new Map([["layout", "../../etc/passwd"]]));

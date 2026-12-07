@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { CONFIG_DIR } from "./paths.js";
-import { resolveCommand, SAFE_COMMAND_RE, getErrorMessage } from "./utils.js";
+import { resolveCommand, SAFE_COMMAND_RE, getErrorMessage, QUICK_PROCESS_LIMITS } from "./utils.js";
 
 /** Directory for cached Starship preset TOML files. */
 const STARSHIP_DIR = join(CONFIG_DIR, "starship");
@@ -37,8 +37,10 @@ export function listStarshipPresets(): string[] {
   const starshipBin = getStarshipPath();
   if (!starshipBin) return [];
   try {
+    // BE-L2 (#740): bounded like every other non-interactive spawn; a hung starship lists no presets.
     const output = execFileSync(starshipBin, ["preset", "--list"], {
       encoding: "utf-8",
+      ...QUICK_PROCESS_LIMITS,
     });
     cachedPresets = output
       .split("\n")
@@ -78,12 +80,20 @@ export function ensurePresetConfig(presetName: string): string {
 
   mkdirSync(STARSHIP_DIR, { recursive: true, mode: 0o700 });
   try {
+    // BE-L2 (#740): the launch waits on this (under Rex inside the launch lock), so it is bounded; the launcher warns
+    // and launches without the preset. Generation takes milliseconds, and the file is cached after the first write.
     execFileSync(starshipBin, ["preset", presetName, "-o", targetPath], {
       encoding: "utf-8",
+      ...QUICK_PROCESS_LIMITS,
     });
   } catch (err) {
+    // A killed or failed run can leave a partial file, which the existsSync check above would reuse on every launch.
+    rmSync(targetPath, { force: true });
+    const reason = (err as NodeJS.ErrnoException).code === "ETIMEDOUT"
+      ? `starship did not answer within ${QUICK_PROCESS_LIMITS.timeout / 1000} s`
+      : getErrorMessage(err);
     throw new Error(
-      `Failed to generate Starship preset "${presetName}": ${getErrorMessage(err)}`,
+      `Failed to generate Starship preset "${presetName}": ${reason}`,
       { cause: err },
     );
   }
