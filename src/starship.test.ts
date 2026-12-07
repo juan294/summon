@@ -58,7 +58,8 @@ describe("listStarshipPresets", () => {
     expect(mockExecFileSync).toHaveBeenCalledWith(
       "/usr/local/bin/starship",
       ["preset", "--list"],
-      { encoding: "utf-8" },
+      // BE-L2 (#740): bounded like every other non-interactive spawn (5 s, then SIGKILL).
+      { encoding: "utf-8", timeout: 5000, killSignal: "SIGKILL" },
     );
   });
 
@@ -131,7 +132,19 @@ describe("ensurePresetConfig", () => {
     expect(mockExecFileSync).toHaveBeenCalledWith(
       "/usr/local/bin/starship",
       ["preset", "pastel-powerline", "-o", expectedPath],
-      { encoding: "utf-8" },
+      // BE-L2 (#740): the launch path waits on this call, under Rex inside the launch lock.
+      { encoding: "utf-8", timeout: 5000, killSignal: "SIGKILL" },
+    );
+  });
+
+  it("names the timeout when starship does not answer in time (BE-L2, #740)", () => {
+    mockResolveCommand.mockReturnValue("/usr/local/bin/starship");
+    mockExecFileSync.mockImplementation(() => {
+      // The shape Node gives a killed execFileSync: code ETIMEDOUT, message "spawnSync <bin> ETIMEDOUT".
+      throw Object.assign(new Error("spawnSync /usr/local/bin/starship ETIMEDOUT"), { code: "ETIMEDOUT" });
+    });
+    expect(() => ensurePresetConfig("slow-preset")).toThrow(
+      'Failed to generate Starship preset "slow-preset": starship did not answer within 5 s',
     );
   });
 
