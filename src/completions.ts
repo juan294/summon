@@ -143,8 +143,8 @@ const PRESET_NAMES = getPresetNames().join(" ");
  * FE-M3: bash's `compgen -W` expands every word (a `$(...)` in a name runs), so the bash script keeps only names
  * Summon itself accepts: layouts and sessions (LAYOUT_NAME_RE), projects (PROJECT_NAME_RE). The patterns are
  * valid POSIX extended regular expressions. zsh `compadd -a` and fish `(...)` candidates are never re-evaluated; zsh
- * still filters session file names (BASH_LAYOUT_FILTER, the session-name pattern) so its menu offers only the names
- * `summon session list` shows, never a hand-made file name with control characters.
+ * and fish still filter session file names (BASH_LAYOUT_FILTER, the session-name pattern) so their menus offer only the
+ * names `summon session list` shows, never a hand-made file name with control characters.
  */
 const BASH_LAYOUT_FILTER = `command grep -E '${LAYOUT_NAME_RE.source}'`;
 const BASH_PROJECT_FILTER = `command grep -E '${PROJECT_NAME_RE.source}'`;
@@ -491,7 +491,9 @@ complete -c summon -n '__fish_seen_subcommand_from freeze' -n '__fish_is_nth_tok
     : "";
   const configKeys = VALID_KEYS.join(" ");
   const projects = "(cut -d= -f1 ~/.config/summon/projects 2>/dev/null)";
-  const sessions = "(ls ~/.config/summon/sessions 2>/dev/null)";
+  // Inside the fish single-quoted `-a` argument, so the pattern's own quotes are written `\'`. The filter keeps only the
+  // names `summon session list` shows (FE-M3 follow-up), as bash and zsh do.
+  const sessions = `(ls ~/.config/summon/sessions 2>/dev/null | ${BASH_LAYOUT_FILTER.replaceAll("'", "\\'")})`;
 
   // Build subcommand completion lines from SUBCOMMAND_SPECS
   const subcommandLines = SUBCOMMAND_SPECS

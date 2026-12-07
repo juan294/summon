@@ -792,8 +792,8 @@ describe("completion parity across shells (FE-M3 #728)", () => {
     ["snapshot actions", /__fish_seen_subcommand_from snapshot' -n '__fish_is_nth_token 2' -a 'save show clear'/],
     ["layout actions", /__fish_seen_subcommand_from layout' -n '__fish_is_nth_token 2' -a 'create save list show delete edit'/],
     ["completions shells", /__fish_seen_subcommand_from completions' -n '__fish_is_nth_token 2' -a 'zsh bash fish'/],
-    ["session show/remove names", /__fish_seen_subcommand_from session' -n '__fish_seen_subcommand_from show remove' -n '__fish_is_nth_token 3' -a '\(ls ~\/\.config\/summon\/sessions 2>\/dev\/null\)'/],
-    ["session names to launch", /__fish_seen_subcommand_from session' -n '__fish_is_nth_token 2' -a '\(ls ~\/\.config\/summon\/sessions 2>\/dev\/null\)'/],
+    ["session show/remove names", /__fish_seen_subcommand_from session' -n '__fish_seen_subcommand_from show remove' -n '__fish_is_nth_token 3' -a '\(ls ~\/\.config\/summon\/sessions 2>\/dev\/null \| command grep -E /],
+    ["session names to launch", /__fish_seen_subcommand_from session' -n '__fish_is_nth_token 2' -a '\(ls ~\/\.config\/summon\/sessions 2>\/dev\/null \| command grep -E /],
     ["doctor --fix", /__fish_seen_subcommand_from doctor' -l fix /],
     ["keybindings --vim", /__fish_seen_subcommand_from keybindings' -l vim /],
     ["session --all", /__fish_seen_subcommand_from session' -l all /],
@@ -899,6 +899,43 @@ describe("zsh session names (FE-M3 #728 follow-up)", () => {
       expect(block, "the session block of the zsh script").toBeDefined();
       const out = execFileSync("zsh", ["-f", "-c", `${block}\nprint -rl -- $session_names`], { encoding: "utf8", env: { PATH: process.env["PATH"] ?? "", HOME: home }, cwd: home });
       expect(out.split("\n").filter(Boolean).sort()).toEqual(["daily", "team-2"]);
+      expect(existsSync(join(home, "pwned"))).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("fish session names (FE-M3 #728 follow-up)", () => {
+  /** The `-a` argument of a fish `complete` line, unquoted as fish reads a single-quoted string (only \' and \\ are escapes). */
+  function fishArgument(line: string): string {
+    const start = line.indexOf(" -a '") + " -a '".length;
+    let value = "";
+    for (let i = start; i < line.length; i++) {
+      const char = line[i]!;
+      if (char === "\\" && (line[i + 1] === "'" || line[i + 1] === "\\")) value += line[++i];
+      else if (char === "'") return value;
+      else value += char;
+    }
+    throw new Error(`unterminated argument: ${line}`);
+  }
+
+  // No fish on the CI image: the candidate command fish would run is unquoted as fish does and run in sh (it uses no
+  // fish-only syntax). A real fish run is part of the release gate.
+  test("both session lines offer only valid session names, never a control character or a name session list hides", () => {
+    const home = mkdtempSync(join(tmpdir(), "summon-completion-fish-"));
+    try {
+      const dir = join(home, ".config/summon/sessions");
+      execFileSync("mkdir", ["-p", dir]);
+      for (const name of ["daily", "team-2", "1abc", "a.b", "bad\u001b[2Jname", "$(touch pwned)"]) writeFileSync(join(dir, name), "demo\n");
+      const lines = generateFishCompletion().split("\n").filter((line) => line.includes("-d 'Session'"));
+      expect(lines).toHaveLength(2);
+      for (const line of lines) {
+        const command = fishArgument(line);
+        expect(command.startsWith("(") && command.endsWith(")"), command).toBe(true);
+        const out = execFileSync("sh", ["-c", command.slice(1, -1)], { encoding: "utf8", env: { PATH: process.env["PATH"] ?? "", HOME: home }, cwd: home });
+        expect(out.split("\n").filter(Boolean).sort()).toEqual(["daily", "team-2"]);
+      }
       expect(existsSync(join(home, "pwned"))).toBe(false);
     } finally {
       rmSync(home, { recursive: true, force: true });
