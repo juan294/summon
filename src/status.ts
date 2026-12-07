@@ -15,7 +15,7 @@ import type { ProgramStatus } from "./backends/rex/status.js";
 import type { StatusRead } from "./backends/port.js";
 import { recordReaderFor } from "./backends/read.js";
 import { liveUptime, readRecordFile, readStatusRecord, recordUnreadable, rexIdentityMissing, unknownRow } from "./status-record.js";
-import type { RecordFile, WorkspaceState, WorkspaceStatus } from "./status-record.js";
+import type { RecordFile, UnknownCause, WorkspaceState, WorkspaceStatus } from "./status-record.js";
 
 // The monitor passes the `rex` binary its parent resolved to its child read (PE-H1); the memo is the Rex reader's.
 export { rexBinaryPath, seedRexBinaryPath, resetRexBinaryMemo } from "./backends/rex/read.js";
@@ -41,8 +41,11 @@ interface ResolvedFields {
   liveBlocks?: string[];
   /** Rex only: the root pane's program status (OSC 7501), when its programs report one. */
   programStatus?: ProgramStatus;
-  /** BE-L1: an `unknown` row of a project whose record file does not parse; its reason names the launch that fixes it. */
-  recordUnreadable?: true;
+  /**
+   * Set on every `unknown` row when it is built: what can settle it (BE-L1), so each consumer's advice fits. An
+   * unreadable record's rows say `record-unreadable`: their reason names the launch that fixes it.
+   */
+  cause?: UnknownCause;
 }
 
 export interface ReadOptions {
@@ -129,8 +132,7 @@ function manifestRows(manifests: readonly LaunchManifest[], reasonOf: (manifest:
       launchId: manifest.launchId,
     };
     // The backend is the last key, as before; each branch is one member of the row union.
-    const unknown = unknownRow(manifest.backend === "rex" ? { ...row, backend: "rex" } : { ...row, backend: "ghostty" }, reasonOf(manifest), notices);
-    return recordUnreadable ? { ...unknown, recordUnreadable: true } : unknown;
+    return unknownRow(manifest.backend === "rex" ? { ...row, backend: "rex" } : { ...row, backend: "ghostty" }, reasonOf(manifest), notices, recordUnreadable ? "record-unreadable" : undefined);
   });
 }
 
@@ -140,7 +142,7 @@ function manifestRows(manifests: readonly LaunchManifest[], reasonOf: (manifest:
  */
 function unreadableRecordRow(projectName: string, file: UnreadableRecord): ResolvedStatus {
   const row = { project: projectName, directory: "", pid: null, startedAt: file.modifiedAt, layout: "", panes: [], source: "summon" as const, version: 1 as const };
-  return { ...unknownRow(row, recordUnreadable(projectName, file.directory)), recordUnreadable: true };
+  return unknownRow(row, recordUnreadable(projectName, file.directory), [], "record-unreadable");
 }
 
 /**

@@ -123,6 +123,7 @@ function resolveRexGeneration(projectName: string, record: WorkspaceStatus, bina
       state: probed.state,
       uptime: liveUptime(probed.state, current.startedAt),
       ...(reason ? { reason } : {}),
+      ...(probed.state === "unknown" ? { cause: "rex" as const } : {}),
       ...(notices.length > 0 ? { notices } : {}),
       liveBlocks: probed.liveBlocks,
       ...(programStatus ? { programStatus } : {}),
@@ -152,8 +153,8 @@ export type RexCommandGate =
  */
 export function rexCommandGate(project: string, status: ResolvedStatus): RexCommandGate {
   const identity = status.rex;
-  if (!identity) return { ok: false, failure: { kind: "unavailable", code: "unavailable", reason: unverifiedMessage(project, "the record has no Rex identity") } };
-  if (status.state === "unknown") return { ok: false, failure: { kind: "unavailable", code: "unavailable", reason: unverifiedMessage(project, status.reason) } };
+  if (!identity) return { ok: false, failure: { kind: "unavailable", code: "unavailable", reason: unverifiedMessage(project, "the record has no Rex identity", "rex") } };
+  if (status.state === "unknown") return { ok: false, failure: { kind: "unavailable", code: "unavailable", reason: unverifiedMessage(project, status.reason, "rex") } };
   if (status.state === "stopped") return { ok: false, failure: { kind: "unavailable", code: "missing", reason: noLongerExistsMessage(project, status.reason) } };
   const binary = rexBinaryPath();
   if (!binary) return { ok: false, failure: { kind: "unavailable", code: "unavailable", reason: REX_CLI_MISSING } };
