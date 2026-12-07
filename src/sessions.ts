@@ -3,23 +3,20 @@ import {
   closeSync,
   existsSync,
   fchmodSync,
-  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
-  readSync,
   readdirSync,
   renameSync,
   rmSync,
-  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { O_CREAT, O_EXCL, O_NOCTTY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } from "node:constants";
+import { O_CREAT, O_EXCL, O_NOFOLLOW, O_WRONLY } from "node:constants";
 import { randomUUID } from "node:crypto";
 import { join, resolve, sep } from "node:path";
 import { SESSIONS_DIR } from "./paths.js";
-import { LAYOUT_NAME_RE, MAX_CONFIG_FILE_BYTES } from "./config.js";
+import { LAYOUT_NAME_RE, readCappedRegularFile } from "./config.js";
 import { PROJECT_NAME_RE } from "./validation.js";
 import { SummonError } from "./trust.js";
 import { escapeControlChars } from "./ui/sanitize.js";
@@ -63,54 +60,19 @@ export class SessionFileRefusedError extends SummonError {
 const NOT_REGULAR = " is not a regular file. A session must be a regular file (a symlink to one is fine).";
 const TOO_LARGE = " is larger than 1 MiB.";
 
-/** SE-L3: what a session file must be; checked on the path and again on the opened file. */
-function checkSessionFile(p: string, stat: { isFile(): boolean; size: number }): void {
-  if (!stat.isFile()) throw new SessionFileRefusedError(p, NOT_REGULAR);
-  if (stat.size > MAX_CONFIG_FILE_BYTES) throw new SessionFileRefusedError(p, TOO_LARGE);
-}
-
-/** Reads at most MAX_CONFIG_FILE_BYTES + 1 bytes from `fd`, so a file that grew after its check is refused, not read whole. */
-function readCapped(p: string, fd: number, size: number): string {
-  let buffer = Buffer.alloc(size + 1);
-  let length = 0;
-  for (;;) {
-    if (length === buffer.length) {
-      if (length > MAX_CONFIG_FILE_BYTES) throw new SessionFileRefusedError(p, TOO_LARGE);
-      const grown = Buffer.alloc(Math.min(buffer.length * 2, MAX_CONFIG_FILE_BYTES + 1));
-      buffer.copy(grown);
-      buffer = grown;
-    }
-    const read = readSync(fd, buffer, length, buffer.length - length, null);
-    if (read === 0) break;
-    length += read;
-  }
-  return buffer.toString("utf-8", 0, length);
-}
-
 /**
- * SE-L3 (#741): a session file is read like `.summon` (trust.ts readSummonFile). A symlink to a regular file is followed
- * (a dotfiles checkout, see the user manual). The path is checked first, so a FIFO, device or directory is refused
- * before it is opened; the open does not block, the opened file is checked again (the path can be swapped between
- * the two) and at most MAX_CONFIG_FILE_BYTES + 1 bytes are read. Each line must be a project name: a foreign file is
- * refused by line number, never echoed. Comment and blank lines are skipped. Returns null when there is no file.
+ * SE-L3 (#741): a session file is read like `.summon`, through config.ts readCappedRegularFile. A symlink to a regular
+ * file is followed (a dotfiles checkout, see the user manual). The path is checked first, so a FIFO, device or
+ * directory is refused before it is opened; the open does not block, the opened file is checked again (the path can
+ * be swapped between the two) and at most MAX_CONFIG_FILE_BYTES + 1 bytes are read. Each line must be a project name:
+ * a foreign file is refused by line number, never echoed. Comment and blank lines are skipped. Returns null when there
+ * is no file.
  */
 export function readSession(name: string): string[] | null {
   const p = sessionPath(name);
-  let content: string;
-  try {
-    checkSessionFile(p, statSync(p));
-    const fd = openSync(p, O_RDONLY | O_NONBLOCK | O_NOCTTY);
-    try {
-      const stat = fstatSync(fd);
-      checkSessionFile(p, stat);
-      content = readCapped(p, fd, stat.size);
-    } finally {
-      closeSync(fd);
-    }
-  } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw err;
-  }
+  const content = readCappedRegularFile(p, (reason) =>
+    new SessionFileRefusedError(p, reason === "not a regular file" ? NOT_REGULAR : TOO_LARGE));
+  if (content === null) return null;
   const projects: string[] = [];
   const lines = content.replace(/\r\n?/g, "\n").split("\n");
   for (const [index, raw] of lines.entries()) {

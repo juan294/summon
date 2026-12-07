@@ -13,7 +13,7 @@ vi.mock("./paths.js", async (importOriginal) => {
 
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
-  return { ...fs, readFileSync: vi.fn(fs.readFileSync), writeFileSync: vi.fn(fs.writeFileSync), renameSync: vi.fn(fs.renameSync), statSync: vi.fn(fs.statSync), fstatSync: vi.fn(fs.fstatSync), readSync: vi.fn(fs.readSync) };
+  return { ...fs, readFileSync: vi.fn(fs.readFileSync), writeFileSync: vi.fn(fs.writeFileSync), renameSync: vi.fn(fs.renameSync), statSync: vi.fn(fs.statSync), openSync: vi.fn(fs.openSync), fstatSync: vi.fn(fs.fstatSync), readSync: vi.fn(fs.readSync) };
 });
 
 // Mock node:path so we can spy on resolve for the traversal-guard test
@@ -301,6 +301,17 @@ describe("readSession refuses what is not a session file (SE-L3, #741)", () => {
       writer.kill("SIGKILL");
       fs.rmSync(sessionPath("swapped"), { force: true });
       fs.rmSync(fifo, { force: true });
+    }
+  });
+
+  it("refuses a socket swapped in after the path check, whose open fails, like .summon (EOPNOTSUPP, ENXIO)", () => {
+    fs.writeFileSync(sessionPath("socket"), "api\n");
+    for (const code of ["EOPNOTSUPP", "ENXIO"]) {
+      // The path check saw a regular file; the open reaches a socket, which cannot be opened.
+      vi.mocked(fs.openSync).mockImplementationOnce(() => {
+        throw Object.assign(new Error(`${code}: operation not supported on socket`), { code });
+      });
+      expect(() => readSession("socket")).toThrow(`Session file ${sessionPath("socket")} is not a regular file. A session must be a regular file (a symlink to one is fine).`);
     }
   });
 

@@ -9,11 +9,11 @@
  */
 
 import { createHash } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, mkdirSync, realpathSync, statSync, type Stats } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { atomicWrite, confirm, PromptCancelled } from "./utils.js";
 import { TRUST_FILE, CONFIG_DIR } from "./paths.js";
-import { MAX_CONFIG_FILE_BYTES } from "./config.js";
+import { readCappedRegularFile } from "./config.js";
 import { withFileLock } from "./file-lock.js";
 import { escapeControlChars, unicodeEscape } from "./ui/sanitize.js";
 import { fail } from "./ui/output.js";
@@ -59,54 +59,13 @@ export class SummonFileRefusedError extends SummonError {
 }
 
 /**
- * SE-L1: the one way `.summon` is read. It checks the path first (a symlink to a regular file is followed, for
- * dotfile managers), so a FIFO, device or socket is refused without being opened: opening some devices has side
- * effects. It then opens without blocking, checks the opened file again (the path can be swapped between the two
- * checks) and reads at most MAX_CONFIG_FILE_BYTES (the cap of Summon's own config files) from that descriptor, so a
- * file swapped or grown meanwhile cannot hang or exhaust Summon. Returns null when there is no file (ENOENT). Throws SummonFileRefusedError for a FIFO,
- * device, socket, directory or larger file; other errors (EACCES) propagate.
+ * SE-L1: the one way `.summon` is read: config.ts readCappedRegularFile (path check, non-blocking open, check of the
+ * opened file, read of at most MAX_CONFIG_FILE_BYTES + 1 bytes). Returns null when there is no file (ENOENT). Throws
+ * SummonFileRefusedError for a FIFO, device, socket, directory or larger file; other errors (EACCES) propagate.
  */
 export function readSummonFile(dir: string): string | null {
   const path = join(dir, ".summon");
-  let pathStat: Stats;
-  try {
-    pathStat = statSync(path);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
-  if (!pathStat.isFile()) throw new SummonFileRefusedError(path, "not a regular file");
-  let fd: number;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return null;
-    // A socket cannot be opened at all.
-    if (code === "EOPNOTSUPP" || code === "ENXIO") throw new SummonFileRefusedError(path, "not a regular file");
-    throw error;
-  }
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile()) throw new SummonFileRefusedError(path, "not a regular file");
-    if (stat.size > MAX_CONFIG_FILE_BYTES) throw new SummonFileRefusedError(path, "larger than 1 MiB");
-    let buffer = Buffer.alloc(stat.size + 1);
-    let length = 0;
-    for (;;) {
-      if (length === buffer.length) {
-        if (length > MAX_CONFIG_FILE_BYTES) throw new SummonFileRefusedError(path, "larger than 1 MiB");
-        const grown = Buffer.alloc(Math.min(buffer.length * 2, MAX_CONFIG_FILE_BYTES + 1));
-        buffer.copy(grown);
-        buffer = grown;
-      }
-      const read = readSync(fd, buffer, length, buffer.length - length, null);
-      if (read === 0) break;
-      length += read;
-    }
-    return buffer.toString("utf-8", 0, length);
-  } finally {
-    closeSync(fd);
-  }
+  return readCappedRegularFile(path, (reason) => new SummonFileRefusedError(path, reason));
 }
 
 /** Mtime-based cache: avoid rehashing on every launch when the file hasn't changed. */
