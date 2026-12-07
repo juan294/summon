@@ -7,7 +7,7 @@ import { focusTerminal, readNativeInventory, titleTerminal } from "./native.js";
 import type { NativeFailure } from "../port.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
 import { launchLiveness, unlinkIgnoringMissing } from "../../status-record.js";
-import { isLaunchId, launchArtifactPaths, launchesDir } from "../../launch-identity.js";
+import { launchArtifactPaths, launchesDir, launchIdsOf } from "../../launch-identity.js";
 import type { ResolvedStatus } from "../../status.js";
 import { PROJECT_NAME_RE } from "../../validation.js";
 import { out } from "../../ui/output.js";
@@ -33,10 +33,7 @@ const STALE_SETUP_MS = 10 * 60_000;
 
 /** Launch ids from the launch directory's file names with the given suffix, the current launch excluded. */
 function earlierLaunchIds(names: readonly string[], suffix: string, currentLaunchId: string | undefined): string[] {
-  return names.flatMap((name) => {
-    const launchId = name.endsWith(suffix) ? name.slice(0, -suffix.length) : "";
-    return isLaunchId(launchId) && launchId !== currentLaunchId ? [launchId] : [];
-  });
+  return launchIdsOf(names, suffix).filter((launchId) => launchId !== currentLaunchId);
 }
 
 function isOlderThan(path: string, ms: number, now: number): boolean {

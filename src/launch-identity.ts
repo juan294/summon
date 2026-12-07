@@ -476,6 +476,14 @@ export function readLaunchManifest(project: string, launchId: string): LaunchMan
   return readManifestFile(launchArtifactPaths(project, launchId).manifest, launchId);
 }
 
+/** The launch ids in launch-directory file names (launchesDir) that end in `suffix`, such as `.json` or `.pid`, in the given order. */
+export function launchIdsOf(names: readonly string[], suffix: string): string[] {
+  return names.flatMap((name) => {
+    const launchId = name.endsWith(suffix) ? name.slice(0, -suffix.length) : "";
+    return isLaunchId(launchId) ? [launchId] : [];
+  });
+}
+
 /** Every valid manifest of a project, oldest first. */
 export function listLaunchManifests(project: string): LaunchManifest[] {
   const dir = launchesDir(project);
@@ -486,10 +494,8 @@ export function listLaunchManifests(project: string): LaunchManifest[] {
     return [];
   }
   const manifests: LaunchManifest[] = [];
-  for (const name of names) {
-    const match = /^(.+)\.json$/.exec(name);
-    if (!match || !isLaunchId(match[1])) continue;
-    const manifest = readManifestFile(join(dir, name), match[1]);
+  for (const launchId of launchIdsOf(names, ".json")) {
+    const manifest = readManifestFile(join(dir, `${launchId}.json`), launchId);
     if (manifest) manifests.push(manifest);
   }
   return manifests.sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
