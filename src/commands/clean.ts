@@ -1,7 +1,7 @@
 import type { CommandContext } from "./types.js";
 import { fail, note, out } from "../ui/output.js";
 import { projectArgOrExit } from "../validation.js";
-import { readRecordFile, readStatusRecord, recordUnreadable } from "../status-record.js";
+import { readRecordFile, readStatusRecord, recordUnreadable, unverifiedMessage } from "../status-record.js";
 import { printProjectSuggestions } from "../cli/resolve-target.js";
 import { allWorkspaceBackends, workspaceBackendFor } from "../backends/workspace.js";
 
@@ -17,7 +17,13 @@ function sweptLaunches(project: string, current: string | undefined): number {
 }
 
 async function cleanCurrent(project: string): Promise<void> {
-  const record = readStatusRecord(project);
+  const file = readRecordFile(project);
+  // BE-L1: a record that does not parse cannot be verified (exit 2, as every unverifiable state here); the fix is a launch.
+  if (file.kind === "unreadable") {
+    fail(unverifiedMessage(project, recordUnreadable(project, file.directory), "record-unreadable"));
+    process.exit(2);
+  }
+  const record = file.kind === "record" ? file.record : null;
   if (!record) {
     fail(`[${project}] has no workspace record; nothing to clean.`);
     printProjectSuggestions(project);
