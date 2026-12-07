@@ -31,16 +31,16 @@ function gateOf(project: string, status: ResolvedStatus | null): RexCommandGate 
 }
 
 /** `summon inspect` for a Rex record: block ids instead of terminal ids; the tty is never available. */
-function inspectRexWorkspace(project: string, status: ResolvedStatus | null, json: boolean): void {
-  const gate = gateOf(project, status);
+function inspectRexWorkspace(project: string, status: ResolvedStatus, json: boolean): void {
+  const gate = rexCommandGate(project, status);
   const inspected = gate.ok
-    ? inspectRex(gate.cli, gate.identity, status?.panes ?? [], project, gate.liveBlocks)
+    ? inspectRex(gate.cli, gate.identity, status.panes, project, gate.liveBlocks)
     : { availability: "unavailable" as const, reason: gate.failure.reason, panes: [] };
   const available = inspected.availability === "available";
   const reason = inspected.reason;
   const result = {
     project,
-    state: status?.state ?? "unknown",
+    state: status.state,
     backend: "rex",
     availability: available ? "available" : "unavailable",
     ...(reason ? { reason } : {}),
@@ -192,9 +192,9 @@ export const RexWorkspace: WorkspaceBackend = {
   },
 
   title(project, status, scope, operation, pane) {
-    const gate = gateOf(project, status);
+    const gate = rexCommandGate(project, status);
     if (!gate.ok) return gate.failure;
-    return titleRex(gate.cli, gate.identity, status?.panes ?? [], project, scope, operation, pane);
+    return titleRex(gate.cli, gate.identity, status.panes, project, scope, operation, pane);
   },
 
   /** A Ghostty launch over a live Rex session of the same project replaces the record; the session stays (plan §6). */

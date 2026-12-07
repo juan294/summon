@@ -78,18 +78,18 @@ function sweepDeadGhosttyLaunches(project: string, currentLaunchId: string | und
 }
 
 /** Native failures are observations; they never overwrite root-shell workspace state. */
-function inspectGhostty(project: string, status: ResolvedStatus | null, json: boolean): void {
+function inspectGhostty(project: string, status: ResolvedStatus, json: boolean): void {
   const missing =
     "Exact native identity is unavailable. Select in Ghostty or explicitly relaunch when ready to capture identity.";
-  const inventory = status?.native
+  const inventory = status.native
     ? readNativeInventory(status.native.panes.map((p) => p.terminalId))
     : undefined;
-  const reason = !status?.native
+  const reason = !status.native
     ? missing
     : inventory?.kind !== "available"
       ? inventory?.reason
       : undefined;
-  const panes = (status?.native?.panes ?? []).map((pane) => {
+  const panes = (status.native?.panes ?? []).map((pane) => {
     const observation =
       inventory?.kind === "available"
         ? inventory.panes.find((p) => p.terminalId === pane.terminalId)
@@ -114,7 +114,7 @@ function inspectGhostty(project: string, status: ResolvedStatus | null, json: bo
       : undefined);
   const result = {
     project,
-    state: status?.state ?? "stopped", // no record: never launched
+    state: status.state,
     availability: available ? "available" : "unavailable",
     ...(explanation ? { reason: explanation } : {}),
     panes,

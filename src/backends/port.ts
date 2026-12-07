@@ -174,10 +174,10 @@ export interface WorkspaceBackend {
   readonly id: BackendId;
   /** Focus a recorded workspace or one of its panes; `status` is null when nothing is recorded. */
   focus(project: string, status: ResolvedStatus | null, pane?: string): FocusResult;
-  /** `summon inspect`: print the workspace (JSON or text) and exit 2 when it is unavailable. */
-  inspect(project: string, status: ResolvedStatus | null, json: boolean): void;
-  /** `summon title`: read, set or reset a tab or pane title. */
-  title(project: string, status: ResolvedStatus | null, scope: TitleScope, operation: TitleOperation, pane?: string): TitleResult;
+  /** `summon inspect`: print the workspace (JSON or text) and exit 2 when it is unavailable; the command handles no record first. */
+  inspect(project: string, status: ResolvedStatus, json: boolean): void;
+  /** `summon title`: read, set or reset a tab or pane title; the command handles no record first. */
+  title(project: string, status: ResolvedStatus, scope: TitleScope, operation: TitleOperation, pane?: string): TitleResult;
   /** A launch on another backend replaces this record: the line to print when this workspace keeps running (plan §6). */
   stillRunningNotice?(project: string, record: WorkspaceStatus): string | undefined;
   /** Live ports of a running (`active` or `partial`) workspace; a backend without a native source has none (Ghostty). */
