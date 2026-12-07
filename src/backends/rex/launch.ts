@@ -418,7 +418,7 @@ export type OrphanRemoval = { outcome: "superseded" } | ({ outcome: "removed" } 
  * the session (another launch creates its session, then its root pane writes the token), so a session absent from it
  * is listed once more. A present session costs nothing extra.
  */
-export function listingAfterRead(listings: SessionListings, cli: RexCli, sessionId: string): SessionListing {
+function listingAfterRead(listings: SessionListings, cli: RexCli, sessionId: string): SessionListing {
   const listed = listings.of(cli);
   if (!listed.ok || listed.sessions.some((s) => s.sessionId === sessionId)) return listed;
   listings.forget(cli.server);
@@ -430,12 +430,34 @@ export function listingAfterRead(listings: SessionListings, cli: RexCli, session
  * the lock is live no earlier launch is removed as gone. An expired or dead lock allows the removal; a lock that cannot
  * be read counts as live (the next read decides).
  */
-export function launchInProgress(project: string): boolean {
+function launchInProgress(project: string): boolean {
   try {
     return inspectLock(`${launchLockFile(project)}.lock`, LAUNCH_LOCK_STALE_MS).kind === "live";
   } catch {
     return true;
   }
+}
+
+/** What became of an earlier launch's session, as the BE-M1 rule decides it (adoption and the `clean --orphans` review both use it). */
+export type EarlierSessionFate =
+  | { kind: "unlisted"; reason: string }
+  | { kind: "gone" }
+  | { kind: "in-progress" }
+  | { kind: "unreadable"; reason: string }
+  | { kind: "present"; view: SessionView };
+
+/**
+ * BE-M1: the session is gone only when a listing taken after the pane-file read lacks it (or `session.view` says
+ * not-found) and no launch of the project holds its lock; a launch in progress may own it, so its files stay.
+ */
+export function earlierSessionFate(project: string, listings: SessionListings, cli: RexCli, sessionId: string): EarlierSessionFate {
+  const listed = listingAfterRead(listings, cli, sessionId);
+  if (!listed.ok) return { kind: "unlisted", reason: listed.reason };
+  const gone = (): EarlierSessionFate => (launchInProgress(project) ? { kind: "in-progress" } : { kind: "gone" });
+  if (!listed.sessions.some((s) => s.sessionId === sessionId)) return gone();
+  const viewed = viewSession(cli, sessionId);
+  if (!viewed.ok) return viewed.kind === "not-found" ? gone() : { kind: "unreadable", reason: viewed.reason };
+  return { kind: "present", view: viewed.view };
 }
 
 /**
@@ -562,22 +584,16 @@ function adoptNotices(project: string, deps: AdoptDeps, options: { reportLeftove
     const mapping = readPaneMapping(manifest, root, lookup);
     if (mapping.malformed.length > 0) { report(`earlier launch ${id} of ${project} left an unreadable pane file (${mapping.malformed.join(", ")}); ${cleanHint}`); continue; }
     const cli = deps.cliFor(manifest.server);
-    const listed = listingAfterRead(listings, cli, root.sessionId);
-    if (!listed.ok) { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: ${listed.reason}; nothing adopted or removed`); continue; }
+    const fate = earlierSessionFate(project, listings, cli, root.sessionId);
+    if (fate.kind === "unlisted" || fate.kind === "unreadable") { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: ${fate.reason}; nothing adopted or removed`); continue; }
     // A launch in progress may own the session: its files stay until a later read (BE-M1).
-    const gone = (): void => { if (!launchInProgress(project)) decisions.push({ kind: "remove", manifest }); };
-    if (!listed.sessions.some((s) => s.sessionId === root.sessionId)) { gone(); continue; }
-    const viewed = viewSession(cli, root.sessionId);
-    if (!viewed.ok) {
-      if (viewed.kind === "not-found") gone();
-      else unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: ${viewed.reason}; nothing adopted or removed`);
-      continue;
-    }
+    if (fate.kind === "in-progress") continue;
+    if (fate.kind === "gone") { decisions.push({ kind: "remove", manifest }); continue; }
     if (mapping.foreign.length > 0) { report(`earlier launch ${id} of ${project} has pane files that do not belong to its session (${mapping.foreign.join(", ")}); ${cleanHint}`, false); continue; }
     if (live) { if (!announced.has(id)) report(extraSessionNotice(project, root.sessionId, id)); continue; }
-    const window = windowFor(viewed.view, project, root.blockId);
+    const window = windowFor(fate.view, project, root.blockId);
     if (!window) { report(`earlier launch ${id} of ${project} left an empty Rex session ${root.sessionId}; rex kill ${root.sessionId} closes it`); continue; }
-    const hostId = hostIdOf(viewed.view, cli);
+    const hostId = hostIdOf(fate.view, cli);
     if (!hostId) { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: no host id; nothing adopted or removed`); continue; }
     const record: WorkspaceStatus = {
       project,

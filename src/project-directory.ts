@@ -48,3 +48,8 @@ export function registeredProjectName(dir: string, projects: ReadonlyMap<string,
 export function workspaceDirectoryConflict(project: string, existing: string, requested: string): string {
   return `Workspace [${escapeControlChars(project)}] belongs to ${escapeControlChars(existing)}. Register ${escapeControlChars(requested)} under a different name with 'summon add <name> <path>'.`;
 }
+
+/** v2.2.0 F2: the refusal for a record of `project` from another checkout of the name; undefined when `recorded` is the same directory as `requested`. */
+export function recordedDirectoryConflict(project: string, recorded: string, requested: string): string | undefined {
+  return sameProjectDirectory(recorded, requested) ? undefined : workspaceDirectoryConflict(project, recorded, requested);
+}

@@ -129,7 +129,7 @@ function emitRootPaneCommand(
   fish: boolean,
 ): void {
   sendCommand(rootPaneVar, `cd ${shellQuote(typedPath(targetDir), fish)}`);
-  // Clear setup noise (exports, cd) so the pane starts clean
+  // Clear the typed setup lines (the setup-file source line or the exports, then cd) so the pane starts clean
   sendCommand(rootPaneVar, "clear");
   if (command) {
     sendCommand(rootPaneVar, command);
@@ -504,9 +504,9 @@ function launchIdentity(projectName: string | undefined, launchId: string | unde
 
 /**
  * `loginShell` (default: resolveLoginShell, the rule the Rex path uses) picks the fish or the POSIX form of the typed
- * lines and of the setup script (BE-M3). `onStop` reaches the root pane through that script (rootSetupScript).
+ * lines (BE-M3). The launcher passes the same value to ghosttyRootSetup, which writes the setup script (with on-stop).
  */
-export function generateAppleScript(plan: LayoutPlan, targetDir: string, starshipConfigPath?: string | null, envVars?: Record<string, string>, projectName?: string, _onStop?: string, launchId?: string, loginShell?: string): string {
+export function generateAppleScript(plan: LayoutPlan, targetDir: string, starshipConfigPath?: string | null, envVars?: Record<string, string>, projectName?: string, launchId?: string, loginShell?: string): string {
   const lines: string[] = [];
   const identity = launchIdentity(projectName, launchId);
   const fish = isFishShell(loginShell ?? resolveLoginShell());
@@ -546,7 +546,7 @@ export function generateAppleScript(plan: LayoutPlan, targetDir: string, starshi
 
   sb.blank();
 
-  // Root pane: env vars, then (tracked) pid/marker bootstrap and cleanup trap
+  // Root pane: a tracked launch sources its setup file (exports, bootstrap, cleanup trap); an untracked script types its exports
   emitRootPaneSetup(sb, "paneRoot", allEnvVars, identity, fish);
 
   for (const pane of interactiveShellPanes) {
@@ -572,7 +572,6 @@ export function generateTreeAppleScript(
   starshipConfigPath?: string | null,
   envVars?: Record<string, string>,
   projectName?: string,
-  _onStop?: string,
   launchId?: string,
   loginShell?: string,
 ): string {

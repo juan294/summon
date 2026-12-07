@@ -13,6 +13,7 @@ import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, re
 import { join, resolve } from "node:path";
 import { atomicWrite, confirm, PromptCancelled } from "./utils.js";
 import { TRUST_FILE, CONFIG_DIR } from "./paths.js";
+import { MAX_CONFIG_FILE_BYTES } from "./config.js";
 import { withFileLock } from "./file-lock.js";
 import { escapeControlChars, unicodeEscape } from "./ui/sanitize.js";
 import { fail } from "./ui/output.js";
@@ -42,9 +43,6 @@ function untrustedMessage(dir: string, changed: boolean): string {
   return `${what}\nRun 'summon trust ${dir}' to allow it, or use --no-project-config to skip it.`;
 }
 
-/** SE-L1: the largest `.summon` Summon reads, the same cap as its own config files (config.ts). */
-export const SUMMON_FILE_MAX_BYTES = 1_048_576;
-
 /** SE-L1: `.summon` is not a regular file of at most 1 MiB, so it is refused without being read. */
 export class SummonFileRefusedError extends Error {
   constructor(path: string, reason: string) {
@@ -57,8 +55,8 @@ export class SummonFileRefusedError extends Error {
  * SE-L1: the one way `.summon` is read. It checks the path first (a symlink to a regular file is followed, for
  * dotfile managers), so a FIFO, device or socket is refused without being opened: opening some devices has side
  * effects. It then opens without blocking, checks the opened file again (the path can be swapped between the two
- * checks) and reads at most SUMMON_FILE_MAX_BYTES from that descriptor, so a file swapped or grown meanwhile cannot
- * hang or exhaust Summon. Returns null when there is no file (ENOENT). Throws SummonFileRefusedError for a FIFO,
+ * checks) and reads at most MAX_CONFIG_FILE_BYTES (the cap of Summon's own config files) from that descriptor, so a
+ * file swapped or grown meanwhile cannot hang or exhaust Summon. Returns null when there is no file (ENOENT). Throws SummonFileRefusedError for a FIFO,
  * device, socket, directory or larger file; other errors (EACCES) propagate.
  */
 export function readSummonFile(dir: string): string | null {
@@ -84,13 +82,13 @@ export function readSummonFile(dir: string): string | null {
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile()) throw new SummonFileRefusedError(path, "not a regular file");
-    if (stat.size > SUMMON_FILE_MAX_BYTES) throw new SummonFileRefusedError(path, "larger than 1 MiB");
+    if (stat.size > MAX_CONFIG_FILE_BYTES) throw new SummonFileRefusedError(path, "larger than 1 MiB");
     let buffer = Buffer.alloc(stat.size + 1);
     let length = 0;
     for (;;) {
       if (length === buffer.length) {
-        if (length > SUMMON_FILE_MAX_BYTES) throw new SummonFileRefusedError(path, "larger than 1 MiB");
-        const grown = Buffer.alloc(Math.min(buffer.length * 2, SUMMON_FILE_MAX_BYTES + 1));
+        if (length > MAX_CONFIG_FILE_BYTES) throw new SummonFileRefusedError(path, "larger than 1 MiB");
+        const grown = Buffer.alloc(Math.min(buffer.length * 2, MAX_CONFIG_FILE_BYTES + 1));
         buffer.copy(grown);
         buffer = grown;
       }
@@ -183,9 +181,7 @@ export function isTrusted(dir: string): boolean {
 
   const content = readSummonFile(normalizedDir);
   if (content === null) return true; // vanished after the stat: absent
-  const hash = hashContent(content);
-  const db = loadTrustDb();
-  const trusted = db[normalizedDir] === hash;
+  const trusted = isTrustedContent(normalizedDir, content);
   trustCache.set(normalizedDir, { mtimeMs, trusted });
   return trusted;
 }
@@ -238,10 +234,9 @@ export function isTrustedContent(dir: string, content: string): boolean {
  * disk and is NOT safe for acting callers.
  */
 export function assertTrustedContent(targetDir: string, content: string): void {
+  if (isTrustedContent(targetDir, content)) return;
   const normalizedDir = normalizeDir(targetDir);
-  const stored = loadTrustDb()[normalizedDir];
-  if (stored === hashContent(content)) return;
-  throw new UntrustedSummonError(normalizedDir, content, stored !== undefined);
+  throw new UntrustedSummonError(normalizedDir, content, loadTrustDb()[normalizedDir] !== undefined);
 }
 
 /**

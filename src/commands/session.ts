@@ -25,6 +25,13 @@ const RESERVED = new Set([...SESSION_ACTIONS, "all"]);
  *  cross-process keystroke contention when Ghostty is creating tabs rapidly. */
 const INTER_LAUNCH_DELAY_MS = 200;
 
+/** Why a project of a session run is skipped, in the summary's order: its warning line and its summary label. */
+const SKIP_REASONS = {
+  untrusted: { warning: "untrusted .summon file", summary: "untrusted" },
+  refused: { warning: "refused .summon file", summary: "refused .summon" },
+} as const;
+type SkipReason = keyof typeof SKIP_REASONS;
+
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
 
 /** Returns true when the spinner should run in static (non-animating) mode.
@@ -133,8 +140,7 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
   // Every project that succeeded (launched, switched to, or printed as a dry run), in order: under Rex the first is shown again at the end.
   const launched: string[] = [];
   const counts = { launched: 0, switched: 0, unshown: 0, "dry-run": 0 };
-  const skippedUntrusted: string[] = [];
-  const skippedRefused: string[] = [];
+  const skipped: Record<SkipReason, string[]> = { untrusted: [], refused: [] };
   const failedTab: string[] = [];
   // Treat first-launch placement the same regardless of whether earlier
   // projects were skipped: the first *successful* launch opens the window,
@@ -167,19 +173,16 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
         openedFirst = true;
       }
     } catch (caught) {
-      // Trust failures are recoverable: warn, tell user how to fix, continue.
-      if (caught instanceof SummonError) {
+      // Trust failures are recoverable: warn, tell user how to fix, continue. SE-L1: a .summon that is not a regular
+      // file or is larger than 1 MiB is refused unread; skip it the same way.
+      const skip = caught instanceof SummonError
+        ? { reason: "untrusted" as const, detail: `  Run 'summon trust ${dir}' to allow it, then re-run.` }
+        : caught instanceof SummonFileRefusedError ? { reason: "refused" as const, detail: `  ${caught.message}` } : undefined;
+      if (skip) {
         // UX-L1 (#729): unmarked warnings, so the Rex launcher-tab watch (D1) keeps the tab open to read them.
-        warn(`[${i + 1}/${total}] Skipped ${proj} — untrusted .summon file.`);
-        err(`  Run 'summon trust ${dir}' to allow it, then re-run.`);
-        skippedUntrusted.push(proj);
-        continue;
-      }
-      // SE-L1: a .summon that is not a regular file or is larger than 1 MiB is refused unread; skip it the same way.
-      if (caught instanceof SummonFileRefusedError) {
-        warn(`[${i + 1}/${total}] Skipped ${proj} — refused .summon file.`);
-        err(`  ${caught.message}`);
-        skippedRefused.push(proj);
+        warn(`[${i + 1}/${total}] Skipped ${proj} — ${SKIP_REASONS[skip.reason].warning}.`);
+        err(skip.detail);
+        skipped[skip.reason].push(proj);
         continue;
       }
       // Tab-open failures are recoverable: the existing window is intact,
@@ -212,11 +215,9 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
   if (failedTab.length > 0) {
     parts.push(`${failedTab.length} failed (tab did not open): ${failedTab.join(", ")}`);
   }
-  if (skippedUntrusted.length > 0) {
-    parts.push(`${skippedUntrusted.length} skipped (untrusted): ${skippedUntrusted.join(", ")}`);
-  }
-  if (skippedRefused.length > 0) {
-    parts.push(`${skippedRefused.length} skipped (refused .summon): ${skippedRefused.join(", ")}`);
+  for (const reason of Object.keys(SKIP_REASONS) as SkipReason[]) {
+    const names = skipped[reason];
+    if (names.length > 0) parts.push(`${names.length} skipped (${SKIP_REASONS[reason].summary}): ${names.join(", ")}`);
   }
   console.log(`${sym.ok} Session complete: ${parts.join(", ")}.`);
 }

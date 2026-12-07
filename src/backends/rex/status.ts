@@ -7,7 +7,7 @@ import { isDisplaySafe } from "../../ui/sanitize.js";
 import type { RexFailure, RexIdentity, RexResult } from "./types.js";
 // The workspace commands print one way for both backends (the port's result types).
 import type { FocusResult, LivePortsStatus, NativeFailure, TitleOperation, TitleResult, TitleScope } from "../port.js";
-import { NO_PORTS_METHOD_RE, PORTS_CALL_TIMEOUT_MS, PORTS_DESCRIBE_ARGV, PORTS_UNSUPPORTED, parsePortsReply, portsCapability, summarizePortReplies } from "./ports-reply.js";
+import { NO_PORTS_METHOD_RE, PORTS_CALL_TIMEOUT_MS, PORTS_DESCRIBE_ARGV, PORTS_UNSUPPORTED, parsePortsReply, summarizePortReplies } from "./ports-reply.js";
 import type { PaneReply, ReplyPort } from "./ports-reply.js";
 
 /**
@@ -307,9 +307,14 @@ function blockLabels(cli: RexCli, sessionId: string): { ok: true; labels: Map<st
   return { ok: true, labels };
 }
 
-function blockCall(cli: RexCli, sessionId: string, blockId: string, method: string): Record<string, unknown> | undefined {
-  const result = cli.call("block-call", ["block", "call", "-s", sessionId, "-b", blockId, method]);
-  return result.ok ? asRecord(result.json) : undefined;
+/** `block call <method>` for one block; `timeoutMs` replaces the CLI's default timeout. */
+function blockCall(cli: RexCli, sessionId: string, blockId: string, method: string, timeoutMs?: number): RexResult {
+  return cli.call("block-call", ["block", "call", "-s", sessionId, "-b", blockId, method], timeoutMs === undefined ? undefined : { timeoutMs });
+}
+
+/** The JSON object of an answered call; undefined for a failure or a call not made. */
+function answer(result: RexResult | undefined): Record<string, unknown> | undefined {
+  return result?.ok ? asRecord(result.json) : undefined;
 }
 
 /** The per-pane reads of `inspect`; after one times out, no later pane is asked for it (PE-M1). */
@@ -330,7 +335,7 @@ function paneReads(cli: RexCli, sessionId: string) {
     call(read: PaneRead, pane: string, blockId: string, timeoutMs?: number): RexResult | undefined {
       const stop = timeouts.get(read);
       if (stop) { stop.skipped += 1; return undefined; }
-      const result = cli.call("block-call", ["block", "call", "-s", sessionId, "-b", blockId, read], timeoutMs === undefined ? undefined : { timeoutMs });
+      const result = blockCall(cli, sessionId, blockId, read, timeoutMs);
       if (!result.ok && result.kind === "timeout") timeouts.set(read, { pane, reason: result.reason, skipped: 0 });
       return result;
     },
@@ -340,10 +345,6 @@ function paneReads(cli: RexCli, sessionId: string) {
 function notAsked(timeout: ReadTimeout | undefined): string | undefined {
   if (!timeout || timeout.skipped === 0) return undefined;
   return `${timeout.skipped} later ${timeout.skipped === 1 ? "pane was" : "panes were"} not asked`;
-}
-
-function answer(result: RexResult | undefined): Record<string, unknown> | undefined {
-  return result?.ok ? asRecord(result.json) : undefined;
 }
 
 /**
@@ -394,12 +395,13 @@ export function inspectRex(cli: RexCli, identity: RexIdentity, panes: readonly s
   }
   const root = rows.find((row) => row.blockId === identity.rootBlockId && row.availability === "available");
   const programStatus = root ? programStatusOf(cli, identity.sessionId, identity.rootBlockId) : undefined;
-  return { availability: closed.length > 0 ? "unavailable" : "available", ...(problems.length > 0 ? { reason: problems.join("; ") } : {}), panes: rows, ...(programStatus ? { programStatus } : {}), ...(serverPorts === "lacks" ? { portsStatus: "unsupported" as const, portsReason: PORTS_UNSUPPORTED } : portsNote(portReplies, notAsked(reads.timeouts.get("ports")))) };
+  return { availability: closed.length > 0 ? "unavailable" : "available", ...(problems.length > 0 ? { reason: problems.join("; ") } : {}), panes: rows, ...(programStatus ? { programStatus } : {}), ...portsNote(serverPorts === "lacks", portReplies, notAsked(reads.timeouts.get("ports"))) };
 }
 
-/** One `api describe` of the ports method (2 s): only a server that does not know it lacks it; a failed probe decides nothing. */
+/** One `api describe` of the ports method (2 s): only a server that does not know it (`not-found`) lacks it; a failed probe decides nothing. */
 function serverHasPorts(cli: RexCli): "has" | "lacks" {
-  return portsCapability(cli.call("api-describe", PORTS_DESCRIBE_ARGV, { timeoutMs: PORTS_CALL_TIMEOUT_MS })) === "no" ? "lacks" : "has";
+  const described = cli.call("api-describe", PORTS_DESCRIBE_ARGV, { timeoutMs: PORTS_CALL_TIMEOUT_MS });
+  return !described.ok && described.kind === "not-found" ? "lacks" : "has";
 }
 
 /** One pane's `ports` answer (undefined: not asked after a timeout), kept for the summary; the pane's ports when it answered. */
@@ -414,8 +416,9 @@ function panePorts(result: RexResult | undefined, pane: string, replies: PaneRep
   return parsed.status === "unsupported" ? undefined : parsed.ports;
 }
 
-/** The live-ports note of `inspect`: the shared summary (AR-M1), in inspect's two JSON values, plus the panes not asked. */
-function portsNote(replies: readonly PaneReply[], skipped: string | undefined): Pick<RexInspectResult, "portsStatus" | "portsReason"> {
+/** The live-ports note of `inspect`: unsupported when the server lacks the method, else the shared summary (AR-M1), in inspect's two JSON values, plus the panes not asked. */
+function portsNote(serverLacksPorts: boolean, replies: readonly PaneReply[], skipped: string | undefined): Pick<RexInspectResult, "portsStatus" | "portsReason"> {
+  if (serverLacksPorts) return { portsStatus: "unsupported", portsReason: PORTS_UNSUPPORTED };
   const outcome = summarizePortReplies(replies);
   if (outcome.status === "unsupported") return { portsStatus: "unsupported", portsReason: outcome.reason ?? PORTS_UNSUPPORTED };
   const reason = [outcome.reason, skipped].filter((part): part is string => Boolean(part)).join("; ");
@@ -491,6 +494,6 @@ export function mostSevereProgramStatus(json: unknown): ProgramStatus | undefine
 
 /** `block call program_status` for one block (the root pane in the readers). */
 export function programStatusOf(cli: RexCli, sessionId: string, blockId: string): ProgramStatus | undefined {
-  return mostSevereProgramStatus(blockCall(cli, sessionId, blockId, "program_status"));
+  return mostSevereProgramStatus(answer(blockCall(cli, sessionId, blockId, "program_status")));
 }
 
