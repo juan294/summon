@@ -10,11 +10,11 @@ import type { RunRexAsyncOptions } from "./cli.js";
 import { classifyRexFailure } from "./errors.js";
 import { asRecord } from "./types.js";
 import type { RexBlockIdentity, RexOp, RexResult } from "./types.js";
-import { PORTS_METHOD, PORTS_CALL_TIMEOUT_MS, PORTS_UNSUPPORTED, PORTS_TIMED_OUT, NO_PORTS_METHOD_RE, parsePortsReply } from "./ports-reply.js";
-import type { ParsedPorts } from "./ports-reply.js";
+import { PORTS_METHOD, PORTS_CALL_TIMEOUT_MS, PORTS_UNSUPPORTED, PORTS_TIMED_OUT, NO_PORTS_METHOD_RE, parsePortsReply, summarizePortReplies } from "./ports-reply.js";
+import type { PaneReply } from "./ports-reply.js";
 
 export { PANE_PORTS_UNSUPPORTED, PORTS_METHOD, PORTS_CALL_TIMEOUT_MS, PORTS_UNSUPPORTED, PORTS_TIMED_OUT, NO_PORTS_METHOD_RE, parsePortsReply } from "./ports-reply.js";
-export type { ReplyPort, ParsedPorts } from "./ports-reply.js";
+export type { ReplyPort, ParsedPorts, PaneReply } from "./ports-reply.js";
 
 /** The process boundary of a live read, injectable for tests (`runRexAsync` by default). */
 export type RexAsyncRunner = (op: RexOp, argv: readonly string[], opts: RunRexAsyncOptions) => Promise<RexResult>;
@@ -107,39 +107,21 @@ export async function readLivePorts(target: LiveTarget, budget: LiveBudget, run:
   if (!blocks) return unavailable("unreadable block list");
 
   const names = new Map(target.blocks.map((b) => [b.blockId, b.name]));
-  const replies = await runPool(blocks, IO_CONCURRENCY, async (block) => {
+  const replies = await runPool(blocks, IO_CONCURRENCY, async (block): Promise<PaneReply & { recorded: boolean }> => {
     const pane = names.get(block.blockId) ?? block.label ?? "unrecorded pane";
-    if (budget.expired()) return { pane, recorded: names.has(block.blockId), failed: PORTS_TIMED_OUT };
+    const recorded = names.has(block.blockId);
+    if (budget.expired()) return { pane, recorded, failed: PORTS_TIMED_OUT };
     const answer = await bounded("block-call", ["block", "call", "-s", target.sessionId, "-b", block.blockId, "ports"], target, budget, run);
-    if (!answer.ok) {
-      if (NO_PORTS_METHOD_RE.test(answer.reason)) return { pane, recorded: names.has(block.blockId), noMethod: true, parsed: { status: "unsupported", ports: [] } as ParsedPorts };
-      return { pane, recorded: names.has(block.blockId), failed: describedReason(answer, budget) };
-    }
-    return { pane, recorded: names.has(block.blockId), parsed: parsePortsReply(answer.json) };
+    if (!answer.ok) return NO_PORTS_METHOD_RE.test(answer.reason) ? { pane, recorded, noMethod: true } : { pane, recorded, failed: describedReason(answer, budget) };
+    return { pane, recorded, parsed: parsePortsReply(answer.json) };
   });
 
+  const outcome = summarizePortReplies(replies);
+  if (outcome.status === "unsupported" || outcome.status === "unavailable") return { status: outcome.status, ports: [], ...(outcome.reason ? { reason: outcome.reason } : {}) };
   const ports: LivePort[] = [];
-  const reasons = new Set<string>();
-  let read = 0;
-  let unsupported = 0;
-  let noMethod = 0;
   for (const reply of replies) {
-    if ("failed" in reply) {
-      reasons.add(reply.failed === PORTS_TIMED_OUT ? PORTS_TIMED_OUT : `pane ${reply.pane} did not answer (${reply.failed})`);
-      continue;
-    }
-    if (reply.parsed.status === "unsupported") {
-      unsupported++;
-      if ("noMethod" in reply) noMethod++;
-      continue;
-    }
-    read++;
-    if (reply.parsed.reason) reasons.add(reply.parsed.reason);
-    for (const port of reply.parsed.ports) ports.push({ ...port, pane: reply.pane, recorded: reply.recorded });
+    if ("parsed" in reply && reply.parsed.status !== "unsupported") for (const port of reply.parsed.ports) ports.push({ ...port, pane: reply.pane, recorded: reply.recorded });
   }
   ports.sort((a, b) => a.port - b.port || a.address.localeCompare(b.address));
-  if (read === 0 && unsupported > 0 && noMethod === unsupported && reasons.size === 0) return { status: "unsupported", ports: [], reason: PORTS_UNSUPPORTED };
-  if (unsupported > 0) reasons.add(`${unsupported} terminal pane${unsupported === 1 ? " does" : "s do"} not support live ports`);
-  if (read === 0 && reasons.size > 0) return unavailable([...reasons].join("; "));
-  return { status: reasons.size > 0 ? "partial" : "ok", ports, ...(reasons.size > 0 ? { reason: [...reasons].join("; ") } : {}) };
+  return { status: outcome.status, ports, ...(outcome.reason ? { reason: outcome.reason } : {}) };
 }
