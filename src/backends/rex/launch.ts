@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
 import type { LaunchArtifactPaths, LaunchManifest } from "../../launch-identity.js";
-import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, readRecordFile, readStatusRecord, recordOf, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
+import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import { inspectLock } from "../../file-lock.js";
 import type { LaunchRemoval } from "../../status-record.js";
 import type { RexWorkspaceStatus, WorkspaceState, WorkspaceStatus } from "../../status-record.js";
@@ -627,7 +627,7 @@ function adoptNotices(project: string, deps: AdoptDeps, options: { reportLeftove
   const notices: LaunchNotice[] = [];
   // BE-L1: a record file that does not parse refuses every write but a launch's; no other launch is involved.
   const superseded = file.kind === "unreadable"
-    ? `${project} record unreadable; nothing adopted or removed until a launch of ${project} replaces it`
+    ? `${project} ${recordUnreadable(project, file.directory)}; nothing adopted or removed until then`
     : `another launch of ${project} published meanwhile; nothing adopted or removed`;
   // Preserve oldest-first recovery within a checkout. An explicit launch prefers a confirmed live orphan of that checkout.
   const requested = options.targetDir;
