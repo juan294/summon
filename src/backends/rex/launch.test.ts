@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, rmSync, writeFileSync, existsSync, readFileSync, utimesSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +17,8 @@ vi.mock("../../paths.js", async (importOriginal) => {
 });
 
 const { launchArtifactPaths, writeLaunchManifest, listLaunchManifests } = await import("../../launch-identity.js");
-const { readStatusRecord, withOwnedRecord, statusTestHooks } = await import("../../status-record.js");
+const { readStatusRecord, withOwnedRecord, statusTestHooks, launchLockFile, LAUNCH_LOCK_STALE_MS } = await import("../../status-record.js");
+const { withFileLock } = await import("../../file-lock.js");
 const { STATUS_DIR } = await import("../../paths.js");
 const { createWorkspace, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, refreshPaneMapping, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
 const { selectInApp } = await import("./app.js");
@@ -638,6 +640,64 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     expect(existsSync(paths.pid)).toBe(false);
     expect(existsSync(paths.active)).toBe(false);
     expect(readStatusRecord("chapa")).toBeNull();
+  });
+
+  // BE-M1: a listing taken before the pane file was read may predate the session that file names.
+  it("never removes a launch from a listing taken before its pane file named the session: it lists once more", () => {
+    const listings = sessionListings();
+    let sessions: Array<{ session_id: string; label: string }> = [];
+    const cli = fakeCli({ "ls": () => ok("ls", { sessions }), "session-view": () => liveView([blockId(1)]) });
+    // An earlier probe of this read lists the server before the other launch's session exists...
+    expect(listings.of(cli)).toEqual({ ok: true, sessions: [] });
+    // ...then that launch creates its session and its root pane writes the token.
+    sessions = [{ session_id: SESSION, label: "chapa" }];
+    writeLaunchManifest(manifestFor());
+    writePane(ID, "editor", SESSION, blockId(1));
+    const notices = adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { listings }));
+    expect(notices.join(" ")).not.toContain("removed the files");
+    expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
+    expect(existsSync(launchArtifactPaths("chapa", ID).pane("editor").file)).toBe(true);
+    expect(cli.calls.filter((c) => c.op === "ls")).toHaveLength(2);
+  });
+
+  it("still removes a genuinely gone session in the same read, with one more listing; a present session costs no extra listing", () => {
+    writeLaunchManifest(manifestFor());
+    writePane(ID, "editor", SESSION, blockId(1));
+    const gone = fakeCli({ "ls": () => ok("ls", { sessions: [] }) });
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: gone }))).toEqual([`removed the files of earlier launch ${ID} (its Rex session is gone)`]);
+    expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(false);
+    expect(gone.calls.filter((c) => c.op === "ls")).toHaveLength(2);
+    writeLaunchManifest(manifestFor());
+    writePane(ID, "editor", SESSION, blockId(1));
+    const present = fakeCli({ "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] }), "session-view": () => liveView([blockId(1)]) });
+    adoptOrphans("chapa", depsFor({ [SERVER]: present }));
+    expect(present.calls.filter((c) => c.op === "ls")).toHaveLength(1);
+  });
+
+  it("removes nothing while the project's launch lock is live; an expired or dead lock allows the removal", () => {
+    const lockDir = `${launchLockFile("chapa")}.lock`;
+    const cli = fakeCli({ "ls": () => ok("ls", { sessions: [] }) });
+    writeLaunchManifest(manifestFor());
+    writePane(ID, "editor", SESSION, blockId(1));
+    const held = withFileLock(launchLockFile("chapa"), () => adoptOrphans("chapa", depsFor({ [SERVER]: cli })));
+    expect(held.join(" ")).not.toContain("removed the files");
+    expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
+    // Expired: this process's token, older than the launch lock's stale bound.
+    mkdirSync(lockDir);
+    const token = join(lockDir, `${process.pid}-${randomUUID()}.owner`);
+    writeFileSync(token, "");
+    const old = (Date.now() - LAUNCH_LOCK_STALE_MS - 60_000) / 1000;
+    utimesSync(token, old, old);
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([`removed the files of earlier launch ${ID} (its Rex session is gone)`]);
+    rmSync(lockDir, { recursive: true });
+    // Dead: a token whose process is gone.
+    writeLaunchManifest(manifestFor());
+    writePane(ID, "editor", SESSION, blockId(1));
+    const deadPid = spawnSync("true").pid;
+    mkdirSync(lockDir);
+    writeFileSync(join(lockDir, `${deadPid}-${randomUUID()}.owner`), "");
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([`removed the files of earlier launch ${ID} (its Rex session is gone)`]);
+    rmSync(lockDir, { recursive: true });
   });
 
   it("reports a removal that failed instead of claiming it, keeps the manifest, and removes everything on the retry", async () => {
