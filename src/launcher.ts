@@ -47,6 +47,43 @@ export function resolveProjectName(targetDir: string): string {
 }
 
 /**
+ * The commands of a launch by config key, in the order the metacharacter prompt lists them: the pane commands, then
+ * on-start and on-stop, then the tree's panes. Flag values ("true"/"false") and empty commands are left out.
+ */
+function launchCommands(config: Pick<ResolvedConfig, "opts" | "onStart" | "onStop" | "treeLayout">): Array<[string, string]> {
+  const { opts, onStart, onStop, treeLayout } = config;
+  const commands: Array<[string, string]> = [];
+  const maybePush = (key: string, value: string | null | undefined) => {
+    if (!value || value === "true" || value === "false") return;
+    commands.push([key, value]);
+  };
+  maybePush("editor", opts.editor);
+  maybePush("sidebar", opts.sidebarCommand);
+  maybePush("secondary-editor", opts.secondaryEditor);
+  maybePush("shell", opts.shell);
+  maybePush("on-start", onStart);
+  maybePush("on-stop", onStop);
+  if (treeLayout) {
+    for (const paneName of collectLeaves(treeLayout.tree)) {
+      const inlineCommand = findPaneByName(treeLayout.tree, paneName)?.command;
+      maybePush(`pane.${paneName}`, inlineCommand || treeLayout.panes.get(paneName));
+    }
+  }
+  return commands;
+}
+
+/**
+ * SE-L2, v2.2.2 known issue 4: Rex refuses a launch with a tab in a pane command, or the later switch to that workspace
+ * breaks, so a Rex launch refuses it first. Ghostty accepts the tab, and on-start and on-stop do not run in a Rex pane.
+ */
+function refuseRexPaneTabs(config: ResolvedConfig, backend: BackendId): void {
+  if (backend !== "rex") return;
+  const paneCommands = launchCommands({ ...config, onStart: undefined, onStop: undefined });
+  const key = paneCommands.find(([, command]) => command.includes("\t"))?.[0];
+  if (key !== undefined) throw new Error(`Rex does not accept a tab in a pane command (${key}). Replace the tab with spaces.`);
+}
+
+/**
  * Warn the user if they're launching from inside an existing summon workspace.
  * Returns true if the user chose to abort.
  */
@@ -191,6 +228,7 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides): Pr
   const dryRun = cliOverrides?.dryRun === true;
   const launchContext = resolveLaunchBackend(dryRun);
   for (const notice of launchContext.notices) err(notice);
+  refuseRexPaneTabs(config, launchContext.backend);
   const projectName = resolveProjectName(targetDir);
   const backend: TerminalBackend = await createTerminalBackend(launchContext, { newWindow: cliOverrides?.["new-window"] === "true" });
   if (!dryRun) {
@@ -219,6 +257,7 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides): Pr
       // Re-resolve config after setup saved new values. `.summon` is read and checked again (SE-M1):
       // the wizard can wait for minutes, and only bytes that pass the trust check are acted on.
       config = resolveConfig(targetDir, cliOverrides ?? {}, readTrustedSummonFile(targetDir, cliOverrides ?? {}));
+      refuseRexPaneTabs(config, launchContext.backend);
     } else {
       throw new Error("No editor configured. Run `summon setup` interactively or use: summon set editor <command>");
     }
@@ -237,26 +276,7 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides): Pr
   let effectiveOnStop = onStop;
 
   if (!dryRun) {
-    const resolvedCommands: Array<[string, string]> = [];
-    const maybePush = (key: string, value: string | null | undefined) => {
-      if (!value || value === "true" || value === "false") return;
-      resolvedCommands.push([key, value]);
-    };
-
-    maybePush("editor", opts.editor);
-    maybePush("sidebar", opts.sidebarCommand);
-    maybePush("secondary-editor", opts.secondaryEditor);
-    maybePush("shell", opts.shell);
-    maybePush("on-start", onStart);
-    maybePush("on-stop", onStop);
-    if (treeLayout) {
-      for (const paneName of collectLeaves(treeLayout.tree)) {
-        const inlineCommand = findPaneByName(treeLayout.tree, paneName)?.command;
-        maybePush(`pane.${paneName}`, inlineCommand || treeLayout.panes.get(paneName));
-      }
-    }
-
-    const decision = await confirmDangerousCommands(resolvedCommands);
+    const decision = await confirmDangerousCommands(launchCommands({ opts, onStart, onStop, treeLayout }));
     const { skipped } = decision;
 
     // Apply skip decisions: remove skipped panes from layout (UX-S2 #340)
