@@ -41,6 +41,8 @@ interface ResolvedFields {
   liveBlocks?: string[];
   /** Rex only: the root pane's program status (OSC 7501), when its programs report one. */
   programStatus?: ProgramStatus;
+  /** BE-L1: an `unknown` row of a project whose record file does not parse; its reason names the launch that fixes it. */
+  recordUnreadable?: true;
 }
 
 export interface ReadOptions {
@@ -105,7 +107,7 @@ const UNVERIFIED_LAUNCH = "unverified launch";
 type UnreadableRecord = Extract<RecordFile, { kind: "unreadable" }>;
 
 /** One `unknown` row per manifest of a launch that has no record. */
-function manifestRows(manifests: readonly LaunchManifest[], reasonOf: (manifest: LaunchManifest) => string, notices: string[]): ResolvedStatus[] {
+function manifestRows(manifests: readonly LaunchManifest[], reasonOf: (manifest: LaunchManifest) => string, notices: string[], recordUnreadable = false): ResolvedStatus[] {
   return manifests.map((manifest) => {
     const row = {
       project: manifest.project,
@@ -119,7 +121,8 @@ function manifestRows(manifests: readonly LaunchManifest[], reasonOf: (manifest:
       launchId: manifest.launchId,
     };
     // The backend is the last key, as before; each branch is one member of the row union.
-    return unknownRow(manifest.backend === "rex" ? { ...row, backend: "rex" } : { ...row, backend: "ghostty" }, reasonOf(manifest), notices);
+    const unknown = unknownRow(manifest.backend === "rex" ? { ...row, backend: "rex" } : { ...row, backend: "ghostty" }, reasonOf(manifest), notices);
+    return recordUnreadable ? { ...unknown, recordUnreadable: true } : unknown;
   });
 }
 
@@ -129,7 +132,7 @@ function manifestRows(manifests: readonly LaunchManifest[], reasonOf: (manifest:
  */
 function unreadableRecordRow(projectName: string, file: UnreadableRecord): ResolvedStatus {
   const row = { project: projectName, directory: "", pid: null, startedAt: file.modifiedAt, layout: "", panes: [], source: "summon" as const, version: 1 as const };
-  return unknownRow(row, recordUnreadable(projectName, file.directory));
+  return { ...unknownRow(row, recordUnreadable(projectName, file.directory)), recordUnreadable: true };
 }
 
 /**
@@ -152,7 +155,7 @@ function unverifiedLaunchRows(projects: Iterable<string>, recordedProjects: Set<
     const file = unreadable.get(projectName);
     if (file !== undefined) {
       rows.push(...(manifests.length > 0
-        ? manifestRows(manifests, (manifest) => `${UNVERIFIED_LAUNCH}; ${recordUnreadable(projectName, manifest.directory)}`, [])
+        ? manifestRows(manifests, (manifest) => `${UNVERIFIED_LAUNCH}; ${recordUnreadable(projectName, manifest.directory)}`, [], true)
         : [unreadableRecordRow(projectName, file)]));
       continue;
     }

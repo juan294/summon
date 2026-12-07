@@ -407,7 +407,9 @@ describe("readAllStatuses", () => {
     const results = readAllStatuses(RECONCILE);
     expect(results.map((r) => [r.project, r.state]).sort()).toEqual([["bad", "unknown"], ["good", "stopped"]]);
     const bad = results.find((r) => r.project === "bad")!;
-    expect(bad).toMatchObject({ pid: null, panes: [], uptime: null, reason: "record unreadable; launch bad again to replace it" });
+    expect(bad).toMatchObject({ pid: null, panes: [], uptime: null, reason: "record unreadable; launch bad again to replace it", recordUnreadable: true });
+    // Only the unreadable row is flagged: consumers pick the advice from it (BE-L1 follow-up).
+    expect(results.find((r) => r.project === "good")).not.toHaveProperty("recordUnreadable");
     // Ordered by the file's modification time: a real date, so the sort stays total.
     expect(Number.isNaN(Date.parse(bad.startedAt))).toBe(false);
   });
@@ -1448,6 +1450,7 @@ describe("readAllStatuses discovery of unverified launches (plan P13 §6)", () =
     mkdirSync(TEST_STATUS_DIR, { recursive: true });
     writeLaunchManifest(manifest("orphan", GEN_A));
     expect(readProjectStatus("orphan", RECONCILE)).toMatchObject({ project: "orphan", launchId: GEN_A, state: "unknown", uptime: null, reason: "unverified launch" });
+    expect(readProjectStatus("orphan", RECONCILE)).not.toHaveProperty("recordUnreadable");
     expect(readProjectStatus("nothing", RECONCILE)).toBeNull();
   });
 
@@ -1477,7 +1480,7 @@ describe("readAllStatuses discovery of unverified launches (plan P13 §6)", () =
       rexMocks.adoptOrphans.mockClear();
       const rows = readAllStatuses(RECONCILE);
       expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject({ project: "newer", launchId: GEN_A, backend: "rex", state: "unknown", directory: "/tmp/newer", reason: "unverified launch; record unreadable; run summon '/tmp/newer' to replace it" });
+      expect(rows[0]).toMatchObject({ project: "newer", launchId: GEN_A, backend: "rex", state: "unknown", directory: "/tmp/newer", reason: "unverified launch; record unreadable; run summon '/tmp/newer' to replace it", recordUnreadable: true });
       expect(readProjectStatus("newer", RECONCILE)).toMatchObject({ launchId: GEN_A, state: "unknown" });
       // Adoption could never publish over a file it cannot read: no Rex call is made for it.
       expect(rexMocks.adoptOrphans).not.toHaveBeenCalled();

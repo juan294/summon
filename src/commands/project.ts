@@ -120,7 +120,7 @@ async function openRow(row: ProjectRow, overrides: CommandContext["overrides"]):
   const dryRun = overrides.dryRun === true;
   const name = escapeControlChars(row.name);
   // Plan P10: an unknown workspace is never launched over or focused.
-  if (row.state === "unknown") refuse(escapeControlChars(unverifiedMessage(row.name, row.reason)), dryRun);
+  if (row.state === "unknown") refuse(escapeControlChars(unverifiedMessage(row.name, row.reason, row.cause)), dryRun);
   if (isLiveState(row.state)) {
     // A running workspace is focused whatever the launch flags say (--new-window included).
     if (dryRun) {

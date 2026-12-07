@@ -207,6 +207,34 @@ describe("summon open --dry-run lists the rows summon open lists (review D2, D4)
     expect(dry.wrote).toBe(false);
   });
 
+  // BE-L1 follow-up: a refused unknown row ends with advice that fits its cause; an unreadable record is fixed by a launch.
+  it("refuses a registered project whose record is unreadable with the replace hint and no Rex advice, real and dry run", () => {
+    const seedBroken = ({ root, status, register }: Sandbox) => {
+      mkdirSync(join(root, "broken"));
+      register([["broken", join(root, "broken")]]);
+      writeFileSync(join(status, "broken.json"), JSON.stringify({ project: "broken", directory: join(root, "broken"), pid: "x" }));
+    };
+    for (const args of [["broken"], ["broken", "--dry-run"]]) {
+      const run = runOpen(args, "", seedBroken);
+      const dir = join(tempRoot, `case-${caseIndex - 1}`, "broken");
+      const message = `[broken] could not be verified: record unreadable; run summon '${dir}' to replace it.`;
+      expect(run.status, run.stderr).toBe(2);
+      expect(args.includes("--dry-run") ? run.stdout : run.stderr).toContain(message);
+      expect(run.stdout + run.stderr).not.toContain("Rex app");
+      expect(run.rexCalled).toBe(false);
+      expect(run.wrote).toBe(false);
+    }
+  });
+
+  it("keeps the Rex advice for a refused Rex unverified launch", () => {
+    const run = runOpen(["--dry-run"], "1", ({ root, status }) => {
+      mkdirSync(join(root, "lost"));
+      manifest(status, "lost", "00000000-0000-4000-8000-0000000000b1", join(root, "lost"), "rex", "2026-12-02T10:00:00.000Z");
+    });
+    expect(run.status, run.stderr).toBe(2);
+    expect(run.stdout).toContain("-- summon dry-run: a real run refuses: [lost] could not be verified: unverified launch. Open the Rex app and retry, or run summon doctor.");
+  });
+
   it("a Rex launch without a record is an unknown row; the dry run runs no rex for it and writes nothing", () => {
     const run = runOpen(["--dry-run"], "1", ({ root, status }) => {
       mkdirSync(join(root, "lost"));

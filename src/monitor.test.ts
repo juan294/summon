@@ -1782,6 +1782,29 @@ describe("handoff on the four states (plan P10, Phase 4)", () => {
     process.stdin.emit("data", Buffer.from("q"));
     await monitorPromise;
   });
+
+  // BE-L1 follow-up: the advice after the reason fits the cause; only a Rex row is settled in Rex.
+  it.each([
+    ["an unreadable record (the reason names the fix)", { reason: "record unreadable; run summon '/tmp/myapp' to replace it", recordUnreadable: true as const }, "[myapp] could not be verified: record unreadable; run summon '/tmp/myapp' to replace it."],
+    ["a Rex launch beside an unreadable record", { backend: "rex" as const, reason: "unverified launch; record unreadable; run summon '/tmp/myapp' to replace it", recordUnreadable: true as const }, "[myapp] could not be verified: unverified launch; record unreadable; run summon '/tmp/myapp' to replace it."],
+    ["a Ghostty row", { backend: "ghostty" as const, reason: "unverified launch" }, "[myapp] could not be verified: unverified launch. Run summon doctor."],
+    ["a Rex row", { backend: "rex" as const, reason: "server unreachable" }, "[myapp] could not be verified: server unreachable. Open the Rex app and retry, or run summon doctor."],
+  ])("Enter on an unknown row of %s gives advice that fits it", async (_label, fields, message) => {
+    listProjects.mockReturnValue([["myapp", "/tmp/myapp"]]);
+    readAllStatuses.mockReturnValue([makeResolvedStatus({ project: "myapp", state: "unknown", uptime: null, ...fields })]);
+    const monitorPromise = runMonitor();
+    process.stdin.emit("data", Buffer.from("\r"));
+    await new Promise((r) => setTimeout(r, 20));
+    const writes = writeSpy.mock.calls.map((c: unknown[]) => String(c[0])).join("");
+    expect(writes).toContain(message);
+    // Rex advice only for a Rex row.
+    expect(writes.includes("Rex app")).toBe(message.includes("Rex app"));
+    expect(mockLaunch).not.toHaveBeenCalled();
+    expect(mockFocusWorkspace).not.toHaveBeenCalled();
+    process.stdin.emit("data", Buffer.from(" "));
+    process.stdin.emit("data", Buffer.from("q"));
+    await monitorPromise;
+  });
 });
 
 describe("program status glyph (Rex, Phase 5)", () => {

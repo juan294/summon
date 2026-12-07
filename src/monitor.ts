@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import type { Socket } from "node:net";
 import { sym } from "./ui/symbols.js";
 import { readMaySpawn, readAllStatuses, rexBinaryPath, readProjectStatus, getGitBranch, statusesMaySpawn, recordedProjectDirectories, compareStatuses, readProjectStatuses } from "./status.js";
-import { isLiveState as isLiveWorkspaceState, unverifiedMessage } from "./status-record.js";
+import { isLiveState as isLiveWorkspaceState, unknownCause, unverifiedMessage } from "./status-record.js";
+import type { UnknownCause } from "./status-record.js";
 import type { ProgramState } from "./backends/rex/status.js";
 import type { ResolvedStatus } from "./status.js";
 import { listProjects } from "./config.js";
@@ -34,6 +35,8 @@ export interface ProjectRow {
   notices?: string[];
   /** Rex only: the root pane's program status (OSC 7501), shown as a glyph before the dot. */
   programStatus?: ProgramState;
+  /** An `unknown` row only: what can settle it, so a refusal gives advice that fits (BE-L1). */
+  cause?: UnknownCause;
 }
 
 /** One column: what the root pane's program reports (`idle` and nothing shows a space). */
@@ -331,6 +334,7 @@ function statusToRow(name: string, directory: string, status: ResolvedStatus): P
     ...(status.reason ? { reason: status.reason } : {}),
     ...(status.notices && status.notices.length > 0 ? { notices: status.notices } : {}),
     ...(status.programStatus ? { programStatus: status.programStatus.state } : {}),
+    ...(state === "unknown" ? { cause: unknownCause(status) } : {}),
   };
 }
 
@@ -776,7 +780,7 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     const isActive = isLiveState(selected.state);
     try {
       // Plan P10: an unknown workspace is never launched over or focused; the reason is shown.
-      if (selected.state === "unknown") throw new Error(unverifiedMessage(selected.name, selected.reason));
+      if (selected.state === "unknown") throw new Error(unverifiedMessage(selected.name, selected.reason, selected.cause));
       if (isActive) {
         const { focusWorkspace } = await import("./workspace-focus.js");
         const result = focusWorkspace(selected.name, undefined, selected.directory);
