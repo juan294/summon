@@ -139,7 +139,14 @@ function isDenylisted(envKey: string): boolean {
 const COMMAND_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/;
 // eslint-disable-next-line no-control-regex -- the point is to reject control characters
 const ENV_VALUE_CONTROL_RE = /[\x00-\x08\x0a-\x1f\x7f-\x9f]/;
-const COMMAND_KEYS = new Set(["editor", "sidebar", "secondary-editor", "shell", "on-start", "on-stop", "tree"]);
+/**
+ * The config keys that hold one command, in the order the metacharacter prompt lists them (launcher.ts launchCommands).
+ * One list drives both checks: a key missing from either would skip the SE-L2 control-character refusal or the prompt.
+ * Tree pane commands (`tree`, `pane.<name>`) are handled beside it in both.
+ */
+export const COMMAND_CONFIG_KEYS = ["editor", "sidebar", "secondary-editor", "shell", "on-start", "on-stop"] as const;
+export type CommandConfigKey = (typeof COMMAND_CONFIG_KEYS)[number];
+const COMMAND_KEYS: ReadonlySet<string> = new Set([...COMMAND_CONFIG_KEYS, "tree"]);
 
 /** The refused-control pattern for a config key: commands (`tree` holds inline pane commands), env values, or none. */
 function controlPatternFor(key: string): RegExp | undefined {

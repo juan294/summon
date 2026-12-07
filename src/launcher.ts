@@ -4,8 +4,8 @@ import { execSync } from "node:child_process";
 import { planLayout, traditionalPaneNames } from "./layout.js";
 import type { LayoutOptions } from "./layout.js";
 import { listProjects } from "./config.js";
-import { readTrustedSummonFile, resolveConfig } from "./config-resolve.js";
-import type { CLIOverrides, ResolvedConfig } from "./config-resolve.js";
+import { COMMAND_CONFIG_KEYS, readTrustedSummonFile, resolveConfig } from "./config-resolve.js";
+import type { CLIOverrides, CommandConfigKey, ResolvedConfig } from "./config-resolve.js";
 import { publishStatus, readStatusRecord } from "./status-record.js";
 import type { WorkspaceStatus } from "./status-record.js";
 import { newLaunchId } from "./launch-identity.js";
@@ -59,12 +59,15 @@ function launchCommands(config: Pick<ResolvedConfig, "opts" | "onStart" | "onSto
     if (!value || value === "true" || value === "false") return;
     commands.push([key, value]);
   };
-  maybePush("editor", opts.editor);
-  maybePush("sidebar", opts.sidebarCommand);
-  maybePush("secondary-editor", opts.secondaryEditor);
-  maybePush("shell", opts.shell);
-  maybePush("on-start", onStart);
-  maybePush("on-stop", onStop);
+  const byKey: Record<CommandConfigKey, string | null | undefined> = {
+    editor: opts.editor,
+    sidebar: opts.sidebarCommand,
+    "secondary-editor": opts.secondaryEditor,
+    shell: opts.shell,
+    "on-start": onStart,
+    "on-stop": onStop,
+  };
+  for (const key of COMMAND_CONFIG_KEYS) maybePush(key, byKey[key]);
   if (treeLayout) {
     for (const paneName of collectLeaves(treeLayout.tree)) {
       const inlineCommand = findPaneByName(treeLayout.tree, paneName)?.command;
