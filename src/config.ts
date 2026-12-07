@@ -1,5 +1,5 @@
-import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, readdirSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import { isPresetName } from "./layout.js";
 import { CONFIG_DIR, LAYOUTS_DIR } from "./paths.js";
 import { PROJECT_NAME_RE as STRICT_PROJECT_NAME_RE, PROJECT_NAME_RULE } from "./validation.js";
@@ -200,27 +200,10 @@ export function readCappedRegularFile(path: string, refuse: (reason: CappedReadR
   }
 }
 
-/**
- * The file's stat, or undefined when it does not exist (ENOENT); any other error (ENOTDIR when the config directory is
- * a regular file) throws as statSync does. An absent file in an existing directory, the common case, throws nothing:
- * throwIfNoEntry also hides ENOTDIR, so the throwing form is asked only when the file's directory is not a directory.
- */
-function statIfPresent(path: string): Stats | undefined {
-  const stat = statSync(path, { throwIfNoEntry: false });
-  if (stat !== undefined || statSync(dirname(path), { throwIfNoEntry: false })?.isDirectory()) return stat;
-  try {
-    return statSync(path);
-  } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw err;
-  }
-}
-
 export function readKVFile(path: string): Map<string, string> {
   let content: string;
   try {
-    const stat = statIfPresent(path);
-    if (!stat) return new Map<string, string>();
+    const stat = statSync(path);
     if (stat.size > MAX_CONFIG_FILE_BYTES) {
       process.stderr.write(
         `summon: warning: config file too large (${stat.size} bytes), skipping: ${path}\n`,
@@ -229,7 +212,6 @@ export function readKVFile(path: string): Map<string, string> {
     }
     content = readFileSync(path, "utf-8");
   } catch (err: unknown) {
-    // Removed between the stat and the read.
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return new Map<string, string>();
     throw err;
   }
@@ -243,14 +225,11 @@ export function readKVFile(path: string): Map<string, string> {
  * gain over reading these small files (45.05 ms vs 44.34 ms median per `summon list`) and wrote on every exit.
  */
 function readKVCached(file: string): Map<string, string> {
-  let mtime: number | undefined;
+  let mtime: number;
   try {
-    mtime = statIfPresent(file)?.mtimeMs;
+    mtime = statSync(file).mtimeMs;
   } catch {
-    mtime = undefined;
-  }
-  if (mtime === undefined) {
-    // No file (or it cannot be checked): bypass the cache, let readKVFile handle it
+    // File doesn't exist — bypass cache, let readKVFile handle it
     fileCache.delete(file);
     return readKVFile(file);
   }
