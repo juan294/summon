@@ -1043,3 +1043,44 @@ describe("pane.<name>.background resolution", () => {
     expect(resolveConfigWithMockedSummon("/tmp/workspace", {}).paneBackgroundWarnings).toBeUndefined();
   });
 });
+
+// SE-L2: a control character in a command or env value would act as an editing key in a pane, or rewrite the display
+// of the prompt that gates it. Config resolution refuses it, naming the key and where it came from.
+describe("control characters in commands and env values (SE-L2)", () => {
+  it("refuses a control character in a .summon command, naming the key and the source", () => {
+    mockReadKVFile.mockReturnValue(new Map([["editor", "vim\u001b[2K"]]));
+    expect(() => resolveConfigWithMockedSummon("/tmp/workspace", {})).toThrow(
+      "editor from .summon contains the control character \\u001b. Commands and env values must be printable text (a tab is allowed).",
+    );
+  });
+
+  it("refuses a control character in a machine config env value and in a custom layout pane command", () => {
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"], ["env.TOKEN", "a\u0007b"]]));
+    expect(() => resolveConfigWithMockedSummon("/tmp/workspace", {})).toThrow(/^env\.TOKEN from machine config contains the control character \\u0007\./);
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"]]));
+    mockIsCustomLayout.mockReturnValue(true);
+    mockReadCustomLayout.mockReturnValue(new Map([["tree", "editor | server"], ["pane.editor", "vim"], ["pane.server", "npm run dev\u009b31m"]]));
+    expect(() => resolveConfigWithMockedSummon("/tmp/workspace", { layout: "mywork" })).toThrow(/^pane\.server from custom layout "mywork" contains the control character \\u009b\./);
+    mockReadCustomLayout.mockReturnValue(new Map([["tree", "editor | \"htop\u0015\""], ["pane.editor", "vim"]]));
+    expect(() => resolveConfigWithMockedSummon("/tmp/workspace", { layout: "mywork" })).toThrow(/^tree from custom layout "mywork" contains the control character \\u0015\./);
+  });
+
+  it("refuses a control character in a CLI command or --env value", () => {
+    expect(() => resolveConfigWithMockedSummon("/tmp/workspace", { sidebar: "lazygit\u0003" })).toThrow(/^sidebar from the --sidebar flag contains the control character \\u0003\./);
+    expect(() => resolveConfigWithMockedSummon("/tmp/workspace", { env: ["A=ok", "B=x\ny"] })).toThrow(/^env\.B from the --env flag contains the control character \\u000a\./);
+  });
+
+  it("keeps a tab in commands and env values, the gated newline in a command, and printable text", () => {
+    mockReadKVFile.mockReturnValue(new Map([["editor", "vim\t-p"], ["env.SEP", "a\tb"], ["shell", "echo café ✓"]]));
+    const resolved = resolveConfigWithMockedSummon("/tmp/workspace", { "on-start": "make\nmake test" });
+    expect(resolved.opts.editor).toBe("vim\t-p");
+    expect(resolved.envVars.SEP).toBe("a\tb");
+    expect(resolved.opts.shell).toBe("echo café ✓");
+    expect(resolved.onStart).toBe("make\nmake test");
+  });
+
+  it("checks only command and env keys", () => {
+    mockReadKVFile.mockReturnValue(new Map([["starship-preset", "x\u0001"], ["pane.editor.cwd", "src"]]));
+    expect(() => resolveConfigWithMockedSummon("/tmp/workspace", {})).not.toThrow();
+  });
+});

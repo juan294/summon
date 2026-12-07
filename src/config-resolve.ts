@@ -14,6 +14,7 @@ import { listConfig, readKVFromString, readCustomLayout, isCustomLayout, LAYOUT_
 import { parseTreeDSL, extractPaneDefinitions, extractPaneCwds, extractPaneBackground, assertPaneCwdContained } from "./tree.js";
 import type { LayoutNode } from "./tree.js";
 import { warn } from "./ui/output.js";
+import { escapeControlChars, unicodeEscape } from "./ui/sanitize.js";
 import { assertTrusted, assertTrustedContent, readSummonFile, SummonFileRefusedError } from "./trust.js";
 import { parseIntInRange, parsePositiveFloat, ENV_KEY_RE } from "./validation.js";
 
@@ -129,6 +130,44 @@ function isDenylisted(envKey: string): boolean {
   return ENV_DENYLIST_PREFIXES.some((prefix) => envKey.startsWith(prefix));
 }
 
+/**
+ * SE-L2: the control characters refused in a command and in an env value. A tab stays allowed in both (Ghostty panes use
+ * it; a Rex launch refuses it in a pane command). A command may also hold the newline and carriage return that the
+ * metacharacter prompt gates. Every other C0, DEL or C1 control would act as an editing key when typed into a pane.
+ */
+// eslint-disable-next-line no-control-regex -- the point is to reject control characters
+const COMMAND_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/;
+// eslint-disable-next-line no-control-regex -- the point is to reject control characters
+const ENV_VALUE_CONTROL_RE = /[\x00-\x08\x0a-\x1f\x7f-\x9f]/;
+const COMMAND_KEYS = new Set(["editor", "sidebar", "secondary-editor", "shell", "on-start", "on-stop", "tree"]);
+
+/** The refused-control pattern for a config key: commands (`tree` holds inline pane commands), env values, or none. */
+function controlPatternFor(key: string): RegExp | undefined {
+  if (key.startsWith("env.")) return ENV_VALUE_CONTROL_RE;
+  if (COMMAND_KEYS.has(key) || /^pane\.[^.]+$/.test(key)) return COMMAND_CONTROL_RE;
+  return undefined;
+}
+
+/** SE-L2: refuse a command or env value with a control character, naming the key and the source it came from. */
+function assertPrintableCommands(entries: Iterable<[string, string]>, source: string): void {
+  for (const [key, value] of entries) {
+    const control = controlPatternFor(key)?.exec(value)?.[0];
+    if (control !== undefined) {
+      throw new Error(`${escapeControlChars(key)} from ${source} contains the control character ${unicodeEscape(control)}. Commands and env values must be printable text (a tab is allowed).`);
+    }
+  }
+}
+
+/** SE-L2: the same check for the command and env values given as flags, each named by its flag. */
+function assertPrintableFlags(cli: CLIOverrides): void {
+  for (const key of ["editor", "sidebar", "shell", "on-start"] as const) {
+    const value = cli[key];
+    if (value !== undefined) assertPrintableCommands([[key, value]], `the --${key} flag`);
+  }
+  const env = (cli.env ?? []).filter((entry) => entry.indexOf("=") > 0);
+  assertPrintableCommands(env.map((entry) => [`env.${entry.slice(0, entry.indexOf("="))}`, entry.slice(entry.indexOf("=") + 1)]), "the --env flag");
+}
+
 function collectEnvVars(
   machineConfig: Map<string, string>,
   projectConfig: Map<string, string>,
@@ -220,6 +259,7 @@ function resolveLayoutBase(
   if (LAYOUT_NAME_RE.test(layoutKey) && isCustomLayout(layoutKey)) {
     const customData = readCustomLayout(layoutKey);
     if (!customData) return { base: {} };
+    assertPrintableCommands(customData, `custom layout "${layoutKey}"`);
 
     const base: Partial<LayoutOptions> = {};
     if (customData.has("editor-size")) {
@@ -370,6 +410,9 @@ export function resolveConfig(targetDir: string, cliOverrides: CLIOverrides, sum
     console.log(`Using project config: ${projectConfigPath}`);
   }
   const machineConfig = listConfig();
+  assertPrintableCommands(project, ".summon");
+  assertPrintableCommands(machineConfig, "machine config");
+  assertPrintableFlags(cliOverrides);
 
   const layoutKey = cliOverrides.layout ?? project.get("layout") ?? machineConfig.get("layout");
   const { base, treeLayout, paneBackground: layoutBackground, backgroundWarnings: layoutWarnings = [] } = resolveLayoutBase(layoutKey);
