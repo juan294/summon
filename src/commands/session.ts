@@ -9,7 +9,7 @@ import {
   deleteSession,
   isValidSessionName,
 } from "../sessions.js";
-import { SummonError, SummonFileRefusedError } from "../trust.js";
+import { SummonFileRefusedError, UntrustedSummonError } from "../trust.js";
 import { TabOpenError } from "../errors.js";
 import { exitCodeFor, exitWithUsageHint, getErrorMessage, supportsColor, PromptCancelled } from "../utils.js";
 import { sym } from "../ui/symbols.js";
@@ -174,8 +174,8 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
       }
     } catch (caught) {
       // Trust failures are recoverable: warn, tell user how to fix, continue. SE-L1: a .summon that is not a regular
-      // file or is larger than 1 MiB is refused unread; skip it the same way.
-      const skip = caught instanceof SummonError
+      // file or is larger than 1 MiB is refused unread; skip it the same way. Any other SummonError is a launch failure.
+      const skip = caught instanceof UntrustedSummonError
         ? { reason: "untrusted" as const, detail: `  Run 'summon trust ${dir}' to allow it, then re-run.` }
         : caught instanceof SummonFileRefusedError ? { reason: "refused" as const, detail: `  ${caught.message}` } : undefined;
       if (skip) {

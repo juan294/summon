@@ -1,11 +1,12 @@
 import { describe, test, expect, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateZshCompletion, generateBashCompletion, generateFishCompletion, SUBCOMMAND_SPECS, COMMAND_FLAG_SPECS } from "./completions.js";
 import { SUBCOMMAND_NAMES } from "./commands/subcommand-names.js";
-import { VALID_KEYS, CLI_FLAGS } from "./config.js";
+import { VALID_KEYS, CLI_FLAGS, LAYOUT_NAME_RE } from "./config.js";
+import { PROJECT_NAME_RE } from "./validation.js";
 import { getPresetNames } from "./layout.js";
 
 describe("generateZshCompletion", () => {
@@ -219,6 +220,24 @@ describe("export subcommand completions", () => {
 });
 
 describe("generateFishCompletion", () => {
+  test("name filter patterns hold no fish-quote specials, so one escaping level is enough", () => {
+    for (const re of [LAYOUT_NAME_RE, PROJECT_NAME_RE]) {
+      expect(re.source).not.toMatch(/['\\]/);
+    }
+  });
+
+  test("a backslash in a filter is escaped for fish before the quote", () => {
+    const result = generateFishCompletion();
+    // Every `-a '...'` value that carries a filter must not end a fish single-quoted string early: no unescaped `'`
+    // and no lone `\` before the closing quote.
+    const filterLines = result.split("\n").filter((l) => l.includes("command grep -E"));
+    expect(filterLines.length).toBeGreaterThan(0);
+    for (const line of filterLines) {
+      const arg = line.slice(line.indexOf("-a '") + 4, line.lastIndexOf("' -d"));
+      expect(arg.replaceAll("\\\\", "").replaceAll("\\'", "")).not.toMatch(/['\\]/);
+    }
+  });
+
   test("returns a string containing 'complete -c summon'", () => {
     const result = generateFishCompletion();
     expect(result).toContain("complete -c summon");
@@ -769,7 +788,7 @@ describe("completion parity across shells (FE-M3 #728)", () => {
   const fishLine = (pattern: RegExp) => fishLines().find((line) => pattern.test(line));
 
   test("fish completes projects and directories on the first word", () => {
-    expect(fishLine(/-n '__fish_use_subcommand' -a '\(cut -d= -f1 ~\/\.config\/summon\/projects 2>\/dev\/null\)'/)).toBeDefined();
+    expect(fishLine(/-n '__fish_use_subcommand' -a '\(cut -d= -f1 ~\/\.config\/summon\/projects 2>\/dev\/null \| command grep -E /)).toBeDefined();
     expect(fishLine(/-n '__fish_use_subcommand' -a '\(__fish_complete_directories\)'/)).toBeDefined();
   });
 
@@ -792,8 +811,8 @@ describe("completion parity across shells (FE-M3 #728)", () => {
     ["snapshot actions", /__fish_seen_subcommand_from snapshot' -n '__fish_is_nth_token 2' -a 'save show clear'/],
     ["layout actions", /__fish_seen_subcommand_from layout' -n '__fish_is_nth_token 2' -a 'create save list show delete edit'/],
     ["completions shells", /__fish_seen_subcommand_from completions' -n '__fish_is_nth_token 2' -a 'zsh bash fish'/],
-    ["session show/remove names", /__fish_seen_subcommand_from session' -n '__fish_seen_subcommand_from show remove' -n '__fish_is_nth_token 3' -a '\(ls ~\/\.config\/summon\/sessions 2>\/dev\/null\)'/],
-    ["session names to launch", /__fish_seen_subcommand_from session' -n '__fish_is_nth_token 2' -a '\(ls ~\/\.config\/summon\/sessions 2>\/dev\/null\)'/],
+    ["session show/remove names", /__fish_seen_subcommand_from session' -n '__fish_seen_subcommand_from show remove' -n '__fish_is_nth_token 3' -a '\(ls ~\/\.config\/summon\/sessions 2>\/dev\/null \| command grep -E /],
+    ["session names to launch", /__fish_seen_subcommand_from session' -n '__fish_is_nth_token 2' -a '\(ls ~\/\.config\/summon\/sessions 2>\/dev\/null \| command grep -E /],
     ["doctor --fix", /__fish_seen_subcommand_from doctor' -l fix /],
     ["keybindings --vim", /__fish_seen_subcommand_from keybindings' -l vim /],
     ["session --all", /__fish_seen_subcommand_from session' -l all /],
@@ -880,6 +899,112 @@ describe("completion names are filtered before they reach an evaluating context 
       expect(run("summon", "session", "show", "")).toEqual(["daily"]);
       expect(run("summon", "inspect", "")).toEqual(["demo"]);
       expect(existsSync(marker)).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("zsh session names (FE-M3 #728 follow-up)", () => {
+  // The script's own session block, run in a real zsh: it offers the names `summon session list` shows, nothing else.
+  test("offers only valid session names, never a control character or a name session list hides", () => {
+    const home = mkdtempSync(join(tmpdir(), "summon-completion-zsh-"));
+    try {
+      const dir = join(home, ".config/summon/sessions");
+      execFileSync("mkdir", ["-p", dir]);
+      for (const name of ["daily", "team-2", "1abc", "a.b", "bad\u001b[2Jname", "$(touch pwned)"]) writeFileSync(join(dir, name), "demo\n");
+      const script = generateZshCompletion();
+      const block = script.match(/^ {2}local sessions_dir=.*?^ {2}fi$/ms)?.[0];
+      expect(block, "the session block of the zsh script").toBeDefined();
+      const out = execFileSync("zsh", ["-f", "-c", `${block}\nprint -rl -- $session_names`], { encoding: "utf8", env: { PATH: process.env["PATH"] ?? "", HOME: home }, cwd: home });
+      expect(out.split("\n").filter(Boolean).sort()).toEqual(["daily", "team-2"]);
+      expect(existsSync(join(home, "pwned"))).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("fish session names (FE-M3 #728 follow-up)", () => {
+  /** The `-a` argument of a fish `complete` line, unquoted as fish reads a single-quoted string (only \' and \\ are escapes). */
+  function fishArgument(line: string): string {
+    const start = line.indexOf(" -a '") + " -a '".length;
+    let value = "";
+    for (let i = start; i < line.length; i++) {
+      const char = line[i]!;
+      if (char === "\\" && (line[i + 1] === "'" || line[i + 1] === "\\")) value += line[++i];
+      else if (char === "'") return value;
+      else value += char;
+    }
+    throw new Error(`unterminated argument: ${line}`);
+  }
+
+  // No fish on the CI image: the candidate command fish would run is unquoted as fish does and run in sh (it uses no
+  // fish-only syntax). A real fish run is part of the release gate.
+  test("both session lines offer only valid session names, never a control character or a name session list hides", () => {
+    const home = mkdtempSync(join(tmpdir(), "summon-completion-fish-"));
+    try {
+      const dir = join(home, ".config/summon/sessions");
+      execFileSync("mkdir", ["-p", dir]);
+      for (const name of ["daily", "team-2", "1abc", "a.b", "bad\u001b[2Jname", "$(touch pwned)"]) writeFileSync(join(dir, name), "demo\n");
+      const lines = generateFishCompletion().split("\n").filter((line) => line.includes("-d 'Session'"));
+      expect(lines).toHaveLength(2);
+      for (const line of lines) {
+        const command = fishArgument(line);
+        expect(command.startsWith("(") && command.endsWith(")"), command).toBe(true);
+        const out = execFileSync("sh", ["-c", command.slice(1, -1)], { encoding: "utf8", env: { PATH: process.env["PATH"] ?? "", HOME: home }, cwd: home });
+        expect(out.split("\n").filter(Boolean).sort()).toEqual(["daily", "team-2"]);
+      }
+      expect(existsSync(join(home, "pwned"))).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("zsh and fish project names (FE-M3 #728 follow-up)", () => {
+  /** A projects file with valid names and hand-written lines a shell menu must not offer. */
+  function projectsHome(): string {
+    const home = mkdtempSync(join(tmpdir(), "summon-completion-projects-"));
+    execFileSync("mkdir", ["-p", join(home, ".config/summon")]);
+    const names = ["demo", "1abc", "a.b", "bad\u001b[2Jname", "$(touch pwned)", "-x", "with space"];
+    writeFileSync(join(home, ".config/summon/projects"), names.map((name) => `${name}=/tmp/x\n`).join(""));
+    return home;
+  }
+  const run = (shell: string, args: string[], home: string): string[] =>
+    execFileSync(shell, args, { encoding: "utf8", env: { PATH: process.env["PATH"] ?? "", HOME: home }, cwd: home }).split("\n").filter(Boolean).sort();
+
+  // The names bash offers (PROJECT_NAME_RE): every registrable name, and nothing a hand edit added.
+  const VALID = ["1abc", "a.b", "demo"];
+
+  test("zsh offers only valid project names", () => {
+    const home = projectsHome();
+    try {
+      const script = generateZshCompletion();
+      const file = script.match(/^ {2}local projects_file=.*$/m)?.[0];
+      const block = script.match(/^ {2}local -a project_names=\(\).*?^ {2}fi$/ms)?.[0];
+      expect(file && block, "the project block of the zsh script").toBeTruthy();
+      expect(run("zsh", ["-f", "-c", `${file}\n${block}\nprint -rl -- $project_names`], home)).toEqual(VALID);
+      expect(existsSync(join(home, "pwned"))).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  // No fish on the CI image: each candidate command is unquoted as fish reads a single-quoted string and run in sh.
+  test("every fish project line offers only valid project names", () => {
+    const home = projectsHome();
+    try {
+      const lines = generateFishCompletion().split("\n").filter((line) => line.includes("-d 'Project'"));
+      expect(lines.length).toBeGreaterThan(0);
+      for (const line of lines) {
+        const start = line.indexOf(" -a '") + " -a '".length;
+        let command = "";
+        for (let i = start; line[i] !== "'"; i++) command += line[i] === "\\" && (line[i + 1] === "'" || line[i + 1] === "\\") ? line[++i] : line[i];
+        expect(command.startsWith("(") && command.endsWith(")"), command).toBe(true);
+        expect(run("sh", ["-c", command.slice(1, -1)], home), line).toEqual(VALID);
+      }
+      expect(existsSync(join(home, "pwned"))).toBe(false);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

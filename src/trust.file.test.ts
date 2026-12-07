@@ -121,6 +121,20 @@ describe("SE-L1: a hostile .summon cannot hang the CLI (child processes)", () =>
     expect(result.stderr).toMatch(/\.summon: not a regular file/);
   });
 
+  // SE-L1 follow-up: a refusal is a SummonError: one branded line, no generic debug hint, as an untrusted file gets.
+  it.each([
+    ["a FIFO", fifo],
+    ["a symlink to a device", (file: string) => symlinkSync("/dev/null", file)],
+  ])("a refused .summon (%s) prints only its error line, without the debug hint", (_label, make) => {
+    const dir = project(make);
+    for (const args of [[dir, "--dry-run"], ["trust", dir]]) {
+      const result = run(args);
+      expect(result.signal, "the child was killed by the timeout").toBeNull();
+      expect(result.status).toBe(1);
+      expect(result.stderr).toBe(`summon: error: ${join(dir, ".summon")}: not a regular file. A .summon must be a regular file of at most 1 MiB (a symlink to one is fine).\n`);
+    }
+  });
+
   it("summon ports skips a FIFO project and still reports the others", () => {
     const bad = project(fifo);
     const good = project((file) => writeFileSync(file, "env.PORT=4321\n"));

@@ -329,6 +329,17 @@ describe("assertTrusted", () => {
     expect(() => assertTrusted("/some/dir")).toThrow(/--no-project-config/);
   });
 
+  // U3-F follow-up: the file that appears after readTrustedSummonFile found none reaches this check. It throws the
+  // class the trust prompt and `session --all` key on, with exactly the bytes it checked, so trusting it trusts those.
+  it("throws UntrustedSummonError carrying the checked bytes, so session --all skips it and the prompt can trust it", () => {
+    mockExistsSync.mockImplementation((p: string) => p.endsWith(".summon"));
+    mockReadFileSync.mockReturnValue("editor = vim\n");
+    let caught: unknown;
+    try { assertTrusted("/some/dir"); } catch (error) { caught = error; }
+    expect(caught).toBeInstanceOf(UntrustedSummonError);
+    expect(caught).toMatchObject({ dir: "/some/dir", content: "editor = vim\n", changed: false });
+  });
+
   it("does not throw when .summon exists and is trusted", () => {
     const content = "editor = vim\n";
     const hash = sha256(content);

@@ -18,7 +18,10 @@ import { withFileLock } from "./file-lock.js";
 import { escapeControlChars, unicodeEscape } from "./ui/sanitize.js";
 import { fail } from "./ui/output.js";
 
-/** Error thrown when a .summon file exists but is not trusted. */
+/**
+ * A user-facing refusal whose message is complete (an untrusted or refused `.summon`, a refused session file): it is
+ * printed as one `summon: error:` line, without the debug hint.
+ */
 export class SummonError extends Error {
   constructor(message: string) {
     super(message);
@@ -43,8 +46,12 @@ function untrustedMessage(dir: string, changed: boolean): string {
   return `${what}\nRun 'summon trust ${dir}' to allow it, or use --no-project-config to skip it.`;
 }
 
-/** SE-L1: `.summon` is not a regular file of at most 1 MiB, so it is refused without being read. */
-export class SummonFileRefusedError extends Error {
+/**
+ * SE-L1: `.summon` is not a regular file of at most 1 MiB, so it is refused without being read. A SummonError: its
+ * message says what is wrong and what a `.summon` must be, so no debug hint follows it. Only UntrustedSummonError
+ * offers the trust prompt or the untrusted skip of `session --all`.
+ */
+export class SummonFileRefusedError extends SummonError {
   constructor(path: string, reason: string) {
     super(`${escapeControlChars(path)}: ${reason}. A .summon must be a regular file of at most 1 MiB (a symlink to one is fine).`);
     this.name = "SummonFileRefusedError";
@@ -241,7 +248,7 @@ export function assertTrustedContent(targetDir: string, content: string): void {
 
 /**
  * Assert that the .summon file in `targetDir` is trusted.
- * Throws SummonError if a .summon file exists and is not trusted.
+ * Throws UntrustedSummonError (with the bytes checked) if a .summon file exists and is not trusted.
  *
  * Call this early in the launch flow, before any project config values
  * are acted upon.
@@ -276,7 +283,16 @@ export function assertTrusted(targetDir: string, opts?: { skip?: boolean }): voi
   }
   if (trusted) return;
 
-  throw new SummonError(untrustedMessage(normalizedDir, loadTrustDb()[normalizedDir] !== undefined));
+  // Untrusted: the error carries bytes it checked (UntrustedSummonError), so `session --all` skips the project and the
+  // trust prompt trusts exactly those bytes. They are read once more and checked again: the file can change meanwhile.
+  let content: string | null;
+  try {
+    content = readSummonFile(targetDir);
+  } catch (err) {
+    if (err instanceof SummonFileRefusedError) throw err;
+    throw new Error(`Cannot verify trust for this project; run 'summon trust ${normalizedDir}' to re-establish`, { cause: err });
+  }
+  if (content !== null) assertTrustedContent(targetDir, content);
 }
 
 /** How `withTrustPrompt` talks to the user; injectable for tests. */
