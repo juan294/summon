@@ -397,7 +397,7 @@ describe("doctor Rex section (plan P15, Phase 3)", () => {
     exec.mockImplementation(rexAnswers(true));
     writeFileSync(join(home, ".config/summon/config"), "editor=nvim\nmaximize=true\nbogus=1\n");
     resetConfigCache();
-    const warns = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warns = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
       await handleDoctorCommand(context());
       expect(warns.mock.calls.flat().filter((line) => String(line).includes("unknown config key: bogus"))).toHaveLength(1);

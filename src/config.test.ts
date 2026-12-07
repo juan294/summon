@@ -460,8 +460,8 @@ describe("isFirstRun", () => {
 });
 
 describe("unknown config key warning (BE-S27 #323)", () => {
-  it("emits console.warn for unknown keys when listConfig is called", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  it("warns on stderr for unknown keys when listConfig is called", async () => {
+    const warnSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const store = await getStore();
     // Manually set a config file with an unknown key
     const { CONFIG_DIR } = await import("./config.js");
@@ -478,7 +478,7 @@ describe("unknown config key warning (BE-S27 #323)", () => {
   });
 
   it("does not warn for known keys", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const store = await getStore();
     const { CONFIG_DIR } = await import("./config.js");
     const configPath = `${CONFIG_DIR}/config`;
@@ -492,7 +492,7 @@ describe("unknown config key warning (BE-S27 #323)", () => {
   });
 
   it("does not warn for env.* keys (parity with set path)", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const store = await getStore();
     const { CONFIG_DIR } = await import("./config.js");
     const configPath = `${CONFIG_DIR}/config`;
@@ -1232,5 +1232,50 @@ describe("cross-process KV mutations", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// UX-L1 (#729): config warnings use the "summon: warning:" voice.
+// SE-L2 (#727): raw config text in a warning has its control characters escaped.
+describe("config warnings: one voice, escaped text (UX-L1 #729, SE-L2 #727)", () => {
+  function stderrOf(fn: () => void): string {
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      fn();
+      return [...stderrSpy.mock.calls, ...warnSpy.mock.calls].map((c) => String(c[0])).join("");
+    } finally {
+      stderrSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  }
+
+  async function withConfig(content: string): Promise<void> {
+    const store = await getStore();
+    const { CONFIG_DIR } = await import("./config.js");
+    store.set(`${CONFIG_DIR}/config`, content);
+    resetConfigCache();
+  }
+
+  it("warns about an unknown key with the summon: warning: prefix", async () => {
+    await withConfig("editor=vim\nunknowntypokey=val\n");
+    expect(stderrOf(() => listConfig())).toBe("summon: warning: unknown config key: unknowntypokey\n");
+  });
+
+  it("escapes control characters in an unknown key", async () => {
+    await withConfig("bad\x1b[2Jkey=val\n");
+    expect(stderrOf(() => listConfig())).toBe("summon: warning: unknown config key: bad\\u001b[2Jkey\n");
+  });
+
+  it("escapes control characters in a malformed line", () => {
+    expect(stderrOf(() => readKVFromString("evil\x1b]0;title\x07 line\n"))).toBe(
+      "summon: warning: ignored malformed config line: evil\\u001b]0;title\\u0007 line\n",
+    );
+  });
+
+  it("keeps printable text unchanged", () => {
+    expect(stderrOf(() => readKVFromString("this line is broken\n"))).toBe(
+      "summon: warning: ignored malformed config line: this line is broken\n",
+    );
   });
 });
