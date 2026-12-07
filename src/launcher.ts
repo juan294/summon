@@ -17,7 +17,7 @@ import { createTerminalBackend } from "./backends/select.js";
 import { markAttention } from "./ui/attention.js";
 import { resolveTreeCommands as resolveTreeCmds, buildTreePlan, collectLeaves, findPaneByName } from "./tree.js";
 import type { PlannedLayout, TreePlanOptions } from "./tree.js";
-import { getErrorMessage, SUMMON_WORKSPACE_ENV, promptUser, isDebug, PromptCancelled } from "./utils.js";
+import { getErrorMessage, SUMMON_WORKSPACE_ENV, promptUser, isDebug, isInteractiveTerminal, PromptCancelled } from "./utils.js";
 import { commandFixHint, ensureCommand } from "./command-install.js";
 import { printDryRun } from "./dry-run.js";
 import type { DryRunInputs } from "./dry-run.js";
@@ -257,7 +257,7 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
   // (which defines its own pane commands), redirect to the setup wizard.
   if (!config.opts.editor && !config.treeLayout && !dryRun) {
     // UX-L5 (#744): a terminal at both ends, like the first-run gate; a scripted or piped run gets the error below.
-    if (process.stdin.isTTY && process.stdout.isTTY) {
+    if (isInteractiveTerminal()) {
       console.log("No editor configured. Let's set up your workspace.\n");
       const { runSetup } = await import("./setup.js");
       await runSetup({ backend: launchContext.backend });

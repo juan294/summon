@@ -44,11 +44,12 @@ vi.mock("node:child_process", async (original) => ({
   ...(await original<typeof import("node:child_process")>()),
   execFileSync: fixture.exec,
 }));
-// AR-M3: the real reader runs; the spy only records how each command reads.
+// AR-M3: the real reader runs; the spy only records how each command reads (W3-S C: the command reads the record file
+// once and resolves that record, so the spy records the project and any read options).
 const readStatusSpy = vi.hoisted(() => ({ calls: [] as unknown[][] }));
 vi.mock("../status.js", async (original) => {
   const actual = await original<typeof import("../status.js")>();
-  return { ...actual, readStatus: (...args: Parameters<typeof actual.readStatus>) => { readStatusSpy.calls.push(args); return actual.readStatus(...args); } };
+  return { ...actual, resolveRecordStatus: (...args: Parameters<typeof actual.resolveRecordStatus>) => { readStatusSpy.calls.push([args[0], ...args.slice(2)]); return actual.resolveRecordStatus(...args); } };
 });
 // The Rex binary is pinned; every rex call goes through fixture.exec like osascript does.
 vi.mock("../backends/rex/cli.js", async (original) => ({
@@ -317,6 +318,35 @@ describe("workspace commands with real status fixtures", () => {
       expect(fixture.exec).not.toHaveBeenCalled();
     } finally {
       rmSync(join(configDir, "projects"), { force: true });
+      stderr.mockRestore();
+      out.mockRestore();
+      exit.mockRestore();
+    }
+  });
+  // W3-S C: focus, inspect and title read the record file once, so a record from a newer Summon warns once, not twice.
+  it("with a record from a newer Summon, focus, inspect and title warn once and give the unreadable reason", async () => {
+    mkdirSync(STATUS_DIR, { recursive: true });
+    const file = join(STATUS_DIR, "future.json");
+    writeFileSync(file, JSON.stringify({ ...base, project: "future", directory: "/tmp/future", version: 2 }));
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`exit:${code}`);
+    }) as never);
+    try {
+      for (const run of [
+        () => handleFocusCommand(context(["future"])),
+        () => handleInspectCommand(context(["future"])),
+        () => handleTitleCommand(context(["future"])),
+      ]) {
+        stderr.mockClear();
+        await expect(run()).rejects.toThrow("exit:2");
+        expect(stderr.mock.calls.map((c) => String(c[0])).join("")).toBe(
+          `summon: warning: ${file} was written by a newer summon; upgrade to read it\n` +
+          "summon: error: [future] could not be verified: record unreadable; run summon '/tmp/future' to replace it.\n",
+        );
+      }
+    } finally {
       stderr.mockRestore();
       out.mockRestore();
       exit.mockRestore();

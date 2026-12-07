@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { build } from "tsup";
@@ -21,12 +21,6 @@ vi.mock("node:fs", async (original) => {
   return { ...fs, readdirSync: wrap("readdirSync"), renameSync: wrap("renameSync"), unlinkSync: wrap("unlinkSync"), rmdirSync: wrap("rmdirSync"), lstatSync: wrap("lstatSync") };
 });
 
-// The lock label compares the full lock path with the known files (BE-L3): they live under a private root here.
-const known = vi.hoisted(() => {
-  const config = `${(process.env["TMPDIR"] ?? "/tmp").replace(/\/+$/, "")}/summon-file-lock-paths-${process.pid}/config-dir`;
-  return { CONFIG_DIR: config, STATUS_DIR: `${config}/status`, TRUST_FILE: `${config}/trust.json` };
-});
-vi.mock("./paths.js", async (original) => ({ ...(await original<typeof import("./paths.js")>()), ...known }));
 
 import { describeLock, inspectLock, recoverStaleLock, STALE_LOCK_MS, withFileLock, withFileLockAsync } from "./file-lock.js";
 
@@ -51,57 +45,52 @@ function owner(file: string, pid: number): string {
 describe("per-file transaction lock", () => {
   it("returns results and releases the lock when the callback throws", () => {
     const dir = fixture(), file = join(dir, "config");
-    expect(withFileLock(file, () => 42)).toBe(42);
+    expect(withFileLock(file, "config", () => 42)).toBe(42);
     const original = new Error("write failed");
-    expect(() => withFileLock(file, () => { throw original; })).toThrow(original);
+    expect(() => withFileLock(file, "config", () => { throw original; })).toThrow(original);
     expect(readdirSync(dir)).toEqual([]);
   });
 
   it("times out on a live owner without deleting its token or leaving staging files", () => {
     const dir = fixture(), file = join(dir, "config");
     const token = owner(file, process.pid);
-    expect(() => withFileLock(file, () => { throw new Error("must not enter"); }, 20)).toThrow("Timed out waiting for config lock");
+    expect(() => withFileLock(file, "config", () => { throw new Error("must not enter"); }, 20)).toThrow("Timed out waiting for config lock");
     expect(readdirSync(dir)).toEqual(["config.lock"]);
     expect(readdirSync(`${file}.lock`)).toEqual([token]);
   });
 
-  // BE-L3 (#739): the timeout names the lock it waited for (status record, launch, trust DB, config) and keeps the doctor
-  // hint. The label comes from the full path, so a project named `trust` or `config` keeps its status record label.
+  // BE-L3 (#739): the timeout names the lock it waited for (status record, trust DB, config) and keeps the doctor
+  // hint. W3-S G: each caller names its lock (status-record.ts, trust.ts, config.ts), so the label never depends on the
+  // path: a project named `trust` or `config` keeps its status record label.
   it.each([
-    [known.CONFIG_DIR, "config", "config lock"],
-    [known.CONFIG_DIR, "projects", "config lock"],
-    [known.CONFIG_DIR, "trust.json", "trust lock"],
-    [known.STATUS_DIR, "chapa.json", "status record lock"],
-    [known.STATUS_DIR, "trust.json", "status record lock"],
-    [known.STATUS_DIR, "config.json", "status record lock"],
-    [known.STATUS_DIR, "chapa.launch", "launch lock"],
-    [`${known.CONFIG_DIR}/elsewhere`, "trust.json", "config lock"],
-  ])("a timeout on %s/%s names the %s", (dir, name, label) => {
-    mkdirSync(dir, { recursive: true });
-    dirs.push(dirname(known.CONFIG_DIR));
-    const file = join(dir, name);
+    ["status record", "trust.json"],
+    ["status record", "config.json"],
+    ["trust", "trust.json"],
+    ["config", "projects"],
+  ])("a timeout of the %s lock (%s) names it", (label, name) => {
+    const file = join(fixture(), name);
     owner(file, process.pid);
     let message = "";
-    try { withFileLock(file, () => 1, 20); } catch (error) { message = (error as Error).message; }
-    expect(message).toBe(`Timed out waiting for ${label}: ${file}.lock. Retry after the other summon process finishes; summon doctor names a lock that stays.`);
+    try { withFileLock(file, label, () => 1, 20); } catch (error) { message = (error as Error).message; }
+    expect(message).toBe(`Timed out waiting for ${label} lock: ${file}.lock. Retry after the other summon process finishes; summon doctor names a lock that stays.`);
   });
 
   it("fails closed for unknown ownership and recovers an interrupted empty release", () => {
     const dir = fixture(), file = join(dir, "config");
     mkdirSync(`${file}.lock`);
     writeFileSync(join(`${file}.lock`, "unknown"), "");
-    expect(() => withFileLock(file, () => 1, 10)).toThrow("Timed out");
+    expect(() => withFileLock(file, "config", () => 1, 10)).toThrow("Timed out");
     expect(readdirSync(`${file}.lock`)).toEqual(["unknown"]);
     rmSync(`${file}.lock`, { recursive: true });
     mkdirSync(`${file}.lock`);
-    expect(withFileLock(file, () => 2)).toBe(2);
+    expect(withFileLock(file, "config", () => 2)).toBe(2);
     expect(readdirSync(dir)).toEqual([]);
   });
 
   it("does not hide an acquisition error and cleans its staging directory", () => {
     const dir = fixture(), file = join(dir, "config");
     writeFileSync(`${file}.lock`, "not a directory");
-    expect(() => withFileLock(file, () => 1)).toThrow();
+    expect(() => withFileLock(file, "config", () => 1)).toThrow();
     expect(readdirSync(dir)).toEqual(["config.lock"]);
   });
 
@@ -141,7 +130,7 @@ describe("per-file transaction lock", () => {
       };
       syncBuiltinESMExports();
       const { withFileLock } = await import('./lock.mjs');
-      withFileLock(file, () => fs.writeFileSync(file, 'must-not-write'));
+      withFileLock(file, "config", () => fs.writeFileSync(file, 'must-not-write'));
     `);
     const child = spawn(process.execPath, [join(dir, "interrupt.mjs"), file, token, contention], { timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] });
     let stderr = "";
@@ -164,7 +153,7 @@ describe("per-file transaction lock", () => {
       expect(readdirSync(dir).filter((name) => name.startsWith("config.lock-"))).toEqual([]);
       // Release only the exact fixture owner, then retry against the same bytes.
       rmSync(`${file}.lock`, { recursive: true });
-      expect(withFileLock(file, () => readFileSync(file, "utf8"))).toBe("keep=original\n");
+      expect(withFileLock(file, "config", () => readFileSync(file, "utf8"))).toBe("keep=original\n");
       expect(readdirSync(dir).filter((name) => name.startsWith("config.lock"))).toEqual([]);
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
@@ -184,7 +173,7 @@ describe("per-file transaction lock", () => {
       const [file, gate] = process.argv.slice(2);
       process.stdout.write('ready\\n');
       while (!fs.existsSync(gate)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-      withFileLock(file, () => {
+      withFileLock(file, "config", () => {
         fs.writeFileSync(file + '.critical', '', {flag:'wx'});
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 80);
         fs.unlinkSync(file + '.critical');
@@ -301,7 +290,7 @@ describe("stale-lock recovery (BE-L2)", () => {
     const token = owner(file, process.pid);
     age(join(`${file}.lock`, token), STALE_LOCK_MS + 5000);
     expect(inspectLock(`${file}.lock`)).toMatchObject({ kind: "expired", pid: process.pid, token });
-    expect(withFileLock(file, () => 7, 200)).toBe(7);
+    expect(withFileLock(file, "config", () => 7, 200)).toBe(7);
     expect(readdirSync(dir)).toEqual([]);
   });
 
@@ -310,7 +299,7 @@ describe("stale-lock recovery (BE-L2)", () => {
     const token = owner(file, process.pid);
     age(join(`${file}.lock`, token), -(STALE_LOCK_MS + 5000));
     expect(inspectLock(`${file}.lock`)).toMatchObject({ kind: "expired", pid: process.pid, token });
-    expect(withFileLock(file, () => 8, 200)).toBe(8);
+    expect(withFileLock(file, "config", () => 8, 200)).toBe(8);
     expect(readdirSync(dir)).toEqual([]);
     const near = owner(file, process.pid);
     age(join(`${file}.lock`, near), -(STALE_LOCK_MS - 5000));
@@ -343,7 +332,7 @@ describe("stale-lock recovery (BE-L2)", () => {
     const token = owner(file, process.pid);
     age(join(`${file}.lock`, token), STALE_LOCK_MS - 5000);
     expect(inspectLock(`${file}.lock`)).toMatchObject({ kind: "live", pid: process.pid, token });
-    expect(() => withFileLock(file, () => { throw new Error("must not enter"); }, 20)).toThrow("Timed out waiting for config lock");
+    expect(() => withFileLock(file, "config", () => { throw new Error("must not enter"); }, 20)).toThrow("Timed out waiting for config lock");
     expect(readdirSync(`${file}.lock`)).toEqual([token]);
   });
 
@@ -351,10 +340,10 @@ describe("stale-lock recovery (BE-L2)", () => {
     const dir = fixture(), file = join(dir, "config");
     const kill = vi.spyOn(process, "kill").mockImplementation(() => { throw errno("EPERM"); });
     const token = owner(file, 4242);
-    expect(() => withFileLock(file, () => 1, 20)).toThrow("Timed out");
+    expect(() => withFileLock(file, "config", () => 1, 20)).toThrow("Timed out");
     expect(readdirSync(`${file}.lock`)).toEqual([token]);
     age(join(`${file}.lock`, token), STALE_LOCK_MS + 1000);
-    expect(withFileLock(file, () => 2, 200)).toBe(2);
+    expect(withFileLock(file, "config", () => 2, 200)).toBe(2);
     expect(kill).toHaveBeenCalledWith(4242, 0);
     expect(readdirSync(dir)).toEqual([]);
   });
@@ -364,7 +353,7 @@ describe("stale-lock recovery (BE-L2)", () => {
     const pid = deadPid();
     const token = owner(file, pid);
     expect(inspectLock(`${file}.lock`)).toMatchObject({ kind: "dead", pid, token });
-    expect(withFileLock(file, () => 3, 200)).toBe(3);
+    expect(withFileLock(file, "config", () => 3, 200)).toBe(3);
     expect(readdirSync(dir)).toEqual([]);
   });
 
@@ -375,7 +364,7 @@ describe("stale-lock recovery (BE-L2)", () => {
     writeFileSync(join(`${file}.lock`, second), "");
     age(join(`${file}.lock`, first), STALE_LOCK_MS * 10);
     expect(inspectLock(`${file}.lock`)).toEqual({ kind: "unrecognized", entries: [first, second].sort() });
-    expect(() => withFileLock(file, () => 1, 20)).toThrow("Timed out");
+    expect(() => withFileLock(file, "config", () => 1, 20)).toThrow("Timed out");
     expect(readdirSync(`${file}.lock`).sort()).toEqual([first, second].sort());
     rmSync(`${file}.lock`, { recursive: true });
     mkdirSync(`${file}.lock`);
@@ -426,7 +415,7 @@ describe("contention and error branches in process (QA-L1)", () => {
       }
       return real(...args);
     };
-    expect(withFileLock(file, () => 4, 200)).toBe(4);
+    expect(withFileLock(file, "config", () => 4, 200)).toBe(4);
     expect(vanished).toBe(true);
     expect(readdirSync(dir)).toEqual([]);
   });
@@ -438,7 +427,7 @@ describe("contention and error branches in process (QA-L1)", () => {
       if (String(args[0]) === `${file}.lock`) throw errno("EACCES");
       return real(...args);
     };
-    expect(() => withFileLock(file, () => 1, 200)).toThrow("EACCES");
+    expect(() => withFileLock(file, "config", () => 1, 200)).toThrow("EACCES");
     delete hooks.readdirSync;
     expect(readdirSync(`${file}.lock`)).toEqual([token]);
   });
@@ -454,7 +443,7 @@ describe("contention and error branches in process (QA-L1)", () => {
       }
       return real(...args);
     };
-    expect(() => withFileLock(file, () => { throw new Error("must not enter"); }, 20)).toThrow("Timed out");
+    expect(() => withFileLock(file, "config", () => { throw new Error("must not enter"); }, 20)).toThrow("Timed out");
     expect(readdirSync(dir)).toEqual(["config.lock"]);
     expect(readdirSync(`${file}.lock`)).toEqual([winner]);
   });
@@ -465,10 +454,10 @@ describe("contention and error branches in process (QA-L1)", () => {
       if (String(args[1]) === `${file}.lock`) throw errno("EACCES");
       return real(...args);
     };
-    expect(() => withFileLock(file, () => 1)).toThrow("EACCES");
+    expect(() => withFileLock(file, "config", () => 1)).toThrow("EACCES");
     expect(readdirSync(dir)).toEqual([]);
     hooks.renameSync = () => { throw new Error("no errno"); };
-    expect(() => withFileLock(file, () => 1)).toThrow("no errno");
+    expect(() => withFileLock(file, "config", () => 1)).toThrow("no errno");
     expect(readdirSync(dir)).toEqual([]);
   });
 
@@ -478,17 +467,17 @@ describe("contention and error branches in process (QA-L1)", () => {
       if (String(args[0]).startsWith(`${file}.lock/`)) throw errno("EACCES");
       return real(...args);
     };
-    expect(() => withFileLock(file, () => 1)).toThrow("EACCES");
+    expect(() => withFileLock(file, "config", () => 1)).toThrow("EACCES");
     delete hooks.unlinkSync;
     rmSync(`${file}.lock`, { recursive: true });
     hooks.rmdirSync = (real, ...args) => {
       if (String(args[0]) === `${file}.lock`) throw errno("EBUSY");
       return real(...args);
     };
-    expect(() => withFileLock(file, () => 1)).toThrow("EBUSY");
+    expect(() => withFileLock(file, "config", () => 1)).toThrow("EBUSY");
     rmSync(`${file}.lock`, { recursive: true });
     hooks.rmdirSync = () => { throw new Error("no errno"); };
-    expect(() => withFileLock(file, () => 1)).toThrow("no errno");
+    expect(() => withFileLock(file, "config", () => 1)).toThrow("no errno");
   });
 });
 
@@ -510,7 +499,7 @@ describe("staging sweep (BE-L2)", () => {
     const foreign = staging(dir, "projects", STALE_LOCK_MS + 5000);
     mkdirSync(join(dir, "config.lock-junk.tmp"));
     age(join(dir, "config.lock-junk.tmp"), STALE_LOCK_MS + 5000);
-    expect(withFileLock(file, () => 5)).toBe(5);
+    expect(withFileLock(file, "config", () => 5)).toBe(5);
     expect(readdirSync(dir).sort()).toEqual([fresh, "config.lock-junk.tmp", foreign].sort());
   });
 
@@ -521,7 +510,7 @@ describe("staging sweep (BE-L2)", () => {
       if (String(args[0]) === dir) lockHeldDuringSweep = existsSync(`${file}.lock`);
       return real(...args);
     };
-    expect(withFileLock(file, () => 9)).toBe(9);
+    expect(withFileLock(file, "config", () => 9)).toBe(9);
     expect(lockHeldDuringSweep).toBe(false);
   });
 
@@ -532,13 +521,13 @@ describe("staging sweep (BE-L2)", () => {
       if (String(args[0]).endsWith(".tmp")) throw errno("EACCES");
       return real(...args);
     };
-    expect(withFileLock(file, () => 6)).toBe(6);
+    expect(withFileLock(file, "config", () => 6)).toBe(6);
     delete hooks.lstatSync;
     hooks.readdirSync = (real, ...args) => {
       if (String(args[0]) === dir) throw errno("EACCES");
       return real(...args);
     };
-    expect(withFileLock(file, () => 7)).toBe(7);
+    expect(withFileLock(file, "config", () => 7)).toBe(7);
     delete hooks.readdirSync;
     expect(readdirSync(dir)).toEqual([kept]);
   });

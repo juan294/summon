@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, statSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { isPresetName } from "./layout.js";
 import { CONFIG_DIR, LAYOUTS_DIR } from "./paths.js";
-import { PROJECT_NAME_RE as STRICT_PROJECT_NAME_RE } from "./validation.js";
+import { PROJECT_NAME_RE as STRICT_PROJECT_NAME_RE, PROJECT_NAME_RULE } from "./validation.js";
 import { atomicWrite } from "./utils.js";
 import { withFileLock } from "./file-lock.js";
 import { warn } from "./ui/output.js";
@@ -150,6 +150,56 @@ function parseCommentsFromString(content: string): Array<{ line: string; beforeK
 /** The largest config file Summon reads (1 MiB); `.summon` (trust.ts) and a project's package.json (ports.ts) share it. */
 export const MAX_CONFIG_FILE_BYTES = 1_048_576;
 
+/** Why readCappedRegularFile refused a file; each caller words its own refusal. */
+export type CappedReadRefusal = "not a regular file" | "larger than 1 MiB";
+
+function checkCappedRegularFile(stat: { isFile(): boolean; size: number }, refuse: (reason: CappedReadRefusal) => Error): void {
+  if (!stat.isFile()) throw refuse("not a regular file");
+  if (stat.size > MAX_CONFIG_FILE_BYTES) throw refuse("larger than 1 MiB");
+}
+
+/**
+ * SE-L1, SE-L3: the bounded read of a user-supplied file (`.summon`, a session file). It checks the path first (a
+ * symlink to a regular file is followed, for dotfile managers), so a FIFO, device or socket is refused without being
+ * opened: opening some devices has side effects. It then opens without blocking, checks the opened file again (the
+ * path can be swapped between the two checks) and reads at most MAX_CONFIG_FILE_BYTES + 1 bytes from that descriptor,
+ * so a file swapped or grown meanwhile cannot hang or exhaust Summon. Returns null when there is no file (ENOENT).
+ * Throws `refuse(reason)` for a FIFO, device, socket, directory or larger file; other errors (EACCES) propagate.
+ */
+export function readCappedRegularFile(path: string, refuse: (reason: CappedReadRefusal) => Error): string | null {
+  let fd: number;
+  try {
+    checkCappedRegularFile(statSync(path), refuse);
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return null;
+    // A socket cannot be opened at all.
+    if (code === "EOPNOTSUPP" || code === "ENXIO") throw refuse("not a regular file");
+    throw error;
+  }
+  try {
+    const stat = fstatSync(fd);
+    checkCappedRegularFile(stat, refuse);
+    let buffer = Buffer.alloc(stat.size + 1);
+    let length = 0;
+    for (;;) {
+      if (length === buffer.length) {
+        if (length > MAX_CONFIG_FILE_BYTES) throw refuse("larger than 1 MiB");
+        const grown = Buffer.alloc(Math.min(buffer.length * 2, MAX_CONFIG_FILE_BYTES + 1));
+        buffer.copy(grown);
+        buffer = grown;
+      }
+      const read = readSync(fd, buffer, length, buffer.length - length, null);
+      if (read === 0) break;
+      length += read;
+    }
+    return buffer.toString("utf-8", 0, length);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function readKVFile(path: string): Map<string, string> {
   let content: string;
   try {
@@ -257,7 +307,7 @@ function writeKV(file: string, map: Map<string, string>): void {
 /** Read authoritative bytes and comments only after acquiring the per-file lock. */
 function mutateKV<T>(file: string, mutate: (map: Map<string, string>) => { result: T; changed: boolean }): T {
   ensureConfig();
-  return withFileLock(file, () => {
+  return withFileLock(file, "config", () => {
     const map = readKVFile(file);
     const { result, changed } = mutate(map);
     if (changed) writeKV(file, map);
@@ -269,7 +319,7 @@ function mutateKV<T>(file: string, mutate: (map: Map<string, string>) => { resul
 
 export function addProject(name: string, path: string): void {
   if (!STRICT_PROJECT_NAME_RE.test(name)) {
-    throw new Error(`Invalid project name: "${name}". Names must start with a letter, digit, or underscore, contain only letters, digits, and "_.-", and be 1-64 chars.`);
+    throw new Error(`Invalid project name: "${name}". Names must ${PROJECT_NAME_RULE}.`);
   }
   const resolvedPath = resolve(path);
   mutateKV(PROJECTS_FILE, (projects) => {

@@ -13,9 +13,19 @@ vi.mock("node:fs", () => ({
     throw new Error("fixture absent");
   }),
 }));
+// W3-S C: focus reads the record file once (readRecordFile) and resolves that record (resolveRecordStatus). The record
+// mock gives the record; the resolve mock returns it as the resolved status, as the old readStatus mock did.
 const mockReadStatus = vi.fn();
+const mockResolve = vi.fn((_project: string, record: unknown) => record);
 vi.mock("./status.js", () => ({
-  readStatus: (...args: unknown[]) => mockReadStatus(...args),
+  resolveRecordStatus: (...args: [string, unknown]) => mockResolve(...args),
+}));
+vi.mock("./status-record.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./status-record.js")>()),
+  readRecordFile: (project: string) => {
+    const record: unknown = mockReadStatus(project);
+    return record ? { kind: "record", record } : { kind: "absent" };
+  },
 }));
 
 const { focusWorkspace } = await import("./workspace-focus.js");
@@ -39,8 +49,9 @@ describe("focusWorkspace", () => {
     mockReadStatus.mockReturnValue({native:{rootTerminalId:id,panes:[{name:"editor",terminalId:id}]}});
     mockExecFileSync.mockReturnValue(JSON.stringify({focused:true,terminalId:id}));
     expect(focusWorkspace("api")).toEqual({kind:"focused",terminalId:id});
-    // AR-M3: focus reads with reconciliation, as every status read did before the reader split.
+    // AR-M3: focus reads with reconciliation (no read options), as every status read did before the reader split.
     expect(mockReadStatus).toHaveBeenCalledWith("api");
+    expect(mockResolve.mock.calls).toEqual([["api", { native: { rootTerminalId: id, panes: [{ name: "editor", terminalId: id }] } }]]);
   });
   it("returns unavailable when native identity or permission fails", () => {
     expect(focusWorkspace("api").kind).toBe("unavailable");

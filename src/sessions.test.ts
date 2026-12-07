@@ -13,7 +13,7 @@ vi.mock("./paths.js", async (importOriginal) => {
 
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
-  return { ...fs, readFileSync: vi.fn(fs.readFileSync), writeFileSync: vi.fn(fs.writeFileSync), renameSync: vi.fn(fs.renameSync), statSync: vi.fn(fs.statSync), fstatSync: vi.fn(fs.fstatSync), readSync: vi.fn(fs.readSync) };
+  return { ...fs, readFileSync: vi.fn(fs.readFileSync), writeFileSync: vi.fn(fs.writeFileSync), renameSync: vi.fn(fs.renameSync), statSync: vi.fn(fs.statSync), openSync: vi.fn(fs.openSync), fstatSync: vi.fn(fs.fstatSync), readSync: vi.fn(fs.readSync) };
 });
 
 // Mock node:path so we can spy on resolve for the traversal-guard test
@@ -304,6 +304,17 @@ describe("readSession refuses what is not a session file (SE-L3, #741)", () => {
     }
   });
 
+  it("refuses a socket swapped in after the path check, whose open fails, like .summon (EOPNOTSUPP, ENXIO)", () => {
+    fs.writeFileSync(sessionPath("socket"), "api\n");
+    for (const code of ["EOPNOTSUPP", "ENXIO"]) {
+      // The path check saw a regular file; the open reaches a socket, which cannot be opened.
+      vi.mocked(fs.openSync).mockImplementationOnce(() => {
+        throw Object.assign(new Error(`${code}: operation not supported on socket`), { code });
+      });
+      expect(() => readSession("socket")).toThrow(`Session file ${sessionPath("socket")} is not a regular file. A session must be a regular file (a symlink to one is fine).`);
+    }
+  });
+
   it("refuses a file that grew past 1 MiB after the checks, reading at most 1 MiB + 1 byte", () => {
     fs.writeFileSync(sessionPath("grown"), "api\n".repeat(300_000));
     // Both checks saw a 4-byte file; the file holds 1.2 MB when it is read.
@@ -342,7 +353,8 @@ describe("readSession refuses what is not a session file (SE-L3, #741)", () => {
     } catch (error) {
       message = (error as Error).message;
     }
-    expect(message).toBe(`Session file ${sessionPath("foreign")}, line 3: not a project name (letters, digits and "_.-", 1-64 characters).`);
+    // W3-S P: the rule is said in validation.ts's words (PROJECT_NAME_RULE), as `summon add` and a project argument say it.
+    expect(message).toBe(`Session file ${sessionPath("foreign")}, line 3: not a project name. Names must start with a letter, digit, or underscore, contain only letters, digits, and "_.-", and be 1-64 chars.`);
     expect(message).not.toContain("pwned");
   });
 

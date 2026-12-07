@@ -53,8 +53,9 @@ vi.mock("node:os", () => ({
 // SE-L5: a pass-through lock that records when the trust DB transaction starts and ends.
 const lockEvents = vi.hoisted(() => [] as string[]);
 vi.mock("./file-lock.js", () => ({
-  withFileLock: <T>(file: string, action: () => T): T => {
-    lockEvents.push(`lock ${file}`);
+  withFileLock: <T>(file: string, label: string, action: () => T): T => {
+    // W3-S G: the caller names its lock for the timeout message.
+    lockEvents.push(`lock ${file}`, `label ${label}`);
     try { return action(); } finally { lockEvents.push(`unlock ${file}`); }
   },
 }));
@@ -351,6 +352,35 @@ describe("assertTrusted", () => {
     });
 
     expect(() => assertTrusted("/some/dir")).not.toThrow();
+  });
+});
+
+// W3-S B: assertTrusted reads .summon once and checks those bytes, so the bytes it reports are the bytes it checked and
+// no second read can see a different file.
+describe("assertTrusted reads .summon once", () => {
+  const summonReads = () => mockReadFileSync.mock.calls.filter((call) => String(call[0]).endsWith(".summon")).length;
+
+  it("passes a .summon whose content is trusted, after one read", () => {
+    const content = "editor = vim\n";
+    mockExistsSync.mockReturnValue(true);
+    mockReadFileSync.mockImplementation((p: string) => (p.endsWith(".summon") ? content : JSON.stringify({ "/some/dir": sha256(content) })));
+    expect(() => assertTrusted("/some/dir")).not.toThrow();
+    expect(summonReads()).toBe(1);
+  });
+
+  it("refuses an untrusted .summon after one read, carrying exactly the bytes it read", () => {
+    const reads = ["editor = vim\n", "editor = trusted-later\n"];
+    mockExistsSync.mockImplementation((p: string) => p.endsWith(".summon") || p === TRUST_FILE);
+    mockReadFileSync.mockImplementation((p: string) => {
+      if (p.endsWith(".summon")) return reads.shift();
+      // Only the second version is trusted: a second read would pass the check with bytes nobody reported.
+      return JSON.stringify({ "/some/dir": sha256("editor = trusted-later\n") });
+    });
+    let caught: unknown;
+    try { assertTrusted("/some/dir"); } catch (error) { caught = error; }
+    expect(caught).toBeInstanceOf(UntrustedSummonError);
+    expect(caught).toMatchObject({ content: "editor = vim\n", changed: true });
+    expect(summonReads()).toBe(1);
   });
 });
 
@@ -1084,7 +1114,7 @@ describe("SE-L5: a trust grant is one locked read-modify-write of trust.json", (
     }
     const start = lockEvents.indexOf(`lock ${TRUST_FILE}`);
     expect(start).toBeGreaterThanOrEqual(0);
-    expect(lockEvents.slice(start)).toEqual([`lock ${TRUST_FILE}`, "read db", `publish ${TRUST_FILE}`, `unlock ${TRUST_FILE}`]);
+    expect(lockEvents.slice(start)).toEqual([`lock ${TRUST_FILE}`, "label trust", "read db", `publish ${TRUST_FILE}`, `unlock ${TRUST_FILE}`]);
     expect(writtenTrustDbAfterLock()).toEqual({ ...other, "/proj": sha256("editor = vim\n") });
   });
 

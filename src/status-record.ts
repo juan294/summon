@@ -104,14 +104,8 @@ export function recordUnreadable(project: string, directory?: string): string {
  */
 export type UnknownCause = "rex" | "record-unreadable" | "other";
 
-/** The cause of an `unknown` row: an unreadable record first (its launches are Rex launches too), then the backend. */
-export function unknownCause(row: { backend?: BackendId | undefined; recordUnreadable?: boolean | undefined }): UnknownCause {
-  if (row.recordUnreadable) return "record-unreadable";
-  return row.backend === "rex" ? "rex" : "other";
-}
-
 /** The one wording every consumer prints for an `unknown` workspace (plan P10); the advice fits the cause. */
-export function unverifiedMessage(project: string, reason: string | undefined, cause: UnknownCause = "rex"): string {
+export function unverifiedMessage(project: string, reason: string | undefined, cause: UnknownCause): string {
   const what = `[${project}] could not be verified: ${reason ?? "no liveness information"}.`;
   if (cause === "record-unreadable") return what;
   return cause === "rex" ? `${what} Open the Rex app and retry, or run summon doctor.` : `${what} Run summon doctor.`;
@@ -133,9 +127,12 @@ export function liveUptime(state: WorkspaceState, startedAt: string): number | n
   return isLiveState(state) && !Number.isNaN(started) ? Date.now() - started : null;
 }
 
-/** A row whose liveness could not be read: `unknown`, with the reason and any notices carried so far. */
-export function unknownRow(record: StatusRow, reason: string, notices: string[] = []): ResolvedStatus {
-  return { ...record, state: "unknown", uptime: null, reason, ...(notices.length > 0 ? { notices } : {}) };
+/**
+ * A row whose liveness could not be read: `unknown`, with the reason, what can settle it (BE-L1: the backend's own,
+ * unless the caller names another, such as an unreadable record) and any notices carried so far.
+ */
+export function unknownRow(record: StatusRow, reason: string, notices: string[] = [], cause: UnknownCause = record.backend === "rex" ? "rex" : "other"): ResolvedStatus {
+  return { ...record, state: "unknown", uptime: null, reason, cause, ...(notices.length > 0 ? { notices } : {}) };
 }
 
 /** Who may write the shared record (plan §3 "Status write protocol"). */
@@ -236,10 +233,22 @@ export function readRecordFile(projectName: string): RecordFile {
   return record ? { kind: "record", record } : unreadable(data);
 }
 
+/** The record of a record file as `readRecordFile` gives it, or null when there is none or it does not parse. */
+export function recordOf(file: RecordFile): WorkspaceStatus | null {
+  return file.kind === "record" ? file.record : null;
+}
+
 /** The parsed record, or null when there is none or it does not parse (`readRecordFile` tells the two apart). */
 export function readStatusRecord(projectName: string): WorkspaceStatus | null {
-  const file = readRecordFile(projectName);
-  return file.kind === "record" ? file.record : null;
+  return recordOf(readRecordFile(projectName));
+}
+
+/**
+ * BE-L1: what a command that needs the record (`focus`, `inspect`, `title`, `clean`) says when the record file exists
+ * but does not parse: the `unknown` row a status read lists, with its fix. Undefined when the file parses or is absent.
+ */
+export function unreadableRecordMessage(project: string, file: RecordFile): string | undefined {
+  return file.kind === "unreadable" ? unverifiedMessage(project, recordUnreadable(project, file.directory), "record-unreadable") : undefined;
 }
 
 /**
@@ -269,7 +278,7 @@ export function withOwnedRecord(
   mkdirSync(STATUS_DIR, { recursive: true, mode: 0o700 });
   statusTestHooks.beforeLock?.();
   try {
-    return withFileLock(file, () => {
+    return withFileLock(file, "status record", () => {
       const exists = existsSync(file);
       const current = exists ? readStatusRecord(projectName) : null;
       if (expectation !== "replace") {
@@ -446,12 +455,11 @@ export function parseWorkspaceStatus(raw: unknown, file = "status record"): Work
   if (typeof raw !== "object" || raw === null) return null;
 
   const d = raw as Record<string, unknown>;
-  const shownFile = escapeControlChars(file);
 
   // BE-M2 #491: gracefully handle future schema versions — warn and return null
   // BE-M5 #606: emit an unconditional stderr warning so users know to upgrade
   if (typeof d["version"] === "number" && d["version"] > 1) {
-    process.stderr.write(`summon: warning: ${shownFile} was written by a newer summon; upgrade to read it\n`);
+    process.stderr.write(`summon: warning: ${escapeControlChars(file)} was written by a newer summon; upgrade to read it\n`);
     debugLog(`parseWorkspaceStatus: unrecognised future schema version ${d["version"]}; returning null`);
     return null;
   }
@@ -468,7 +476,8 @@ export function parseWorkspaceStatus(raw: unknown, file = "status record"): Work
   // Otherwise the record keeps empty panes rather than being rejected.
   const validPanes = isPaneNameList(d["panes"]) ? d["panes"] : [];
 
-  const warn = (message: string) => process.stderr.write(`summon: warning: ${shownFile}: ${message}\n`);
+  // The path is escaped only when a warning is printed (BE-L3).
+  const warn = (message: string) => process.stderr.write(`summon: warning: ${escapeControlChars(file)}: ${message}\n`);
 
   let launchId: string | undefined;
   if (d["launchId"] !== undefined) {

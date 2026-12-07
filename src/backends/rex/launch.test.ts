@@ -699,7 +699,7 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     const cli = fakeCli({ "ls": () => ok("ls", { sessions: [] }) });
     writeLaunchManifest(manifestFor());
     writePane(ID, "editor", SESSION, blockId(1));
-    const held = withFileLock(launchLockFile("chapa"), () => adoptOrphans("chapa", depsFor({ [SERVER]: cli })));
+    const held = withFileLock(launchLockFile("chapa"), "launch", () => adoptOrphans("chapa", depsFor({ [SERVER]: cli })));
     expect(held.join(" ")).not.toContain("removed the files");
     expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
     // Expired: this process's token, older than the launch lock's stale bound.
@@ -824,11 +824,12 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
   });
 
   // BE-L1 (#738): an unreadable record (a newer Summon's, a hand edit) is never overwritten or treated as absent by a read,
-  // and the notice says so instead of pointing at a concurrent launch that does not exist.
+  // and the notice says so instead of pointing at a concurrent launch that does not exist. W3-S O: it gives the same
+  // replace hint as status, clean and focus (the recorded directory when the file has one).
   it.each([
-    ["a newer Summon's record", JSON.stringify({ ...recordFor(ID2), version: 2 })],
-    ["a record that is not JSON", "{ not json"],
-  ])("keeps the files and says the record is unreadable when it is %s", (_what, raw) => {
+    ["a newer Summon's record", JSON.stringify({ ...recordFor(ID2), version: 2 }), "run summon '/Users/me/code/chapa' to replace it"],
+    ["a record that is not JSON", "{ not json", "launch chapa again to replace it"],
+  ])("keeps the files and says the record is unreadable when it is %s", (_what, raw, hint) => {
     writeLaunchManifest(manifestFor());
     writePane(ID, "editor", SESSION, blockId(1));
     mkdirSync(STATUS_DIR, { recursive: true });
@@ -841,7 +842,7 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     } finally {
       stderr.mockRestore();
     }
-    expect(notices).toEqual(["chapa record unreadable; nothing adopted or removed until a launch of chapa replaces it"]);
+    expect(notices).toEqual([`chapa record unreadable; ${hint}; nothing adopted or removed until then`]);
     expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
     expect(readFileSync(recordFile, "utf8")).toBe(raw);
   });

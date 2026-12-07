@@ -1784,11 +1784,12 @@ describe("handoff on the four states (plan P10, Phase 4)", () => {
   });
 
   // BE-L1 follow-up: the advice after the reason fits the cause; only a Rex row is settled in Rex.
+  // W3-S D: the reader sets `cause` when it builds an unknown row (status.ts, rex/read.ts); these rows carry it as built.
   it.each([
-    ["an unreadable record (the reason names the fix)", { reason: "record unreadable; run summon '/tmp/myapp' to replace it", recordUnreadable: true as const }, "[myapp] could not be verified: record unreadable; run summon '/tmp/myapp' to replace it."],
-    ["a Rex launch beside an unreadable record", { backend: "rex" as const, reason: "unverified launch; record unreadable; run summon '/tmp/myapp' to replace it", recordUnreadable: true as const }, "[myapp] could not be verified: unverified launch; record unreadable; run summon '/tmp/myapp' to replace it."],
-    ["a Ghostty row", { backend: "ghostty" as const, reason: "unverified launch" }, "[myapp] could not be verified: unverified launch. Run summon doctor."],
-    ["a Rex row", { backend: "rex" as const, reason: "server unreachable" }, "[myapp] could not be verified: server unreachable. Open the Rex app and retry, or run summon doctor."],
+    ["an unreadable record (the reason names the fix)", { reason: "record unreadable; run summon '/tmp/myapp' to replace it", cause: "record-unreadable" as const }, "[myapp] could not be verified: record unreadable; run summon '/tmp/myapp' to replace it."],
+    ["a Rex launch beside an unreadable record", { backend: "rex" as const, reason: "unverified launch; record unreadable; run summon '/tmp/myapp' to replace it", cause: "record-unreadable" as const }, "[myapp] could not be verified: unverified launch; record unreadable; run summon '/tmp/myapp' to replace it."],
+    ["a Ghostty row", { backend: "ghostty" as const, reason: "unverified launch", cause: "other" as const }, "[myapp] could not be verified: unverified launch. Run summon doctor."],
+    ["a Rex row", { backend: "rex" as const, reason: "server unreachable", cause: "rex" as const }, "[myapp] could not be verified: server unreachable. Open the Rex app and retry, or run summon doctor."],
   ])("Enter on an unknown row of %s gives advice that fits it", async (_label, fields, message) => {
     listProjects.mockReturnValue([["myapp", "/tmp/myapp"]]);
     readAllStatuses.mockReturnValue([makeResolvedStatus({ project: "myapp", state: "unknown", uptime: null, ...fields })]);

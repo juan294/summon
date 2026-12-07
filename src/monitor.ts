@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import type { Socket } from "node:net";
 import { sym } from "./ui/symbols.js";
 import { readMaySpawn, readAllStatuses, rexBinaryPath, readProjectStatus, getGitBranch, statusesMaySpawn, recordedProjectNames, compareStatuses, readProjectStatuses } from "./status.js";
-import { isLiveState as isLiveWorkspaceState, unknownCause, unverifiedMessage } from "./status-record.js";
+import { isLiveState as isLiveWorkspaceState, unverifiedMessage } from "./status-record.js";
 import type { UnknownCause } from "./status-record.js";
 import type { ProgramState } from "./backends/rex/status.js";
 import type { ResolvedStatus } from "./status.js";
@@ -10,7 +10,7 @@ import { listProjects } from "./config.js";
 import { bold, dim, green, red, yellow, cyan, invert } from "./ui/ansi.js";
 import { getDisplayWidth, truncate } from "./ui/width.js";
 import { escapeControlChars } from "./ui/sanitize.js";
-import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled, debugLog, isDebug } from "./utils.js";
+import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled, debugLog, isDebug, isInteractiveTerminal } from "./utils.js";
 import { createMonitorInputDecoder, type MonitorInput } from "./monitor-input.js";
 import { createMonitorVisibility, type VisibilityEffects } from "./monitor-visibility.js";
 import { selfInvocation } from "./self.js";
@@ -334,7 +334,7 @@ function statusToRow(name: string, directory: string, status: ResolvedStatus): P
     ...(status.reason ? { reason: status.reason } : {}),
     ...(status.notices && status.notices.length > 0 ? { notices: status.notices } : {}),
     ...(status.programStatus ? { programStatus: status.programStatus.state } : {}),
-    ...(state === "unknown" ? { cause: unknownCause(status) } : {}),
+    ...(state === "unknown" && status.cause ? { cause: status.cause } : {}),
   };
 }
 
@@ -601,14 +601,19 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
           "",
           `  ${dim("Press any key to dismiss...")}`,
         ];
+
+  /** The help screen; UX-L6: the polling fallback is told here, in plain words, not in the footer. */
+  function helpScreen(fallback: boolean): string {
+    const pollNote = fallback ? [`  ${dim(`Auto-refresh: every ${REFRESH_INTERVAL_MS / 1000}s, also while the monitor is hidden`)}`, ""] : [];
+    return [...helpLines.slice(0, -1), ...pollNote, ...helpLines.slice(-1)].join("\n");
+  }
+
   function render(fullClear = false): void {
     if (!current(session) || session.hidden) return;
     const availableRows = Math.max(1, getHeight() - 4);
     if (selectedIndex >= scrollStart + availableRows) scrollStart = selectedIndex - availableRows + 1;
     else if (selectedIndex < scrollStart) scrollStart = selectedIndex;
-    // UX-L6: the polling fallback is told here, in plain words, not in the footer.
-    const pollNote = session.fallback ? [`  ${dim(`Auto-refresh: every ${REFRESH_INTERVAL_MS / 1000}s, also while the monitor is hidden`)}`, ""] : [];
-    const screen = ui === "help" ? [...helpLines.slice(0, -1), ...pollNote, ...helpLines.slice(-1)].join("\n")
+    const screen = ui === "help" ? helpScreen(session.fallback)
       : ui === "error" ? errorLines.join("\n")
       : renderScreen(rows, selectedIndex, getWidth(), getHeight(), { scrollStart, staleNote: staleNote() });
     if (!fullClear && !session.dirty && screen === prevFrame) return;
@@ -683,11 +688,13 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     // Schedule before writing: a terminal can respond synchronously in an IO harness.
     for (const wire of effects.writes) process.stdout.write(wire);
     if (effects.refresh) { refresh(); if (ui !== "dashboard") render(); }
-    else if (!wasFallback && s.fallback) render();
-    if (!wasFallback && s.fallback && isDebug()) {
-      debugLog(VISIBILITY_FALLBACK_DEBUG);
-      // The line lands under the frame on the alternate screen: the next frame repaints in full (U3-3 review R1).
-      s.dirty = true;
+    if (!wasFallback && s.fallback) {
+      if (!effects.refresh) render();
+      if (isDebug()) {
+        debugLog(VISIBILITY_FALLBACK_DEBUG);
+        // The line lands under the frame on the alternate screen: the next frame repaints in full (U3-3 review R1).
+        s.dirty = true;
+      }
     }
   }
 
@@ -753,7 +760,7 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     const owner: Session = {
       generation: ++generation, disposed: false, hidden: false, fallback: false, dirty: true,
       wasRaw: !!process.stdin.isRaw, decoder: createMonitorInputDecoder(),
-      visibility: createMonitorVisibility(!!process.stdin.isTTY && !!process.stdout.isTTY && process.env["SUMMON_NO_VISIBILITY"] !== "1"),
+      visibility: createMonitorVisibility(isInteractiveTerminal() && process.env["SUMMON_NO_VISIBILITY"] !== "1"),
       refreshTimer: null, visibilityTimer: null, inputTimer: null,
       onSigint: () => onSignal(owner, 130),
       onSigterm: () => onSignal(owner, 143),
@@ -783,7 +790,7 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     const isActive = isLiveState(selected.state);
     try {
       // Plan P10: an unknown workspace is never launched over or focused; the reason is shown.
-      if (selected.state === "unknown") throw new Error(unverifiedMessage(selected.name, selected.reason, selected.cause));
+      if (selected.state === "unknown") throw new Error(unverifiedMessage(selected.name, selected.reason, selected.cause ?? "other"));
       if (isActive) {
         const { focusWorkspace } = await import("./workspace-focus.js");
         const result = focusWorkspace(selected.name, undefined, selected.directory);

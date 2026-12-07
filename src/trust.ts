@@ -9,11 +9,11 @@
  */
 
 import { createHash } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, mkdirSync, realpathSync, statSync, type Stats } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { atomicWrite, confirm, PromptCancelled } from "./utils.js";
+import { atomicWrite, confirm, isInteractiveTerminal, PromptCancelled } from "./utils.js";
 import { TRUST_FILE, CONFIG_DIR } from "./paths.js";
-import { MAX_CONFIG_FILE_BYTES } from "./config.js";
+import { readCappedRegularFile } from "./config.js";
 import { withFileLock } from "./file-lock.js";
 import { escapeControlChars, unicodeEscape } from "./ui/sanitize.js";
 import { fail } from "./ui/output.js";
@@ -59,54 +59,13 @@ export class SummonFileRefusedError extends SummonError {
 }
 
 /**
- * SE-L1: the one way `.summon` is read. It checks the path first (a symlink to a regular file is followed, for
- * dotfile managers), so a FIFO, device or socket is refused without being opened: opening some devices has side
- * effects. It then opens without blocking, checks the opened file again (the path can be swapped between the two
- * checks) and reads at most MAX_CONFIG_FILE_BYTES (the cap of Summon's own config files) from that descriptor, so a
- * file swapped or grown meanwhile cannot hang or exhaust Summon. Returns null when there is no file (ENOENT). Throws SummonFileRefusedError for a FIFO,
- * device, socket, directory or larger file; other errors (EACCES) propagate.
+ * SE-L1: the one way `.summon` is read: config.ts readCappedRegularFile (path check, non-blocking open, check of the
+ * opened file, read of at most MAX_CONFIG_FILE_BYTES + 1 bytes). Returns null when there is no file (ENOENT). Throws
+ * SummonFileRefusedError for a FIFO, device, socket, directory or larger file; other errors (EACCES) propagate.
  */
 export function readSummonFile(dir: string): string | null {
   const path = join(dir, ".summon");
-  let pathStat: Stats;
-  try {
-    pathStat = statSync(path);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
-  if (!pathStat.isFile()) throw new SummonFileRefusedError(path, "not a regular file");
-  let fd: number;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return null;
-    // A socket cannot be opened at all.
-    if (code === "EOPNOTSUPP" || code === "ENXIO") throw new SummonFileRefusedError(path, "not a regular file");
-    throw error;
-  }
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile()) throw new SummonFileRefusedError(path, "not a regular file");
-    if (stat.size > MAX_CONFIG_FILE_BYTES) throw new SummonFileRefusedError(path, "larger than 1 MiB");
-    let buffer = Buffer.alloc(stat.size + 1);
-    let length = 0;
-    for (;;) {
-      if (length === buffer.length) {
-        if (length > MAX_CONFIG_FILE_BYTES) throw new SummonFileRefusedError(path, "larger than 1 MiB");
-        const grown = Buffer.alloc(Math.min(buffer.length * 2, MAX_CONFIG_FILE_BYTES + 1));
-        buffer.copy(grown);
-        buffer = grown;
-      }
-      const read = readSync(fd, buffer, length, buffer.length - length, null);
-      if (read === 0) break;
-      length += read;
-    }
-    return buffer.toString("utf-8", 0, length);
-  } finally {
-    closeSync(fd);
-  }
+  return readCappedRegularFile(path, (reason) => new SummonFileRefusedError(path, reason));
 }
 
 /** Mtime-based cache: avoid rehashing on every launch when the file hasn't changed. */
@@ -210,7 +169,7 @@ function normalizeDir(dir: string): string {
 /** The only trust DB writer: one locked read-modify-write (SE-L5), published atomically (BE-M3), so concurrent grants all persist. */
 function storeTrust(normalizedDir: string, hash: string): void {
   mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
-  withFileLock(TRUST_FILE, () => {
+  withFileLock(TRUST_FILE, "trust", () => {
     const db = loadTrustDb();
     db[normalizedDir] = hash;
     atomicWrite(TRUST_FILE, JSON.stringify(db, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });
@@ -262,35 +221,20 @@ export function assertTrustedContent(targetDir: string, content: string): void {
  */
 export function assertTrusted(targetDir: string, opts?: { skip?: boolean }): void {
   if (opts?.skip) return;
-  const normalizedDir = normalizeDir(targetDir);
-  const summonPath = join(targetDir, ".summon");
-  if (!existsSync(summonPath)) return;
-  // If we can't determine the hash (e.g., permission error), skip the check
-  // rather than blocking. A SummonError is only thrown when we can positively
-  // confirm the file is untrusted.
-  let trusted: boolean;
-  try {
-    trusted = isTrusted(targetDir);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return; // file vanished between existsSync and read → nothing to check
-    if (err instanceof SummonFileRefusedError) throw err; // SE-L1: a FIFO, device or oversized file, said as such
-    // All other errors (non-OS errors like TypeError, or OS errors like EACCES) → fail closed
-    throw new Error(
-      `Cannot verify trust for this project; run 'summon trust ${normalizedDir}' to re-establish`,
-      { cause: err },
-    );
-  }
-  if (trusted) return;
-
-  // Untrusted: the error carries bytes it checked (UntrustedSummonError), so `session --all` skips the project and the
-  // trust prompt trusts exactly those bytes. They are read once more and checked again: the file can change meanwhile.
+  // A `.summon` the existence check cannot see (absent, a symlink loop, a directory without search permission) is no
+  // project config. Otherwise one read, then the check of exactly those bytes: an untrusted file's error
+  // (UntrustedSummonError) carries them, so `session --all` skips the project and the trust prompt trusts what was
+  // checked. Errors other than a refusal (EACCES on the file, or a non-OS error) fail closed.
+  if (!existsSync(join(targetDir, ".summon"))) return;
   let content: string | null;
   try {
     content = readSummonFile(targetDir);
   } catch (err) {
-    if (err instanceof SummonFileRefusedError) throw err;
-    throw new Error(`Cannot verify trust for this project; run 'summon trust ${normalizedDir}' to re-establish`, { cause: err });
+    if (err instanceof SummonFileRefusedError) throw err; // SE-L1: a FIFO, device or oversized file, said as such
+    throw new Error(
+      `Cannot verify trust for this project; run 'summon trust ${normalizeDir(targetDir)}' to re-establish`,
+      { cause: err },
+    );
   }
   if (content !== null) assertTrustedContent(targetDir, content);
 }
@@ -304,7 +248,7 @@ export interface TrustPromptIO {
 }
 
 const terminalIO = (): TrustPromptIO => ({
-  interactive: !!process.stdin.isTTY && !!process.stdout.isTTY,
+  interactive: isInteractiveTerminal(),
   confirm,
   write: (text) => { process.stdout.write(text); },
 });

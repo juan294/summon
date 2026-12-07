@@ -26,7 +26,7 @@ const LIMITATION = "Rex has no conditional destroy: anything added to it after t
 
 /** The pre-flight for a Rex status (the record port is chosen from a Rex record, so a status is always present). */
 function gateOf(project: string, status: ResolvedStatus | null): RexCommandGate {
-  if (!status) return { ok: false, failure: { kind: "unavailable", code: "missing", reason: unverifiedMessage(project, "nothing is recorded") } };
+  if (!status) return { ok: false, failure: { kind: "unavailable", code: "missing", reason: unverifiedMessage(project, "nothing is recorded", "rex") } };
   return rexCommandGate(project, status);
 }
 
@@ -97,7 +97,7 @@ function closeRex(project: string, record: Parameters<WorkspaceBackend["close"]>
   const cli = createRexCli(requireRexBinary(), identity.server);
   const state = sessionState(cli, identity, project);
   if (state.state === "unknown") {
-    fail(unverifiedMessage(project, state.reason));
+    fail(unverifiedMessage(project, state.reason, "rex"));
     process.exit(2);
   }
   if (state.reason === SESSION_GONE) {
@@ -110,7 +110,7 @@ function closeRex(project: string, record: Parameters<WorkspaceBackend["close"]>
   // names the live panes for a refusal or confirms the session is still empty (P17: small window, not zero).
   const recheck = viewSession(cli, identity.sessionId);
   if (!recheck.ok) {
-    fail(unverifiedMessage(project, recheck.reason));
+    fail(unverifiedMessage(project, recheck.reason, "rex"));
     process.exit(2);
   }
   const names = liveNames(identity, recheck.view);
