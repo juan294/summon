@@ -10,7 +10,7 @@ import type { RunRexAsyncOptions } from "./cli.js";
 import { classifyRexFailure } from "./errors.js";
 import { asRecord } from "./types.js";
 import type { RexBlockIdentity, RexOp, RexResult } from "./types.js";
-import { PORTS_CALL_TIMEOUT_MS, PORTS_DESCRIBE_ARGV, PORTS_UNSUPPORTED, PORTS_TIMED_OUT, NO_PORTS_METHOD_RE, parsePortsReply, portsCapability, summarizePortReplies } from "./ports-reply.js";
+import { PORTS_CALL_TIMEOUT_MS, PORTS_DESCRIBE_ARGV, PORTS_UNSUPPORTED, PORTS_TIMED_OUT, NO_PORTS_METHOD_RE, parsePortsReply, summarizePortReplies } from "./ports-reply.js";
 import type { PaneReply } from "./ports-reply.js";
 
 export { PANE_PORTS_UNSUPPORTED, PORTS_METHOD, PORTS_CALL_TIMEOUT_MS, PORTS_UNSUPPORTED, PORTS_TIMED_OUT, NO_PORTS_METHOD_RE, parsePortsReply } from "./ports-reply.js";
@@ -51,8 +51,8 @@ function bounded(op: RexOp, argv: readonly string[], target: LiveTarget, budget:
 function capabilityOf(target: LiveTarget, budget: LiveBudget, run: RexAsyncRunner): Promise<Capability> {
   return budget.scratch(`rex-ports:${target.binary}\n${target.server}`, async (): Promise<Capability> => {
     const described = await bounded("api-describe", PORTS_DESCRIBE_ARGV, target, budget, run);
-    const capability = portsCapability(described);
-    if (capability !== "failed" || described.ok) return { kind: capability === "no" ? "no" : "yes" };
+    if (described.ok) return { kind: "yes" };
+    if (described.kind === "not-found") return { kind: "no" };
     return { kind: "failed", reason: describedReason(described, budget) };
   });
 }
