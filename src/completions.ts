@@ -142,8 +142,8 @@ const PRESET_NAMES = getPresetNames().join(" ");
  * Summon itself accepts: layouts and sessions (LAYOUT_NAME_RE), projects (PROJECT_NAME_RE). The patterns are
  * valid POSIX extended regular expressions. zsh `compadd -a` and fish `(...)` candidates are never re-evaluated.
  */
-const BASH_LAYOUT_FILTER = `grep -E '${LAYOUT_NAME_RE.source}'`;
-const BASH_PROJECT_FILTER = `grep -E '${PROJECT_NAME_RE.source}'`;
+const BASH_LAYOUT_FILTER = `command grep -E '${LAYOUT_NAME_RE.source}'`;
+const BASH_PROJECT_FILTER = `command grep -E '${PROJECT_NAME_RE.source}'`;
 
 export function generateZshCompletion(): string {
   const configKeys = VALID_KEYS.join(" ");

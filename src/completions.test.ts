@@ -645,8 +645,15 @@ describe("layout preset parity across shells (FE-M3)", () => {
       'local -a custom_layouts=(${(f)"$(summon layout list --names 2>/dev/null)"})',
     );
     expect(layoutValues["zsh"]!()).toContain("$custom_layouts");
-    expect(generateBashCompletion()).toContain("custom_layouts=$(summon layout list --names 2>/dev/null | grep -E '^[a-zA-Z][a-zA-Z0-9_-]*$')");
+    expect(generateBashCompletion()).toContain("custom_layouts=$(summon layout list --names 2>/dev/null | command grep -E '^[a-zA-Z][a-zA-Z0-9_-]*$')");
     expect(layoutValues["bash"]!()).toContain("$custom_layouts");
+  });
+
+  test("bash filters names with the grep binary, never a user's grep alias or function", () => {
+    // An alias such as grep='grep --color=always' would put escape codes into the candidates.
+    const script = generateBashCompletion();
+    expect(script).toMatch(/\| command grep -E /);
+    expect(script).not.toMatch(/\| grep /);
   });
 
   test("fish offers custom layouts for --layout and set layout", async () => {
