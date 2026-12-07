@@ -50,11 +50,8 @@ export function listSessions(): string[] {
  * SE-L3: a session file Summon refuses to read. A SummonError, so the top level prints it as a branded error without the
  * debug hint, like an untrusted `.summon`; the path is escaped because the sessions directory comes from HOME.
  */
-export class SessionFileRefusedError extends SummonError {
-  constructor(path: string, reason: string) {
-    super(`Session file ${escapeControlChars(path)}${reason}`);
-    this.name = "SessionFileRefusedError";
-  }
+function sessionFileRefused(path: string, reason: string): SummonError {
+  return new SummonError(`Session file ${escapeControlChars(path)}${reason}`);
 }
 
 const NOT_REGULAR = " is not a regular file. A session must be a regular file (a symlink to one is fine).";
@@ -71,7 +68,7 @@ const TOO_LARGE = " is larger than 1 MiB.";
 export function readSession(name: string): string[] | null {
   const p = sessionPath(name);
   const content = readCappedRegularFile(p, (reason) =>
-    new SessionFileRefusedError(p, reason === "not a regular file" ? NOT_REGULAR : TOO_LARGE));
+    sessionFileRefused(p, reason === "not a regular file" ? NOT_REGULAR : TOO_LARGE));
   if (content === null) return null;
   const projects: string[] = [];
   const lines = content.replace(/\r\n?/g, "\n").split("\n");
@@ -80,7 +77,7 @@ export function readSession(name: string): string[] | null {
     if (!line) continue;
     if (line.startsWith("#")) continue;
     if (!PROJECT_NAME_RE.test(line)) {
-      throw new SessionFileRefusedError(p, `, line ${index + 1}: not a project name (letters, digits and "_.-", 1-64 characters).`);
+      throw sessionFileRefused(p, `, line ${index + 1}: not a project name (letters, digits and "_.-", 1-64 characters).`);
     }
     projects.push(line);
   }
