@@ -3877,14 +3877,14 @@ describe("UX-L2 (#519): single-launch spinner", () => {
     }
   });
 
-  it("withLaunchSpinner: static mode — writes label to both stderr and stdout", () => {
+  it("withLaunchSpinner: static mode — writes label to both stderr and stdout", async () => {
     const origIsTTY = process.stdout.isTTY;
     Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     let ran = false;
     try {
-      withLaunchSpinner("Summoning test…", () => { ran = true; });
+      await withLaunchSpinner("Summoning test…", async () => { ran = true; });
       expect(ran).toBe(true);
       // stderr should contain the label
       const allStderr = stderrSpy.mock.calls.map(c => String(c[0])).join("");
@@ -3899,7 +3899,7 @@ describe("UX-L2 (#519): single-launch spinner", () => {
     }
   });
 
-  it("withLaunchSpinner: TTY mode — writes spinner frame to stdout and clears after", () => {
+  it("withLaunchSpinner: TTY mode — writes spinner frame to stdout and clears after", async () => {
     const origIsTTY = process.stdout.isTTY;
     const origForceColor = process.env.FORCE_COLOR;
     const origNoColor = process.env.NO_COLOR;
@@ -3912,7 +3912,7 @@ describe("UX-L2 (#519): single-launch spinner", () => {
     const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     let ran = false;
     try {
-      withLaunchSpinner("Summoning test…", () => { ran = true; });
+      await withLaunchSpinner("Summoning test…", async () => { ran = true; });
       expect(ran).toBe(true);
       const allStdout = stdoutSpy.mock.calls.map(c => String(c[0])).join("");
       // Should contain a spinner frame and the label
