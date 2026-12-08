@@ -354,9 +354,16 @@ export function ghosttyRootSetup(input: {
   ].join("\n");
 }
 
-/** The one fixed line typed into the Ghostty root pane to run its setup script; the leading space keeps it out of history where the shell ignores such lines. */
+/**
+ * The one fixed line typed into the Ghostty root pane to run its setup script; the leading space keeps it out of
+ * history where the shell ignores such lines. R2 K3: it loads the file only when it is readable, so a pane abandoned
+ * by an interrupted launch (which removed the file) prints nothing instead of a "no such file" error.
+ */
 export function rootSetupLine(project: string, launchId: string, fish = false): string {
-  return ` ${fish ? "source" : "."} ${shellQuote(typedPath(launchArtifactPaths(project, launchId).setup), fish)}`;
+  const path = typedPath(launchArtifactPaths(project, launchId).setup);
+  return fish
+    ? ` test -r ${shellQuote(path, true)}; and source ${shellQuote(path, true)}`
+    : ` [ -r ${shellQuote(path)} ] && . ${shellQuote(path)}`;
 }
 
 /** Write the root pane's setup script, readable by its owner only, in the launch directory (mode 700). */
