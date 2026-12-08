@@ -11,6 +11,7 @@ import { isBackendId } from "./backend-detect.js";
 import type { BackendId } from "./backend-detect.js";
 import { PANE_NAME_RE } from "./tree.js";
 import { ENV_KEY_RE } from "./validation.js";
+import { escapeControlChars } from "./ui/sanitize.js";
 
 /**
  * Per-launch identity and artifacts (plan P12, P13).
@@ -140,7 +141,8 @@ export function buildEnvVarsList(
  */
 export function typedPath(path: string): string {
   if (CONTROL_CHARS_RE.test(path)) {
-    throw new Error(`Path contains a control character and cannot be typed into a terminal safely: ${JSON.stringify(path)}`);
+    // JSON.stringify escapes C0 controls but not C1 or bidi characters; escape those too for display.
+    throw new Error(`Path contains a control character and cannot be typed into a terminal safely: ${escapeControlChars(JSON.stringify(path))}`);
   }
   return path;
 }

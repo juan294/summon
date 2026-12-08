@@ -332,6 +332,22 @@ describe("the trap runs the binary that created the launch (guide F4)", () => {
     expect(() => cleanupTrapLine("chapa", ID, { targetDir })).toThrow(/contains a control character/);
   });
 
+  it("shows the refused path with control, C1 and bidi characters escaped (recheck N1)", () => {
+    let message = "";
+    try {
+      cleanupTrapLine("chapa", ID, { targetDir: "/tmp/a\u001b\u0007\u009b‮b" });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("contains a control character");
+    const unsafe = [...message].filter((ch) => {
+      const cp = ch.codePointAt(0) ?? 0;
+      return cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069);
+    });
+    expect(unsafe).toEqual([]);
+    expect(message).toContain("\\u202e");
+  });
+
   it("ignores a registration without a script path", () => {
     registerSelfInvocation("/usr/local/bin/node", undefined);
     expect(cleanupTrapLine("chapa", ID, { targetDir: "/tmp/chapa" })).toContain("; summon snapshot save");
