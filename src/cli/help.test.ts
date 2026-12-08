@@ -236,9 +236,7 @@ describe("help accuracy and alignment (UX-L2 #730)", () => {
   it("says a --dry-run of a running workspace previews the real run's switch or refusal (R2-S2)", async () => {
     const text = await overview();
     const dryRun = text.slice(text.indexOf("-n, --dry-run"), text.indexOf("Config keys:"));
-    expect(dryRun).toMatch(/running workspace/);
-    expect(dryRun).toMatch(/switch/);
-    expect(dryRun).toMatch(/refus\w* \(exit 2\)/);
+    expect(dryRun).toContain("A running Rex workspace: previews the real run's switch, or its refusal (exit 2)");
   });
 });
 
