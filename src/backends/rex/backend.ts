@@ -15,7 +15,7 @@ import { createRexCli, probeWhoami } from "./cli.js";
 import type { RexCli } from "./cli.js";
 import { discoverRexApp, openRexApp } from "./app.js";
 import { buildSessionCreateRequest } from "./layout.js";
-import { adoptDeps, adoptOrphansForLaunch, createWorkspace, keptSession, maybeSwitchToExisting, previewAdoptionForLaunch, showRecordedWorkspace } from "./launch.js";
+import { adoptDeps, adoptOrphansForLaunch, createWorkspace, keptSession, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace } from "./launch.js";
 import type { CreateContext, LaunchOutcome } from "./launch.js";
 import { sessionListings } from "./status.js";
 import type { SessionListings } from "./status.js";
@@ -200,14 +200,15 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
      * on-start, so it lists afresh rather than reuse a listing that may be minutes old.
      * R2 K2: a dry run takes the same P2 decision read-only (reads only: `rex ls`, `session.view`, pane files, the app
      * client listing), with no launcher-tab watch; a switch comes back with its preview. R2-S2: late adoption is
-     * forecast, not run (it writes): the decision is taken on the record it would publish, and its notices are printed
-     * as a real run's report.
+     * forecast, not run (it writes): its notices are printed here as a real run's report, as the real path prints the
+     * adoption's own, and the decision is taken on the record it would publish.
      */
     beforeLaunch(project: string, targetDir: string, options = {}): LaunchDecision {
       if (options.dryRun) {
         const listings = sessionListings();
         const adoption = previewAdoptionForLaunch(project, adoptDeps(context.rexBinary, listings), targetDir);
-        return maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings, dryRun: true, adoption });
+        for (const text of adoption.notices) realRunReports(text);
+        return maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings, dryRun: true, record: adoption.record });
       }
       startLauncherTabWatch(context);
       const listings = sessionListings();

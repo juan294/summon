@@ -837,11 +837,8 @@ export interface SwitchDeps {
    * returned with its preview instead of focusing or selecting anything.
    */
   dryRun?: boolean;
-  /**
-   * R2-S2, dry run only: the launch's late adoption as `previewAdoptionForLaunch` forecasts it. Its notices are printed
-   * as a real run's report, and the decision is taken on the record it would publish.
-   */
-  adoption?: AdoptionForecast | undefined;
+  /** R2-S2, dry run only: the record late adoption would publish (`previewAdoptionForLaunch`); the decision is taken on it. */
+  record?: WorkspaceStatus | undefined;
 }
 
 /** What a launch's late adoption would report and publish (R2-S2), decided without a write. */
@@ -853,7 +850,7 @@ export interface AdoptionForecast {
 }
 
 /** R2-S2: a notice a real run prints, as a dry run shows it. */
-function realRunReports(text: string): void {
+export function realRunReports(text: string): void {
   note(`a real run reports: ${text}`);
 }
 
@@ -885,8 +882,7 @@ export function previewAdoptionForLaunch(project: string, deps: AdoptDeps, targe
  * explicit way to replace it.
  */
 export function maybeSwitchToExisting(project: string, newWindow: boolean, deps: SwitchDeps): SwitchDecision {
-  if (deps.dryRun) for (const text of deps.adoption?.notices ?? []) realRunReports(text);
-  const record = (deps.dryRun ? deps.adoption?.record : undefined) ?? readStatusRecord(project);
+  const record = (deps.dryRun ? deps.record : undefined) ?? readStatusRecord(project);
   if (!record || record.backend !== "rex") return { kind: "proceed" };
   const sameDirectory = sameProjectDirectory(record.directory, deps.targetDir);
   if (sameDirectory && newWindow) return { kind: "proceed" };
