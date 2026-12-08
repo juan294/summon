@@ -219,6 +219,25 @@ describe("handleLayoutCommand", () => {
     expect(logSpy).toHaveBeenCalledWith("  layout=pair");
   });
 
+  // WB I5 follow-up: layout show escapes control and bidi characters in stored keys and values.
+  it("shows custom layout contents with control and bidi characters escaped", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockReadCustomLayout.mockReturnValue(new Map([
+      ["pane.main", "nvim\u001b[31m"],
+      ["editor-size", "7\u202e0"],
+      ["x\u0007", "1"],
+    ]));
+
+    await handleLayoutCommand(makeContext({ args: ["show", "team"] }));
+
+    const output = logSpy.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(output).toContain("  pane.main=nvim\\u001b[31m");
+    expect(output).toContain("  editor-size=7\\u202e0");
+    expect(output).toContain("  x\\u0007=1");
+    // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
+    expect(output).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/);
+  });
+
   it("rejects built-in presets in show mode", async () => {
     const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     vi.spyOn(process, "exit").mockImplementation(((code?: number) => {

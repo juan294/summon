@@ -129,15 +129,17 @@ export async function handleConfigCommand({ args }: CommandContext): Promise<voi
   for (const [key, value] of config) {
     const isUnknown = !VALID_KEYS.includes(key) && !key.startsWith("env.");
     const unknownSuffix = isUnknown ? "  (unknown key — will be ignored)" : "";
+    // WB D2: a value stored before `summon set` refused control characters (2.2.2) is shown escaped.
+    const shownKey = escapeControlChars(key);
     if (value !== "") {
-      console.log(`  ${key} → ${value}${unknownSuffix}`);
+      console.log(`  ${shownKey} → ${escapeControlChars(value)}${unknownSuffix}`);
     } else if (DISPLAY_COMMAND_KEYS.includes(key)) {
-      console.log(`  ${key} → (plain shell)${unknownSuffix}`);
+      console.log(`  ${shownKey} → (plain shell)${unknownSuffix}`);
     } else {
-      console.log(`  ${key} → (empty)${unknownSuffix}`);
+      console.log(`  ${shownKey} → (empty)${unknownSuffix}`);
     }
     if (isUnknown) {
-      console.log(`    Remove with: summon set ${key}`);
+      console.log(`    Remove with: summon set ${shownKey}`);
     }
   }
   console.log(EDIT_HINT);

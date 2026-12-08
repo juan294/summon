@@ -141,8 +141,9 @@ export async function handleLayoutCommand({ args, values }: CommandContext): Pro
         layoutNotFoundOrExit(layoutName);
       }
       console.log(`Layout: ${layoutName}`);
+      // WB I5: stored keys and values are shown escaped, like layout list.
       for (const [key, value] of data) {
-        console.log(`  ${key}=${value}`);
+        console.log(`  ${escapeControlChars(`${key}=${value}`)}`);
       }
       return;
     }

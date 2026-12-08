@@ -286,6 +286,26 @@ describe("handleConfigCommand", () => {
     expect(logSpy).toHaveBeenCalledWith("    Remove with: summon set unknown");
   });
 
+  // WB D2 follow-up: a value stored before `summon set` refused control characters (2.2.2) is shown escaped.
+  it("shows stored keys and values with control and bidi characters escaped", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockListConfig.mockReturnValue(new Map([
+      ["editor", "vi\u001b]0;PWN\u0007m"],
+      ["env.NAME", "a\u202eb"],
+      ["bad\u001bkey", "x\u009b"],
+    ]));
+
+    await handleConfigCommand(makeContext({ subcommand: "config" }));
+
+    const output = logSpy.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(output).toContain("  editor → vi\\u001b]0;PWN\\u0007m");
+    expect(output).toContain("  env.NAME → a\\u202eb");
+    expect(output).toContain("  bad\\u001bkey → x\\u009b  (unknown key — will be ignored)");
+    expect(output).toContain("    Remove with: summon set bad\\u001bkey");
+    // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
+    expect(output).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/);
+  });
+
   it("prints an editing hint after stored config entries", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     mockListConfig.mockReturnValue(new Map([["panes", "4"]]));
@@ -323,8 +343,11 @@ describe("summon set: values a launch would refuse (WB D2, D3)", () => {
     expect(logSpy).not.toHaveBeenCalled();
     expect(stderr()).toContain("summon: error:");
     expect(stderr()).toContain(`contains the control character ${escaped}`);
+    // Each write is one line: apart from its final newline, no control character (LF included) reaches the terminal.
+    const writes = (process.stderr.write as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => String(c[0]).replace(/\n$/, ""));
+    expect(writes.length).toBeGreaterThan(0);
     // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
-    expect(stderr()).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
+    for (const line of writes) expect(line).not.toMatch(/[\u0000-\u0008\u000a-\u001f\u007f-\u009f]/);
   });
 
   it("keeps a tab (the launch-time rule allows it) and stores the value as given", async () => {
