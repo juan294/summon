@@ -286,6 +286,24 @@ describe("summon clean --orphans <project>", () => {
     expect(rex.calls.some((c) => c.op === "kill")).toBe(false);
   });
 
+  it("prints a launch without a confirmed session as in progress, with no rm command, while the launch lock is held (WB L2)", async () => {
+    const { withFileLockAsync } = await import("../file-lock.js");
+    const { launchLockFile, LAUNCH_LOCK_STALE_MS } = await import("../status-record.js");
+    writeStatus(record());
+    writeLaunchManifest(manifest(GEN2));
+    writeLaunchManifest(manifest(GEN3, { startedAt: "2026-10-29T08:30:00.000Z" }));
+    writePane(GEN3, SESSION2, "half");
+    server({ [SESSION]: [BLOCK] });
+    await withFileLockAsync(launchLockFile("chapa"), () => handleCleanCommand(context(["chapa"], { orphans: true })), { timeoutMs: 1000, staleMs: LAUNCH_LOCK_STALE_MS, timeoutMessage: "lock" });
+    expect(stdout()).toContain(`launch ${GEN2} of [chapa] (started 2026-10-29T08:00:00.000Z, server ${SERVER}): a launch of [chapa] is in progress; left in place.`);
+    expect(stdout()).toContain(`launch ${GEN3} of [chapa] (started 2026-10-29T08:30:00.000Z, server ${SERVER}): a launch of [chapa] is in progress; left in place.`);
+    expect(stdout()).not.toContain("never confirmed");
+    expect(stdout()).not.toContain("rm -f");
+    expect(stderr()).not.toContain("in progress");
+    expect(existsSync(paths(GEN2).manifest)).toBe(true);
+    expect(existsSync(paths(GEN3).pane("editor").file)).toBe(true);
+  });
+
   it("closes an empty orphan session and removes its files; leaves one with blocks and prints the kill command", async () => {
     writeStatus(record());
     writeLaunchManifest(manifest(GEN2));

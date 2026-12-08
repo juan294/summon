@@ -9,7 +9,7 @@ import { createRexCli, resolveBlockSession } from "./cli.js";
 import { SESSION_GONE, focusRex, inspectRex, sessionListings, sessionState, titleRex, viewBlockIds, viewSession } from "./status.js";
 import type { SessionListings, SessionView } from "./status.js";
 import type { RexIdentity } from "./types.js";
-import { adoptDeps, adoptOrphans, earlierSessionFate, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, withRecoveryCommand } from "./launch.js";
+import { adoptDeps, adoptOrphans, earlierSessionFate, inProgress, launchInProgress, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, withRecoveryCommand } from "./launch.js";
 import { endRexLaunch } from "./reconcile.js";
 import { requireRexBinary, rexBinaryPath, rexCommandGate } from "./read.js";
 import type { RexCommandGate } from "./read.js";
@@ -140,7 +140,10 @@ function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | n
   const root = rootName === undefined ? "malformed" : readPaneFile(paths.pane(rootName).file, lookup);
   const where = `launch ${id} of [${project}] (started ${manifest.startedAt}, server ${manifest.server ?? "none"})`;
   if (root === "unresolved") return `${where}: the session owning the root block could not be verified; left in place.`;
-  if (root === "absent" || root === "malformed" || root === "block-gone" || readPaneMapping(manifest, root, lookup).malformed.length > 0) {
+  const unconfirmed = typeof root === "string" || readPaneMapping(manifest, root, lookup).malformed.length > 0;
+  // WB L2: a launch of the project holds its lock and may be this one: never offer to remove its files meanwhile.
+  if (unconfirmed && launchInProgress(project)) return `${where}: ${inProgress(`[${project}]`)}.`;
+  if (unconfirmed) {
     const files = launchArtifactFiles(project, id, manifest.paneOrder);
     const present = launchFileList(files).filter((file) => existsSync(file));
     const reason = root === "absent" ? "never confirmed its session"
@@ -161,7 +164,7 @@ function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | n
     return `${where}: ${done}; files removed.${tail}`;
   };
   // A launch in progress may own the session (BE-M1): its files stay until the lock is released, expires or its owner dies.
-  if (fate.kind === "in-progress") return `${where}: a launch of [${project}] is in progress; left in place.`;
+  if (fate.kind === "in-progress") return `${where}: ${inProgress(`[${project}]`)}.`;
   if (fate.kind === "gone") return removed("its Rex session is gone");
   if (fate.kind === "unreadable") return `${where}: session could not be read (${fate.reason}); left in place.`;
   const blocks = viewBlockIds(fate.view).size;
