@@ -190,7 +190,9 @@ async function main(): Promise<void> {
 
     // UX-H3 (#372): First-run wizard fires when no subcommand was supplied OR when targeting a directory.
     // UX-L5 (#744): only on a terminal at both ends; a scripted or piped run never starts it.
-    if (isFirstRun() && isInteractiveTerminal()) {
+    // WB I6/D4: never for a dry run, which saves nothing: it previews with what config, `.summon` and flags give, or
+    // refuses for a missing editor like a non-interactive run.
+    if (isFirstRun() && isInteractiveTerminal() && !parsed.values["dry-run"]) {
       const isDirectoryTarget = parsed.subcommand !== undefined && !isCommand(parsed.subcommand);
       if (parsed.subcommand === undefined || isDirectoryTarget) {
         console.log("Press Ctrl+C at any time to skip setup. Re-run later with: summon setup");

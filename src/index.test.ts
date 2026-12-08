@@ -37,7 +37,8 @@ describe("CLI integration", () => {
   it("launches a registered project named constructor and treats its help as an unknown command", () => {
     expect(run("add", "constructor", TEMP_HOME).status).toBe(0);
     try {
-      const preview = run("constructor", "--dry-run", "--layout", "minimal");
+      // WB I6: a dry run with no editor refuses, so the preview names one.
+      const preview = run("constructor", "--dry-run", "--layout", "minimal", "--editor", "vim");
       expect(preview.status, preview.stderr).toBe(0);
       expect(preview.stdout).toContain("-- summon dry-run");
       expect(run("constructor", "--help").status).toBe(1);
@@ -317,13 +318,14 @@ describe("CLI integration", () => {
 
   describe("--auto-resize / --no-auto-resize", () => {
     it("accepts --no-auto-resize and produces script WITHOUT resize commands", () => {
-      const result = run(".", "--no-auto-resize", "--dry-run");
+      // WB I6: a dry run with no editor refuses, so the preview names one.
+      const result = run(".", "--no-auto-resize", "--dry-run", "--editor", "vim");
       expect(result.status).toBe(0);
       expect(result.stdout).not.toContain("resize_split");
     });
 
     it("accepts --auto-resize and produces script WITH resize commands", () => {
-      const result = run(".", "--auto-resize", "--dry-run");
+      const result = run(".", "--auto-resize", "--dry-run", "--editor", "vim");
       expect(result.status).toBe(0);
       expect(result.stdout).toContain("resize_split");
     });
@@ -431,7 +433,8 @@ describe("CLI integration", () => {
     // adds overhead to subprocess spawning, occasionally causing spawnSync to return
     // a non-zero exit or timeout. Not fixable in test code; retry is the correct mitigation.
     it("accepts valid layout preset", { retry: 2 }, () => {
-      const result = run(".", "--layout", "minimal", "--dry-run");
+      // WB I6: a dry run with no editor refuses, so the preview names one.
+      const result = run(".", "--layout", "minimal", "--dry-run", "--editor", "vim");
       expect(result.status).toBe(0);
     });
   });
@@ -2123,6 +2126,44 @@ describe("CLI integration", () => {
     });
   });
 
+  // WB I6/D4: a dry run never starts the setup wizard (first run or no editor) and never writes the config.
+  describe("a first-run dry run (WB I6/D4)", () => {
+    const SKIP_HINT = "Press Ctrl+C at any time to skip setup";
+    /** `summon . --dry-run <extra>` in a fresh HOME with a terminal at both ends; empty stdin ends any prompt. */
+    function firstRunDryRun(...extra: string[]) {
+      const home = mkdtempSync(join(tmpdir(), "summon-firstrun-dry-"));
+      try {
+        const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" };
+        for (const key of Object.keys(env)) if (/^(REX_|SUMMON_)/.test(key)) delete env[key];
+        const preload = join(home, "tty.mjs");
+        writeFileSync(preload, "process.stdin.isTTY = true; process.stdout.isTTY = true;\n");
+        const result = spawnSync("node", ["--import", pathToFileURL(preload).href, CLI_PATH, ".", "--dry-run", ...extra], {
+          encoding: "utf-8", cwd: home, env, input: "", timeout: 30_000,
+        });
+        return { ...result, configWritten: existsSync(join(home, ".config", "summon", "config")) };
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    }
+
+    it("with no editor: no wizard, the non-interactive refusal, exit 1, nothing written", () => {
+      const result = firstRunDryRun();
+      expect(result.stdout).not.toContain(SKIP_HINT);
+      expect(result.stdout).not.toContain("-- summon dry-run");
+      expect(result.stderr).toContain("No editor configured. Run `summon setup` interactively or use: summon set editor <command>");
+      expect(result.status).toBe(1);
+      expect(result.configWritten).toBe(false);
+    });
+
+    it("with an editor from a flag: no wizard, the preview, exit 0, nothing written", () => {
+      const result = firstRunDryRun("--editor", "vim");
+      expect(result.stdout).not.toContain(SKIP_HINT);
+      expect(result.stdout).toContain("-- summon dry-run");
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.configWritten).toBe(false);
+    });
+  });
+
   // DO-L1 (#547): SUMMON_DEBUG hint on unexpected errors
   describe("SUMMON_DEBUG hint on unexpected errors (DO-L1 #547)", () => {
     it("prints SUMMON_DEBUG=1 hint to stderr when an unexpected error is thrown", () => {
@@ -2385,6 +2426,8 @@ describe("command-scoped flags (UX-H1, FE-M1)", () => {
 
   beforeAll(() => {
     home = mkdtempSync(join(tmpdir(), "summon-flags-"));
+    // WB I6: the launch previews below need an editor (a dry run with none refuses).
+    expect(runHome("set", "editor", "vim").status).toBe(0);
     expect(runHome("add", "flagdemo", home).status).toBe(0);
     expect(runHome("layout", "save", "keepme").status).toBe(0);
     expect(runHome("session", "add", "flagsession", "flagdemo").status).toBe(0);

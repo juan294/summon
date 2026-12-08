@@ -84,7 +84,7 @@ function runOpen(args: string[], answer: string, seed: (sandbox: Sandbox) => voi
   mkdirSync(status, { recursive: true });
   mkdirSync(binDir, { recursive: true });
   // Every CLI run creates an empty machine config when it is missing; it is seeded so that write is not counted.
-  writeFileSync(join(home, ".config", "summon", "config"), "");
+  writeFileSync(join(home, ".config", "summon", "config"), "editor=vim\n");
   const register = (entries: Array<[string, string]>) =>
     writeFileSync(join(home, ".config", "summon", "projects"), entries.map(([name, dir]) => `${name}=${dir}\n`).join(""));
   register([]);

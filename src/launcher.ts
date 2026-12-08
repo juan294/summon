@@ -259,9 +259,11 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
 
   // If no editor is configured from any source and this isn't a tree layout
   // (which defines its own pane commands), redirect to the setup wizard.
-  if (!config.opts.editor && !config.treeLayout && !dryRun) {
+  if (!config.opts.editor && !config.treeLayout) {
     // UX-L5 (#744): a terminal at both ends, like the first-run gate; a scripted or piped run gets the error below.
-    if (isInteractiveTerminal()) {
+    // WB I6/D4: a dry run never starts the wizard (it would save settings) and refuses like a non-interactive run,
+    // so it never previews a launch the real run would refuse.
+    if (isInteractiveTerminal() && !dryRun) {
       console.log("No editor configured. Let's set up your workspace.\n");
       const { runSetup } = await import("./setup.js");
       await runSetup({ backend: launchContext.backend });
