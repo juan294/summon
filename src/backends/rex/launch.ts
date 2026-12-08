@@ -192,6 +192,9 @@ function removeManifestFiles(manifest: LaunchManifest): LaunchRemoval {
   return removeLaunchFileSet(launchArtifactFiles(manifest.project, manifest.launchId, manifest.paneOrder));
 }
 
+/** The end of a notice about files a launch left behind: the command that lists them. */
+const CLEAN_HINT = "summon clean --orphans names it";
+
 /** Remove the files of a launch whose `session.create` definitely created nothing, under the status lock; a failure is returned as a notice. */
 function removeFailedLaunch(manifest: LaunchManifest): string | undefined {
   let failures: string[] = [];
@@ -203,7 +206,7 @@ function removeFailedLaunch(manifest: LaunchManifest): string | undefined {
   } catch (error) {
     failures = [getErrorMessage(error)];
   }
-  return failures.length > 0 ? `could not remove the files of failed launch ${manifest.launchId}: ${failures[0]}; summon clean --orphans names it` : undefined;
+  return failures.length > 0 ? `could not remove the files of failed launch ${manifest.launchId}: ${failures[0]}; ${CLEAN_HINT}` : undefined;
 }
 
 export async function createWorkspace(manifest: LaunchManifest, request: SessionCreateRequest, ctx: CreateContext): Promise<LaunchOutcome> {
@@ -363,8 +366,8 @@ export function paneMappingAdditions(record: RexWorkspaceStatus, lookup?: BlockS
   for (const name of missing) {
     const read = readPaneFile(paths.pane(name).file, lookup);
     if (read === "absent" || read === "unresolved" || read === "block-gone") continue;
-    if (read === "malformed") notices.push(`pane ${name} of ${record.project} has an unreadable pane file; summon clean --orphans names it`);
-    else if (read.sessionId !== identity.sessionId) notices.push(`pane ${name} of ${record.project} has a pane file from another session; summon clean --orphans names it`);
+    if (read === "malformed") notices.push(`pane ${name} of ${record.project} has an unreadable pane file; ${CLEAN_HINT}`);
+    else if (read.sessionId !== identity.sessionId) notices.push(`pane ${name} of ${record.project} has a pane file from another session; ${CLEAN_HINT}`);
     else found.push([name, read.blockId]);
   }
   if (found.length === 0) return { notices, additions: [] };
@@ -639,7 +642,6 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
   // PASS 1: every other launch.
   const decisions: Decision[] = [];
   const unknowns: string[] = [];
-  const cleanHint = "summon clean --orphans names it";
   // `repeated`: the `clean --orphans` review says the same about this launch, so `reportLeftovers: false` drops it.
   const report = (notice: string, repeated = true): void => { if (reportLeftovers || !repeated) decisions.push({ kind: "report", notice }); };
   const lock = launchLockOnce(project);
@@ -655,10 +657,10 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     const sessionUnconfirmed = mapping === undefined || mapping.malformed.length > 0;
     const hold = sessionUnconfirmed ? lock() : undefined;
     if (hold && hold.kind !== "free") { report(`earlier launch ${id} of ${project}: ${leftForLock(project, hold)}`); continue; }
-    if (root === "block-gone") { report(`earlier launch ${id} of ${project} has a closed root block without a recorded session; ${cleanHint}`); continue; }
-    if (root === "absent") { report(`earlier launch ${id} of ${project} never confirmed its session; ${cleanHint}`); continue; }
-    if (root === "malformed" || mapping === undefined) { report(`earlier launch ${id} of ${project} left an unreadable pane file (${rootName ?? "root"}); ${cleanHint}`); continue; }
-    if (mapping.malformed.length > 0) { report(`earlier launch ${id} of ${project} left an unreadable pane file (${mapping.malformed.join(", ")}); ${cleanHint}`); continue; }
+    if (root === "block-gone") { report(`earlier launch ${id} of ${project} has a closed root block without a recorded session; ${CLEAN_HINT}`); continue; }
+    if (root === "absent") { report(`earlier launch ${id} of ${project} never confirmed its session; ${CLEAN_HINT}`); continue; }
+    if (root === "malformed" || mapping === undefined) { report(`earlier launch ${id} of ${project} left an unreadable pane file (${rootName ?? "root"}); ${CLEAN_HINT}`); continue; }
+    if (mapping.malformed.length > 0) { report(`earlier launch ${id} of ${project} left an unreadable pane file (${mapping.malformed.join(", ")}); ${CLEAN_HINT}`); continue; }
     const cli = deps.cliFor(manifest.server);
     const fate = earlierSessionFate(project, listings, cli, root.sessionId, lock);
     if (fate.kind === "unlisted" || fate.kind === "unreadable") { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: ${fate.reason}; nothing adopted or removed`); continue; }
@@ -666,7 +668,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     // them too, and says so: no later read removes them until the lock is fixed (R2 K5).
     if (fate.kind === "in-progress") { if (fate.hold.kind === "unreadable") report(`earlier launch ${id} of ${project}: ${leftForLock(project, fate.hold)}`); continue; }
     if (fate.kind === "gone") { decisions.push({ kind: "remove", manifest }); continue; }
-    if (mapping.foreign.length > 0) { report(`earlier launch ${id} of ${project} has pane files that do not belong to its session (${mapping.foreign.join(", ")}); ${cleanHint}`, false); continue; }
+    if (mapping.foreign.length > 0) { report(`earlier launch ${id} of ${project} has pane files that do not belong to its session (${mapping.foreign.join(", ")}); ${CLEAN_HINT}`, false); continue; }
     if (live) { if (!announced.has(id)) report(extraSessionNotice(project, root.sessionId, id)); continue; }
     const window = windowFor(fate.view, project, root.blockId);
     if (!window) { report(`earlier launch ${id} of ${project} left an empty Rex session ${root.sessionId}; rex kill ${root.sessionId} closes it`); continue; }
@@ -748,7 +750,6 @@ function applyAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "pla
 function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan" }>, options: AdoptOptions, steps: AdoptionSteps): LaunchNotice[] {
   const { file, decisions } = plan;
   const reportLeftovers = options.reportLeftovers ?? true;
-  const cleanHint = "summon clean --orphans names it";
   const notices: LaunchNotice[] = [];
   let expected = plan.gen;
   // Whether this pass already adopted or removed something: a later superseded write then says "nothing more".
@@ -771,7 +772,7 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
         // Housekeeping after a session ended outside Summon (D1 routine); its failure below is for the user to read.
         notices.push({ text: `removed the files of earlier launch ${decision.manifest.launchId} (its Rex session is gone)`, routine: true });
       } else {
-        notices.push({ text: `could not remove the files of earlier launch ${decision.manifest.launchId} (its Rex session is gone): ${strandedLine(removal) ?? `${removal.failures[0]}; ${cleanHint}`}` });
+        notices.push({ text: `could not remove the files of earlier launch ${decision.manifest.launchId} (its Rex session is gone): ${strandedLine(removal) ?? `${removal.failures[0]}; ${CLEAN_HINT}`}` });
       }
       continue;
     }
