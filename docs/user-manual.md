@@ -84,7 +84,7 @@ You can re-run the wizard anytime with `summon setup`.
 The wizard only auto-triggers when:
 - No config file exists, stdin and stdout are both terminals, and you run `summon` alone or `summon <path>`
 
-A scripted or piped run never starts the wizard. With no editor from any source, it exits 1 with ``No editor configured. Run `summon setup` interactively or use: summon set editor <command>``. To skip the wizard, set the values directly:
+A scripted or piped run never starts the wizard. With no editor from any source, it exits 1 with ``No editor configured. Run `summon setup` interactively or use: summon set editor <command>``. A dry run (`--dry-run`) never starts the wizard either, also in a terminal, and saves nothing: with no editor from any source it exits 1 with the same error. To skip the wizard, set the values directly:
 
 ```bash
 summon set editor vim
@@ -195,9 +195,13 @@ summon set new-window true             # always open in a new window
 summon set env.API_URL http://localhost:3000  # per-workspace env var
 ```
 
+`summon set` refuses a value that holds a control character, such as an escape sequence, exits 1 and stores nothing. The error shows the value escaped and says `Config values must be printable text on one line (a tab is allowed).` A newline is refused in a command too, because the config file keeps one value per line. It also refuses an `env.<KEY>` that every launch ignores (see [Per-Workspace Environment Variables](#per-workspace-environment-variables)) with `env var key "<KEY>" is denylisted: every launch ignores it, so it is not saved.` and exit 1. Without a value, `summon set env.<KEY>` still removes such a key.
+
+A key that is not a config key is refused with the list of valid keys. The one exception is removal: when the config file holds an unknown key, `summon set <key>` without a value removes it, as `summon config` suggests.
+
 ### `summon config`
 
-Show current machine configuration.
+Show current machine configuration. Keys and values are shown with control characters escaped. A key that is not a config key is marked `(unknown key — will be ignored)`, followed by `Remove with: summon set <key>`. `summon config` takes no arguments: with any, it exits 1 and points to `summon set <key> <value>`.
 
 ```bash
 $ summon config
@@ -214,7 +218,7 @@ With a project name: focus its workspace when it is running, launch it when it i
 
 Without a name: lists all projects with their state and prompts you to pick one by number; the pick is handled the same way. Any CLI flags passed are forwarded to a launch. Enter `0` to cancel and exit without launching (exit code 130).
 
-With `--dry-run`, Summon lists the rows the real picker shows, in the same order, and prints what a real run would do: a running workspace previews a switch (also with `--new-window`), a workspace from another checkout or an `unknown` one previews the refusal and exits 2, and only a stopped one previews a launch.
+With `--dry-run`, Summon lists the rows the real picker shows, in the same order, and prints what a real run would do: a running workspace previews a switch (also with `--new-window`), a workspace from another checkout or an `unknown` one previews the refusal and exits 2, and only a stopped one previews a launch. The dry run reads each workspace's liveness as the real picker does: under Rex it asks the server with read-only calls, so a session that ended outside Summon shows as stopped and previews a launch. It writes nothing, and a dry run never adopts a launch whose answer was lost, so when the real picker would adopt one (a launch with no record, or a newer lost-answer launch over an older stopped record), the dry run's row state, decision and numbering can differ; run `summon status` first to adopt it.
 
 ```bash
 summon open myapp
@@ -230,6 +234,8 @@ Export the resolved configuration as a `.summon` file. Writes to stdout by defau
 summon export                    # print to stdout
 summon export .summon            # write to file
 ```
+
+An `env.<KEY>` that every launch ignores is not exported: Summon skips it with `summon: warning: skipped denylisted env var key "<KEY>"; every launch ignores it.`
 
 ### `summon doctor [--fix] [--verbose]`
 
@@ -310,8 +316,8 @@ summon layout edit my-layout       # open layout file in $EDITOR
 |---|---|
 | `create <name>` | Interactive visual builder with a template gallery, arrow-key grid sculptor, and live preview. Choose a grid shape or build from scratch with unlimited columns and panes. Generates a tree DSL expression and saves the layout. Requires a TTY. |
 | `save <name>` | Saves the current machine config (from `summon set`) as a custom layout file. Useful for capturing your current setup as a reusable layout. |
-| `list` | Lists all saved custom layouts with a summary of their settings. |
-| `show <name>` | Displays the full contents of a custom layout file. |
+| `list` | Lists all saved custom layouts with a summary of their settings, with control characters in names and values escaped. `list --names` prints one name per line, for shell completion, and only names that layout commands accept. |
+| `show <name>` | Displays the full contents of a custom layout file, with control characters escaped. |
 | `delete <name>` | Permanently removes a custom layout. |
 | `edit <name>` | Opens the layout file in your `$EDITOR` (falls back to `vi`). Useful for hand-editing the tree expression or pane commands. |
 
@@ -328,7 +334,7 @@ A Ghostty workspace is `active` or `stopped` (or `unknown` when its status recor
 | `active` | The Rex session exists and the root pane's block is present (other recorded panes may be closed) |
 | `partial` | The session exists, but the root pane's block is gone while other recorded panes are alive (for example, after `exit` in the root shell) |
 | `stopped` | The session no longer exists, or it exists with no live recorded pane (reason `empty Rex session remains; run summon clean <project>` or `no live panes`) |
-| `unknown` | Summon could not read the workspace's liveness: the Rex server did not answer, its answer had a shape Summon cannot read, the record's Rex identity could not be read, the `rex` CLI is missing, or the status record file itself cannot be read (any backend; for example, a newer Summon wrote it). Summon assumes nothing and never launches over it. For an unreadable record the reason gives the fix, `record unreadable; run summon '<directory>' to replace it`: a launch from that directory replaces the record. When the recorded directory is not an absolute path that can be shown safely, the reason is `record unreadable; launch <project> again to replace it` |
+| `unknown` | Summon could not read the workspace's liveness: the Rex server did not answer, its answer had a shape Summon cannot read, the record's Rex identity could not be read, the `rex` CLI is missing, or the status record file itself cannot be read (any backend; for example, a newer Summon wrote it). Summon assumes nothing and never launches over it. For an unreadable record the reason gives the fix, `record unreadable; run summon '<directory>' to replace it`: a launch from that directory replaces the record. When the recorded directory is not an absolute path that can be shown safely, the reason names the project's registered directory instead; when that cannot be used either, the reason is `record unreadable; launch <project> again to replace it` |
 
 A registered project that was never launched has no record and is `stopped`. For a Rex workspace, a glyph before the project name shows the program status that the root pane's program announced through OSC 7501 (`blocked`, `error`, `working`, `done`). A Rex workspace that ended outside Summon (for example, `rex kill`) is reconciled on the next status read: Summon saves a snapshot, marks the record as ended and removes the launch's files. `summon status --once` (and `summon status` with piped output) prints one notice for what its own read ended.
 
@@ -347,6 +353,8 @@ The TUI refreshes every 3 seconds and supports keyboard navigation:
 Any key, such as Esc, closes the help screen and an error screen and returns to the dashboard. A terminal narrower than 60 columns or shorter than 5 rows shows a one-line message instead of the dashboard until it is resized. When a status read takes longer than one refresh, the header shows `updating…`; after a failed read it shows `last updated Ns ago` (for example `last updated 12s ago`) instead of showing old rows silently.
 
 When stdout is not a TTY (e.g., piped), `--once` mode is used automatically.
+
+When the dashboard ends by a signal, it first restores the terminal: it shows the cursor, leaves the alternate screen and turns raw mode off. SIGINT exits 130, SIGTERM 143, and a hangup (SIGHUP, for example when its terminal window closes) 129.
 
 ### `summon switch [project]`
 
@@ -374,6 +382,8 @@ Detect and display port assignments across all registered projects. Scans `.summ
 ```bash
 summon ports
 ```
+
+A project whose `.summon` Summon refuses to read (not a regular file, larger than 1 MiB, or permission denied) is named in one note on stderr, `summon: note: <project>: .summon not read (<reason>); its port claims are skipped`, and the other projects are still reported. `summon ports --json` keeps stdout pure JSON. `summon doctor` prints the same note in its port check. An untrusted or missing `.summon` is skipped without a note.
 
 ### `summon session`
 
@@ -436,11 +446,11 @@ With `--orphans`, Summon reviews every earlier launch of the project (every laun
 - A launch that another Summon process is still starting (it holds the project's launch lock) is printed as in progress and left in place. Before it removes files, Summon lists the server's sessions once more.
 - An empty session is closed and its files are removed.
 - A session that still has blocks is left alone, and Summon prints the exact `rex kill` command.
-- A launch that never confirmed its session, or that left an unreadable pane file, is left in place as evidence, and Summon prints the exact `rm` command. Summon never deletes these files itself.
+- A launch that never confirmed its session, or that left an unreadable pane file, is left in place as evidence, and Summon prints the exact `rm` command. Summon never deletes these files itself. While a live Summon process holds the project's launch lock, such a launch may be the one it is starting: Summon prints it as in progress (`a launch of [<project>] is in progress; left in place.`) with no `rm` command. `summon status --once` names it the same way.
 
 When the project's record is from an older Summon or its record file cannot be read, `--orphans` reviews nothing: Summon cannot tell which launch is the current one, so it prints a note with the command that replaces the record (for an unreadable record, `run summon '<directory>' to replace it, then review its launches`).
 
-Both forms also remove the liveness files of earlier Ghostty launches whose recorded process is proven dead, and the unread first-pane setup file of an earlier Ghostty launch once it is older than ten minutes (`--orphans` says how many it removed). A Rex record, and every `--orphans` review, needs the `rex` CLI; without it the command exits 2.
+Both forms also remove the liveness files of earlier Ghostty launches whose recorded process is proven dead, and the unread first-pane setup file of any Ghostty launch, the current one included, once it is older than ten minutes (`--orphans` says how many it removed). Nothing else removes such a file later. A Ghostty launch whose script run is interrupted (Ctrl+C, or a closed terminal) removes its own setup file at once (see [Ghostty compatibility](ghostty.md#login-shells)). A Rex record, and every `--orphans` review, needs the `rex` CLI; without it the command exits 2.
 
 ```bash
 summon clean myapp                # close the empty Rex session of myapp
@@ -473,7 +483,7 @@ Flags override both machine and per-project config for a single launch.
 | `--maximize` | Start workspace maximized (ignored under Rex) |
 | `--float` | Float workspace window on top (ignored under Rex) |
 | `--no-project-config` | Skip the `.summon` file (do not require trust) |
-| `-n`, `--dry-run` | Print the generated AppleScript (Ghostty) or Rex `session.create` request without executing. Its header lines include `-- Backend:` and `-- Launch:`. It previews launches only (a launch target, `open`, `switch` and a session launch); every other command refuses it with exit 1 and changes nothing |
+| `-n`, `--dry-run` | Print the generated AppleScript (Ghostty) or Rex `session.create` request without executing. Its header lines include `-- Backend:` and `-- Launch:`. It previews launches only (a launch target, `open`, `switch` and a session launch); every other command refuses it with exit 1 and changes nothing. It never starts the setup wizard: with no editor from any source it exits 1 with `No editor configured` |
 | `-h`, `--help` | Show help message |
 | `-v`, `--version` | Show version number |
 
@@ -535,7 +545,7 @@ summon completions fish | source
 zsh and bash read custom layouts each time you press Tab. Fish lists only the custom layouts that existed when the script was generated, so after `summon layout save <name>`, regenerate it (open a new fish shell, or run `summon completions fish | source` again).
 
 Project names are read dynamically from `~/.config/summon/projects`,
-so newly added projects are immediately completable. Only names Summon accepts are offered: a hand-edited project or session name with other characters (such as a quote or `$(...)`) is left out, and so is such a layout name in bash and fish. zsh offers layout names as they are, but never runs them.
+so newly added projects are immediately completable. Only names Summon accepts are offered: a hand-edited project or session name with other characters (such as a quote or `$(...)`) is left out, and so is such a layout name in every shell: `summon layout list --names`, which zsh and bash read, prints only names that layout commands accept.
 
 ## Layout Presets
 
@@ -848,7 +858,7 @@ Use cases:
 
 Environment variables are layered: CLI flags override `.summon`, which overrides machine config.
 
-**Environment values run before the shell starts.** Summon applies `env.<KEY>` values (from machine config, a trusted `.summon` file and `--env`) to each pane before its login shell starts, so a variable can change what the shell and the tools in it run. This is true for every pane under Rex and for every Ghostty pane except the first. The first Ghostty pane is a shell that already runs (the front window, or the window or tab Summon opened), so Summon writes its values to a private per-launch file (mode 600, in a directory only you can read) and types one short line that loads it; the file deletes itself when the shell reads it. In that pane the values are set after the shell's startup files and before the pane's command, and they are never typed, so they do not appear in shell history. Summon ignores the keys that load startup files, run a command or inject options, and prints `summon: warning: ignoring denylisted env var key "<KEY>" from <source>.` for each one: `ENV`, `BASH_ENV`, `SHELL`, `PS1`, `PROMPT`, `PROMPT_COMMAND`, `CDPATH`, `IFS`, `NODE_OPTIONS`, `PERL5OPT`, `RUBYOPT`, `PYTHONSTARTUP`, `PAGER`, `EDITOR`, `VISUAL`, `GIT_EDITOR`, `GIT_PAGER`, `GIT_SSH_COMMAND`, `GIT_EXTERNAL_DIFF`, `GIT_ASKPASS`, `SSH_ASKPASS`, `LESSOPEN`, `LESSCLOSE`, and every key that starts with `DYLD_`, `LD_` or `GIT_CONFIG`. It also ignores every key that starts with `REX_` or `SUMMON_`, with the same warning: Summon and Rex set these in each pane (`SUMMON_WORKSPACE`, `REX_SESSION`, `REX_SERVER` and others), and Summon reads them to find its own workspace, so a configured value would hide or break it. `HOME` stays allowed. `PATH`, `PYTHONPATH` and `ZDOTDIR` also stay allowed because users set them on purpose, but they change what runs: `PATH` and `PYTHONPATH` decide which programs and Python modules the panes find, and `ZDOTDIR` decides which zsh startup files run. Review them in a trusted `.summon` file just as you review its commands.
+**Environment values run before the shell starts.** Summon applies `env.<KEY>` values (from machine config, a trusted `.summon` file and `--env`) to each pane before its login shell starts, so a variable can change what the shell and the tools in it run. This is true for every pane under Rex and for every Ghostty pane except the first. The first Ghostty pane is a shell that already runs (the front window, or the window or tab Summon opened), so Summon writes its values to a private per-launch file (mode 600, in a directory only you can read) and types one short line that loads it; the file deletes itself when the shell reads it. In that pane the values are set after the shell's startup files and before the pane's command, and they are never typed, so they do not appear in shell history. Summon ignores the keys that load startup files, run a command or inject options, and prints `summon: warning: ignoring denylisted env var key "<KEY>" from <source>.` for each one: `ENV`, `BASH_ENV`, `SHELL`, `PS1`, `PROMPT`, `PROMPT_COMMAND`, `CDPATH`, `IFS`, `NODE_OPTIONS`, `PERL5OPT`, `RUBYOPT`, `PYTHONSTARTUP`, `PAGER`, `EDITOR`, `VISUAL`, `GIT_EDITOR`, `GIT_PAGER`, `GIT_SSH_COMMAND`, `GIT_EXTERNAL_DIFF`, `GIT_ASKPASS`, `SSH_ASKPASS`, `LESSOPEN`, `LESSCLOSE`, and every key that starts with `DYLD_`, `LD_` or `GIT_CONFIG`. It also ignores every key that starts with `REX_` or `SUMMON_`, with the same warning: Summon and Rex set these in each pane (`SUMMON_WORKSPACE`, `REX_SESSION`, `REX_SERVER` and others), and Summon reads them to find its own workspace, so a configured value would hide or break it. `summon set env.<KEY>` refuses every denylisted key, and `summon export` leaves them out with a warning. `HOME` stays allowed. `PATH`, `PYTHONPATH` and `ZDOTDIR` also stay allowed because users set them on purpose, but they change what runs: `PATH` and `PYTHONPATH` decide which programs and Python modules the panes find, and `ZDOTDIR` decides which zsh startup files run. Review them in a trusted `.summon` file just as you review its commands.
 
 ## Window Management
 
@@ -956,7 +966,7 @@ When summon launches, config values are resolved in this order (first wins):
 | `shell` | string | `true` | Shell pane toggle: `true` (shell), `false` (none), or a command to run. |
 | `layout` | string | | Default layout preset (`minimal`, `full`, `pair`, `cli`, `btop`) or a custom layout name. |
 | `auto-resize` | boolean | `true` | Auto-resize sidebar to match editor-size. |
-| `starship-preset` | string | | Starship prompt theme preset. When set, each workspace launches with `STARSHIP_CONFIG` pointing to a cached preset TOML file at `~/.config/summon/starship/<preset>.toml`. Requires [Starship](https://starship.rs) installed. If Starship does not answer within 5 seconds or cannot write the preset, Summon prints a warning and launches without it. |
+| `starship-preset` | string | | Starship prompt theme preset. When set, each workspace launches with `STARSHIP_CONFIG` pointing to a cached preset TOML file at `~/.config/summon/starship/<preset>.toml`. Requires [Starship](https://starship.rs) installed. If Starship does not answer within 5 seconds or fails, Summon prints a warning and launches without it. Summon writes the preset from Starship's output in one step, so an interrupted launch never leaves a partial file; a cached file that is empty or cut short is generated again. |
 | `font-size` | number | | Font size for workspace panes (in points). Ignored under Rex. |
 | `on-start` | string | | Command to run in the target directory before workspace creation. |
 | `on-stop` | string | | Command to run after workspace closes. It runs once per workspace end, in the workspace's first pane shell (your functions and aliases work), with its output in `~/.config/summon/logs/cleanup-<project>.log`. |
@@ -1136,7 +1146,7 @@ Trust this file and continue? [y/N]
 | `n` or Enter | Nothing more is printed; exit 130 | `Launch cancelled.` and `Trust declined. Nothing was trusted.`, then any key returns to the dashboard |
 | Escape or Ctrl+C | Nothing more is printed; exit 130 | `Launch cancelled.` and `Nothing was trusted.`, then any key returns to the dashboard |
 
-Other keys are ignored until you answer. The status monitor asks on the normal screen after it closes the dashboard. Without a terminal (scripts, CI) nothing is asked: the launch fails with exit 1, as before. `summon session` (a named session or `--all`) never asks; it skips the untrusted project and continues. You can also grant trust explicitly:
+Other keys are ignored until you answer. A `y` or `n` followed only by Enter in one read (a paste, or automation that sends both at once) counts as that key; longer text is ignored. The status monitor asks on the normal screen after it closes the dashboard. Without a terminal (scripts, CI) nothing is asked: the launch fails with exit 1, as before. `summon session` (a named session or `--all`) never asks; it skips the untrusted project and continues. You can also grant trust explicitly:
 
 ```bash
 summon trust .                    # trust the .summon file in current directory
@@ -1147,7 +1157,7 @@ Trust is stored in `~/.config/summon/trust.json` and revoked automatically if th
 
 A `.summon` must be a regular file of at most 1 MiB. A symlink to such a file is fine (for example from a dotfiles repository). Summon refuses a `.summon` that is a directory, a FIFO, a device or a socket, or that is larger than 1 MiB, without reading it, and `summon trust` refuses it too. `summon session` skips such a project like an untrusted one and lists it as `skipped (refused .summon)`.
 
-Summon refuses a command or env value that contains a control character, from any source (flag, machine config, `.summon` or a layout), with an error that names the key and its source. A tab is allowed, except in a pane command under Rex (see [Summon under Rex](rex.md)).
+Summon refuses a command or env value that contains a control character, from any source (flag, machine config, `.summon` or a layout), with an error that names the key and its source. A tab is allowed, except in a pane command under Rex (see [Summon under Rex](rex.md)). `summon set` refuses such a value before it stores it (see [`summon set`](#summon-set-key-value)).
 
 ### Shell Metacharacter Detection
 
@@ -1158,11 +1168,10 @@ If any are found, summon lists the suspicious commands, then asks about each one
 ```
 summon: warning: config contains commands with shell metacharacters:
   shell = npm run dev && echo "done"
-  shell = npm run dev && echo "done"
-Continue? [y/N/s(kip pane)]
+Continue with shell? [y/N/s(kip pane)]
 ```
 
-Choose `y` to run that command, or `s` to skip that pane and continue with the others. `n`, Enter or any other answer aborts the launch: summon prints `Aborted.` and exits 130 (user cancelled).
+The warning lists every flagged command once, and each question names the key it asks about. Choose `y` to run that command, or `s` to skip that pane and continue with the others. `n`, Enter or any other answer aborts the launch: summon prints `Aborted.` and exits 130 (user cancelled).
 
 This protects against accidentally executing unreviewed commands from cloned repositories. The behavior depends on the environment:
 
