@@ -347,6 +347,7 @@ describe("Ghostty root-pane setup script (SE-M2, BE-M3)", () => {
     onStop: "echo bye",
     envVars: { API_TOKEN: "s3cr3t-value", TRICKY },
     starshipConfigPath: "/tmp/star ship.toml",
+    layoutLabel: "default",
     loginShell,
   });
 
@@ -379,7 +380,9 @@ describe("Ghostty root-pane setup script (SE-M2, BE-M3)", () => {
       `export TRICKY=${shellQuoteForTest(TRICKY)}`,
     ]);
     expect(lines[6]).toBe(bootstrapLine("chapa", ID));
-    expect(lines[7]).toBe(cleanupTrapLine("chapa", ID, { onStop: "echo bye", targetDir: "/tmp/chapa" }));
+    // WB L4: the trap's snapshot records the launch's layout, as the Rex trap does (never "unknown").
+    expect(lines[7]).toBe(cleanupTrapLine("chapa", ID, { onStop: "echo bye", targetDir: "/tmp/chapa", layout: "default" }));
+    expect(lines[7]).toContain(' --layout "default" ');
     expect(lines).toHaveLength(8);
   });
 
@@ -389,13 +392,13 @@ describe("Ghostty root-pane setup script (SE-M2, BE-M3)", () => {
     const typed = block.split("\n")
       .map((line) => /^\s*input text "(.*)" to paneRoot$/.exec(line)?.[1]?.replace(/\\(["\\])/g, "$1"))
       .filter((line): line is string => line !== undefined);
-    const setup = ghosttyRootSetup({ projectName: "myapp", launchId: ID, targetDir: "/tmp/my project", onStop: undefined, envVars: { FOO: "bar" }, starshipConfigPath: "/tmp/star.toml", loginShell: "/bin/zsh" })
+    const setup = ghosttyRootSetup({ projectName: "myapp", launchId: ID, targetDir: "/tmp/my project", onStop: undefined, envVars: { FOO: "bar" }, starshipConfigPath: "/tmp/star.toml", layoutLabel: "custom", loginShell: "/bin/zsh" })
       .trimEnd().split("\n");
     // typed before: 4 exports, the bootstrap, the trap, then cd and clear
     expect(typed[6]).toBe("cd '/tmp/my project'");
     expect(setup.slice(1, 6)).toEqual(typed.slice(0, 5));
     expect(typed[5]).toContain("__summon_cleanup()");
-    expect(setup[6]).toBe(cleanupTrapLine("myapp", ID, { targetDir: "/tmp/my project" }));
+    expect(setup[6]).toBe(cleanupTrapLine("myapp", ID, { targetDir: "/tmp/my project", layout: "custom" }));
     expect(setup).toHaveLength(7);
   });
 

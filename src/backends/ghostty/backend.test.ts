@@ -89,6 +89,8 @@ describe("root pane setup script (SE-M2)", () => {
     expect(seen?.content).toContain("export API_TOKEN='s3cr3t-value'");
     expect(seen?.content).toContain("__summon_cleanup");
     expect(seen?.content).toContain("eval 'echo bye'");
+    // WB L4: the trap saves the snapshot under the launch's layout label.
+    expect(seen?.content).toContain(' --layout "custom" ');
     expect(seen?.script).toContain(`input text "${rootSetupLine("project", ctx.launchId).replaceAll("\\", "\\\\")}" to paneRoot`);
     expect(seen?.script.split("\n").filter((line) => line.includes("input text")).join("\n")).not.toContain("s3cr3t-value");
     expect(existsSync(setupFile())).toBe(true);

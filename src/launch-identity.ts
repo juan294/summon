@@ -337,6 +337,8 @@ export function ghosttyRootSetup(input: {
   onStop: string | undefined;
   envVars: Record<string, string> | undefined;
   starshipConfigPath: string | null;
+  /** The launch's layout label (the record's `layout`); the trap's snapshot records it (WB L4). */
+  layoutLabel: string;
   loginShell?: string;
 }): string {
   const { projectName: project, launchId } = input;
@@ -345,7 +347,7 @@ export function ghosttyRootSetup(input: {
     `rm -f ${shellQuote(typedPath(launchArtifactPaths(project, launchId).setup), fish)}`,
     ...buildEnvVarsList(input.starshipConfigPath, input.envVars, project).map((envVar) => exportLine(envVar, fish)),
     bootstrapLine(project, launchId, fish),
-    cleanupTrapLine(project, launchId, { onStop: input.onStop, targetDir: input.targetDir, fish }),
+    cleanupTrapLine(project, launchId, { onStop: input.onStop, targetDir: input.targetDir, layout: input.layoutLabel, fish }),
     "",
   ].join("\n");
 }
