@@ -813,6 +813,43 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     expect(strandedTokenNotice({ failures: ["x: y"] })).toBeUndefined();
   });
 
+  // R2-S2 D1: the adoption's own write is not "another launch": a later launch whose session is gone is still removed.
+  it("removes a later gone launch's files after adopting an earlier live one in the same pass", () => {
+    const GONE_SESSION = "session:0000bbbb-0000-0000-0000-000000000009";
+    writeLaunchManifest(manifestFor());
+    writeLaunchManifest(manifestFor(ID2, { startedAt: "2026-10-29T11:00:00.000Z" }));
+    writePane(ID, "editor", SESSION, blockId(1));
+    writePane(ID2, "editor", GONE_SESSION, blockId(2));
+    const cli = fakeCli({ "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] }), "session-view": () => ok("session-view", viewJson([blockId(1)])) });
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([
+      `adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`,
+      `removed the files of earlier launch ${ID2} (its Rex session is gone)`,
+    ]);
+    expect(readStatusRecord("chapa")?.launchId).toBe(ID);
+    expect(existsSync(launchArtifactPaths("chapa", ID2).manifest)).toBe(false);
+    expect(existsSync(launchArtifactPaths("chapa", ID2).pane("editor").file)).toBe(false);
+    expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
+  });
+
+  it("still stops at a launch that publishes after the adoption's write, keeping the later launch's files", () => {
+    const GONE_SESSION = "session:0000bbbb-0000-0000-0000-000000000009";
+    const ID3 = "2f2f2f2f-2f2f-4f2f-8f2f-2f2f2f2f2f2f";
+    writeLaunchManifest(manifestFor());
+    writeLaunchManifest(manifestFor(ID2, { startedAt: "2026-10-29T11:00:00.000Z" }));
+    writePane(ID, "editor", SESSION, blockId(1));
+    writePane(ID2, "editor", GONE_SESSION, blockId(2));
+    const cli = fakeCli({ "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] }), "session-view": () => ok("session-view", viewJson([blockId(1)])) });
+    let locks = 0;
+    // The first lock is the adoption's write; before the second (the removal) another launch publishes.
+    statusTestHooks.beforeLock = () => { if (++locks === 2) writeFileSync(join(STATUS_DIR, "chapa.json"), JSON.stringify(recordFor(ID3))); };
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([
+      `adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`,
+      "another launch of chapa published meanwhile; nothing more adopted or removed",
+    ]);
+    expect(readStatusRecord("chapa")?.launchId).toBe(ID3);
+    expect(existsSync(launchArtifactPaths("chapa", ID2).manifest)).toBe(true);
+  });
+
   it("keeps the files when the record changed between the read and the lock (superseded)", async () => {
     writeLaunchManifest(manifestFor());
     writePane(ID, "editor", SESSION, blockId(1));
@@ -1580,6 +1617,12 @@ describe("a launch dry run after late adoption, with the app clients and notices
       writePane(ID, "editor", SESSION_B, blockId(2));
       writePane(ID2, "editor", SESSION, blockId(1));
     }, { [SESSION]: blockId(1), [SESSION_B]: blockId(2) }],
+    ["an older live launch adopted, then a newer launch whose session is gone (review D1)", () => {
+      writeLaunchManifest(manifestFor());
+      writeLaunchManifest(manifestFor(ID2, { startedAt: "2026-10-29T11:00:00.000Z" }));
+      writePane(ID, "editor", SESSION, blockId(1));
+      writePane(ID2, "editor", SESSION_B, blockId(2));
+    }, { [SESSION]: blockId(1) }],
     ["an unreadable record over a gone launch", () => {
       writeFileSync(join(STATUS_DIR, "chapa.json"), "{");
       writeLaunchManifest(manifestFor());

@@ -717,23 +717,54 @@ export function adoptionPreview(plan: AdoptionPlan, targetDir?: string): Workspa
   return chosenAdoption(plan.decisions, targetDir)?.record;
 }
 
+/**
+ * The writes of PASS 2, given as steps so that the forecast of a dry run (R2-S2) walks the plan with the same code and
+ * texts as the real pass (`walkAdoption`). `expected` is the record generation the write requires.
+ */
+interface AdoptionSteps {
+  remove(manifest: LaunchManifest, expected: string | null): OrphanRemoval;
+  adopt(decision: AdoptDecision, expected: string | null): "written" | "superseded";
+  /** The minimize step's notices (D9); called only for an adopted launch with panes to minimize. */
+  minimize(decision: AdoptDecision): string[];
+}
+
 /** PASS 2: the plan's mutations in startedAt order, each under the lock with the generation PASS 1 read. */
 function applyAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan" }>, deps: AdoptDeps, options: AdoptOptions): LaunchNotice[] {
-  const { file, gen, decisions } = plan;
+  return walkAdoption(project, plan, options, {
+    remove: (manifest, expected) => removeOrphanLaunch(project, expected, manifest),
+    adopt: (decision, expected) => withOwnedRecord(project, { launchId: expected }, () => decision.record).outcome === "superseded" ? "superseded" : "written",
+    minimize: (decision) => {
+      deps.progress?.(`Summoning ${project}… minimizing background panes`);
+      return minimizePanes(deps.cliFor(decision.server), decision.sessionId, decision.minimize, { onlyTiled: true }).notices;
+    },
+  });
+}
+
+/**
+ * PASS 2's walk over the plan, its notices and where it stops, with the writes left to `steps`. R2-S2 D1: once the
+ * chosen launch is adopted, the record carries its launch id, so later writes of the same pass expect that id (the
+ * adoption's own write is not another launch); a launch that publishes meanwhile still supersedes the pass.
+ */
+function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan" }>, options: AdoptOptions, steps: AdoptionSteps): LaunchNotice[] {
+  const { file, decisions } = plan;
   const reportLeftovers = options.reportLeftovers ?? true;
   const cleanHint = "summon clean --orphans names it";
   const notices: LaunchNotice[] = [];
+  let expected = plan.gen;
+  let adopted = false;
   // BE-L1: a record file that does not parse refuses every write but a launch's; no other launch is involved.
-  const superseded = file.kind === "unreadable"
-    ? `${project} ${recordUnreadable(project, file.directory)}; nothing adopted or removed until then`
-    : `another launch of ${project} published meanwhile; nothing adopted or removed`;
+  const superseded = (): LaunchNotice => ({
+    text: file.kind === "unreadable"
+      ? `${project} ${recordUnreadable(project, file.directory)}; nothing adopted or removed until then`
+      : `another launch of ${project} published meanwhile; nothing ${adopted ? "more " : ""}adopted or removed`,
+  });
   // Preserve oldest-first recovery within a checkout. An explicit launch prefers a confirmed live orphan of that checkout.
   const chosen = chosenAdoption(decisions, options.targetDir);
   for (const decision of decisions) {
     if (decision.kind === "report") { notices.push({ text: decision.notice }); continue; }
     if (decision.kind === "remove") {
-      const removal = removeOrphanLaunch(project, gen, decision.manifest);
-      if (removal.outcome === "superseded") { notices.push({ text: superseded }); return notices; }
+      const removal = steps.remove(decision.manifest, expected);
+      if (removal.outcome === "superseded") { notices.push(superseded()); return notices; }
       if (removal.failures.length === 0) {
         // Housekeeping after a session ended outside Summon (D1 routine); its failure below is for the user to read.
         notices.push({ text: `removed the files of earlier launch ${decision.manifest.launchId} (its Rex session is gone)`, routine: true });
@@ -746,15 +777,13 @@ function applyAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "pla
       if (reportLeftovers) notices.push({ text: extraSessionNotice(project, decision.sessionId, decision.manifest.launchId) });
       continue;
     }
-    const { outcome } = withOwnedRecord(project, { launchId: gen }, () => decision.record);
-    if (outcome === "superseded") { notices.push({ text: superseded }); return notices; }
+    if (steps.adopt(decision, expected) === "superseded") { notices.push(superseded()); return notices; }
+    expected = decision.manifest.launchId;
+    adopted = true;
     notices.push({ text: `adopted earlier launch ${decision.manifest.launchId} of ${project} (Rex session ${decision.sessionId})` });
     // A launch whose answer was lost left its background panes tiled: finish the job once. A pane that floats already is left alone (D9).
     notices.push(...plain(decision.unconfirmed.map((name) => `pane ${name} stays in the layout as a normal split (its block was not confirmed)`)));
-    if (decision.minimize.length > 0) {
-      deps.progress?.(`Summoning ${project}… minimizing background panes`);
-      notices.push(...plain(minimizePanes(deps.cliFor(decision.server), decision.sessionId, decision.minimize, { onlyTiled: true }).notices));
-    }
+    if (decision.minimize.length > 0) notices.push(...plain(steps.minimize(decision)));
   }
   return notices;
 }
@@ -828,24 +857,21 @@ function realRunReports(text: string): void {
 
 /**
  * R2-S2: `adoptOrphansForLaunch` forecast read-only, for a launch dry run. PASS 1 (`planAdoption`) runs as in the real
- * launch, with the same reads; PASS 2's notices are derived from the plan, assuming each write succeeds as the plan
- * expects (a removal's file failure and the minimize step's answers cannot be known without them; the minimize step
- * is never sent). A record file that does not parse supersedes the first write, as it does in PASS 2.
+ * launch, with the same reads; PASS 2 is walked by the same code (`walkAdoption`) with steps that write nothing and
+ * succeed as the plan expects (a removal's file failure and the minimize step's answers cannot be known without the
+ * writes; the minimize step is never sent). A record file that does not parse supersedes the first write, as in PASS 2.
  */
 export function previewAdoptionForLaunch(project: string, deps: AdoptDeps, targetDir: string): AdoptionForecast {
-  const plan = planAdoption(project, deps, { forLaunch: true, targetDir });
+  const options: AdoptOptions = { forLaunch: true, targetDir };
+  const plan = planAdoption(project, deps, options);
   if (plan.kind === "settled") return { notices: plan.notices.map((notice) => notice.text) };
-  const superseded = plan.file.kind === "unreadable" ? `${project} ${recordUnreadable(project, plan.file.directory)}; nothing adopted or removed until then` : undefined;
-  const chosen = chosenAdoption(plan.decisions, targetDir);
-  const notices: string[] = [];
-  for (const decision of plan.decisions) {
-    if (decision.kind === "report") { notices.push(decision.notice); continue; }
-    if (superseded && (decision.kind === "remove" || decision === chosen)) { notices.push(superseded); break; }
-    if (decision.kind === "remove") { notices.push(`removed the files of earlier launch ${decision.manifest.launchId} (its Rex session is gone)`); continue; }
-    if (decision !== chosen) { notices.push(extraSessionNotice(project, decision.sessionId, decision.manifest.launchId)); continue; }
-    notices.push(`adopted earlier launch ${decision.manifest.launchId} of ${project} (Rex session ${decision.sessionId})`);
-    notices.push(...decision.unconfirmed.map((name) => `pane ${name} stays in the layout as a normal split (its block was not confirmed)`));
-  }
+  // The writes as the plan expects them to go: a record file that does not parse refuses them, as it does in PASS 2.
+  const refused = plan.file.kind === "unreadable";
+  const notices = walkAdoption(project, plan, options, {
+    remove: () => (refused ? { outcome: "superseded" } : { outcome: "removed", failures: [] }),
+    adopt: () => (refused ? "superseded" : "written"),
+    minimize: () => [],
+  }).map((notice) => notice.text);
   const record = adoptionPreview(plan, targetDir);
   return { notices, ...(record ? { record } : {}) };
 }
