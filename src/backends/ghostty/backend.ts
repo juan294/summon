@@ -16,7 +16,8 @@ import { escapeAppleScript } from "../../shell-escape.js";
 import { isStaticLaunchSpinner, transientLine } from "../../ui/progress.js";
 import { fail, err, warn } from "../../ui/output.js";
 import { TabOpenError } from "../../errors.js";
-import { ghosttyRootSetup, removeRootSetup, resolveLoginShell, writeRootSetup } from "../../launch-identity.js";
+import { ghosttyRootSetup, launchArtifactPaths, removeRootSetup, resolveLoginShell, writeRootSetup } from "../../launch-identity.js";
+import { escapeControlChars } from "../../ui/sanitize.js";
 
 function asResult(native: NativeMetadata | undefined): BackendLaunchResult {
   return native ? { backend: "ghostty", native } : { backend: "ghostty" };
@@ -304,6 +305,17 @@ function dryRunCommandNotes(layout: PlannedLayout): string[] {
 }
 
 /**
+ * WB L5: the root pane sources a per-launch setup file (SE-M2), so the AppleScript alone no longer shows the exports, the
+ * bootstrap, the trap or the on-stop hook. The dry run shows the file's content, labelled, as AppleScript comments (so the
+ * output stays one script), with control characters escaped so each line stays one comment. Nothing is written.
+ */
+function setupPreview(ctx: BackendLaunchContext, setup: string): string {
+  const path = launchArtifactPaths(ctx.projectName, ctx.launchId).setup;
+  const label = `-- Root pane setup file: a real launch writes these lines to ${path} (mode 600), the root pane sources it and its first line removes it; a dry run writes nothing.`;
+  return [label, ...setup.trimEnd().split("\n").map((line) => `--   ${line}`)].map(escapeControlChars).join("\n");
+}
+
+/**
  * Ghostty adapter over the existing AppleScript launch path. Behavior is unchanged from the
  * pre-backend launcher: guards, command resolution, script generation and execution run in
  * the same order with the same messages (plan §3 seam, D8).
@@ -337,8 +349,11 @@ export const GhosttyBackend: TerminalBackend = {
     }
   },
 
-  /** The AppleScript a real launch would run, and one note per command it would not resolve. */
+  /** The AppleScript a real launch would run, the root pane's setup file it would write, and one note per command it would not resolve. */
   dryRun(layout: PlannedLayout, ctx: BackendLaunchContext, starshipConfigPath: string | null) {
-    return { body: scriptFor(layout, ctx, starshipConfigPath, resolveLoginShell()), notes: dryRunCommandNotes(layout) };
+    const loginShell = resolveLoginShell();
+    const script = scriptFor(layout, ctx, starshipConfigPath, loginShell);
+    const setup = ghosttyRootSetup({ ...ctx, starshipConfigPath, loginShell });
+    return { body: `${script}\n${setupPreview(ctx, setup)}`, notes: dryRunCommandNotes(layout) };
   },
 };

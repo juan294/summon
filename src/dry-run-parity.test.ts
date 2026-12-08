@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 /**
  * Plan D8 / Phase 1 acceptance: `summon . --dry-run` differs from develop (f5f7901) only by
  * the two new header lines and the root pane's typed setup (SE-M2: one sourced setup line instead of the typed
- * exports, bootstrap and trap). The fixture was captured
+ * exports, bootstrap and trap), whose content the dry run shows after the script as comment lines (WB L5). The fixture was captured
  * from the develop build with the same arguments and a fresh HOME.
  */
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -31,7 +31,7 @@ afterAll(() => {
   rmSync(tempRoot, { recursive: true, force: true });
 });
 
-interface Normalized { lines: string[]; collapsed: number; headers: string[] }
+interface Normalized { lines: string[]; collapsed: number; headers: string[]; setupPreview: string[] }
 
 /**
  * SE-M2: a tracked root pane used to get typed exports, the bootstrap and the trap; it now gets one line that sources
@@ -62,12 +62,15 @@ function collapseRootSetup(lines: string[]): { lines: string[]; collapsed: numbe
 function normalize(text: string, target: string): Normalized {
   const headers: string[] = [];
   const lines: string[] = [];
+  const setupPreview: string[] = [];
   for (const raw of text.replaceAll(target, FIXTURE_TARGET).split("\n")) {
     if (raw.startsWith("-- Backend: ") || raw.startsWith("-- Launch: ")) { headers.push(raw); continue; }
+    // WB L5: the setup file's content, shown after the script as comment lines (pinned in backends/ghostty/backend.test.ts).
+    if (raw.startsWith("-- Root pane setup file: ") || raw.startsWith("--   ")) { setupPreview.push(raw); continue; }
     lines.push(raw);
   }
   const { lines: collapsedLines, collapsed } = collapseRootSetup(lines);
-  return { lines: collapsedLines, collapsed, headers };
+  return { lines: collapsedLines, collapsed, headers, setupPreview };
 }
 
 describe("dry-run parity with develop (plan D8)", () => {
@@ -89,6 +92,10 @@ describe("dry-run parity with develop (plan D8)", () => {
     expect(current.headers).toHaveLength(2);
     expect(current.headers[0]).toBe("-- Backend: ghostty");
     expect(current.headers[1]?.slice("-- Launch: ".length)).toMatch(LAUNCH_ID_RE);
+    expect(pinned.setupPreview).toEqual([]);
+    expect(current.setupPreview[0]).toMatch(/^-- Root pane setup file: /);
+    expect(current.setupPreview).toContain("--   export SUMMON_WORKSPACE='1'");
+    expect(current.setupPreview.some((line) => line.includes("__summon_cleanup()"))).toBe(true);
     expect(current.lines).toEqual(pinned.lines);
   });
 });

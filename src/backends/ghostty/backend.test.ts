@@ -22,7 +22,7 @@ vi.mock("../../paths.js", () => ({
 }));
 
 const { GhosttyBackend, closeCreatedContainer } = await import("./backend.js");
-const { launchArtifactPaths, rootSetupLine } = await import("../../launch-identity.js");
+const { ghosttyRootSetup, launchArtifactPaths, rootSetupLine } = await import("../../launch-identity.js");
 const { planLayout } = await import("../../layout.js");
 import type { BackendLaunchContext } from "../port.js";
 
@@ -105,6 +105,34 @@ describe("root pane setup script (SE-M2)", () => {
   it("is never written by a dry run", () => {
     GhosttyBackend.dryRun({ kind: "traditional", plan: planLayout() }, envCtx, null, []);
     expect(existsSync(setupFile())).toBe(false);
+  });
+
+  it("is shown by a dry run, labelled, as the comment lines of what a real launch writes (WB L5)", () => {
+    vi.stubEnv("SHELL", "/bin/zsh");
+    try {
+      const { body } = GhosttyBackend.dryRun({ kind: "traditional", plan: planLayout() }, envCtx, "/tmp/star.toml", []);
+      const setup = ghosttyRootSetup({ ...envCtx, starshipConfigPath: "/tmp/star.toml", loginShell: "/bin/zsh" }).trimEnd().split("\n");
+      const lines = body.split("\n");
+      const label = lines.findIndex((line) => line.startsWith("-- Root pane setup file"));
+      expect(label).toBeGreaterThan(0);
+      expect(lines[label]).toContain(setupFile());
+      expect(lines[label]).toContain("a dry run writes nothing");
+      // Every line of the file, in order, as an AppleScript comment: exports, bootstrap, the trap with on-stop.
+      expect(lines.slice(label + 1, label + 1 + setup.length)).toEqual(setup.map((line) => `--   ${line}`));
+      expect(body).toContain("--   export API_TOKEN='s3cr3t-value'");
+      expect(body).toContain("eval 'echo bye'");
+      // The AppleScript itself is unchanged: the root pane still sources the file.
+      expect(body).toContain(`input text "${rootSetupLine("project", ctx.launchId).replaceAll("\\", "\\\\")}" to paneRoot`);
+      expect(existsSync(setupFile())).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps each shown setup line one comment line when a value holds a tab (WB L5)", () => {
+    const { body } = GhosttyBackend.dryRun({ kind: "traditional", plan: planLayout() }, { ...envCtx, envVars: { T: "a\tb" } }, null, []);
+    const shown = body.split("\n").filter((line) => line.includes("export T="));
+    expect(shown).toEqual(["--   export T='a\\u0009b'"]);
   });
 });
 
