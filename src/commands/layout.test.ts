@@ -23,7 +23,9 @@ vi.mock("node:child_process", () => ({
   execFileSync: (...args: unknown[]) => mockExecFileSync(...args),
 }));
 
-vi.mock("../config.js", () => ({
+// isValidLayoutName is the real rule (WB I5); the file reads and writes are mocked.
+vi.mock("../config.js", async (importOriginal) => ({
+  isValidLayoutName: (await importOriginal<typeof import("../config.js")>()).isValidLayoutName,
   LAYOUTS_DIR: "/mock/layouts",
   deleteCustomLayout: (...args: unknown[]) => mockDeleteCustomLayout(...args),
   listConfig: (...args: unknown[]) => mockListConfig(...args),
@@ -335,6 +337,42 @@ describe("handleLayoutCommand", () => {
 
     const calls = logSpy.mock.calls.map(c => c[0] as string);
     expect(calls).toEqual(["team", "devops"]);
+    logSpy.mockRestore();
+  });
+
+  // WB I5: --names feeds the completion scripts, so it lists only names a command accepts.
+  it("prints only valid layout names for --names", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockListCustomLayouts.mockReturnValue(["$(touch PWNED_L1)", "-rf", "good", "semi;touch PWNED_L3", "q'uote", "pair", "x\u001bm", "team_2"]);
+    mockIsPresetName.mockImplementation((name: string) => name === "pair");
+
+    await handleLayoutCommand(makeContext({ args: ["list"], values: { names: true } }));
+
+    expect(logSpy.mock.calls.map((c) => c[0] as string)).toEqual(["good", "team_2"]);
+    logSpy.mockRestore();
+  });
+
+  it("plain layout list shows every file but prints no control character raw (WB I5)", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockListCustomLayouts.mockReturnValue(["x\u001b]0;PWN\u0007", "plain"]);
+    mockReadCustomLayout
+      .mockReturnValueOnce(null)
+      .mockReturnValueOnce(new Map([
+        ["tree", "bad\u001b[2K"],
+        ["pane.main", "nvim\u001b[31m"],
+        ["editor-size", "7\u202e0"],
+      ]));
+    mockParseTreeDSL.mockImplementationOnce(() => { throw new Error("bad tree"); });
+
+    await handleLayoutCommand(makeContext({ args: ["list"] }));
+
+    const output = logSpy.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(output).toContain("x\\u001b]0;PWN\\u0007");
+    expect(output).toContain("main=nvim\\u001b[31m");
+    expect(output).toContain("Tree:   bad\\u001b[2K");
+    expect(output).toContain("editor-size=7\\u202e0");
+    // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
+    expect(output).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e]/);
     logSpy.mockRestore();
   });
 

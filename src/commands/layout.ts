@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import {
   LAYOUTS_DIR,
   deleteCustomLayout,
+  isValidLayoutName,
   listConfig,
   listCustomLayouts,
   readCustomLayout,
@@ -14,6 +15,7 @@ import { fail, err, warn } from "../ui/output.js";
 import { parseTreeDSL } from "../tree.js";
 import { renderLayoutPreview } from "../ui/layout-preview.js";
 import { bold, cyan } from "../ui/ansi.js";
+import { escapeControlChars } from "../ui/sanitize.js";
 import type { CommandContext } from "./types.js";
 import {
   layoutNotFoundOrExit,
@@ -57,9 +59,10 @@ export async function handleLayoutCommand({ args, values }: CommandContext): Pro
     case "list": {
       const layouts = listCustomLayouts();
 
-      // FE-M4 (#388): --names outputs one bare name per line for use in shell completions
+      // FE-M4 (#388): --names outputs one bare name per line for use in shell completions.
+      // WB I5: only names a command accepts, so a completion never offers a file every command rejects.
       if (namesFlag) {
-        for (const name of layouts) {
+        for (const name of layouts.filter(isValidLayoutName)) {
           console.log(name);
         }
         return;
@@ -74,8 +77,10 @@ export async function handleLayoutCommand({ args, values }: CommandContext): Pro
       console.log(`Custom layouts (${layouts.length}):\n`);
       for (const [index, name] of layouts.entries()) {
         const data = readCustomLayout(name);
+        // WB I5: file names and contents are shown escaped; a control character in either cannot drive the terminal.
+        const shownName = escapeControlChars(name);
         if (!data) {
-          console.log(`  ${bold(name)}`);
+          console.log(`  ${bold(shownName)}`);
         } else {
           const paneMap = new Map<string, string>();
           let tree = "";
@@ -85,13 +90,14 @@ export async function handleLayoutCommand({ args, values }: CommandContext): Pro
               tree = value;
             } else if (key.startsWith("pane.") && !key.slice(5).includes(".")) {
               // A `pane.<name>.<sub>` key (cwd, background) configures a pane; it is not a pane definition.
-              paneMap.set(key.slice(5), value);
+              // The name stays as stored (the tree's pane names look it up); the command is shown escaped.
+              paneMap.set(key.slice(5), escapeControlChars(value));
             } else {
-              other.push(`${key}=${value}`);
+              other.push(escapeControlChars(`${key}=${value}`));
             }
           }
 
-          console.log(`  ${bold(name)}`);
+          console.log(`  ${bold(shownName)}`);
           if (tree && paneMap.size > 0) {
             try {
               const node = parseTreeDSL(tree);
@@ -101,12 +107,12 @@ export async function handleLayoutCommand({ args, values }: CommandContext): Pro
                 console.log(`    ${line}`);
               }
             } catch {
-              const paneList = [...paneMap.entries()].map(([key, value]) => `${key}=${cyan(value)}`);
+              const paneList = [...paneMap.entries()].map(([key, value]) => `${escapeControlChars(key)}=${cyan(value)}`);
               console.log(`    Panes:  ${paneList.join("  ")}`);
-              console.log(`    Tree:   ${tree}`);
+              console.log(`    Tree:   ${escapeControlChars(tree)}`);
             }
           } else if (paneMap.size > 0) {
-            const paneList = [...paneMap.entries()].map(([key, value]) => `${key}=${cyan(value)}`);
+            const paneList = [...paneMap.entries()].map(([key, value]) => `${escapeControlChars(key)}=${cyan(value)}`);
             console.log(`    Panes:  ${paneList.join("  ")}`);
           }
           if (other.length > 0) {
