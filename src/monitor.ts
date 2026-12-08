@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import type { Socket } from "node:net";
 import { sym } from "./ui/symbols.js";
-import { readMaySpawn, readAllStatuses, rexBinaryPath, readProjectStatus, getGitBranch, statusesMaySpawn, recordedProjectNames, compareStatuses, readProjectStatuses } from "./status.js";
+import { readMaySpawn, readAllStatuses, rexBinaryPath, readProjectStatus, getGitBranch, statusesMaySpawn } from "./status.js";
 import { isLiveState as isLiveWorkspaceState, unverifiedMessage } from "./status-record.js";
 import type { UnknownCause } from "./status-record.js";
 import type { ProgramState } from "./backends/rex/status.js";
@@ -351,7 +351,7 @@ export function loadProjectRow(name: string): ProjectRow | undefined {
   return registeredRow(name, readProjectStatus);
 }
 
-/** `summon open --dry-run <project>` (UX-M1): the row `loadProjectRow` gives, from the records alone. */
+/** `summon open --dry-run <project>` (UX-M1): the row `loadProjectRow` gives, read without writing (PREVIEW_READ). */
 export function loadPreviewRow(name: string): ProjectRow | undefined {
   return registeredRow(name, (project) => readProjectStatus(project, PREVIEW_READ));
 }
@@ -364,22 +364,19 @@ function registeredRow(name: string, statusOf: (name: string) => ResolvedStatus 
 }
 
 /**
- * UX-M1: the status read of a dry run. It reconciles nothing, writes nothing and runs no Rex command (finding the `rex`
- * binary for a Rex manifest may run `which`, as a real read does). A record whose backend reads liveness without a
- * process (Ghostty: the per-launch sidecars) is read as `summon open` reads it; a Rex record is taken as stored
- * (`recordedOnly`). A project with manifests but no record gives one `unknown` row per launch, as a real read does
- * when late adoption finds nothing; the dry run attempts no adoption.
+ * UX-M1, WB I1: the status read of a dry run. It reads liveness as `summon open` does (Rex is asked, read-only: `ls`,
+ * `session.view`) and reconciles nothing, so it writes nothing: no adoption, no pane refresh, no end of a launch. A
+ * project with manifests but no record gives one `unknown` row per launch, as a real read does when late adoption
+ * finds nothing.
  */
-const PREVIEW_READ = { reconcile: false, recordedOnly: true } as const;
+const PREVIEW_READ = { reconcile: false } as const;
 
 /**
- * `summon open --dry-run` (UX-M1): the rows `loadProjectRows` lists, in the same order (registered, then recorded
- * workspaces, live first), each read with PREVIEW_READ.
+ * `summon open --dry-run` (UX-M1): the rows `loadProjectRows` lists, in the same order, read as it reads them (the
+ * root pane's program status included, also a read) with PREVIEW_READ.
  */
 export function loadPreviewRows(): ProjectRow[] {
-  const statuses = recordedProjectNames().flatMap((name) => readProjectStatuses(name, PREVIEW_READ));
-  // readAllStatuses' own order places the rows of unregistered workspaces as `summon open` places them.
-  return rowsFromStatuses(statuses.sort(compareStatuses));
+  return rowsFromStatuses(readAllStatuses({ ...MONITOR_READ_OPTIONS, ...PREVIEW_READ }));
 }
 
 /** The monitor's status read: every row, with the Rex program status. */

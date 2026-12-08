@@ -161,7 +161,7 @@ async function launchProject(directory: string, overrides: CommandContext["overr
 }
 
 export async function handleOpenCommand({ args, overrides }: CommandContext): Promise<void> {
-  // UX-M1: a dry run reads the same rows from the records alone: it reconciles nothing and runs no Rex command.
+  // UX-M1, WB I1: a dry run reads the same rows as a real run, Rex included, but reconciles nothing, so it writes nothing.
   const dryRun = overrides.dryRun === true;
   if (args.length > 0) {
     const target = projectArgOrExit(args, 1, "Usage: summon open [project]");

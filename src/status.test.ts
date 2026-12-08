@@ -58,7 +58,7 @@ vi.mock("./snapshot.js", async (original) => ({
   writeSnapshotFile: (snapshot: unknown) => snapshotMocks.writeSnapshotFile(snapshot),
 }));
 
-const { compareStatuses, recordedProjectNames, readMaySpawn, statusesMaySpawn, readStatus, readAllStatuses, readProjectStatus, getGitBranch, resetRexBinaryMemo } = await import("./status.js");
+const { compareStatuses, readMaySpawn, statusesMaySpawn, readStatus, readAllStatuses, readProjectStatus, getGitBranch, resetRexBinaryMemo } = await import("./status.js");
 const { writeStatus, publishStatus, parseWorkspaceStatus, readStatusRecord, withOwnedRecord, statusTestHooks, removeLaunchFileSet } = await import("./status-record.js");
 const { NO_LIVE_PANES } = await import("./backends/rex/status.js");
 const { launchArtifactFiles } = await import("./launch-identity.js");
@@ -1439,15 +1439,6 @@ describe("readAllStatuses discovery of unverified launches (plan P13 §6)", () =
       backend: "rex", server: "unix:///tmp/rex.sock", startedAt: "2026-10-29T10:00:00.000Z",
     };
   }
-
-  // BE-L1 follow-up: every project a status read can list a row for, including one whose only file is an unreadable record.
-  it("names every project with a record, launches or an unreadable record, once each, for a preview", () => {
-    writeLaunchManifest({ ...manifest("demo", GEN_A), directory: "/first/demo" });
-    writeLaunchManifest({ ...manifest("demo", GEN_B), directory: "/second/demo" });
-    writeStatus(makeStatus({ project: "kept" }));
-    writeFileSync(join(TEST_STATUS_DIR, "lone.json"), "{");
-    expect(recordedProjectNames().sort()).toEqual(["demo", "kept", "lone"]);
-  });
 
   it("readProjectStatus resolves one project the same way: the unverified row for a manifest without a record, null for nothing", () => {
     mkdirSync(TEST_STATUS_DIR, { recursive: true });

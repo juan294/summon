@@ -215,7 +215,7 @@ beforeEach(() => {
 });
 
 describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", () => {
-  it("open and switch dry runs predict the switch to a running named or picker target without inspecting or changing Rex (UX-M1)", () => {
+  it("open and switch dry runs predict the switch to a running named or picker target, reading Rex without changing it (UX-M1, WB I1)", () => {
     const fixture = mkdtempSync(join(root, "preview-"));
     const dir = join(fixture, "preview");
     mkdirSync(dir);
@@ -239,7 +239,10 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
       // A real open switches to the running workspace (UX-M1): the dry run says so and previews no new session.
       expect(result.stdout).toContain("-- summon dry-run: a real run switches to [preview]");
       expect(result.stdout).not.toContain('"initial_windows":');
-      expect(readFileSync(calls, "utf8")).toBe("");
+      // WB I1: the dry run reads liveness as a real open does, read-only: listings, views and (picker) program status.
+      const ops = readFileSync(calls, "utf8").split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { argv: string[] }).argv.slice(7).join(" "));
+      expect(ops.length).toBeGreaterThan(0);
+      for (const op of ops) expect(op).toMatch(/^(ls --json|api call session\.view -|block call -s \S+ -b \S+ program_status)$/);
       expect(readFileSync(file, "utf8")).toBe(original);
     }
   });
