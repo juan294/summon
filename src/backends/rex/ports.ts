@@ -10,7 +10,7 @@ import type { RunRexAsyncOptions } from "./cli.js";
 import { classifyRexFailure } from "./errors.js";
 import { asRecord } from "./types.js";
 import type { RexBlockIdentity, RexOp, RexResult } from "./types.js";
-import { PORTS_CALL_TIMEOUT_MS, PORTS_DESCRIBE_ARGV, PORTS_UNSUPPORTED, PORTS_TIMED_OUT, NO_PORTS_METHOD_RE, parsePortsReply, summarizePortReplies } from "./ports-reply.js";
+import { PORTS_CALL_TIMEOUT_MS, PORTS_DESCRIBE_ARGV, PORTS_UNSUPPORTED, PORTS_TIMED_OUT, failedReply, parsePortsReply, summarizePortReplies } from "./ports-reply.js";
 import type { PaneReply } from "./ports-reply.js";
 
 export { PANE_PORTS_UNSUPPORTED, PORTS_METHOD, PORTS_CALL_TIMEOUT_MS, PORTS_UNSUPPORTED, PORTS_TIMED_OUT, NO_PORTS_METHOD_RE, parsePortsReply } from "./ports-reply.js";
@@ -113,7 +113,7 @@ export async function readLivePorts(target: LiveTarget, budget: LiveBudget, run:
     const recorded = names.has(block.blockId);
     if (budget.expired()) return { pane, recorded, failed: PORTS_TIMED_OUT };
     const answer = await bounded("block-call", ["block", "call", "-s", target.sessionId, "-b", block.blockId, "ports"], target, budget, run);
-    if (!answer.ok) return NO_PORTS_METHOD_RE.test(answer.reason) ? { pane, recorded, noMethod: true } : { pane, recorded, failed: answer.kind === "timeout" ? PORTS_TIMED_OUT : describedReason(answer, budget) };
+    if (!answer.ok) return { ...failedReply(pane, answer, describedReason(answer, budget)), recorded };
     return { pane, recorded, parsed: parsePortsReply(answer.json) };
   });
 

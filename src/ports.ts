@@ -63,14 +63,8 @@ function fixedPort(raw: string | undefined): number | undefined {
 }
 
 /** Why a project's `.summon` was not read, in the refusal's own words (display-safe). */
-function summonSkipReason(projectDir: string, error: unknown): string {
-  if (error instanceof SummonFileRefusedError) {
-    try {
-      // The refusal was a regular file only when it was too large; never opened again here.
-      if (statSync(join(projectDir, ".summon")).isFile()) return `larger than ${MAX_CONFIG_FILE_BYTES / (1024 * 1024)} MiB`;
-    } catch { /* gone meanwhile */ }
-    return "not a regular file";
-  }
+function summonSkipReason(error: unknown): string {
+  if (error instanceof SummonFileRefusedError) return error.reason;
   const code = (error as NodeJS.ErrnoException).code;
   return code === "EACCES" || code === "EPERM" ? "permission denied" : escapeControlChars(getErrorMessage(error));
 }
@@ -91,7 +85,7 @@ export async function detectProjectPorts(
     summon = readSummonFile(projectDir);
   } catch (error) {
     summon = null;
-    note(`${escapeControlChars(projectName)}: .summon not read (${summonSkipReason(projectDir, error)}); its port claims are skipped`);
+    note(`${escapeControlChars(projectName)}: .summon not read (${summonSkipReason(error)}); its port claims are skipped`);
   }
   if (summon !== null && isTrustedContent(projectDir, summon)) {
     const config = readKVFromString(summon);

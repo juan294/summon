@@ -14,6 +14,7 @@ import { join, resolve } from "node:path";
 import { atomicWrite, confirm, isInteractiveTerminal, PromptCancelled } from "./utils.js";
 import { TRUST_FILE, CONFIG_DIR } from "./paths.js";
 import { readCappedRegularFile } from "./config.js";
+import type { CappedReadRefusal } from "./config.js";
 import { withFileLock } from "./file-lock.js";
 import { escapeControlChars, unicodeEscape } from "./ui/sanitize.js";
 import { fail } from "./ui/output.js";
@@ -52,7 +53,7 @@ function untrustedMessage(dir: string, changed: boolean): string {
  * offers the trust prompt or the untrusted skip of `session --all`.
  */
 export class SummonFileRefusedError extends SummonError {
-  constructor(path: string, reason: string) {
+  constructor(path: string, readonly reason: CappedReadRefusal) {
     super(`${escapeControlChars(path)}: ${reason}. A .summon must be a regular file of at most 1 MiB (a symlink to one is fine).`);
     this.name = "SummonFileRefusedError";
   }
