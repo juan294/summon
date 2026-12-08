@@ -350,6 +350,38 @@ describe("root pane setup script (SE-M2)", () => {
     expect(counts()).toEqual(before);
   });
 
+  it.each(SIGNALS)("a %s after osascript exited 0 but before its pipes closed: the launch succeeds, then the process ends by it (R2 K4)", async (signal) => {
+    await settled();
+    const before = counts();
+    let callback: Callback | undefined;
+    let child: (FakeChild & { exitCode?: number | null }) | undefined;
+    let started!: () => void;
+    const ran = new Promise<void>((resolve) => { started = resolve; });
+    mockExecFile.mockImplementation((_file: string, _args: string[], _opts: Record<string, unknown>, cb: Callback) => {
+      callback = cb;
+      child = fakeChild(() => started());
+      return child;
+    });
+    const launched = GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx);
+    await ran;
+    // osascript exited 0; its stdout has not closed yet when the signal arrives.
+    child!.exitCode = 0;
+    child!.emit("exit", 0, null);
+    process.emit(signal, signal);
+    expect(child!.kills).toEqual([]);
+    callback!(null, "", "");
+    await launched;
+    // The caller records the workspace right after the launch returns, before the signal ends the process.
+    expect(kill).not.toHaveBeenCalled();
+    expect(existsSync(setupFile())).toBe(true);
+    expect(stderrText()).toContain("Workspace ready.");
+    await turn();
+    expect(kill.mock.calls).toEqual([[process.pid, signal]]);
+    expect(existsSync(setupFile())).toBe(true);
+    await settled();
+    expect(counts()).toEqual(before);
+  });
+
   it("a successful run prints the success line, keeps the file and passes the 30 s bound to the run (R2 K4)", async () => {
     await settled();
     const before = counts();

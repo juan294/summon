@@ -221,10 +221,15 @@ const SCRIPT_STOP_GRACE_MS = 500;
  * has exited. Other outcomes keep execFileSync's contract: a run past its bound rejects with code `ETIMEDOUT`, a failure
  * with execFile's error ("Command failed: osascript" and the script's stderr), and osascript's stderr is passed through to
  * the terminal as execFileSync did.
+ *
+ * Success is decided by osascript's exit, not by its pipes closing: a signal that arrives after osascript exited 0 leaves
+ * the run to succeed (the setup file stays, the caller records the workspace) and then ends the process, one check phase
+ * after the run resolved.
  */
 function runLaunchScript(script: string): Promise<string> {
   return new Promise((resolve, reject) => {
     let interrupted: InterruptSignal | undefined;
+    let afterSuccess: InterruptSignal | undefined;
     let forceKill: NodeJS.Timeout | undefined;
     let done = false;
     const finish = (outcome: () => void): void => {
@@ -241,6 +246,10 @@ function runLaunchScript(script: string): Promise<string> {
         return;
       }
       finish(() => {
+        if (afterSuccess) {
+          const signal = afterSuccess;
+          setImmediate(() => raiseHeld(signal));
+        }
         if (stderr) unlessTerminalGone(() => process.stderr.write(stderr));
         if (!error) {
           resolve(stdout);
@@ -252,7 +261,11 @@ function runLaunchScript(script: string): Promise<string> {
       });
     });
     const stop = (signal: InterruptSignal): void => {
-      if (interrupted) return;
+      if (interrupted || afterSuccess) return;
+      if (child.exitCode === 0) {
+        afterSuccess = signal;
+        return;
+      }
       interrupted = signal;
       child.once("exit", finishInterrupted);
       child.kill("SIGTERM");
