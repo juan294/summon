@@ -90,7 +90,7 @@ const FLAG_SPECS: FlagSpec[] = [
   { long: "fullscreen",                    desc: "Start in fullscreen mode" },
   { long: "maximize",                      desc: "Start maximized" },
   { long: "float",                         desc: "Float window on top" },
-  { long: "dry-run",           short: "n", desc: "Print the launch script or request" },
+  { long: "dry-run",           short: "n", desc: "Print the launch script or request, or the switch a real run makes" },
   { long: "set",                           desc: "Set native title override", arg: "value" },
   { long: "reset",                         desc: "Clear native title override" },
   { long: "detach-tab",                    desc: "Add opt-in detach-tab navigation binding" },

@@ -580,7 +580,7 @@ Branches that stay outside `src/backends/` are generic: `status-record.ts` parse
 The table is a pure function (`backend-detect.ts`) over an env snapshot and injected probes, so each row is a unit test. `backend.ts` looks the `rex` CLI up at most once per detection; `backends/rex/read.ts` caches the binary path per process (`rexBinaryPath`), and `status.ts` re-exports that memo.
 
 - **Ghostty** (`backends/ghostty/`): the adapter (`backend.ts`), the record port (`workspace.ts`), the AppleScript generator (`script.ts`), native scripting (`native.ts`), the pane inventory and the app probes; the AppleScript path described below; liveness from the per-launch `.pid`/`.active` markers.
-- **Rex** (`backends/rex/`): the launch writes a manifest first, sends `session.create` (one block per pane, each an interactive login shell started under `/usr/bin/env` with the workspace variables), records the session, window and block ids from the server's answer (on a lost answer it waits for the root pane's token file instead), and selects the session in a connected Rex app (the one attached to the caller's Rex session when there is one, else the newest; the same choice when a later `summon <project>` switches to the running workspace). Liveness is read from the server (`ls`, `session.view`) into four states (`active`, `partial`, `stopped`, `unknown`); a lost creation answer is adopted from the manifest and pane files on the next status read; a record with unverified panes is refreshed from the pane files before the state probe; a workspace that ended outside Summon is reconciled (snapshot, `endedAt`, file removal) under the status lock, and a read whose record is replaced by another launch meanwhile resolves the new generation on its own. Adoption, the refresh and the end of a launch are the writing steps of `backends/rex/reconcile.ts`; the reader in `status.ts` runs them on every read unless it passes `{ reconcile: false }`; every status command (`status`, the monitor, `open`, `focus`, `inspect`, `title`, `briefing`, `ports`) reconciles. A read with `{ reconcile: false }` writes nothing; the launch path and a launch dry run read the record only, and the `summon open` dry run and its picker read liveness with `{ reconcile: false }`.
+- **Rex** (`backends/rex/`): the launch writes a manifest first, sends `session.create` (one block per pane, each an interactive login shell started under `/usr/bin/env` with the workspace variables), records the session, window and block ids from the server's answer (on a lost answer it waits for the root pane's token file instead), and selects the session in a connected Rex app (the one attached to the caller's Rex session when there is one, else the newest; the same choice when a later `summon <project>` switches to the running workspace). Liveness is read from the server (`ls`, `session.view`) into four states (`active`, `partial`, `stopped`, `unknown`); a lost creation answer is adopted from the manifest and pane files on the next status read; a record with unverified panes is refreshed from the pane files before the state probe; a workspace that ended outside Summon is reconciled (snapshot, `endedAt`, file removal) under the status lock, and a read whose record is replaced by another launch meanwhile resolves the new generation on its own. Adoption, the refresh and the end of a launch are the writing steps of `backends/rex/reconcile.ts`; the reader in `status.ts` runs them on every read unless it passes `{ reconcile: false }`; every status command (`status`, the monitor, `open`, `focus`, `inspect`, `title`, `briefing`, `ports`) reconciles. A read with `{ reconcile: false }` writes nothing: late adoption is split into a read-only plan (`planAdoption`) and its writes (`applyAdoption`, which walks the plan with `walkAdoption`), and such a read resolves the record the plan would publish (`adoptionPreview`) in memory. After the pass adopts a launch, its later writes expect the adopted launch id, so a later gone launch's files are removed in the same pass. The `summon open` dry run and its picker read liveness with `{ reconcile: false }`. A launch dry run calls `beforeLaunch` with `{ dryRun: true }`: `previewAdoptionForLaunch` walks the same plan with steps that write nothing, and `maybeSwitchToExisting` decides on the forecast record, applies new pane files to a copy (`paneMappingAdditions`) and lists app clients instead of showing the session.
 
 The status record is shared by both backends. `parseWorkspaceStatus` builds the in-memory union from the stored `backend` field (absent means Ghostty) and keeps only that backend's identity, so a Rex record carries no `native` and a Ghostty record no `rex`; a Rex record whose identity was invalid stays a Rex record without one, which every reader treats as `unknown`. The record is written only through `withOwnedRecord` (`status-record.ts`), which takes the file lock and checks that the record still belongs to the launch the writer expects. The user-facing contract is in `docs/rex.md`.
 
@@ -696,16 +696,17 @@ flowchart TD
 
     resolvecfg --> detect["backend.ts: resolveBackendForLaunch()
     table in backend-detect.ts"]
-    detect -->|"rex, not dry-run"| adopt["backend.beforeLaunch():
-    adoptOrphans(), late adoption of lost launches"]
+    detect -->|rex| adopt["backend.beforeLaunch():
+    late adoption of lost launches
+    (dry run: forecast in memory)"]
     adopt --> switchcheck{"maybeSwitchToExisting():
     recorded session live,
     no --new-window?"}
     switchcheck -->|switched| switched["show the session in a Rex app
-    (no new launch)"]
+    (no new launch; dry run: preview, exit 0)"]
     switchcheck -->|refused| abortrex["exit 2"]
     switchcheck -->|proceed| editorcheck
-    detect -->|"ghostty or dry-run"| editorcheck
+    detect -->|ghostty| editorcheck
 
     editorcheck{"editor configured?
     (from any config layer)"}
@@ -754,7 +755,7 @@ flowchart TD
     generateTreeAppleScript()
     build script string"]
     gen --> exec["executeScript():
-    execFileSync('osascript', { input: script })"]
+    execFile('osascript'), script on stdin"]
 
     backendfork -->|rex| rexlock{"exclusiveLaunch() (BE-L1):
     per-project launch lock, held through publishStatus();
@@ -837,7 +838,7 @@ tsup automatically code-splits `setup.ts` and `completions.ts` into separate chu
 8. Sends commands to each pane: the root pane uses `input text` + `send key "enter"`, while non-root panes use `set initial input of cfg to "command\n"` in their surface configuration. This means non-root panes start as normal interactive login shells (all rc files sourced) and receive the command via PTY buffer injection.
 9. Focuses the root editor pane
 
-The root pane is a shell that already runs, so the surface configuration does not reach it. Before the script runs, the Ghostty backend writes a per-launch setup file, `status/<project>.launches/<launchId>.setup` (mode 600, directory mode 700), with `writeRootSetup` and `ghosttyRootSetup` in `launch-identity.ts`. The file holds the workspace exports, the bootstrap line and the cleanup trap, in the login shell's syntax. Its first line removes the file. The script types one fixed line into the root pane, ` . '<path>'` (fish: `source`), from `rootSetupLine`, and then the `cd`, `clear` and the pane command. No environment value is typed, so none reaches shell history. A failed launch removes its setup file. The backend holds SIGINT, SIGTERM and SIGHUP during the script run (`holdInterrupts`): when the signal also ended osascript (Ctrl+C, a signal to the process group, a terminal hangup), it removes the file and raises the signal again; a signal sent only to Summon is raised after the script returns and the workspace is recorded, and the file stays for the root shell. `summon clean` removes an unread setup file, the current launch's included, when it is older than ten minutes; the root shell reads its file within seconds, so the bound never races a launch in progress. A script generated without a launch id types the exports instead.
+The root pane is a shell that already runs, so the surface configuration does not reach it. Before the script runs, the Ghostty backend writes a per-launch setup file, `status/<project>.launches/<launchId>.setup` (mode 600, directory mode 700), with `writeRootSetup` and `ghosttyRootSetup` in `launch-identity.ts`. The file holds the workspace exports, the bootstrap line and the cleanup trap, in the login shell's syntax. Its first line removes the file. The script types one fixed line into the root pane, ` [ -r '<path>' ] && . '<path>'` (fish: ` test -r '<path>'; and source '<path>'`), from `rootSetupLine`, and then the `cd`, `clear` and the pane command. The line loads the file only when it can be read, so a root pane that an interrupted launch abandoned prints no error. No environment value is typed, so none reaches shell history. A failed launch removes its setup file. The backend holds SIGINT, SIGTERM and SIGHUP during the script run (`holdInterrupts`). `runLaunchScript` runs osascript with `execFile` (30 s bound), so the event loop stays free during the run. A held signal, whether it reached the process group (Ctrl+C, a terminal hangup) or only Summon, stops osascript (SIGTERM, then SIGKILL after `SCRIPT_STOP_GRACE_MS`, 500 ms); the launch then removes the file and raises the signal again, with no failure hints and no rollback. Success is decided by osascript's exit: a signal that arrives after osascript exited 0 lets the run resolve, the workspace is recorded and the file stays for the root shell, and the signal is raised one check phase later. After the run, until `settle` releases the hold two check phases later, a signal ends the process at once and the file stays. `summon clean` removes an unread setup file, the current launch's included, when it is older than ten minutes; the root shell reads its file within seconds, so the bound never races a launch in progress. A script generated without a launch id types the exports instead.
 
 ### AppleScript Object Model
 
@@ -943,7 +944,7 @@ Every `.summon` read goes through `readSummonFile()` (`readCappedRegularFile()` 
 
 ### osascript Execution
 
-`executeScript` in `backends/ghostty/backend.ts` uses `execFileSync` (not `execSync`) to pass the generated AppleScript to `osascript` via stdin, avoiding shell interpretation of the script content. On failure, `closeCreatedContainer()` is called to roll back the window or tab the script recorded as created; it never closes the user's front window.
+`executeScript` in `backends/ghostty/backend.ts` runs `osascript` with `execFile` (not `exec`) and passes the generated AppleScript via stdin, avoiding shell interpretation of the script content. On failure, `closeCreatedContainer()` is called to roll back the window or tab the script recorded as created; it never closes the user's front window.
 
 ## Config Resolution
 

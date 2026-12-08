@@ -84,7 +84,7 @@ You can re-run the wizard anytime with `summon setup`.
 The wizard only auto-triggers when:
 - No config file exists, stdin and stdout are both terminals, and you run `summon` alone or `summon <path>`
 
-A scripted or piped run never starts the wizard. With no editor from any source, it exits 1 with ``No editor configured. Run `summon setup` interactively or use: summon set editor <command>``. A dry run (`--dry-run`) never starts the wizard either, also in a terminal, and saves nothing: with no editor from any source it exits 1 with the same error. To skip the wizard, set the values directly:
+A scripted or piped run never starts the wizard. With no editor from any source, it exits 1 with ``No editor configured. Run `summon setup` interactively or use: summon set editor <command>``. A dry run (`--dry-run`) never starts the wizard either, also in a terminal, and saves nothing: with no editor from any source it exits 1 with the same error. A Rex workspace that a real run switches to or refuses is the exception, as in a real run: the dry run previews that switch (exit 0) or refusal (exit 2) before the editor check. To skip the wizard, set the values directly:
 
 ```bash
 summon set editor vim
@@ -218,7 +218,7 @@ With a project name: focus its workspace when it is running, launch it when it i
 
 Without a name: lists all projects with their state and prompts you to pick one by number; the pick is handled the same way. Any CLI flags passed are forwarded to a launch. Enter `0` to cancel and exit without launching (exit code 130).
 
-With `--dry-run`, Summon lists the rows the real picker shows, in the same order, and prints what a real run would do: a running workspace previews a switch (also with `--new-window`), a workspace from another checkout or an `unknown` one previews the refusal and exits 2, and only a stopped one previews a launch. The dry run reads each workspace's liveness as the real picker does: under Rex it asks the server with read-only calls, so a session that ended outside Summon shows as stopped and previews a launch. It writes nothing, and a dry run never adopts a launch whose answer was lost, so when the real picker would adopt one (a launch with no record, or a newer lost-answer launch over an older stopped record), the dry run's row state, decision and numbering can differ; run `summon status` first to adopt it.
+With `--dry-run`, Summon lists the rows the real picker shows, in the same order, and prints what a real run would do: a running workspace previews a switch (also with `--new-window`), a workspace from another checkout or an `unknown` one previews the refusal and exits 2, and only a stopped one previews a launch. The dry run reads each workspace's liveness as the real picker does: under Rex it asks the server with read-only calls, so a session that ended outside Summon shows as stopped and previews a launch. It writes nothing. When the real picker would first adopt a launch whose answer was lost (a launch with no record, or a newer lost-answer launch over an older stopped record), the dry run applies that adoption in memory only, so its rows, states, numbering and decision match the real picker's.
 
 ```bash
 summon open myapp
@@ -443,7 +443,7 @@ Rex has no conditional destroy. Anything added to the session between the second
 With `--orphans`, Summon reviews every earlier launch of the project (every launch other than the current one):
 
 - A launch whose session the server confirms gone has its files removed. A file that cannot be removed is reported, and the next `summon clean --orphans` finds the launch again.
-- A launch that another Summon process is still starting (it holds the project's launch lock) is printed as in progress and left in place. Before it removes files, Summon lists the server's sessions once more.
+- A launch that another Summon process is still starting (it holds the project's launch lock) is printed as in progress and left in place. A launch lock that cannot be read counts as held: such a launch is printed as `launch lock unreadable: <path>; left in place.` Before it removes files, Summon lists the server's sessions once more.
 - An empty session is closed and its files are removed.
 - A session that still has blocks is left alone, and Summon prints the exact `rex kill` command.
 - A launch that never confirmed its session, or that left an unreadable pane file, is left in place as evidence, and Summon prints the exact `rm` command. Summon never deletes these files itself. While a live Summon process holds the project's launch lock, such a launch may be the one it is starting: Summon prints it as in progress (`a launch of [<project>] is in progress; left in place.`) with no `rm` command. `summon status --once` names it the same way.
@@ -483,7 +483,7 @@ Flags override both machine and per-project config for a single launch.
 | `--maximize` | Start workspace maximized (ignored under Rex) |
 | `--float` | Float workspace window on top (ignored under Rex) |
 | `--no-project-config` | Skip the `.summon` file (do not require trust) |
-| `-n`, `--dry-run` | Print the generated AppleScript (Ghostty) or Rex `session.create` request without executing. Its header lines include `-- Backend:` and `-- Launch:`. It previews launches only (a launch target, `open`, `switch` and a session launch); every other command refuses it with exit 1 and changes nothing. It never starts the setup wizard: with no editor from any source it exits 1 with `No editor configured` |
+| `-n`, `--dry-run` | Print the generated AppleScript (Ghostty) or Rex `session.create` request without executing. Its header lines include `-- Backend:` and `-- Launch:`. It previews launches only (a launch target, `open`, `switch` and a session launch); every other command refuses it with exit 1 and changes nothing. It never starts the setup wizard: with no editor from any source it exits 1 with `No editor configured`. Under Rex, a dry run of a recorded workspace first previews the real run's decision: the switch (exit 0, no editor needed) or the refusal (exit 2) instead of the request, and the request only when the real run would launch; with `--new-window` for the same checkout it prints the request. It prints the notices of that decision as `summon: note: a real run reports: <text>` |
 | `-h`, `--help` | Show help message |
 | `-v`, `--version` | Show version number |
 
