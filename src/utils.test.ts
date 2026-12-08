@@ -1014,6 +1014,49 @@ describe("confirm", () => {
     simulateKeypress("\x03");
     await expect(confirm("Continue?")).rejects.toBeInstanceOf(PromptCancelled);
   });
+
+  /** Each read gets the next chunk; the test fails (instead of hanging) when the prompt asks past the last one. */
+  function simulateReads(...chunks: string[]): void {
+    mockStdinOnce.mockImplementation((_event: string, cb: (key: string) => void) => {
+      const next = chunks.shift();
+      if (next === undefined) throw new Error("the prompt kept listening after the last read");
+      cb(next);
+    });
+  }
+
+  // WB T1: a paste or automation delivers the key and Enter in one read.
+  it.each([
+    ["y\r", true],
+    ["y\n", true],
+    ["Y\r\n", true],
+    ["n\r", false],
+    ["N\n", false],
+    ["\r\n", false],
+  ])("decides on %j arriving in one read (key followed only by CR/LF)", async (chunk, expected) => {
+    simulateReads(chunk);
+    expect(await confirm("Continue?")).toBe(expected);
+    expect(mockStdinOnce).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["yes", "yy", "yes\r", "y n\r", "\ry", "q\r", "\x1b\r"])("keeps listening after %j (not one decision key plus CR/LF)", async (chunk) => {
+    simulateReads(chunk, "n");
+    expect(await confirm("Continue?")).toBe(false);
+    // The first chunk decided nothing; the second read ("n") did.
+    expect(mockStdinOnce).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels on Ctrl+C without reading on", async () => {
+    simulateReads("\x03", "y");
+    await expect(confirm("Continue?")).rejects.toBeInstanceOf(PromptCancelled);
+    expect(mockStdinOnce).toHaveBeenCalledTimes(1);
+  });
+
+  it("decides on a line from a stream without raw mode (non-TTY)", async () => {
+    delete (process.stdin as unknown as Record<string, unknown>)["setRawMode"];
+    simulateReads("y\n");
+    expect(await confirm("Continue?")).toBe(true);
+    expect(mockStdinSetRawMode).not.toHaveBeenCalled();
+  });
 });
 
 // ---------------------------------------------------------------------------
