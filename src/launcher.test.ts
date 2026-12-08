@@ -2768,6 +2768,20 @@ describe("resolveProjectName — basename sanitization", () => {
     warn.mockRestore();
   });
 
+  // WB M1: the directory name is shown escaped, so a control or bidi character cannot retitle or reorder the terminal.
+  it("escapes control and bidi characters of the directory name in the warning", () => {
+    const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(resolveProjectName("/tmp/app\u001b]0;PWN\u0007\u202ex")).toBe("app-0-PWN-x");
+      const text = warn.mock.calls.map((c) => String(c[0])).join("");
+      expect(text).toContain('Project name "app\\u001b]0;PWN\\u0007\\u202ex" contains unsupported characters');
+      // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
+      expect(text).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u202a-\u202e]/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("sanitizes 'my app (v2)' to 'my-app-v2'", () => {
     const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     expect(resolveProjectName("/tmp/my app (v2)")).toBe("my-app-v2");
@@ -4722,6 +4736,17 @@ describe("SE-L2: a tab in a pane command", () => {
     await expect(launch("/tmp/workspace", { layout: "mywork" })).rejects.toThrow("(pane.server)");
     mockReadCustomLayout.mockReturnValue(new Map([["tree", "editor | \"htop\t-d 5\""], ["pane.editor", "vim"]]));
     await expect(launch("/tmp/workspace", { layout: "mywork" })).rejects.toThrow("(pane.htop)");
+    expect(rexLaunches).toEqual([]);
+  });
+
+  // WB I3: a complete refusal like the `.summon` and session refusals, so the top level prints no debug hint after it.
+  it("is a SummonError (branded refusal, no debug hint)", async () => {
+    const { SummonError } = await import("./trust.js");
+    mockResolveBackendForLaunch.mockReturnValue(REX_CONTEXT);
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "echo\thi"]]));
+    const refusal = await launch("/tmp/workspace").catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(SummonError);
+    expect((refusal as Error).message).toBe("Rex does not accept a tab in a pane command (editor). Replace the tab with spaces.");
     expect(rexLaunches).toEqual([]);
   });
 

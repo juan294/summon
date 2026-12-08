@@ -26,6 +26,8 @@ import { confirmDangerousCommands } from "./launch-guards.js";
 import { PROJECT_NAME_RE, sanitizeProjectName } from "./validation.js";
 import { canonicalDirectory, registeredProjectName } from "./project-directory.js";
 import { isStarshipInstalled, ensurePresetConfig } from "./starship.js";
+import { SummonError } from "./trust.js";
+import { escapeControlChars } from "./ui/sanitize.js";
 // command-spec is a pure utility module with no imports from this file.
 // Dependency direction: launcher -> command-spec (one-way, no circular risk).
 import { commandExecutable, replaceCommandExecutable } from "./command-spec.js";
@@ -43,7 +45,8 @@ export function resolveProjectName(targetDir: string, recordedName?: string): st
   if (PROJECT_NAME_RE.test(derived)) return derived;
   const sanitized = sanitizeProjectName(derived);
   warn(
-    `Project name "${derived}" contains unsupported characters; using "${sanitized}" for tab title and status tracking.`,
+    // WB M1: the directory name is user text; escaped so a control or bidi character cannot drive the terminal.
+    `Project name "${escapeControlChars(derived)}" contains unsupported characters; using "${sanitized}" for tab title and status tracking.`,
   );
   return sanitized;
 }
@@ -80,12 +83,13 @@ function launchCommands(config: Pick<ResolvedConfig, "opts" | "onStart" | "onSto
 /**
  * SE-L2, v2.2.2 known issue 4: Rex refuses a launch with a tab in a pane command, or the later switch to that workspace
  * breaks, so a Rex launch refuses it first. Ghostty accepts the tab, and on-start and on-stop do not run in a Rex pane.
+ * WB I3: a SummonError, like the `.summon` and session refusals: the message says what to change, so no debug hint.
  */
 function refuseRexPaneTabs(config: ResolvedConfig, backend: BackendId): void {
   if (backend !== "rex") return;
   const paneCommands = launchCommands({ ...config, onStart: undefined, onStop: undefined });
   const key = paneCommands.find(([, command]) => command.includes("\t"))?.[0];
-  if (key !== undefined) throw new Error(`Rex does not accept a tab in a pane command (${key}). Replace the tab with spaces.`);
+  if (key !== undefined) throw new SummonError(`Rex does not accept a tab in a pane command (${key}). Replace the tab with spaces.`);
 }
 
 /**
