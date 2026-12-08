@@ -204,7 +204,7 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
     }
   }
 
-  // A dry run never switches (P2): the per-project dry runs printed their requests and nothing was launched.
+  // A dry run never switches (P2): each project printed its request or a switch preview (R2 K2); nothing was launched or shown.
   if (backend?.showAgain && launched.length > 1 && !ctx.overrides.dryRun) backend.showAgain(launched[0]!);
 
   const parts: string[] = [];

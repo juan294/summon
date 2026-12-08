@@ -134,13 +134,20 @@ describe("rex native e2e", () => {
       expect(readStatusRecord(project)!.launchId).toBe(launchId);
       expect(readFileSync(onStartLog, "utf-8")).toBe("start\n");
 
-      // 5. Dry run with the live record: prints the request, mutates nothing.
+      // 5. Dry run with the live record: previews the switch a real run makes (R2 K2); with --new-window it prints
+      // the request. Mutates nothing either way.
       const revisionBefore = viewSession(cli, identity.sessionId);
       logSpy.length = 0;
       await launch(dir, { ...overrides, dryRun: true });
+      const switchPreview = logSpy.join("\n");
+      expect(switchPreview).toContain(`-- summon dry-run: a real run switches to [${project}] and launches nothing`);
+      expect(switchPreview).toContain("-- Backend: rex");
+      expect(switchPreview).toContain(`-- Session: ${identity.sessionId} (use --new-window for a fresh one)`);
+      expect(switchPreview).not.toContain('"initial_windows"');
+      logSpy.length = 0;
+      await launch(dir, { ...overrides, "new-window": "true", dryRun: true });
       const printed = logSpy.join("\n");
       expect(printed).toContain("-- Backend: rex");
-      expect(printed).toContain(`-- Note: ${project} is recorded as a Rex workspace (${identity.sessionId})`);
       expect(printed).toContain('"initial_windows"');
       const revisionAfter = viewSession(cli, identity.sessionId);
       expect(revisionAfter.ok && revisionBefore.ok && revisionAfter.view.revision).toBe(revisionBefore.ok ? revisionBefore.view.revision : -1);

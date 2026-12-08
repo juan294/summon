@@ -1,5 +1,4 @@
 import { resolve } from "node:path";
-import { sameProjectDirectory, workspaceDirectoryConflict } from "../../project-directory.js";
 import { traditionalPaneNames } from "../../layout.js";
 import type { PlannedLayout } from "../../tree.js";
 import { transientLine } from "../../ui/progress.js";
@@ -9,7 +8,6 @@ import type { LaunchContext } from "../../backend.js";
 import type { CLIOverrides } from "../../config-resolve.js";
 import type { LaunchManifest } from "../../launch-identity.js";
 import { LAUNCH_LOCK_STALE_MS, launchLockFile, readStatusRecord } from "../../status-record.js";
-import type { WorkspaceStatus } from "../../status-record.js";
 import { withFileLockAsync } from "../../file-lock.js";
 import { note, out, warn } from "../../ui/output.js";
 import { sym } from "../../ui/symbols.js";
@@ -23,22 +21,6 @@ import { sessionListings } from "./status.js";
 import type { SessionListings } from "./status.js";
 import { closeLauncherTabAfterRexLaunch, startLauncherTabWatch } from "./launcher-tab.js";
 import type { RexIdentity } from "./types.js";
-
-/**
- * What a real run would do with a recorded Rex workspace, as far as the record alone says (a dry run probes nothing):
- * the decisions of `maybeSwitchToExisting`. Undefined when a real run creates a session either way (`--new-window`).
- */
-function recordedNote(record: WorkspaceStatus, targetDir: string, newWindow: boolean): string | undefined {
-  const sameDirectory = sameProjectDirectory(record.directory, targetDir);
-  if (sameDirectory && newWindow) return undefined;
-  const session = record.rex?.sessionId;
-  if (!sameDirectory) {
-    const refusal = workspaceDirectoryConflict(record.project, record.directory, targetDir);
-    return session ? `(${session}); unless it has ended, a real run refuses: ${refusal}` : `without a session id; a real run refuses: ${refusal}`;
-  }
-  if (!session) return "without a session id; a real run refuses to launch over it (--new-window replaces it)";
-  return `(${session}); while it is running, a real run switches to it instead of creating this one, and a real run refuses when it cannot be verified`;
-}
 
 /** Detection row the Rex backend is built from (plan P5: server and binary come from detection). */
 type RexLaunchContext = Extract<LaunchContext, { backend: "rex" }>;
@@ -216,8 +198,11 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
      * A session the record's --new-window launch announced is not repeated on every launch (F12); status still names it.
      * PE-L1: one `rex ls` per server serves both steps. The kept-session check in the launch runs after the wizard and
      * on-start, so it lists afresh rather than reuse a listing that may be minutes old.
+     * R2 K2: a dry run takes the same P2 decision read-only (reads only: `rex ls`, `session.view`, pane files), with no
+     * late adoption (it writes) and no launcher-tab watch; a switch comes back with its preview.
      */
-    beforeLaunch(project: string, targetDir: string): LaunchDecision {
+    beforeLaunch(project: string, targetDir: string, options = {}): LaunchDecision {
+      if (options.dryRun) return maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings: sessionListings(), dryRun: true });
       startLauncherTabWatch(context);
       const listings = sessionListings();
       // An adoption that minimizes background panes can take a while when Rex is slow: the transient line says so, and is gone before any notice.
@@ -258,16 +243,10 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
 
     /**
      * Plan P2, Phase 2: the `session.create` request a real run would send, with the pane order its `block_ids` arrive
-     * in on the header. A recorded Rex workspace is noted, never switched to or probed: a dry run runs no Rex command.
+     * in on the header. Reached only when the read-only switch decision of `beforeLaunch` is a launch (R2 K2).
      * Rex does not resolve commands before launch (plan D5), so there are no command notes.
      */
     dryRun(layout, ctx, starshipConfigPath, headerLines) {
-      const project = ctx.projectName;
-      const record = readStatusRecord(project);
-      if (record?.backend === "rex") {
-        const note = recordedNote(record, ctx.targetDir, newWindow);
-        if (note) headerLines.push(`-- Note: ${project} is recorded as a Rex workspace ${note}`);
-      }
       const { request, paneOrder, minimize, autodetected } = buildSessionCreateRequest(requestInput(layout, ctx, starshipConfigPath));
       headerLines.push(`-- Server: ${context.server}`);
       headerLines.push(`-- Pane order (block_ids): ${paneOrder.join(", ")}`);

@@ -63,8 +63,11 @@ export type BackendLaunchResult =
   | { backend: "ghostty"; native?: NativeMetadata }
   | { backend: "rex"; rex?: RexIdentity };
 
-/** What a backend decides before a launch creates anything: go on, show the running workspace instead (P2), or refuse (exit 2). */
-export type LaunchDecision = { kind: "proceed" } | { kind: "switched" } | { kind: "unshown" } | { kind: "refused"; reason: string };
+/**
+ * What a backend decides before a launch creates anything: go on, show the running workspace instead (P2), or refuse (exit 2).
+ * A dry run's switch carries `preview`, the header lines naming what a real run would show (R2 K2).
+ */
+export type LaunchDecision = { kind: "proceed" } | { kind: "switched"; preview?: string[] } | { kind: "unshown" } | { kind: "refused"; reason: string };
 
 /** The launch options a backend may adjust or comment on, after the nested-workspace check. */
 export interface LaunchOptionsInput {
@@ -88,8 +91,11 @@ export interface TerminalBackend {
   readonly splitsCallerWindow: boolean;
   /** `summon session`: each project after the first opens as a new tab of the first one's window (Ghostty). */
   readonly opensSessionTabs: boolean;
-  /** Real launches only, after detection and before the wizard, the pane probe and on-start: may switch or refuse (Rex P13, P2). */
-  beforeLaunch?(project: string, targetDir: string): LaunchDecision;
+  /**
+   * After detection and before the wizard, the pane probe and on-start: may switch or refuse (Rex P13, P2). A dry run
+   * (R2 K2) takes the same decision read-only: no writing backend command, no file written, no late adoption.
+   */
+  beforeLaunch?(project: string, targetDir: string, options?: { dryRun?: boolean }): LaunchDecision;
   /** After the nested-workspace check: adjust or comment on the launch options. */
   applyLaunchOptions(input: LaunchOptionsInput): void;
   /**
