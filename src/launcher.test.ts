@@ -521,6 +521,40 @@ describe("command dependency checks", () => {
     }
   });
 
+  // WB I6/D4: a dry run never starts the wizard and never writes; with no editor it refuses like a non-interactive run.
+  it("a dry run with no editor refuses without the wizard, even on a terminal at both ends", async () => {
+    vi.mocked(listConfig).mockReturnValue(new Map());
+    const origIsTTY = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await expect(launch("/tmp/workspace", { dryRun: true })).rejects.toThrow(
+        "No editor configured. Run `summon setup` interactively or use: summon set editor <command>",
+      );
+      expect(mockRunSetup).not.toHaveBeenCalled();
+      expect(logSpy.mock.calls.flat().join("\n")).not.toContain("-- summon dry-run");
+    } finally {
+      logSpy.mockRestore();
+      Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });
+    }
+  });
+
+  it("a dry run with an editor from a flag or a tree layout still previews (WB I6)", async () => {
+    vi.mocked(listConfig).mockReturnValue(new Map());
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await expect(launch("/tmp/workspace", { dryRun: true, editor: "vim" })).resolves.toBe("dry-run");
+      mockIsCustomLayout.mockReturnValue(true);
+      mockReadCustomLayout.mockReturnValue(new Map([["tree", "a | b"], ["pane.a", "vim"], ["pane.b", "htop"]]));
+      await expect(launch("/tmp/workspace", { dryRun: true, layout: "mywork" })).resolves.toBe("dry-run");
+      expect(mockRunSetup).not.toHaveBeenCalled();
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
   it("exits with error when editor is empty in non-TTY mode", async () => {
     vi.mocked(listConfig).mockReturnValue(new Map([["editor", ""], ["sidebar", ""]]));
     const origIsTTY = process.stdin.isTTY;
@@ -1711,7 +1745,8 @@ describe("shell metacharacter confirmation (#90)", () => {
 
     it("dry-run includes starship config path in output", async () => {
       mockGetPresetConfigPath.mockReturnValue("/mock/.config/summon/starship/tokyo-night.toml");
-      vi.mocked(listConfig).mockReturnValue(new Map([["starship-preset", "tokyo-night"]]));
+      // WB I6: a dry run with no editor refuses, so the preview configures one.
+      vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"], ["starship-preset", "tokyo-night"]]));
       const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
       await launch("/tmp/workspace", { dryRun: true });
@@ -1733,7 +1768,8 @@ describe("shell metacharacter confirmation (#90)", () => {
     });
 
     it("does not call ensurePresetConfig when dry-run", async () => {
-      vi.mocked(listConfig).mockReturnValue(new Map([["starship-preset", "tokyo-night"]]));
+      // WB I6: a dry run with no editor refuses, so the preview configures one.
+      vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"], ["starship-preset", "tokyo-night"]]));
       const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
       await launch("/tmp/workspace", { dryRun: true });
@@ -2768,6 +2804,20 @@ describe("resolveProjectName — basename sanitization", () => {
     warn.mockRestore();
   });
 
+  // WB M1: the directory name is shown escaped, so a control or bidi character cannot retitle or reorder the terminal.
+  it("escapes control and bidi characters of the directory name in the warning", () => {
+    const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(resolveProjectName("/tmp/app\u001b]0;PWN\u0007\u202ex")).toBe("app-0-PWN-x");
+      const text = warn.mock.calls.map((c) => String(c[0])).join("");
+      expect(text).toContain('Project name "app\\u001b]0;PWN\\u0007\\u202ex" contains unsupported characters');
+      // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
+      expect(text).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u202a-\u202e]/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("sanitizes 'my app (v2)' to 'my-app-v2'", () => {
     const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     expect(resolveProjectName("/tmp/my app (v2)")).toBe("my-app-v2");
@@ -3218,7 +3268,7 @@ describe("newWindow and newTab mutual exclusion", () => {
     mockReadKVFile.mockReturnValue(new Map());
 
     await expect(
-      launch("/tmp/workspace", { "new-window": "true", "new-tab": "true", dryRun: true }),
+      launch("/tmp/workspace", { editor: "vim", "new-window": "true", "new-tab": "true", dryRun: true }),
     ).rejects.toThrow("--new-window and --new-tab are mutually exclusive");
   });
 });
@@ -4722,6 +4772,17 @@ describe("SE-L2: a tab in a pane command", () => {
     await expect(launch("/tmp/workspace", { layout: "mywork" })).rejects.toThrow("(pane.server)");
     mockReadCustomLayout.mockReturnValue(new Map([["tree", "editor | \"htop\t-d 5\""], ["pane.editor", "vim"]]));
     await expect(launch("/tmp/workspace", { layout: "mywork" })).rejects.toThrow("(pane.htop)");
+    expect(rexLaunches).toEqual([]);
+  });
+
+  // WB I3: a complete refusal like the `.summon` and session refusals, so the top level prints no debug hint after it.
+  it("is a SummonError (branded refusal, no debug hint)", async () => {
+    const { SummonError } = await import("./trust.js");
+    mockResolveBackendForLaunch.mockReturnValue(REX_CONTEXT);
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "echo\thi"]]));
+    const refusal = await launch("/tmp/workspace").catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(SummonError);
+    expect((refusal as Error).message).toBe("Rex does not accept a tab in a pane command (editor). Replace the tab with spaces.");
     expect(rexLaunches).toEqual([]);
   });
 

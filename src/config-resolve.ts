@@ -130,7 +130,8 @@ const ENV_DENYLIST_EXACT = new Set([
   "GIT_EDITOR",
 ]);
 
-function isDenylisted(envKey: string): boolean {
+/** Every launch ignores a denylisted env key, with a warning; WB D3: `summon set` refuses it and `summon export` skips it. */
+export function isDenylistedEnvKey(envKey: string): boolean {
   if (ENV_DENYLIST_EXACT.has(envKey)) return true;
   return ENV_DENYLIST_PREFIXES.some((prefix) => envKey.startsWith(prefix));
 }
@@ -144,6 +145,15 @@ function isDenylisted(envKey: string): boolean {
 const COMMAND_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/;
 // eslint-disable-next-line no-control-regex -- the point is to reject control characters
 const ENV_VALUE_CONTROL_RE = /[\x00-\x08\x0a-\x1f\x7f-\x9f]/;
+/**
+ * WB D2: the control character a value saved by `summon set` may not hold, or undefined. The SE-L2 rule above (C0 except
+ * tab, DEL, C1), applied to every key; a newline and a carriage return are refused here for commands too, because the
+ * config file keeps one value per line and would drop them.
+ */
+export function storedValueControlChar(value: string): string | undefined {
+  return ENV_VALUE_CONTROL_RE.exec(value)?.[0];
+}
+
 /**
  * The config keys that hold one command, in the order the metacharacter prompt lists them (launcher.ts launchCommands).
  * One list drives both checks: a key missing from either would skip the SE-L2 control-character refusal or the prompt.
@@ -191,7 +201,7 @@ function collectEnvVars(
   for (const [key, value] of machineConfig) {
     if (key.startsWith("env.")) {
       const envKey = key.slice(4);
-      if (isDenylisted(envKey)) {
+      if (isDenylistedEnvKey(envKey)) {
         warn(`ignoring denylisted env var key "${envKey}" from machine config.`);
       } else if (ENV_KEY_RE.test(envKey)) {
         envVars[envKey] = value;
@@ -206,7 +216,7 @@ function collectEnvVars(
   for (const [key, value] of projectConfig) {
     if (key.startsWith("env.")) {
       const envKey = key.slice(4);
-      if (isDenylisted(envKey)) {
+      if (isDenylistedEnvKey(envKey)) {
         warn(`ignoring denylisted env var key "${envKey}" from .summon file.`);
       } else if (ENV_KEY_RE.test(envKey)) {
         envVars[envKey] = value;
@@ -222,7 +232,7 @@ function collectEnvVars(
       const eqIdx = entry.indexOf("=");
       if (eqIdx > 0) {
         const envKey = entry.slice(0, eqIdx);
-        if (isDenylisted(envKey)) {
+        if (isDenylistedEnvKey(envKey)) {
           warn(`ignoring denylisted env var key "${envKey}" from --env flag.`);
         } else if (ENV_KEY_RE.test(envKey)) {
           envVars[envKey] = entry.slice(eqIdx + 1);
