@@ -19,7 +19,7 @@ import { resolveTreeCommands as resolveTreeCmds, buildTreePlan, collectLeaves, f
 import type { PlannedLayout, TreePlanOptions } from "./tree.js";
 import { getErrorMessage, SUMMON_WORKSPACE_ENV, promptUser, isDebug, isInteractiveTerminal, PromptCancelled } from "./utils.js";
 import { commandFixHint, ensureCommand } from "./command-install.js";
-import { printDryRun } from "./dry-run.js";
+import { printDryRun, printDryRunRefusal, printDryRunSwitch } from "./dry-run.js";
 import type { DryRunInputs } from "./dry-run.js";
 import { fail, err, note, warn } from "./ui/output.js";
 import { confirmDangerousCommands } from "./launch-guards.js";
@@ -241,17 +241,27 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
   refuseRexPaneTabs(config, launchContext.backend);
   const projectName = resolveProjectName(targetDir, options.projectName);
   const backend: TerminalBackend = await createTerminalBackend(launchContext, { newWindow: cliOverrides?.["new-window"] === "true" });
-  if (!dryRun) {
-    // A dry run skips this (P2) and runs no backend command. Rex: late adoption and the P2 switch, before the wizard,
-    // the pane probe and on-start, so a switch never reruns them.
-    const decision: LaunchDecision = backend.beforeLaunch?.(projectName, targetDir) ?? { kind: "proceed" };
-    if (decision.kind === "unshown") return "unshown";
-    if (decision.kind === "switched") {
+  // Rex: late adoption and the P2 switch, before the wizard, the pane probe and on-start, so a switch never reruns them.
+  // R2 K2: a dry run takes the same decision read-only (no adoption, no show, nothing written) and exits as the real
+  // run would: a switch is previewed with exit 0, a refusal exits 2, and only a launch goes on to the editor check.
+  const before: LaunchDecision = backend.beforeLaunch?.(projectName, targetDir, { dryRun }) ?? { kind: "proceed" };
+  if (dryRun) {
+    if (before.kind === "refused") {
+      printDryRunRefusal(before.reason);
+      process.exit(2);
+    }
+    if (before.kind !== "proceed") {
+      printDryRunSwitch(projectName, targetDir, backend, before.kind === "switched" ? before.preview ?? [] : []);
+      return "dry-run";
+    }
+  } else {
+    if (before.kind === "unshown") return "unshown";
+    if (before.kind === "switched") {
       backend.afterSuccess?.();
       return "switched";
     }
-    if (decision.kind === "refused") {
-      fail(decision.reason);
+    if (before.kind === "refused") {
+      fail(before.reason);
       process.exit(2);
     }
     await noteOtherBackendStillRunning(projectName, backend.id);

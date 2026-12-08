@@ -43,3 +43,17 @@ function layoutHeader(layout: PlannedLayout): string {
   const totalPanes = plan.leftColumnCount + plan.rightColumnEditorCount;
   return `-- Layout: ${totalPanes} editor ${totalPanes === 1 ? "pane" : "panes"}, editor=${plan.editor}, sidebar=${plan.sidebarCommand}, shell=${plan.hasShell}`;
 }
+
+/**
+ * R2 K2: a dry run whose pre-launch decision is a switch: what a real run would show instead of launching (the
+ * backend's preview lines). Nothing else is previewed, so no editor is needed.
+ */
+export function printDryRunSwitch(projectName: string, targetDir: string, backend: TerminalBackend, preview: readonly string[]): void {
+  const lines = [`-- summon dry-run: a real run switches to [${projectName}] and launches nothing`, `-- Target: ${targetDir}`, `-- Backend: ${backend.id}`, ...preview];
+  console.log(lines.map(escapeControlChars).join("\n"));
+}
+
+/** R2 K2: a dry run whose pre-launch decision is a refusal says so on stdout; the caller exits 2 like the real run. */
+export function printDryRunRefusal(reason: string): void {
+  console.log(escapeControlChars(`-- summon dry-run: a real run refuses: ${reason}`));
+}

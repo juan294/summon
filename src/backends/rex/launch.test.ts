@@ -20,7 +20,7 @@ const { launchArtifactPaths, writeLaunchManifest, listLaunchManifests } = await 
 const { readStatusRecord, withOwnedRecord, statusTestHooks, launchLockFile, LAUNCH_LOCK_STALE_MS } = await import("../../status-record.js");
 const { withFileLock, STALE_LOCK_MS } = await import("../../file-lock.js");
 const { STATUS_DIR } = await import("../../paths.js");
-const { createWorkspace, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, refreshPaneMapping, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
+const { createWorkspace, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
 const { selectInApp } = await import("./app.js");
 const { sessionListings, sessionState } = await import("./status.js");
 const { writingRoutine } = await import("../../ui/output.js");
@@ -1399,6 +1399,87 @@ describe("maybeSwitchToExisting (plan P2) and showWorkspace", () => {
     withOwnedRecord("chapa", "replace", liveRecord);
     // A missing binary surfaces as "no app connected": nothing is spawned beyond the ENOENT attempt.
     expect(showRecordedWorkspace("chapa", "/nonexistent/rex")).toEqual({ shown: false, reason: "no Rex app is connected; open Rex and pick [chapa]" });
+  });
+});
+
+describe("maybeSwitchToExisting in a dry run (R2 K2): the same decision, read-only", () => {
+  const liveRecord = () => recordFor(ID, { rex: { server: SERVER, hostId: "host-1", sessionId: SESSION, windowId: WINDOW, rootBlockId: blockId(1), blocks: [{ name: "editor", blockId: blockId(1), label: "editor · vim" }, { name: "sidebar", blockId: blockId(5), label: "sidebar · lazygit" }] } });
+  const lsPresent = () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] });
+  /** Every read a dry run may make; a writing call (focus, the client listing of a show, select) is not answered and throws. */
+  const readOnlyCli = (present: string[]) => fakeCli({ "ls": lsPresent, "session-view": () => ok("session-view", viewJson(present)) });
+  const recordFile = () => readFileSync(join(STATUS_DIR, "chapa.json"), "utf-8");
+  let stderrText = "";
+  let errSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    stderrText = "";
+    errSpy = vi.spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => { stderrText += String(chunk); return true; });
+  });
+  afterEach(() => { errSpy.mockRestore(); });
+
+  it("previews the switch to a running session with only ls and session.view, and shows, focuses or prints nothing", () => {
+    withOwnedRecord("chapa", "replace", liveRecord);
+    const before = recordFile();
+    const cli = readOnlyCli([blockId(1), blockId(5)]);
+    const decision = maybeSwitchToExisting("chapa", false, { targetDir: "/Users/me/code/chapa", cliFor: () => cli, dryRun: true });
+    expect(decision).toEqual({ kind: "switched", preview: [`-- Server: ${SERVER}`, `-- Session: ${SESSION} (use --new-window for a fresh one)`] });
+    expect(cli.calls.map((c) => c.op)).toEqual(["ls", "session-view"]);
+    expect(stderrText).toBe("");
+    expect(recordFile()).toBe(before);
+  });
+
+  it("a partial session is previewed as a switch without the focus call a real run makes", () => {
+    withOwnedRecord("chapa", "replace", liveRecord);
+    const cli = readOnlyCli([blockId(5)]);
+    expect(maybeSwitchToExisting("chapa", false, { targetDir: "/Users/me/code/chapa", cliFor: () => cli, dryRun: true })).toMatchObject({ kind: "switched" });
+    expect(cli.calls.map((c) => c.op)).toEqual(["ls", "session-view"]);
+  });
+
+  it("applies a delayed pane file in memory: the decision matches the real run's, and the record on disk is not written", () => {
+    writeLaunchManifest(manifestFor());
+    const record = liveRecord();
+    record.rex.blocks = [record.rex.blocks[0]!];
+    withOwnedRecord("chapa", "replace", () => record);
+    // Root closed; the only live pane is one whose file appeared after adoption, so only the refreshed mapping sees it live.
+    writePane(ID, "shell", SESSION, blockId(4));
+    const before = recordFile();
+    const cli = readOnlyCli([blockId(4)]);
+    expect(maybeSwitchToExisting("chapa", false, { targetDir: "/Users/me/code/chapa", cliFor: () => cli, dryRun: true })).toMatchObject({ kind: "switched" });
+    expect(recordFile()).toBe(before);
+    expect(cli.calls.map((c) => c.op)).toEqual(["ls", "session-view"]);
+  });
+
+  it("refuses, proceeds and applies --new-window and the other-checkout rule exactly as the real run does", () => {
+    withOwnedRecord("chapa", "replace", liveRecord);
+    const real = fakeCli({ "ls": lsPresent, "session-view": () => ok("session-view", viewJson([blockId(1)])) });
+    const dry = readOnlyCli([blockId(1)]);
+    for (const [newWindow, targetDir] of [[false, "/Users/me/other/chapa"], [true, "/Users/me/other/chapa"], [true, "/Users/me/code/chapa"]] as const) {
+      const expected = maybeSwitchToExisting("chapa", newWindow, { targetDir, cliFor: () => real });
+      expect(maybeSwitchToExisting("chapa", newWindow, { targetDir, cliFor: () => dry, dryRun: true })).toEqual(expected);
+    }
+    const offline = fakeCli({ ls: () => fail("ls", "unreachable", "none", "no socket") });
+    const unknown = maybeSwitchToExisting("chapa", false, { targetDir: "/Users/me/code/chapa", cliFor: () => offline, dryRun: true });
+    expect(unknown).toMatchObject({ kind: "refused", reason: expect.stringContaining("could not be verified") });
+    const gone = fakeCli({ ls: () => ok("ls", { sessions: [] }) });
+    expect(maybeSwitchToExisting("chapa", false, { targetDir: "/Users/me/code/chapa", cliFor: () => gone, dryRun: true })).toEqual({ kind: "proceed" });
+    withOwnedRecord("chapa", "replace", () => unidentified(liveRecord()));
+    expect(maybeSwitchToExisting("chapa", false, { targetDir: "/Users/me/code/chapa", cliFor: () => gone, dryRun: true })).toMatchObject({ kind: "refused", reason: expect.stringContaining("no Rex identity") });
+  });
+});
+
+describe("paneMappingAdditions (the read half of refreshPaneMapping)", () => {
+  it("reads the delayed pane files and their defects without writing the record", () => {
+    writeLaunchManifest(manifestFor());
+    const record = recordFor(ID, { rex: { server: SERVER, hostId: "host-1", sessionId: SESSION, windowId: WINDOW, rootBlockId: blockId(1), blocks: [{ name: "editor", blockId: blockId(1), label: "editor · vim" }] } });
+    withOwnedRecord("chapa", "replace", () => record);
+    writePane(ID, "shell", SESSION, blockId(4));
+    writePane(ID, "right-1", SESSION, blockId(3), { raw: "nope" });
+    const before = readFileSync(join(STATUS_DIR, "chapa.json"), "utf-8");
+    expect(paneMappingAdditions(record)).toEqual({
+      notices: ["pane right-1 of chapa has an unreadable pane file; summon clean --orphans names it"],
+      additions: [{ name: "shell", blockId: blockId(4), label: "shell" }],
+    });
+    expect(readFileSync(join(STATUS_DIR, "chapa.json"), "utf-8")).toBe(before);
+    expect(paneMappingAdditions(recordFor(ID, { panes: ["editor"] }))).toEqual({ notices: [], additions: [] });
   });
 });
 

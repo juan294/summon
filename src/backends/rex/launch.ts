@@ -340,17 +340,23 @@ export interface PaneRefresh {
   changed: boolean;
 }
 
+/** The read half of `refreshPaneMapping`: what it would add, and the defective pane files it reports. */
+export interface PaneAdditions {
+  notices: string[];
+  /** The blocks of panes whose file appeared after adoption, labelled from the manifest, in the record's pane order. */
+  additions: RexBlockIdentity[];
+}
+
 /**
- * Fill in the blocks of panes whose file appeared after adoption, under the lock with the
- * record's own generation. Malformed or foreign files are reported, never deleted.
+ * Read the pane files of the record's unverified panes. Writes nothing: a dry run (R2 K2) applies the additions to a
+ * copy, `refreshPaneMapping` under the lock. Malformed or foreign files are reported, never deleted.
  */
-export function refreshPaneMapping(record: RexWorkspaceStatus, lookup?: BlockSessionLookup): PaneRefresh {
+export function paneMappingAdditions(record: RexWorkspaceStatus, lookup?: BlockSessionLookup): PaneAdditions {
   const identity = record.rex;
-  const unchanged: PaneRefresh = { notices: [], changed: false };
-  if (!record.launchId) return unchanged;
+  if (!record.launchId) return { notices: [], additions: [] };
   const known = new Set(identity.blocks.map((b) => b.name));
   const missing = record.panes.filter((name) => !known.has(name));
-  if (missing.length === 0) return unchanged;
+  if (missing.length === 0) return { notices: [], additions: [] };
   const paths = launchArtifactPaths(record.project, record.launchId);
   const notices: string[] = [];
   const found: Array<[name: string, blockId: string]> = [];
@@ -361,15 +367,25 @@ export function refreshPaneMapping(record: RexWorkspaceStatus, lookup?: BlockSes
     else if (read.sessionId !== identity.sessionId) notices.push(`pane ${name} of ${record.project} has a pane file from another session; summon clean --orphans names it`);
     else found.push([name, read.blockId]);
   }
-  if (found.length === 0) return { notices, changed: false };
+  if (found.length === 0) return { notices, additions: [] };
   // The manifest is read only for the labels of the panes found (the common case finds none).
   const labels = readLaunchManifest(record.project, record.launchId)?.blockLabels ?? {};
+  return { notices, additions: found.map(([name, blockId]) => ({ name, blockId, label: labels[name] ?? "" })) };
+}
+
+/**
+ * Fill in the blocks of panes whose file appeared after adoption, under the lock with the
+ * record's own generation.
+ */
+export function refreshPaneMapping(record: RexWorkspaceStatus, lookup?: BlockSessionLookup): PaneRefresh {
+  const { notices, additions } = paneMappingAdditions(record, lookup);
+  if (additions.length === 0 || !record.launchId) return { notices, changed: false };
   const { outcome } = withOwnedRecord(record.project, { launchId: record.launchId }, (current) => {
     if (!current?.rex) return null;
     const present = new Set(current.rex.blocks.map((b) => b.name));
-    const additions: RexBlockIdentity[] = found.filter(([name]) => !present.has(name)).map(([name, blockId]) => ({ name, blockId, label: labels[name] ?? "" }));
-    if (additions.length === 0) return null;
-    return { ...current, rex: { ...current.rex, blocks: [...current.rex.blocks, ...additions] } };
+    const added = additions.filter((block) => !present.has(block.name));
+    if (added.length === 0) return null;
+    return { ...current, rex: { ...current.rex, blocks: [...current.rex.blocks, ...added] } };
   });
   return { notices, changed: outcome !== "unchanged" };
 }
@@ -716,6 +732,11 @@ export interface SwitchDeps {
   callerSession?: string | undefined;
   /** The launch's shared listings (PE-L1). */
   listings?: SessionListings | undefined;
+  /**
+   * R2 K2: decide as a real run does, read-only: pane files found since adoption are applied to a copy, and a switch is
+   * returned with its preview instead of focusing or selecting anything.
+   */
+  dryRun?: boolean;
 }
 
 /**
@@ -735,12 +756,20 @@ export function maybeSwitchToExisting(project: string, newWindow: boolean, deps:
   }
   let identity = record.rex;
   if (sameDirectory) {
-    const refreshed = refreshPaneMapping(record, (blockId) => resolveBlockSession(deps.cliFor(identity.server), blockId));
-    for (const line of refreshed.notices) note(line);
-    if (refreshed.changed) {
-      const latest = readStatusRecord(project);
-      if (!latest?.rex || latest.launchId !== record.launchId) return { kind: "refused", reason: `Workspace [${project}] changed while its panes were read. Retry the launch.` };
-      identity = latest.rex;
+    const lookup = (blockId: string) => resolveBlockSession(deps.cliFor(identity.server), blockId);
+    if (deps.dryRun) {
+      // R2 K2: the pane files a real run would record, applied to a copy.
+      const { notices, additions } = paneMappingAdditions(record, lookup);
+      for (const line of notices) note(line);
+      identity = { ...identity, blocks: [...identity.blocks, ...additions] };
+    } else {
+      const refreshed = refreshPaneMapping(record, lookup);
+      for (const line of refreshed.notices) note(line);
+      if (refreshed.changed) {
+        const latest = readStatusRecord(project);
+        if (!latest?.rex || latest.launchId !== record.launchId) return { kind: "refused", reason: `Workspace [${project}] changed while its panes were read. Retry the launch.` };
+        identity = latest.rex;
+      }
     }
   }
   const cli = deps.cliFor(identity.server);
@@ -748,6 +777,8 @@ export function maybeSwitchToExisting(project: string, newWindow: boolean, deps:
   if (state.state === "unknown") return { kind: "refused", reason: `${project} is recorded in Rex but could not be verified on ${identity.server}: ${state.reason ?? "unknown"}. Open the Rex app and retry, or run summon doctor.` };
   if (state.state === "stopped" && (sameDirectory || !hasUnverifiedLiveBlocks(record, state.reason))) return { kind: "proceed" };
   if (!sameDirectory) return { kind: "refused", reason: conflict() };
+  // R2 K2: a dry run shows, focuses and prints nothing; the launcher prints the preview.
+  if (deps.dryRun) return { kind: "switched", preview: [`-- Server: ${identity.server}`, `-- Session: ${identity.sessionId} (use --new-window for a fresh one)`] };
   const shown = showWorkspace(cli, { ...record, rex: identity }, state.liveBlocks, deps.callerSession);
   // D1: the switch line is routine (the launcher tab may close); the failure below is for the user to read.
   if (!shown.shown) {

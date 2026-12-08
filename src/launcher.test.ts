@@ -4162,33 +4162,14 @@ describe("Rex dry run (plan P2, Phase 2)", () => {
     expect(mockEnsurePresetConfig).not.toHaveBeenCalled();
   });
 
-  it("notes a recorded Rex workspace without probing or switching to it", async () => {
+  it("prints no recorded-workspace note: the switch decision, taken read-only, decides instead (R2 K2)", async () => {
     mockReadStatusRecord.mockReturnValue({ project: "workspace", backend: "rex", directory: "/tmp/workspace", rex: { sessionId: "session:0123" } });
     const output = await dryRun();
-    expect(mockReadStatusRecord).toHaveBeenCalledWith("workspace");
-    expect(output).toContain("-- Note: workspace is recorded as a Rex workspace (session:0123); while it is running, a real run switches to it instead of creating this one, and a real run refuses when it cannot be verified");
+    expect(output).not.toContain("-- Note:");
     expect(output).toContain('"label": "workspace"');
+    expect(mockMaybeSwitch).toHaveBeenCalledWith("workspace", false, expect.objectContaining({ dryRun: true, targetDir: "/tmp/workspace" }));
     expect(terminalCalls()).toEqual([]);
     expect(statusModule.publishStatus).not.toHaveBeenCalled();
-  });
-
-  it("notes the refusal of a record that belongs to another checkout, and never promises a switch", async () => {
-    mockReadStatusRecord.mockReturnValue({ project: "workspace", backend: "rex", directory: "/tmp/other/workspace", rex: { sessionId: "session:0123" } });
-    const output = await dryRun();
-    expect(output).toContain("-- Note: workspace is recorded as a Rex workspace (session:0123); unless it has ended, a real run refuses: Workspace [workspace] belongs to /tmp/other/workspace.");
-    expect(output).not.toContain("switches to it");
-  });
-
-  it("notes the refusal of a record without its Rex identity", async () => {
-    mockReadStatusRecord.mockReturnValue({ project: "workspace", backend: "rex", directory: "/tmp/workspace" });
-    const output = await dryRun();
-    expect(output).toContain("-- Note: workspace is recorded as a Rex workspace without a session id; a real run refuses to launch over it (--new-window replaces it)");
-    expect(output).not.toContain("switches to it");
-  });
-
-  it("--new-window creates a session beside the recorded one", async () => {
-    mockReadStatusRecord.mockReturnValue({ project: "workspace", backend: "rex", directory: "/tmp/workspace", rex: { sessionId: "session:0123" } });
-    expect(await dryRun({ "new-window": "true" })).not.toContain("switches to it");
   });
 
   it("does not note a Ghostty record", async () => {
@@ -4350,21 +4331,66 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
     expect(routineText).toBe("summon: note: removed the files of earlier launch x (its Rex session is gone)\n");
   });
 
-  it("a dry run with an active Rex record calls neither adoptOrphans nor the switch decision nor any rex process, and prints the request plus the note", async () => {
-    mockReadStatusRecord.mockReturnValue({ project: "workspace", backend: "rex", directory: "/tmp/workspace", rex: REX_IDENTITY });
-    mockSessionState.mockReturnValue({ state: "active", liveBlocks: ["editor"] });
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-    await launch("/tmp/workspace", { dryRun: true });
-    const output = String(logSpy.mock.calls.at(-1)?.[0]);
-    logSpy.mockRestore();
-    expect(output).toContain("-- Note: workspace is recorded as a Rex workspace (session:0000aaaa-0000-0000-0000-000000000001)");
-    expect(output).toContain('"initial_windows"');
-    expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
-    expect(mockMaybeSwitch).not.toHaveBeenCalled();
-    expect(mockSessionState).not.toHaveBeenCalled();
-    expect(rexLaunches).toEqual([]);
-    expect(rexCalls()).toEqual([]);
-    expect(statusModule.publishStatus).not.toHaveBeenCalled();
+  describe("a dry run takes the real run's switch decision, read-only (R2 K2)", () => {
+    const PREVIEW = ["-- Server: unix:///tmp/rex.sock", "-- Session: session:0000aaaa-0000-0000-0000-000000000001 (use --new-window for a fresh one)"];
+    let logSpy: ReturnType<typeof vi.spyOn>;
+    let stdoutText = "";
+    beforeEach(() => {
+      stdoutText = "";
+      logSpy = vi.spyOn(console, "log").mockImplementation((line: unknown) => { stdoutText += `${String(line)}\n`; });
+      mockStartLauncherTabWatch.mockClear();
+      mockCloseLauncherTab.mockClear();
+    });
+    afterEach(() => { logSpy.mockRestore(); });
+
+    it("previews the switch to a running workspace and exits 0, before the editor check, with no editor configured", async () => {
+      vi.mocked(listConfig).mockReturnValue(new Map());
+      mockMaybeSwitch.mockReturnValue({ kind: "switched", preview: PREVIEW });
+      await expect(launch("/tmp/workspace", { dryRun: true })).resolves.toBe("dry-run");
+      expect(stdoutText).toBe([
+        "-- summon dry-run: a real run switches to [workspace] and launches nothing",
+        "-- Target: /tmp/workspace",
+        "-- Backend: rex",
+        ...PREVIEW,
+      ].join("\n") + "\n");
+      expect(mockMaybeSwitch).toHaveBeenCalledWith("workspace", false, expect.objectContaining({ dryRun: true, targetDir: "/tmp/workspace", listings: SHARED_LISTINGS }));
+      // Read-only: no adoption (it writes), no launcher-tab watch or close, nothing launched, shown, run or recorded.
+      expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
+      expect(mockStartLauncherTabWatch).not.toHaveBeenCalled();
+      expect(mockCloseLauncherTab).not.toHaveBeenCalled();
+      expect(mockRunSetup).not.toHaveBeenCalled();
+      expect(rexLaunches).toEqual([]);
+      expect(rexCalls()).toEqual([]);
+      expect(statusModule.publishStatus).not.toHaveBeenCalled();
+      expect(stderrText).toBe("");
+    });
+
+    it("passes --new-window to the decision as the real run does", async () => {
+      await launch("/tmp/workspace", { dryRun: true, "new-window": "true" });
+      expect(mockMaybeSwitch).toHaveBeenCalledWith("workspace", true, expect.objectContaining({ dryRun: true }));
+    });
+
+    it("a refusal exits 2 like the real run's, says so on stdout and previews nothing", async () => {
+      mockMaybeSwitch.mockReturnValue({ kind: "refused", reason: "workspace is recorded in Rex but could not be verified" });
+      vi.mocked(listConfig).mockReturnValue(new Map());
+      const exitSpy = vi.spyOn(process, "exit").mockImplementation(((code: number) => { throw new Error(`exit:${code}`); }) as never);
+      try {
+        await expect(launch("/tmp/workspace", { dryRun: true })).rejects.toThrow("exit:2");
+      } finally {
+        exitSpy.mockRestore();
+      }
+      expect(stdoutText).toBe("-- summon dry-run: a real run refuses: workspace is recorded in Rex but could not be verified\n");
+      expect(stderrText).toBe("");
+      expect(rexLaunches).toEqual([]);
+    });
+
+    it("a launch decision previews the request, and only then needs an editor", async () => {
+      await expect(launch("/tmp/workspace", { dryRun: true })).resolves.toBe("dry-run");
+      expect(stdoutText).toContain('"initial_windows"');
+      expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
+      vi.mocked(listConfig).mockReturnValue(new Map());
+      await expect(launch("/tmp/workspace", { dryRun: true })).rejects.toThrow("No editor configured");
+    });
   });
 
   it("a non-TTY launch under Rex keeps the dangerous-command gate", async () => {
