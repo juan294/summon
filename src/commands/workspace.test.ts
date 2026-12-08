@@ -40,10 +40,16 @@ vi.mock("node:fs", async (original) => {
         : actual.readFileSync(...args),
   };
 });
-vi.mock("node:child_process", async (original) => ({
-  ...(await original<typeof import("node:child_process")>()),
-  execFileSync: fixture.exec,
-}));
+vi.mock("node:child_process", async (original) => {
+  // R2 K4: the Ghostty launch script runs through execFile; it answers through fixture.exec, so a launch here never
+  // reaches the real osascript.
+  const { execFileFromSync } = await import("../fixtures/exec-file-from-sync.js");
+  return {
+    ...((await original()) as typeof import("node:child_process")),
+    execFileSync: fixture.exec,
+    execFile: execFileFromSync((...args) => fixture.exec(...args)),
+  };
+});
 // AR-M3: the real reader runs; the spy only records how each command reads (W3-S C: the command reads the record file
 // once and resolves that record, so the spy records the project and any read options).
 const readStatusSpy = vi.hoisted(() => ({ calls: [] as unknown[][] }));
