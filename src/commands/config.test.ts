@@ -320,16 +320,17 @@ describe("handleConfigCommand", () => {
   });
 });
 
-describe("summon set: values a launch would refuse (WB D2, D3)", () => {
-  function captureExit() {
-    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-    vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
-      throw new Error(`exit:${code}`);
-    }) as never);
-    return { stderr: () => writeSpy.mock.calls.map((c) => String(c[0])).join(""), logSpy };
-  }
+/** Silence stderr and console.log, and turn process.exit into a thrown `exit:<code>`; returns the captured output. */
+function captureExit() {
+  const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+    throw new Error(`exit:${code}`);
+  }) as never);
+  return { stderr: () => writeSpy.mock.calls.map((c) => String(c[0])).join(""), logSpy };
+}
 
+describe("summon set: values a launch would refuse (WB D2, D3)", () => {
   it.each([
     ["editor", "vi\u001bm", "\\u001b"],
     ["sidebar", "less\nrm -rf x", "\\u000a"],
@@ -383,15 +384,6 @@ describe("summon set: values a launch would refuse (WB D2, D3)", () => {
 });
 
 describe("summon config advice works (WB M2)", () => {
-  function captureExit() {
-    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-    vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
-      throw new Error(`exit:${code}`);
-    }) as never);
-    return { stderr: () => writeSpy.mock.calls.map((c) => String(c[0])).join(""), logSpy };
-  }
-
   it("summon set <unknown key> without a value removes the key the config file holds", async () => {
     const { logSpy } = captureExit();
     mockConfigHasKey.mockImplementation((key) => key === "bogus-key");

@@ -64,13 +64,9 @@ vi.mock("../utils.js", async (importOriginal) => {
 });
 
 const mockLoadProjectRow = vi.fn();
-const mockLoadPreviewRows = vi.fn();
-const mockLoadPreviewRow = vi.fn();
 vi.mock("../monitor.js", () => ({
   loadProjectRows: (...args: unknown[]) => mockLoadProjectRows(...args),
   loadProjectRow: (...args: unknown[]) => mockLoadProjectRow(...args),
-  loadPreviewRows: (...args: unknown[]) => mockLoadPreviewRows(...args),
-  loadPreviewRow: (...args: unknown[]) => mockLoadPreviewRow(...args),
   renderRow: (...args: unknown[]) => mockRenderRow(...args),
   isLiveState: (state: string) => state === "active" || state === "active-long" || state === "partial",
 }));
@@ -846,7 +842,7 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
     vi.spyOn(process, "exit").mockImplementation(((code: number) => {
       throw new Error(`exit:${code}`);
     }) as never);
-    mockLoadPreviewRows.mockReturnValue([live, stopped, unknown]);
+    mockLoadProjectRows.mockReturnValue([live, stopped, unknown]);
   });
   /** What the command printed, and the `exit:<code>` it ended with (process.exit throws here), if any. */
   const run = async (context: Partial<Parameters<typeof handleOpenCommand>[0]>, answer = "1"): Promise<{ out: string; errText: string; exit?: string }> => {
@@ -868,7 +864,7 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
 
   it("lists the real picker's rows in its order, rendered as it renders them, without a reconciling read", async () => {
     const { out, errText } = await run({ overrides: { dryRun: true } }, "2");
-    expect(mockLoadProjectRows).not.toHaveBeenCalled();
+    expect(mockLoadProjectRows).toHaveBeenCalledExactlyOnceWith({ reconcile: false });
     expect(mockRenderRow.mock.calls.map((call) => call[0])).toEqual([live, stopped, unknown]);
     expect(mockRenderRow).toHaveBeenCalledWith(live, 75, false, { leadingPad: false });
     expect(out).toContain("1 active / 3 total");
@@ -894,23 +890,22 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
   });
 
   it("open <name> --new-window --dry-run on a running workspace says it switches, as the real run does", async () => {
-    mockLoadPreviewRow.mockReturnValue(live);
+    mockLoadProjectRow.mockReturnValue(live);
     const { out } = await run({ args: ["gamma"], overrides: { dryRun: true, "new-window": "true" } });
-    expect(mockLoadPreviewRow).toHaveBeenCalledWith("gamma");
-    expect(mockLoadProjectRow).not.toHaveBeenCalled();
+    expect(mockLoadProjectRow).toHaveBeenCalledExactlyOnceWith("gamma", { reconcile: false });
     expect(out).toContain("-- summon dry-run: a real run switches to [gamma] and launches nothing");
     expect(mockLaunch).not.toHaveBeenCalled();
   });
 
   it("open <name> --dry-run previews the launch of a stopped workspace", async () => {
-    mockLoadPreviewRow.mockReturnValue(stopped);
+    mockLoadProjectRow.mockReturnValue(stopped);
     await run({ args: ["alpha-one"], overrides: { dryRun: true, "new-window": "true" } });
     expect(mockLaunch).toHaveBeenCalledWith("/src/one/alpha", { dryRun: true, "new-window": "true" }, { projectName: "alpha-one" });
   });
 
   it("refuses a running workspace recorded from another checkout, as the real focus does (v2.2.0 F2, review D1)", async () => {
     mockReadStatusRecord.mockImplementation((project: string) => (project === "gamma" ? { project, directory: "/src/other/gamma" } : null));
-    mockLoadPreviewRow.mockReturnValue(live);
+    mockLoadProjectRow.mockReturnValue(live);
     const { out, exit } = await run({ args: ["gamma"], overrides: { dryRun: true } });
     expect(exit).toBe("exit:2");
     expect(out).toContain("-- summon dry-run: a real run refuses: Workspace [gamma] belongs to /src/other/gamma. Register /src/gamma under a different name");
@@ -921,7 +916,7 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
 
   it("still predicts the switch when the record is from the registered directory", async () => {
     mockReadStatusRecord.mockImplementation((project: string) => (project === "gamma" ? { project, directory: "/src/gamma" } : null));
-    mockLoadPreviewRow.mockReturnValue(live);
+    mockLoadProjectRow.mockReturnValue(live);
     const { out, exit } = await run({ args: ["gamma"], overrides: { dryRun: true } });
     expect(exit).toBeUndefined();
     expect(out).toContain("-- summon dry-run: a real run switches to [gamma]");
@@ -929,13 +924,13 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
   });
 
   it("open <name> --dry-run names an unregistered project as the real run does (exit 1)", async () => {
-    mockLoadPreviewRow.mockReturnValue(undefined);
+    mockLoadProjectRow.mockReturnValue(undefined);
     await expect(run({ args: ["nope"], overrides: { dryRun: true } })).rejects.toThrow("exit:1");
     expect(mockLaunch).not.toHaveBeenCalled();
   });
 
   it("escapes a recorded name and reason in what it prints (SE-M1)", async () => {
-    mockLoadPreviewRow.mockReturnValue({ ...unknown, name: "w\x1b[2Jb", reason: "gone\x07" });
+    mockLoadProjectRow.mockReturnValue({ ...unknown, name: "w\x1b[2Jb", reason: "gone\x07" });
     const { out, exit } = await run({ args: ["web"], overrides: { dryRun: true } });
     expect(exit).toBe("exit:2");
     // eslint-disable-next-line no-control-regex -- the point is to find raw control characters

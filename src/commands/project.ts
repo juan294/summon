@@ -163,22 +163,30 @@ async function launchProject(directory: string, overrides: CommandContext["overr
   await withTrustPrompt(() => launch(directory, overrides, { projectName }));
 }
 
+/**
+ * UX-M1, WB I1: the status read of a dry run. It reads liveness as `summon open` does (Rex is asked, read-only: `ls`,
+ * `session.view`) and reconciles nothing, so it writes nothing: no adoption, no pane refresh, no end of a launch. A
+ * project with manifests but no record gives one `unknown` row per launch, as a real read does when late adoption
+ * finds nothing.
+ */
+const PREVIEW_READ = { reconcile: false } as const;
+
 export async function handleOpenCommand({ args, overrides }: CommandContext): Promise<void> {
   // UX-M1, WB I1: a dry run reads the same rows as a real run, Rex included, but reconciles nothing, so it writes nothing.
   const dryRun = overrides.dryRun === true;
   if (args.length > 0) {
     const target = projectArgOrExit(args, 1, "Usage: summon open [project]");
-    const { loadProjectRow, loadPreviewRow } = await import("../monitor.js");
-    const row = dryRun ? loadPreviewRow(target) : loadProjectRow(target);
+    const { loadProjectRow } = await import("../monitor.js");
+    const row = dryRun ? loadProjectRow(target, PREVIEW_READ) : loadProjectRow(target);
     if (row) return openRow(row, overrides);
     fail(`"${target}" is not a registered project. See available: summon list`);
     printProjectSuggestions(target);
     process.exit(1);
   }
 
-  const { loadProjectRows, loadPreviewRows, renderRow, isLiveState } = await import("../monitor.js");
+  const { loadProjectRows, renderRow, isLiveState } = await import("../monitor.js");
 
-  const rows = dryRun ? loadPreviewRows() : loadProjectRows();
+  const rows = dryRun ? loadProjectRows(PREVIEW_READ) : loadProjectRows();
   if (rows.length === 0) noProjects();
 
   const activeCount = rows.filter((row) => isLiveState(row.state)).length;

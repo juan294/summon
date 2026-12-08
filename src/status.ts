@@ -14,7 +14,7 @@ import type { BackendId } from "./backend-detect.js";
 import type { ProgramStatus } from "./backends/rex/status.js";
 import type { StatusRead } from "./backends/port.js";
 import { recordReaderFor } from "./backends/read.js";
-import { readRecordFile, readStatusRecord, recordUnreadable, unknownRow } from "./status-record.js";
+import { readRecordFile, readStatusRecord, recordUnreadable, registryLookup, unknownRow } from "./status-record.js";
 import type { RecordFile, UnknownCause, WorkspaceState, WorkspaceStatus } from "./status-record.js";
 
 // The monitor passes the `rex` binary its parent resolved to its child read (PE-H1); the memo is the Rex reader's.
@@ -132,14 +132,14 @@ function manifestsOf(projectName: string): LaunchManifest[] {
  * without adoption (which can never publish over a file it cannot read). Without launches it gets one row of its own,
  * which has no directory to show: the reason (and the file's modification time, for ordering) is all a reader can give.
  */
-function unreadableRows(projectName: string, file: UnreadableRecord): ResolvedStatus[] {
+function unreadableRows(projectName: string, file: UnreadableRecord, registered = registryLookup()): ResolvedStatus[] {
   const manifests = manifestsOf(projectName);
   if (manifests.length > 0) {
-    return manifestRows(manifests, (manifest) => `${UNVERIFIED_LAUNCH}; ${recordUnreadable(projectName, manifest.directory)}`, [])
+    return manifestRows(manifests, (manifest) => `${UNVERIFIED_LAUNCH}; ${recordUnreadable(projectName, manifest.directory, registered)}`, [])
       .map((row) => ({ ...row, cause: "record-unreadable" }));
   }
   const row = { project: projectName, directory: "", pid: null, startedAt: file.modifiedAt, layout: "", panes: [], source: "summon" as const, version: 1 as const };
-  return [unknownRow(row, recordUnreadable(projectName, file.directory), [], "record-unreadable")];
+  return [unknownRow(row, recordUnreadable(projectName, file.directory, registered), [], "record-unreadable")];
 }
 
 /**
@@ -187,7 +187,7 @@ export function readProjectStatus(projectName: string, options: ReadOptions = {}
  * Every row `readAllStatuses` would list for one project: its record, or one unverified-launch row per manifest, or
  * the `unknown` row of a record that does not parse (BE-L1).
  */
-export function readProjectStatuses(projectName: string, options: ReadOptions = {}): ResolvedStatus[] {
+function readProjectStatuses(projectName: string, options: ReadOptions = {}): ResolvedStatus[] {
   const read = newStatusRead(options);
   const file = readRecordFile(projectName);
   if (file.kind === "record") return [read.resolveRecord(projectName, file.record, [])];
@@ -242,6 +242,7 @@ export function readAllStatuses(options: ReadOptions = {}): ResolvedStatus[] {
   const { recorded, launchDirProjects } = scanStatusDir();
   const statuses: ResolvedStatus[] = [];
   const read = newStatusRead(options);
+  const registered = registryLookup();
 
   const recordedProjects = new Set<string>();
   // BE-L1: a record file that does not parse is listed (unknown, with the fix), never hidden with its launches.
@@ -255,7 +256,7 @@ export function readAllStatuses(options: ReadOptions = {}): ResolvedStatus[] {
   }
   for (const projectName of new Set([...launchDirProjects, ...unreadable.keys()])) {
     const file = unreadable.get(projectName);
-    statuses.push(...(file ? unreadableRows(projectName, file) : unverifiedLaunchRows([projectName], recordedProjects, read)));
+    statuses.push(...(file ? unreadableRows(projectName, file, registered) : unverifiedLaunchRows([projectName], recordedProjects, read)));
   }
   return statuses.sort(compareStatuses);
 }

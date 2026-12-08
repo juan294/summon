@@ -98,6 +98,7 @@ export async function handleLayoutCommand({ args, values }: CommandContext): Pro
           }
 
           console.log(`  ${bold(shownName)}`);
+          const paneList = [...paneMap.entries()].map(([key, value]) => `${escapeControlChars(key)}=${cyan(value)}`).join("  ");
           if (tree && paneMap.size > 0) {
             try {
               const node = parseTreeDSL(tree);
@@ -107,13 +108,11 @@ export async function handleLayoutCommand({ args, values }: CommandContext): Pro
                 console.log(`    ${line}`);
               }
             } catch {
-              const paneList = [...paneMap.entries()].map(([key, value]) => `${escapeControlChars(key)}=${cyan(value)}`);
-              console.log(`    Panes:  ${paneList.join("  ")}`);
+              console.log(`    Panes:  ${paneList}`);
               console.log(`    Tree:   ${escapeControlChars(tree)}`);
             }
           } else if (paneMap.size > 0) {
-            const paneList = [...paneMap.entries()].map(([key, value]) => `${escapeControlChars(key)}=${cyan(value)}`);
-            console.log(`    Panes:  ${paneList.join("  ")}`);
+            console.log(`    Panes:  ${paneList}`);
           }
           if (other.length > 0) {
             console.log(`    Config: ${other.join(", ")}`);

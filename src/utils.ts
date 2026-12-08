@@ -398,6 +398,18 @@ export function isInteractiveTerminal(): boolean {
   return !!process.stdin.isTTY && !!process.stdout.isTTY;
 }
 
+/**
+ * Run a terminal write or mode change that may fail only because the terminal is gone (WB L1, WB M4: after a hangup
+ * it fails with EIO). The failure is dropped: it must never replace the outcome the caller reports.
+ */
+export function unlessTerminalGone(write: () => void): void {
+  try {
+    write();
+  } catch {
+    // the terminal is gone
+  }
+}
+
 export function supportsColor(stream: { isTTY?: boolean } = process.stdout): boolean {
   if (process.env["NO_COLOR"] !== undefined) return false;
   const force = process.env["FORCE_COLOR"];

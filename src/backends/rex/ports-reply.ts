@@ -6,6 +6,7 @@
 import { basename } from "node:path";
 import type { LivePort, LivePortsStatus } from "../port.js";
 import { asRecord } from "./types.js";
+import type { RexFailure } from "./types.js";
 
 export const PORTS_METHOD = "com.superlogical.terminal.ports";
 /** Rex's own `--timeout` for one `ports` call; a healthy server answers in about 25 ms (measured 2026-11-19). */
@@ -87,8 +88,17 @@ export type PaneReply =
   | { pane: string; noMethod: true }
   | { pane: string; parsed: ParsedPorts };
 
-/** One note that names its panes: `pane a <one>`, or `2 panes <many> (a, b)`. */
-function panesNote(panes: readonly string[], one: string, many: string): string {
+/**
+ * One pane's failed `ports` call as a reply (WB I4: `inspect` and `ports` decide it alike): the server's "no method"
+ * answer, a timeout, or another failure with `reason` (the failure's own unless the caller words it).
+ */
+export function failedReply(pane: string, failure: Pick<RexFailure, "kind" | "reason">, reason: string = failure.reason): PaneReply {
+  if (NO_PORTS_METHOD_RE.test(failure.reason)) return { pane, noMethod: true };
+  return { pane, failed: failure.kind === "timeout" ? PORTS_TIMED_OUT : reason };
+}
+
+/** One note that names its panes: `pane a <one>`, or `2 panes <many> (a, b)`; `many` is `one` unless the verb changes. */
+function panesNote(panes: readonly string[], one: string, many: string = one): string {
   return panes.length === 1 ? `pane ${panes[0]} ${one}` : `${panes.length} panes ${many} (${[...new Set(panes)].join(", ")})`;
 }
 
@@ -122,7 +132,7 @@ export function summarizePortReplies(replies: readonly PaneReply[]): { status: L
   if (read === 0 && unsupported.length > 0 && noMethod === unsupported.length && reasons.size === 0 && timedOut.length === 0) return { status: "unsupported", reason: PORTS_UNSUPPORTED };
   const onlyTimeouts = read === 0 && unsupported.length === 0 && reasons.size === 0;
   const notes = [
-    ...(timedOut.length === 0 ? [] : [onlyTimeouts ? PORTS_TIMED_OUT : panesNote(timedOut, "did not answer in time", "did not answer in time")]),
+    ...(timedOut.length === 0 ? [] : [onlyTimeouts ? PORTS_TIMED_OUT : panesNote(timedOut, "did not answer in time")]),
     ...reasons,
     ...(unsupported.length === 0 ? [] : [panesNote(unsupported, "does not support live ports", "do not support live ports")]),
   ];

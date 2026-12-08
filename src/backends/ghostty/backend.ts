@@ -11,7 +11,7 @@ import { pickConfigValue } from "../../config-resolve.js";
 import type { CLIOverrides } from "../../config-resolve.js";
 import { commandExecutable } from "../../command-spec.js";
 import { COMMAND_FAILURE_REASONS, checkCommand } from "../../command-install.js";
-import { getErrorMessage, ACCESSIBILITY_SETTINGS_PATH, QUICK_PROCESS_LIMITS, SUMMON_WORKSPACE_ENV } from "../../utils.js";
+import { getErrorMessage, ACCESSIBILITY_SETTINGS_PATH, QUICK_PROCESS_LIMITS, SUMMON_WORKSPACE_ENV, unlessTerminalGone } from "../../utils.js";
 import { escapeAppleScript } from "../../shell-escape.js";
 import { isStaticLaunchSpinner, transientLine } from "../../ui/progress.js";
 import { fail, err, warn } from "../../ui/output.js";
@@ -23,11 +23,16 @@ function asResult(native: NativeMetadata | undefined): BackendLaunchResult {
   return native ? { backend: "ghostty", native } : { backend: "ghostty" };
 }
 
-/** The AppleScript for a planned layout (a real launch and the dry run generate it the same way). */
-function scriptFor(layout: PlannedLayout, ctx: BackendLaunchContext, starshipConfigPath: string | null, loginShell: string): string {
-  return layout.kind === "tree"
+/**
+ * The AppleScript for a planned layout and the root pane's setup file: a real launch and the dry run prepare both here,
+ * so the preview cannot drift from the launch. BE-M3: one login shell decides both the typed lines and the file's syntax.
+ */
+function prepareLaunch(layout: PlannedLayout, ctx: BackendLaunchContext, starshipConfigPath: string | null): { script: string; setup: string } {
+  const loginShell = resolveLoginShell();
+  const script = layout.kind === "tree"
     ? generateTreeAppleScript(layout.plan, ctx.targetDir, starshipConfigPath, ctx.envVars, ctx.projectName, ctx.launchId, loginShell)
     : generateAppleScript(layout.plan, ctx.targetDir, starshipConfigPath, ctx.envVars, ctx.projectName, ctx.launchId, loginShell);
+  return { script, setup: ghosttyRootSetup({ ...ctx, starshipConfigPath, loginShell }) };
 }
 
 // --- Spinner helpers (UX-L2 #519; the line itself and isStaticLaunchSpinner are in ui/progress.ts) ---
@@ -54,11 +59,7 @@ export function withLaunchSpinner(label: string, fn: () => void): void {
     fn();
   } finally {
     // WB L1: on a hung-up terminal this write can fail; it must never replace the launch outcome (an interrupt included).
-    try {
-      line.clear();
-    } catch {
-      // nothing to clear on a terminal that is gone
-    }
+    unlessTerminalGone(() => line.clear());
   }
 }
 
@@ -230,12 +231,9 @@ function executeScript(script: string, inventory: PaneDescriptor[], targetLabel?
       }
       throw new Error(`Failed to execute workspace script: ${message}`, { cause: caught });
     }
-    // The script ran: a failed write (a hung-up terminal) must not turn a ready workspace into a failure (WB L1).
-    try {
-      process.stderr.write("✓ Workspace ready.\n");
-    } catch {
-      // the workspace is ready; the root shell still reads its setup file
-    }
+    // The script ran: a failed write (a hung-up terminal) must not turn a ready workspace into a failure (WB L1); the
+    // root shell still reads its setup file.
+    unlessTerminalGone(() => process.stderr.write("✓ Workspace ready.\n"));
   });
   // Parsing is deliberately outside launch rollback: an already-ready workspace stays open.
   const native = parseNativeCapture(typeof output === "string" ? output : "", inventory);
@@ -404,13 +402,10 @@ export const GhosttyBackend: TerminalBackend = {
     ensureAccessibility();
     await resolveCommands(layout, ctx);
 
-    const starshipConfigPath = ctx.resolveStarship();
-    // BE-M3: one login shell decides both the typed lines and the setup file's syntax.
-    const loginShell = resolveLoginShell();
-    const script = scriptFor(layout, ctx, starshipConfigPath, loginShell);
+    const { script, setup } = prepareLaunch(layout, ctx, ctx.resolveStarship());
     const inventory = layout.kind === "tree" ? treeInventory(layout.plan) : traditionalInventory(layout.plan);
     // SE-M2: the root pane sources this file (the script types only its path); the file removes itself when read.
-    writeRootSetup(ctx.projectName, ctx.launchId, ghosttyRootSetup({ ...ctx, starshipConfigPath, loginShell }));
+    writeRootSetup(ctx.projectName, ctx.launchId, setup);
     const interrupts = holdInterrupts();
     try {
       return asResult(executeScript(script, inventory, ctx.projectName));
@@ -426,9 +421,7 @@ export const GhosttyBackend: TerminalBackend = {
 
   /** The AppleScript a real launch would run, the root pane's setup file it would write, and one note per command it would not resolve. */
   dryRun(layout: PlannedLayout, ctx: BackendLaunchContext, starshipConfigPath: string | null) {
-    const loginShell = resolveLoginShell();
-    const script = scriptFor(layout, ctx, starshipConfigPath, loginShell);
-    const setup = ghosttyRootSetup({ ...ctx, starshipConfigPath, loginShell });
+    const { script, setup } = prepareLaunch(layout, ctx, starshipConfigPath);
     return { body: `${script}\n${setupPreview(ctx, setup)}`, notes: dryRunCommandNotes(layout) };
   },
 };

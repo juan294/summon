@@ -141,6 +141,7 @@ src/
     registry-names.ts   The dispatch registry's subcommand names, read from src/index.ts
     hermetic-env.ts     isHostSessionKey: the inherited REX_* and SUMMON_* variables the test setup deletes, E2E and release switches kept (QA-M1)
     hermetic-env.setup.ts Vitest setupFiles entry: deletes them before each test file, so pnpm test never reaches a live Rex server
+    blocked-fifo-writer.ts blockedFifoWriter: a FIFO with a writer blocked on it, for SE-L1 "refused without being opened" tests
   release/
     helpers.ts          Release-probe harness: the built CLI against a throwaway HOME
   *.test.ts             Co-located unit tests

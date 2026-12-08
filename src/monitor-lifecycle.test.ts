@@ -140,6 +140,9 @@ function expectPlainFooter() {
   expect(writes.join("")).not.toContain("polling");
 }
 
+/** The signals the dashboard handles (WB M4: SIGHUP too). */
+const EXIT_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
 describe("real monitor visibility lifecycle", () => {
   it.each([
     ["SIGINT", 130, 1],
@@ -153,7 +156,7 @@ describe("real monitor visibility lifecycle", () => {
     "%s restores terminal state once and exits %s from original visibility mode %s",
     async (signal, exitCode, mode) => {
       const originalListeners = process.listeners(signal);
-      const originalSignalCounts = ["SIGINT", "SIGTERM", "SIGHUP"].map(
+      const originalSignalCounts = EXIT_SIGNALS.map(
         (name) => process.listenerCount(name),
       );
       const exit = vi.spyOn(process, "exit").mockImplementation((() => {
@@ -178,7 +181,7 @@ describe("real monitor visibility lifecycle", () => {
       expect(process.stdin.setRawMode).toHaveBeenLastCalledWith(false);
       expect(vi.getTimerCount()).toBe(0);
       expect(process.listeners(signal)).toEqual(originalListeners);
-      ["SIGINT", "SIGTERM", "SIGHUP"].forEach((name, index) => {
+      EXIT_SIGNALS.forEach((name, index) => {
         expect(process.listenerCount(name)).toBe(originalSignalCounts[index]);
       });
 
@@ -213,8 +216,7 @@ describe("real monitor visibility lifecycle", () => {
   });
 
   it("failed focus reentry keeps one signal handler per signal and normal quit removes them", async () => {
-    const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-    const originalCounts = signals.map((signal) => process.listenerCount(signal));
+    const originalCounts = EXIT_SIGNALS.map((signal) => process.listenerCount(signal));
     const originalHandlers = process.listeners("SIGINT");
     const exit = vi.spyOn(process, "exit").mockImplementation((() => {
       throw new Error("unexpected stale signal exit");
@@ -228,7 +230,7 @@ describe("real monitor visibility lifecycle", () => {
     await vi.dynamicImportSettled();
     await settle();
     expect(writes.join("")).toContain("Focus failed");
-    signals.forEach((signal, index) => {
+    EXIT_SIGNALS.forEach((signal, index) => {
       expect(process.listenerCount(signal)).toBe(originalCounts[index]! + 1);
     });
     oldHandler!("SIGINT");
@@ -237,7 +239,7 @@ describe("real monitor visibility lifecycle", () => {
     send(" ");
     send("q");
     await pending;
-    signals.forEach((signal, index) => {
+    EXIT_SIGNALS.forEach((signal, index) => {
       expect(process.listenerCount(signal)).toBe(originalCounts[index]);
     });
   });

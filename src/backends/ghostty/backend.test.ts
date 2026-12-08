@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from "vitest";
+import type { MockInstance } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -76,6 +77,14 @@ describe("root pane setup script (SE-M2)", () => {
   const setupFile = () => launchArtifactPaths("project", ctx.launchId).setup;
   const envCtx: BackendLaunchContext = { ...ctx, envVars: { API_TOKEN: "s3cr3t-value" }, onStop: "echo bye" };
   afterEach(() => rmSync(setupFile(), { force: true }));
+  // A re-raised signal must never reach the Vitest process: process.kill is a spy for every test here.
+  let kill: MockInstance<typeof process.kill>;
+  beforeEach(() => {
+    kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+  });
+  afterEach(() => kill.mockRestore());
+  /** The `error` listeners of stdout and stderr. */
+  const errorListeners = () => ({ out: process.stdout.listenerCount("error"), err: process.stderr.listenerCount("error") });
 
   it("is written 0600 before the script runs, holds the values the script no longer types, and is left for the shell to remove", async () => {
     let seen: { mode: number; content: string; script: string } | undefined;
@@ -126,20 +135,15 @@ describe("root pane setup script (SE-M2)", () => {
       if (opts?.input?.includes("new surface configuration")) guarded = counts();
       return interruptWith(signal)(bin, args, opts);
     });
-    const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
-    try {
-      await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx)).rejects.toThrow(/interrupted/);
-      expect(existsSync(setupFile())).toBe(false);
-      expect(kill.mock.calls).toEqual([[process.pid, signal]]);
-      // While the script ran, Summon held all three signals, so Node waits for the script instead of dying before the cleanup.
-      expect(guarded).toEqual(plusOne(before));
-      // An interrupt is not a failure: no Ghostty hints, no rollback.
-      expect(stderrText()).not.toContain("Is Ghostty running?");
-      expect(stderrText()).not.toContain("failed to execute workspace script");
-      expect(rollbackCalls()).toEqual([]);
-    } finally {
-      kill.mockRestore();
-    }
+    await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx)).rejects.toThrow(/interrupted/);
+    expect(existsSync(setupFile())).toBe(false);
+    expect(kill.mock.calls).toEqual([[process.pid, signal]]);
+    // While the script ran, Summon held all three signals, so Node waits for the script instead of dying before the cleanup.
+    expect(guarded).toEqual(plusOne(before));
+    // An interrupt is not a failure: no Ghostty hints, no rollback.
+    expect(stderrText()).not.toContain("Is Ghostty running?");
+    expect(stderrText()).not.toContain("failed to execute workspace script");
+    expect(rollbackCalls()).toEqual([]);
     await settled();
     expect(counts()).toEqual(before);
   });
@@ -156,14 +160,12 @@ describe("root pane setup script (SE-M2)", () => {
       return true;
     });
     mockExecFileSync.mockImplementation(interruptWith("SIGINT"));
-    const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
     try {
       await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx)).rejects.toThrow(/interrupted/);
       expect(stdoutSpy.mock.calls.some((call) => String(call[0]) === "\r\x1b[K")).toBe(true); // the clear was tried
       expect(kill.mock.calls).toEqual([[process.pid, "SIGINT"]]);
       expect(existsSync(setupFile())).toBe(false);
     } finally {
-      kill.mockRestore();
       if (tty) Object.defineProperty(process.stdout, "isTTY", tty);
       else delete (process.stdout as { isTTY?: boolean }).isTTY;
       vi.unstubAllEnvs();
@@ -174,16 +176,11 @@ describe("root pane setup script (SE-M2)", () => {
     await settled();
     const before = counts();
     mockExecFileSync.mockImplementation(() => "");
-    const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
-    try {
-      await GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx);
-      // A signal that reached only Summon during the run is delivered once the script returns.
-      process.emit(signal, signal);
-      expect(kill.mock.calls).toEqual([[process.pid, signal]]);
-      expect(existsSync(setupFile())).toBe(true);
-    } finally {
-      kill.mockRestore();
-    }
+    await GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx);
+    // A signal that reached only Summon during the run is delivered once the script returns.
+    process.emit(signal, signal);
+    expect(kill.mock.calls).toEqual([[process.pid, signal]]);
+    expect(existsSync(setupFile())).toBe(true);
     await settled();
     expect(counts()).toEqual(before);
   });
@@ -204,10 +201,10 @@ describe("root pane setup script (SE-M2)", () => {
 
   it("swallows a terminal write error while the signals are held, and the file stays when the success line cannot be written", async () => {
     await settled();
-    const errorsBefore = { out: process.stdout.listenerCount("error"), err: process.stderr.listenerCount("error") };
+    const errorsBefore = errorListeners();
     let during: { out: number; err: number } | undefined;
     mockExecFileSync.mockImplementation((_bin: string, _args: string[], opts?: { input?: string }) => {
-      if (opts?.input?.includes("new surface configuration")) during = { out: process.stdout.listenerCount("error"), err: process.stderr.listenerCount("error") };
+      if (opts?.input?.includes("new surface configuration")) during = errorListeners();
       return "";
     });
     stderrSpy.mockImplementation((chunk) => {
@@ -220,7 +217,7 @@ describe("root pane setup script (SE-M2)", () => {
     // An EIO reported asynchronously after the launch, before the held signal is delivered, is not an uncaught error.
     expect(() => process.stdout.emit("error", Object.assign(new Error("write EIO"), { code: "EIO" }))).not.toThrow();
     await settled();
-    expect({ out: process.stdout.listenerCount("error"), err: process.stderr.listenerCount("error") }).toEqual(errorsBefore);
+    expect(errorListeners()).toEqual(errorsBefore);
   });
 
   it("a timeout is still a failure, not an interrupt", async () => {
@@ -228,14 +225,9 @@ describe("root pane setup script (SE-M2)", () => {
       if (opts?.input?.includes("new surface configuration")) throw Object.assign(new Error("spawnSync osascript ETIMEDOUT"), { code: "ETIMEDOUT", signal: "SIGTERM" });
       return "";
     });
-    const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
-    try {
-      await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx)).rejects.toThrow("Ghostty did not respond within 30 seconds");
-      expect(existsSync(setupFile())).toBe(false);
-      expect(kill).not.toHaveBeenCalled();
-    } finally {
-      kill.mockRestore();
-    }
+    await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx)).rejects.toThrow("Ghostty did not respond within 30 seconds");
+    expect(existsSync(setupFile())).toBe(false);
+    expect(kill).not.toHaveBeenCalled();
   });
 
   it("is never written by a dry run", () => {

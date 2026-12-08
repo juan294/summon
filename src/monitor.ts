@@ -5,12 +5,12 @@ import { readMaySpawn, readAllStatuses, rexBinaryPath, readProjectStatus, getGit
 import { isLiveState as isLiveWorkspaceState, unverifiedMessage } from "./status-record.js";
 import type { UnknownCause } from "./status-record.js";
 import type { ProgramState } from "./backends/rex/status.js";
-import type { ResolvedStatus } from "./status.js";
+import type { ReadOptions, ResolvedStatus } from "./status.js";
 import { listProjects } from "./config.js";
 import { bold, dim, green, red, yellow, cyan, invert } from "./ui/ansi.js";
 import { getDisplayWidth, truncate } from "./ui/width.js";
 import { escapeControlChars } from "./ui/sanitize.js";
-import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled, debugLog, isDebug, isInteractiveTerminal } from "./utils.js";
+import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled, debugLog, isDebug, isInteractiveTerminal, unlessTerminalGone, CANCELLED_EXIT_CODE } from "./utils.js";
 import { createMonitorInputDecoder, type MonitorInput } from "./monitor-input.js";
 import { createMonitorVisibility, type VisibilityEffects } from "./monitor-visibility.js";
 import { selfInvocation } from "./self.js";
@@ -346,37 +346,13 @@ function neverLaunchedRow(name: string, directory: string): ProjectRow {
 /**
  * One project's row from one status read (`summon open <project>`); undefined when it is not registered.
  * A launch with a manifest but no record is `unknown` here as in the full listing (never launched over).
+ * `summon open --dry-run` (UX-M1) passes `{ reconcile: false }`.
  */
-export function loadProjectRow(name: string): ProjectRow | undefined {
-  return registeredRow(name, readProjectStatus);
-}
-
-/** `summon open --dry-run <project>` (UX-M1): the row `loadProjectRow` gives, read without writing (PREVIEW_READ). */
-export function loadPreviewRow(name: string): ProjectRow | undefined {
-  return registeredRow(name, (project) => readProjectStatus(project, PREVIEW_READ));
-}
-
-function registeredRow(name: string, statusOf: (name: string) => ResolvedStatus | null): ProjectRow | undefined {
+export function loadProjectRow(name: string, ...read: [options?: ReadOptions]): ProjectRow | undefined {
   const directory = listProjects().get(name);
   if (directory === undefined) return undefined;
-  const status = statusOf(name);
+  const status = readProjectStatus(name, ...read);
   return status ? statusToRow(name, directory, status) : neverLaunchedRow(name, directory);
-}
-
-/**
- * UX-M1, WB I1: the status read of a dry run. It reads liveness as `summon open` does (Rex is asked, read-only: `ls`,
- * `session.view`) and reconciles nothing, so it writes nothing: no adoption, no pane refresh, no end of a launch. A
- * project with manifests but no record gives one `unknown` row per launch, as a real read does when late adoption
- * finds nothing.
- */
-const PREVIEW_READ = { reconcile: false } as const;
-
-/**
- * `summon open --dry-run` (UX-M1): the rows `loadProjectRows` lists, in the same order, read as it reads them (the
- * root pane's program status included, also a read) with PREVIEW_READ.
- */
-export function loadPreviewRows(): ProjectRow[] {
-  return rowsFromStatuses(readAllStatuses({ ...MONITOR_READ_OPTIONS, ...PREVIEW_READ }));
 }
 
 /** The monitor's status read: every row, with the Rex program status. */
@@ -384,8 +360,12 @@ function readMonitorStatuses(): ResolvedStatus[] {
   return readAllStatuses(MONITOR_READ_OPTIONS);
 }
 
-export function loadProjectRows(): ProjectRow[] {
-  return rowsFromStatuses(readMonitorStatuses());
+/**
+ * Every row, read as the monitor reads them (the root pane's program status included). `summon open --dry-run`
+ * (UX-M1) passes `{ reconcile: false }`: the same rows in the same order, read without writing.
+ */
+export function loadProjectRows(options: ReadOptions = {}): ProjectRow[] {
+  return rowsFromStatuses(readAllStatuses({ ...MONITOR_READ_OPTIONS, ...options }));
 }
 
 /** The rows for one status read: every registered project, then the statuses of unregistered ones, live rows first. */
@@ -466,7 +446,7 @@ type RowLoader = (signal: AbortSignal) => ProjectRow[] | Promise<ProjectRow[]>;
  */
 function defaultRowLoader(): RowLoader {
   const self = selfInvocation();
-  if (!self) return loadProjectRows;
+  if (!self) return () => loadProjectRows();
   let inChild = false;
   const decide = (statuses: ResolvedStatus[]): ProjectRow[] => {
     // A status whose read runs a process (Rex): the next read runs in the child.
@@ -511,25 +491,26 @@ export async function printStatusOnce(): Promise<void> {
 
 // --- TUI Monitor ---
 
+/** The signals that end the dashboard, each with its exit code (128 + the signal number). */
+const EXIT_SIGNALS: ReadonlyArray<readonly [NodeJS.Signals, number]> = [["SIGINT", CANCELLED_EXIT_CODE], ["SIGTERM", 143], ["SIGHUP", 129]];
+
 /**
  * The first rows, before the first frame. A read that failed on its own (spawn error, failure exit,
  * bad output) is done once in-process; one ended by a signal is not run again. Ctrl+C or SIGTERM
  * while it runs stop it before Summon exits.
  */
 async function firstRows(first: Promise<ProjectRow[]>, abort: AbortController): Promise<ProjectRow[]> {
-  const onSignal = (code: number) => () => { abort.abort(); process.exit(code); };
-  const onSigint = onSignal(130);
-  const onSigterm = onSignal(143);
-  process.once("SIGINT", onSigint);
-  process.once("SIGTERM", onSigterm);
+  // SIGHUP is not handled while the first rows load.
+  const handlers = EXIT_SIGNALS.filter(([signal]) => signal !== "SIGHUP")
+    .map(([signal, code]) => [signal, () => { abort.abort(); process.exit(code); }] as const);
+  for (const [signal, handler] of handlers) process.once(signal, handler);
   try {
     return await first;
   } catch (error) {
     if (error instanceof ChildReadError && error.signal) throw error;
     return loadProjectRows();
   } finally {
-    process.off("SIGINT", onSigint);
-    process.off("SIGTERM", onSigterm);
+    for (const [signal, handler] of handlers) process.off(signal, handler);
   }
 }
 
@@ -566,9 +547,8 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     refreshTimer: ReturnType<typeof setInterval> | null;
     visibilityTimer: ReturnType<typeof setTimeout> | null;
     inputTimer: ReturnType<typeof setTimeout> | null;
-    onSigint: () => void;
-    onSigterm: () => void;
-    onSighup: () => void;
+    /** One handler per EXIT_SIGNALS entry, registered with `once` on enter and removed on cleanup. */
+    signalHandlers: ReadonlyArray<readonly [NodeJS.Signals, () => void]>;
   };
   let session: Session;
   const getWidth = () => process.stdout.columns || 80;
@@ -712,12 +692,10 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     process.off("SIGWINCH", onResize);
     process.off("exit", cleanup);
     process.off("uncaughtException", onUncaughtException);
-    process.off("SIGINT", s.onSigint);
-    process.off("SIGTERM", s.onSigterm);
-    process.off("SIGHUP", s.onSighup);
+    for (const [signal, handler] of s.signalHandlers) process.off(signal, handler);
     // WB M4: after a hangup the terminal is gone and both calls can fail with EIO; the restore never throws.
-    try { for (const wire of restore) process.stdout.write(wire); } catch { /* the terminal is gone */ }
-    try { if (process.stdin.isTTY) process.stdin.setRawMode(s.wasRaw); } catch { /* the terminal is gone */ }
+    unlessTerminalGone(() => { for (const wire of restore) process.stdout.write(wire); });
+    unlessTerminalGone(() => { if (process.stdin.isTTY) process.stdin.setRawMode(s.wasRaw); });
   }
   function onSignal(owner: Session, exitCode: number): void {
     if (!current(owner)) return;
@@ -762,17 +740,13 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
       wasRaw: !!process.stdin.isRaw, decoder: createMonitorInputDecoder(),
       visibility: createMonitorVisibility(isInteractiveTerminal() && process.env["SUMMON_NO_VISIBILITY"] !== "1"),
       refreshTimer: null, visibilityTimer: null, inputTimer: null,
-      onSigint: () => onSignal(owner, 130),
-      onSigterm: () => onSignal(owner, 143),
-      onSighup: () => onSignal(owner, 129),
+      signalHandlers: EXIT_SIGNALS.map(([signal, code]) => [signal, () => onSignal(owner, code)] as const),
     };
     session = owner;
     prevFrame = null;
     process.once("exit", cleanup);
     process.once("uncaughtException", onUncaughtException);
-    process.once("SIGINT", owner.onSigint);
-    process.once("SIGTERM", owner.onSigterm);
-    process.once("SIGHUP", owner.onSighup);
+    for (const [signal, handler] of owner.signalHandlers) process.once(signal, handler);
     process.on("SIGWINCH", onResize);
     // The decoder is installed before any query is emitted.
     process.stdin.on("data", onInput);

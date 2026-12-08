@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR, STATUS_DIR } from "./paths.js";
 import { debugLog, atomicWrite, confinedPath } from "./utils.js";
@@ -107,17 +107,44 @@ export function parseRegistry(content: string): Map<string, string> {
   return map;
 }
 
-/** WB M3: the project's registered directory; undefined when the registry is missing or cannot be read (never warns or throws). */
-function registeredDirectory(project: string): string | undefined {
+/**
+ * WB M3: the registry's entries; undefined when it is missing or cannot be read (never warns or throws). As config.ts
+ * reads it: a regular file of at most 1 MiB. SE-L1, as config.ts readCappedRegularFile: the path is checked first (a
+ * symlink is followed), so a FIFO or device is refused without being opened; the descriptor, opened without blocking,
+ * is checked again (the path can change between the two) and read.
+ */
+function readRegistry(): Map<string, string> | undefined {
+  // config.ts PROJECTS_FILE and MAX_CONFIG_FILE_BYTES are the source of this path and cap (not imported: see parseRegistry).
+  const file = join(CONFIG_DIR, "projects");
+  const usable = (stat: { isFile(): boolean; size: number }) => stat.isFile() && stat.size <= 1_048_576;
+  let fd: number | undefined;
   try {
-    const file = join(CONFIG_DIR, "projects");
-    // As config.ts reads it: a regular file of at most 1 MiB (a FIFO or device would block the read).
-    const stat = statSync(file);
-    if (!stat.isFile() || stat.size > 1_048_576) return undefined;
-    return parseRegistry(readFileSync(file, "utf-8")).get(project);
+    if (!usable(statSync(file))) return undefined;
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
+    const stat = fstatSync(fd);
+    if (!usable(stat)) return undefined;
+    const buffer = Buffer.alloc(stat.size);
+    let length = 0;
+    while (length < buffer.length) {
+      const read = readSync(fd, buffer, length, buffer.length - length, null);
+      if (read === 0) break;
+      length += read;
+    }
+    return parseRegistry(buffer.toString("utf-8", 0, length));
   } catch {
     return undefined;
+  } finally {
+    if (fd !== undefined) try { closeSync(fd); } catch { /* nothing to report */ }
   }
+}
+
+/** WB M3: a project's registered directory, from at most one registry read per returned function (one status read). */
+export function registryLookup(): (project: string) => string | undefined {
+  let registry: Map<string, string> | undefined | null = null;
+  return (project) => {
+    if (registry === null) registry = readRegistry();
+    return registry?.get(project);
+  };
 }
 
 /**
@@ -127,8 +154,8 @@ function registeredDirectory(project: string): string | undefined {
  * directory launches under its registered name). A recorded directory that is not an absolute, display-safe path is
  * left out; the registered one takes its place when it is usable (WB M3), else the fix names the project.
  */
-export function recordUnreadable(project: string, directory?: string): string {
-  const fix = usableDirectory(directory) ?? usableDirectory(registeredDirectory(project));
+export function recordUnreadable(project: string, directory?: string, registered: (project: string) => string | undefined = registryLookup()): string {
+  const fix = usableDirectory(directory) ?? usableDirectory(registered(project));
   return fix !== undefined
     ? `record unreadable; run summon ${shellQuote(fix)} to replace it`
     : `record unreadable; launch ${project} again to replace it`;

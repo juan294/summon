@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { cliBuild } from "./fixtures/cli-builds.js";
+import { isHostSessionKey } from "./fixtures/hermetic-env.js";
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -24,6 +25,13 @@ beforeAll(() => {
 afterAll(() => {
   rmSync(TEMP_HOME, { recursive: true, force: true });
 });
+
+/** process.env for a child CLI with `extra` set, without the inherited Rex and Summon session variables (QA-M1). */
+function childEnv(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+  for (const key of Object.keys(env)) if (isHostSessionKey(key)) delete env[key];
+  return env;
+}
 
 function run(...args: string[]) {
   return spawnSync("node", [CLI_PATH, ...args], {
@@ -1911,8 +1919,7 @@ describe("CLI integration", () => {
         writeFileSync(join(dir, ".summon"), "editor=vim\n");
         const preload = join(home, "tty.mjs");
         writeFileSync(preload, "process.stdin.isTTY = true; process.stdout.isTTY = true;\n");
-        const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" };
-        for (const key of Object.keys(env)) if (/^(REX_|SUMMON_)/.test(key)) delete env[key];
+        const env = childEnv({ HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" });
         const result = spawnSync("node", ["--import", pathToFileURL(preload).href, CLI_PATH, dir, "--dry-run"], {
           encoding: "utf-8", cwd: home, env, input: answer, timeout: 30_000,
         });
@@ -2022,8 +2029,7 @@ describe("CLI integration", () => {
     function bareAfter(commands: string[][], tty: { stdin: boolean; stdout: boolean }) {
       const home = mkdtempSync(join(tmpdir(), "summon-firstrun-"));
       try {
-        const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" };
-        for (const key of Object.keys(env)) if (/^(REX_|SUMMON_)/.test(key)) delete env[key];
+        const env = childEnv({ HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" });
         for (const args of commands) {
           const step = spawnSync("node", [CLI_PATH, ...args], { encoding: "utf-8", cwd: home, env, input: "", timeout: 30_000 });
           expect(step.status, `${args.join(" ")}: ${step.stderr}`).toBe(0);
@@ -2067,8 +2073,7 @@ describe("CLI integration", () => {
     it("N3: a skipped wizard (Ctrl+C or EOF, exit 130) counts as setup; the next bare summon shows the short usage", () => {
       const home = mkdtempSync(join(tmpdir(), "summon-firstrun-skip-"));
       try {
-        const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" };
-        for (const key of Object.keys(env)) if (/^(REX_|SUMMON_)/.test(key)) delete env[key];
+        const env = childEnv({ HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" });
         const preload = join(home, "tty.mjs");
         writeFileSync(preload, "process.stdin.isTTY = true; process.stdout.isTTY = true;\n");
         const bare = () => spawnSync("node", ["--import", pathToFileURL(preload).href, CLI_PATH], { encoding: "utf-8", cwd: home, env, input: "", timeout: 30_000 });
@@ -2091,8 +2096,7 @@ describe("CLI integration", () => {
     it("N3: a crash inside the wizard (exit 1) is not a skip and writes nothing", () => {
       const home = mkdtempSync(join(tmpdir(), "summon-firstrun-crash-"));
       try {
-        const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" };
-        for (const key of Object.keys(env)) if (/^(REX_|SUMMON_)/.test(key)) delete env[key];
+        const env = childEnv({ HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" });
         // Terminals at both ends, and the wizard's first prompt throws an ordinary error.
         const preload = join(home, "crash.mjs");
         writeFileSync(preload, [
@@ -2132,8 +2136,7 @@ describe("CLI integration", () => {
     function inFreshHome(body: (cli: (...args: string[]) => SpawnSyncReturns<string>, configFile: string, home: string) => void) {
       const home = mkdtempSync(join(tmpdir(), "summon-wb-config-"));
       try {
-        const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, NO_COLOR: "1" };
-        for (const key of Object.keys(env)) if (/^(REX_|SUMMON_)/.test(key)) delete env[key];
+        const env = childEnv({ HOME: home, NO_COLOR: "1" });
         const cli = (...args: string[]) => spawnSync("node", [CLI_PATH, ...args], { encoding: "utf-8", cwd: home, env, input: "", timeout: 30_000 });
         body(cli, join(home, ".config", "summon", "config"), home);
       } finally {
@@ -2196,8 +2199,7 @@ describe("CLI integration", () => {
     function firstRunDryRun(...extra: string[]) {
       const home = mkdtempSync(join(tmpdir(), "summon-firstrun-dry-"));
       try {
-        const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" };
-        for (const key of Object.keys(env)) if (/^(REX_|SUMMON_)/.test(key)) delete env[key];
+        const env = childEnv({ HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" });
         const preload = join(home, "tty.mjs");
         writeFileSync(preload, "process.stdin.isTTY = true; process.stdout.isTTY = true;\n");
         const result = spawnSync("node", ["--import", pathToFileURL(preload).href, CLI_PATH, ".", "--dry-run", ...extra], {
