@@ -115,6 +115,40 @@ end tell`;
   }
 }
 
+/** The signals that interrupt a launch (WB L1). */
+type InterruptSignal = "SIGINT" | "SIGTERM";
+const INTERRUPT_SIGNALS: readonly InterruptSignal[] = ["SIGINT", "SIGTERM"];
+
+/** The launch script ended because the user interrupted it (WB L1). */
+class LaunchInterrupted extends Error {
+  constructor(readonly signal: InterruptSignal, cause: unknown) {
+    super(`Launch interrupted (${signal}).`, { cause });
+  }
+}
+
+/**
+ * WB L1: hold SIGINT and SIGTERM while the launch script runs. Without a listener Node dies at once and nothing removes
+ * the setup file; with one, Node waits for the synchronous osascript run (which Ctrl+C ends too, being in the same process
+ * group), so the launch can remove the file first and then `raise` the signal again. A signal that reached only Summon is
+ * delivered once the run returns: the listener ends the process with it (the file is left: the script ran, the shell reads
+ * it). `settle` keeps the listeners one more turn of the event loop, so such a held signal is never lost.
+ */
+function holdInterrupts(): { raise(signal: InterruptSignal): void; settle(): void } {
+  const release = (): void => {
+    for (const signal of INTERRUPT_SIGNALS) process.removeListener(signal, onSignal);
+  };
+  // With its listeners gone, the signal has its default action again: the process ends with its usual status.
+  const raise = (signal: InterruptSignal): void => {
+    release();
+    process.kill(process.pid, signal);
+  };
+  function onSignal(signal: NodeJS.Signals): void {
+    raise(signal as InterruptSignal);
+  }
+  for (const signal of INTERRUPT_SIGNALS) process.on(signal, onSignal);
+  return { raise, settle: () => { setImmediate(release); } };
+}
+
 function executeScript(script: string, inventory: PaneDescriptor[], targetLabel?: string): NativeMetadata | undefined {
   let output = "";
   const label = `Summoning ${targetLabel ?? "workspace"}…`;
@@ -128,6 +162,9 @@ function executeScript(script: string, inventory: PaneDescriptor[], targetLabel?
         err("Ghostty did not respond within 30 seconds. Is Ghostty running?");
         throw new Error("Ghostty did not respond within 30 seconds. Is Ghostty running?", { cause: caught });
       }
+      // WB L1: Ctrl+C (or a signal to the process group) ended osascript; this is the user's interrupt, not a failure.
+      const signal = (caught as { signal?: unknown }).signal;
+      if (signal === "SIGINT" || signal === "SIGTERM") throw new LaunchInterrupted(signal, caught);
 
       const { message, created } = parseRollbackMark(getErrorMessage(caught));
       fail(`failed to execute workspace script: ${message}`);
@@ -341,11 +378,16 @@ export const GhosttyBackend: TerminalBackend = {
     const inventory = layout.kind === "tree" ? treeInventory(layout.plan) : traditionalInventory(layout.plan);
     // SE-M2: the root pane sources this file (the script types only its path); the file removes itself when read.
     writeRootSetup(ctx.projectName, ctx.launchId, ghosttyRootSetup({ ...ctx, starshipConfigPath, loginShell }));
+    const interrupts = holdInterrupts();
     try {
       return asResult(executeScript(script, inventory, ctx.projectName));
     } catch (error) {
+      // A failed or interrupted script: the root pane never sources the file (WB L1 for the interrupt).
       removeRootSetup(ctx.projectName, ctx.launchId);
+      if (error instanceof LaunchInterrupted) interrupts.raise(error.signal);
       throw error;
+    } finally {
+      interrupts.settle();
     }
   },
 

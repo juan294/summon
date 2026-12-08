@@ -102,6 +102,71 @@ describe("root pane setup script (SE-M2)", () => {
     expect(existsSync(setupFile())).toBe(false);
   });
 
+  // WB L1: Ctrl+C reaches osascript and Summon (one process group). Node then ends execFileSync with the child's signal;
+  // the launch removes the file, then ends the process with that signal (the probe of record: a child killed by SIGINT
+  // throws with `signal: "SIGINT"` and no `code`, and re-raising after the listeners are gone exits 130).
+  it.each(["SIGINT", "SIGTERM"] as const)("is removed when %s interrupts the script, and the signal then ends the process", async (signal) => {
+    await new Promise((resolve) => setImmediate(resolve)); // earlier launches release their listeners one turn later
+    const before = { int: process.listenerCount("SIGINT"), term: process.listenerCount("SIGTERM") };
+    let guarded: { int: number; term: number } | undefined;
+    mockExecFileSync.mockImplementation((_bin: string, _args: string[], opts?: { input?: string }) => {
+      if (opts?.input?.includes("new surface configuration")) {
+        guarded = { int: process.listenerCount("SIGINT"), term: process.listenerCount("SIGTERM") };
+        throw Object.assign(new Error("Command failed: osascript"), { signal, status: null });
+      }
+      return "";
+    });
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx)).rejects.toThrow(/interrupted/);
+      expect(existsSync(setupFile())).toBe(false);
+      expect(kill.mock.calls).toEqual([[process.pid, signal]]);
+      // While the script ran, Summon held both signals, so Node waits for the script instead of dying before the cleanup.
+      expect(guarded).toEqual({ int: before.int + 1, term: before.term + 1 });
+      // An interrupt is not a failure: no Ghostty hints, no rollback.
+      expect(stderrText()).not.toContain("Is Ghostty running?");
+      expect(stderrText()).not.toContain("failed to execute workspace script");
+      expect(rollbackCalls()).toEqual([]);
+    } finally {
+      kill.mockRestore();
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    expect({ int: process.listenerCount("SIGINT"), term: process.listenerCount("SIGTERM") }).toEqual(before);
+  });
+
+  it("a signal held during a script that succeeded still ends the process, and the file stays for the shell", async () => {
+    await new Promise((resolve) => setImmediate(resolve));
+    const before = process.listenerCount("SIGTERM");
+    mockExecFileSync.mockImplementation(() => "");
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      await GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx);
+      // A `kill <summon pid>` during the run is delivered once the script returns.
+      process.emit("SIGTERM", "SIGTERM");
+      expect(kill.mock.calls).toEqual([[process.pid, "SIGTERM"]]);
+      expect(existsSync(setupFile())).toBe(true);
+    } finally {
+      kill.mockRestore();
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(process.listenerCount("SIGTERM")).toBe(before);
+  });
+
+  it("a timeout is still a failure, not an interrupt", async () => {
+    mockExecFileSync.mockImplementation((_bin: string, _args: string[], opts?: { input?: string }) => {
+      if (opts?.input?.includes("new surface configuration")) throw Object.assign(new Error("spawnSync osascript ETIMEDOUT"), { code: "ETIMEDOUT", signal: "SIGTERM" });
+      return "";
+    });
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx)).rejects.toThrow("Ghostty did not respond within 30 seconds");
+      expect(existsSync(setupFile())).toBe(false);
+      expect(kill).not.toHaveBeenCalled();
+    } finally {
+      kill.mockRestore();
+    }
+  });
+
   it("is never written by a dry run", () => {
     GhosttyBackend.dryRun({ kind: "traditional", plan: planLayout() }, envCtx, null, []);
     expect(existsSync(setupFile())).toBe(false);
