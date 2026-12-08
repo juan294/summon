@@ -44,7 +44,7 @@ function isOlderThan(path: string, ms: number, now: number): boolean {
   }
 }
 
-/** Ghostty per-launch files of launches other than the current one: liveness pairs whose shell is proven dead (its pid, not its marker), and unread setup scripts past STALE_SETUP_MS. */
+/** Ghostty per-launch files: liveness pairs of launches other than the current one whose shell is proven dead (its pid, not its marker), and unread setup scripts past STALE_SETUP_MS of any launch, the current one included. */
 function sweepGhosttyLaunchFiles(project: string, currentLaunchId: string | undefined): { pairs: number; setups: number } {
   let names: string[];
   try {
@@ -61,7 +61,8 @@ function sweepGhosttyLaunchFiles(project: string, currentLaunchId: string | unde
   }
   let setups = 0;
   const now = Date.now();
-  for (const launchId of earlierLaunchIds(names, ".setup", currentLaunchId)) {
+  // WB L1: the current launch too. Its file is still needed only until its shell's first prompt, which the age bound covers.
+  for (const launchId of launchIdsOf(names, ".setup")) {
     const paths = launchArtifactPaths(project, launchId);
     if (existsSync(paths.manifest)) continue;
     if (isOlderThan(paths.setup, STALE_SETUP_MS, now) && unlinkIgnoringMissing(paths.setup)) setups += 1;

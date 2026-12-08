@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from "vites
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { readFile } from "node:fs/promises";
 
 // BE-M2 / PE-L3: Ghostty failure rollback closes only the window or tab the script created.
 const mockExecFileSync = vi.fn();
@@ -22,7 +23,7 @@ vi.mock("../../paths.js", () => ({
 }));
 
 const { GhosttyBackend, closeCreatedContainer } = await import("./backend.js");
-const { launchArtifactPaths, rootSetupLine } = await import("../../launch-identity.js");
+const { ghosttyRootSetup, launchArtifactPaths, rootSetupLine } = await import("../../launch-identity.js");
 const { planLayout } = await import("../../layout.js");
 import type { BackendLaunchContext } from "../port.js";
 
@@ -89,6 +90,8 @@ describe("root pane setup script (SE-M2)", () => {
     expect(seen?.content).toContain("export API_TOKEN='s3cr3t-value'");
     expect(seen?.content).toContain("__summon_cleanup");
     expect(seen?.content).toContain("eval 'echo bye'");
+    // WB L4: the trap saves the snapshot under the launch's layout label.
+    expect(seen?.content).toContain(' --layout "custom" ');
     expect(seen?.script).toContain(`input text "${rootSetupLine("project", ctx.launchId).replaceAll("\\", "\\\\")}" to paneRoot`);
     expect(seen?.script.split("\n").filter((line) => line.includes("input text")).join("\n")).not.toContain("s3cr3t-value");
     expect(existsSync(setupFile())).toBe(true);
@@ -100,9 +103,172 @@ describe("root pane setup script (SE-M2)", () => {
     expect(existsSync(setupFile())).toBe(false);
   });
 
+  // WB L1: Ctrl+C reaches osascript and Summon (one process group); closing the terminal sends SIGHUP to both. Node then
+  // ends execFileSync with the child's signal; the launch removes the file, then ends the process with that signal (the
+  // probe of record: a child killed by SIGINT throws with `signal: "SIGINT"` and no `code`, and re-raising after the
+  // listeners are gone exits 130; SIGTERM 143, SIGHUP 129).
+  const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  const counts = () => Object.fromEntries(SIGNALS.map((s) => [s, process.listenerCount(s)]));
+  const plusOne = (c: Record<string, number>) => Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v + 1]));
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  /** Earlier launches release their listeners a few event-loop turns later. */
+  const settled = async () => { for (let i = 0; i < 4; i++) await turn(); };
+  const interruptWith = (signal: string) => (_bin: string, _args: string[], opts?: { input?: string }) => {
+    if (opts?.input?.includes("new surface configuration")) throw Object.assign(new Error("Command failed: osascript"), { signal, status: null });
+    return "";
+  };
+
+  it.each(SIGNALS)("is removed when %s interrupts the script, and the signal then ends the process", async (signal) => {
+    await settled();
+    const before = counts();
+    let guarded: Record<string, number> | undefined;
+    mockExecFileSync.mockImplementation((bin: string, args: string[], opts?: { input?: string }) => {
+      if (opts?.input?.includes("new surface configuration")) guarded = counts();
+      return interruptWith(signal)(bin, args, opts);
+    });
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx)).rejects.toThrow(/interrupted/);
+      expect(existsSync(setupFile())).toBe(false);
+      expect(kill.mock.calls).toEqual([[process.pid, signal]]);
+      // While the script ran, Summon held all three signals, so Node waits for the script instead of dying before the cleanup.
+      expect(guarded).toEqual(plusOne(before));
+      // An interrupt is not a failure: no Ghostty hints, no rollback.
+      expect(stderrText()).not.toContain("Is Ghostty running?");
+      expect(stderrText()).not.toContain("failed to execute workspace script");
+      expect(rollbackCalls()).toEqual([]);
+    } finally {
+      kill.mockRestore();
+    }
+    await settled();
+    expect(counts()).toEqual(before);
+  });
+
+  it("raises the interrupt even when clearing the spinner fails on a hung-up terminal", async () => {
+    await settled();
+    vi.stubEnv("NO_COLOR", undefined);
+    vi.stubEnv("SUMMON_NO_SPINNER", undefined);
+    vi.stubEnv("FORCE_COLOR", "1");
+    const tty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+    stdoutSpy.mockImplementation((chunk) => {
+      if (String(chunk) === "\r\x1b[K") throw Object.assign(new Error("write EIO"), { code: "EIO" });
+      return true;
+    });
+    mockExecFileSync.mockImplementation(interruptWith("SIGINT"));
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx)).rejects.toThrow(/interrupted/);
+      expect(stdoutSpy.mock.calls.some((call) => String(call[0]) === "\r\x1b[K")).toBe(true); // the clear was tried
+      expect(kill.mock.calls).toEqual([[process.pid, "SIGINT"]]);
+      expect(existsSync(setupFile())).toBe(false);
+    } finally {
+      kill.mockRestore();
+      if (tty) Object.defineProperty(process.stdout, "isTTY", tty);
+      else delete (process.stdout as { isTTY?: boolean }).isTTY;
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(SIGNALS)("a %s held during a script that succeeded still ends the process, and the file stays for the shell", async (signal) => {
+    await settled();
+    const before = counts();
+    mockExecFileSync.mockImplementation(() => "");
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      await GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx);
+      // A signal that reached only Summon during the run is delivered once the script returns.
+      process.emit(signal, signal);
+      expect(kill.mock.calls).toEqual([[process.pid, signal]]);
+      expect(existsSync(setupFile())).toBe(true);
+    } finally {
+      kill.mockRestore();
+    }
+    await settled();
+    expect(counts()).toEqual(before);
+  });
+
+  // B2: libuv delivers a held signal in a poll phase. A launch that resumed from I/O (an answered prompt, a file read)
+  // runs in the poll phase, so the listeners must outlive the next check phase, or the signal is dropped.
+  it("keeps holding the signals past the next check phase when the launch runs in the poll phase", async () => {
+    await settled();
+    const before = counts();
+    mockExecFileSync.mockImplementation(() => "");
+    await readFile(new URL(import.meta.url), "utf-8"); // resume from a real fs completion, in the poll phase
+    await GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx);
+    await turn();
+    expect(counts()).toEqual(plusOne(before));
+    await settled();
+    expect(counts()).toEqual(before);
+  });
+
+  it("swallows a terminal write error while the signals are held, and the file stays when the success line cannot be written", async () => {
+    await settled();
+    const errorsBefore = { out: process.stdout.listenerCount("error"), err: process.stderr.listenerCount("error") };
+    let during: { out: number; err: number } | undefined;
+    mockExecFileSync.mockImplementation((_bin: string, _args: string[], opts?: { input?: string }) => {
+      if (opts?.input?.includes("new surface configuration")) during = { out: process.stdout.listenerCount("error"), err: process.stderr.listenerCount("error") };
+      return "";
+    });
+    stderrSpy.mockImplementation((chunk) => {
+      if (String(chunk).includes("Workspace ready")) throw Object.assign(new Error("write EIO"), { code: "EIO" });
+      return true;
+    });
+    await GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx);
+    expect(existsSync(setupFile())).toBe(true);
+    expect(during).toEqual({ out: errorsBefore.out + 1, err: errorsBefore.err + 1 });
+    // An EIO reported asynchronously after the launch, before the held signal is delivered, is not an uncaught error.
+    expect(() => process.stdout.emit("error", Object.assign(new Error("write EIO"), { code: "EIO" }))).not.toThrow();
+    await settled();
+    expect({ out: process.stdout.listenerCount("error"), err: process.stderr.listenerCount("error") }).toEqual(errorsBefore);
+  });
+
+  it("a timeout is still a failure, not an interrupt", async () => {
+    mockExecFileSync.mockImplementation((_bin: string, _args: string[], opts?: { input?: string }) => {
+      if (opts?.input?.includes("new surface configuration")) throw Object.assign(new Error("spawnSync osascript ETIMEDOUT"), { code: "ETIMEDOUT", signal: "SIGTERM" });
+      return "";
+    });
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx)).rejects.toThrow("Ghostty did not respond within 30 seconds");
+      expect(existsSync(setupFile())).toBe(false);
+      expect(kill).not.toHaveBeenCalled();
+    } finally {
+      kill.mockRestore();
+    }
+  });
+
   it("is never written by a dry run", () => {
     GhosttyBackend.dryRun({ kind: "traditional", plan: planLayout() }, envCtx, null, []);
     expect(existsSync(setupFile())).toBe(false);
+  });
+
+  it("is shown by a dry run, labelled, as the comment lines of what a real launch writes (WB L5)", () => {
+    vi.stubEnv("SHELL", "/bin/zsh");
+    try {
+      const { body } = GhosttyBackend.dryRun({ kind: "traditional", plan: planLayout() }, envCtx, "/tmp/star.toml", []);
+      const setup = ghosttyRootSetup({ ...envCtx, starshipConfigPath: "/tmp/star.toml", loginShell: "/bin/zsh" }).trimEnd().split("\n");
+      const lines = body.split("\n");
+      const label = lines.findIndex((line) => line.startsWith("-- Root pane setup file"));
+      expect(label).toBeGreaterThan(0);
+      expect(lines[label]).toContain(setupFile());
+      expect(lines[label]).toContain("a dry run writes nothing");
+      // Every line of the file, in order, as an AppleScript comment: exports, bootstrap, the trap with on-stop.
+      expect(lines.slice(label + 1, label + 1 + setup.length)).toEqual(setup.map((line) => `--   ${line}`));
+      expect(body).toContain("--   export API_TOKEN='s3cr3t-value'");
+      expect(body).toContain("eval 'echo bye'");
+      // The AppleScript itself is unchanged: the root pane still sources the file.
+      expect(body).toContain(`input text "${rootSetupLine("project", ctx.launchId).replaceAll("\\", "\\\\")}" to paneRoot`);
+      expect(existsSync(setupFile())).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps each shown setup line one comment line when a value holds a tab (WB L5)", () => {
+    const { body } = GhosttyBackend.dryRun({ kind: "traditional", plan: planLayout() }, { ...envCtx, envVars: { T: "a\tb" } }, null, []);
+    const shown = body.split("\n").filter((line) => line.includes("export T="));
+    expect(shown).toEqual(["--   export T='a\\u0009b'"]);
   });
 });
 

@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 /**
  * Plan D8 / Phase 1 acceptance: `summon . --dry-run` differs from develop (f5f7901) only by
  * the two new header lines and the root pane's typed setup (SE-M2: one sourced setup line instead of the typed
- * exports, bootstrap and trap). The fixture was captured
+ * exports, bootstrap and trap), whose content the dry run shows after the script as comment lines (WB L5). The fixture was captured
  * from the develop build with the same arguments and a fresh HOME.
  */
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -31,7 +31,7 @@ afterAll(() => {
   rmSync(tempRoot, { recursive: true, force: true });
 });
 
-interface Normalized { lines: string[]; collapsed: number; headers: string[] }
+interface Normalized { lines: string[]; collapsed: number; headers: string[]; setupPreview: string[] }
 
 /**
  * SE-M2: a tracked root pane used to get typed exports, the bootstrap and the trap; it now gets one line that sources
@@ -62,12 +62,17 @@ function collapseRootSetup(lines: string[]): { lines: string[]; collapsed: numbe
 function normalize(text: string, target: string): Normalized {
   const headers: string[] = [];
   const lines: string[] = [];
-  for (const raw of text.replaceAll(target, FIXTURE_TARGET).split("\n")) {
+  const all = text.replaceAll(target, FIXTURE_TARGET).trimEnd().split("\n");
+  // WB L5: the setup file's content is the last block of the output, after the script (content pinned in
+  // backends/ghostty/backend.test.ts). Everything from its label on is set aside; everything before it is compared.
+  const label = all.findIndex((line) => line.startsWith("-- Root pane setup file: "));
+  const setupPreview = label < 0 ? [] : all.slice(label);
+  for (const raw of label < 0 ? all : all.slice(0, label)) {
     if (raw.startsWith("-- Backend: ") || raw.startsWith("-- Launch: ")) { headers.push(raw); continue; }
     lines.push(raw);
   }
   const { lines: collapsedLines, collapsed } = collapseRootSetup(lines);
-  return { lines: collapsedLines, collapsed, headers };
+  return { lines: collapsedLines, collapsed, headers, setupPreview };
 }
 
 describe("dry-run parity with develop (plan D8)", () => {
@@ -89,6 +94,14 @@ describe("dry-run parity with develop (plan D8)", () => {
     expect(current.headers).toHaveLength(2);
     expect(current.headers[0]).toBe("-- Backend: ghostty");
     expect(current.headers[1]?.slice("-- Launch: ".length)).toMatch(LAUNCH_ID_RE);
+    expect(pinned.setupPreview).toEqual([]);
+    expect(current.setupPreview[0]).toMatch(/^-- Root pane setup file: /);
+    // The preview follows the script's last line and holds only setup lines, each one comment line.
+    expect(current.lines.at(-1)).toBe("end tell");
+    expect(current.setupPreview.length).toBeGreaterThan(1);
+    expect(current.setupPreview.slice(1).every((line) => line.startsWith("--   "))).toBe(true);
+    expect(current.setupPreview).toContain("--   export SUMMON_WORKSPACE='1'");
+    expect(current.setupPreview.some((line) => line.includes("__summon_cleanup()"))).toBe(true);
     expect(current.lines).toEqual(pinned.lines);
   });
 });

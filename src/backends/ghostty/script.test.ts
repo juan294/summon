@@ -31,7 +31,7 @@ describe("generateAppleScript", () => {
   });
 
   it("repairs cleanup directory and log permissions before running on-stop (in the root-pane setup script)", () => {
-    const setup = ghosttyRootSetup({ projectName: "project", launchId: LAUNCH_ID, targetDir: "/tmp/project", onStop: "echo done", envVars: undefined, starshipConfigPath: null, loginShell: "/bin/zsh" });
+    const setup = ghosttyRootSetup({ projectName: "project", launchId: LAUNCH_ID, targetDir: "/tmp/project", onStop: "echo done", envVars: undefined, starshipConfigPath: null, layoutLabel: "default", loginShell: "/bin/zsh" });
 
     expect(setup).toMatch(/chmod 700 .*\.config\/summon.*\.config\/summon\/logs/);
     expect(setup).toMatch(/chmod 600 .*cleanup-project\.log/);
