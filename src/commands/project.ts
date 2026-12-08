@@ -128,9 +128,9 @@ async function openRow(row: ProjectRow, overrides: CommandContext["overrides"]):
     // A running workspace is focused whatever the launch flags say (--new-window included).
     if (dryRun) {
       // As focusWorkspace does first: a record from another checkout of the name is refused (v2.2.0 F2, review D1). It
-      // checks the record a real run focuses: after late adoption, the adopted one (R2 K1), read here without writing.
-      const { readProjectStatus } = await import("../status.js");
-      const recorded = readProjectStatus(row.name, PREVIEW_READ)?.directory;
+      // checks the record a real run focuses: after late adoption, the adopted one (R2 K1). The row's own read (without
+      // writing) already resolved that record, so its directory is carried on the row, not read a second time.
+      const recorded = row.recordedDirectory;
       const conflict = recorded === undefined ? undefined : recordedDirectoryConflict(row.name, recorded, row.directory);
       if (conflict) refuse(conflict, true);
       console.log(`${DRY_RUN} a real run switches to [${name}]${row.reason ? ` (${escapeControlChars(row.reason)})` : ""} and launches nothing`);

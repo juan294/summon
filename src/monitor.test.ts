@@ -1846,6 +1846,15 @@ describe("loadProjectRow (summon open <project>)", () => {
     expect(loadProjectRow("nope")).toBeUndefined();
     expect(readAllStatuses).not.toHaveBeenCalled();
   });
+
+  it("carries the read record's own directory, so a dry run checks it without a second read (R2 K1)", async () => {
+    const { loadProjectRow } = await import("./monitor.js");
+    listProjects.mockReturnValue(new Map([["api", "/tmp/api"]]));
+    readProjectStatus.mockReturnValue(makeResolvedStatus({ project: "api", directory: "/tmp/other/api", state: "active", uptime: 60_000 }));
+    expect(loadProjectRow("api", { reconcile: false })).toMatchObject({ name: "api", directory: "/tmp/api", recordedDirectory: "/tmp/other/api" });
+    readProjectStatus.mockReturnValue(null);
+    expect(loadProjectRow("api")).not.toHaveProperty("recordedDirectory");
+  });
 });
 
 describe("FE-H1: a row is never wider than the terminal", () => {

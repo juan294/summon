@@ -76,8 +76,10 @@ vi.mock("./backends/rex/launch.js", () => ({
   adoptDeps: (...args: unknown[]) => mockAdoptDeps(...args),
   maybeSwitchToExisting: (...args: unknown[]) => mockMaybeSwitch(...args),
   previewAdoptionForLaunch: (project: string, ...rest: unknown[]) => mockPreviewAdoption(project, ...rest),
+  realRunReports: (text: string) => mockRealRunReports(text),
 }));
 const mockPreviewAdoption = vi.fn((_project: string, ..._rest: unknown[]): unknown => ({ notices: [] }));
+const mockRealRunReports = vi.fn((_text: string) => {});
 const mockAdoptDeps = vi.fn((..._args: unknown[]) => ({}));
 const SHARED_LISTINGS = { of: () => ({ ok: true, sessions: [] }) };
 vi.mock("./backends/rex/status.js", () => ({ sessionState: (...args: unknown[]) => mockSessionState(...args), sessionListings: () => SHARED_LISTINGS }));
@@ -3877,14 +3879,14 @@ describe("UX-L2 (#519): single-launch spinner", () => {
     }
   });
 
-  it("withLaunchSpinner: static mode — writes label to both stderr and stdout", () => {
+  it("withLaunchSpinner: static mode — writes label to both stderr and stdout", async () => {
     const origIsTTY = process.stdout.isTTY;
     Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     let ran = false;
     try {
-      withLaunchSpinner("Summoning test…", () => { ran = true; });
+      await withLaunchSpinner("Summoning test…", async () => { ran = true; });
       expect(ran).toBe(true);
       // stderr should contain the label
       const allStderr = stderrSpy.mock.calls.map(c => String(c[0])).join("");
@@ -3899,7 +3901,7 @@ describe("UX-L2 (#519): single-launch spinner", () => {
     }
   });
 
-  it("withLaunchSpinner: TTY mode — writes spinner frame to stdout and clears after", () => {
+  it("withLaunchSpinner: TTY mode — writes spinner frame to stdout and clears after", async () => {
     const origIsTTY = process.stdout.isTTY;
     const origForceColor = process.env.FORCE_COLOR;
     const origNoColor = process.env.NO_COLOR;
@@ -3912,7 +3914,7 @@ describe("UX-L2 (#519): single-launch spinner", () => {
     const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     let ran = false;
     try {
-      withLaunchSpinner("Summoning test…", () => { ran = true; });
+      await withLaunchSpinner("Summoning test…", async () => { ran = true; });
       expect(ran).toBe(true);
       const allStdout = stdoutSpy.mock.calls.map(c => String(c[0])).join("");
       // Should contain a spinner frame and the label
@@ -4382,7 +4384,10 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
       expect(mockPreviewAdoption).toHaveBeenCalledWith("workspace", expect.anything(), "/tmp/workspace");
       // The same shared listing as the decision (PE-L1), through the adoption deps of a real run.
       expect(mockAdoptDeps).toHaveBeenCalledWith("/usr/local/bin/rex", SHARED_LISTINGS);
-      expect(mockMaybeSwitch).toHaveBeenCalledWith("workspace", false, expect.objectContaining({ dryRun: true, adoption: forecast, listings: SHARED_LISTINGS }));
+      expect(mockMaybeSwitch).toHaveBeenCalledWith("workspace", false, expect.objectContaining({ dryRun: true, record: forecast.record, listings: SHARED_LISTINGS }));
+      // Its notices are printed as a real run's report, before the decision prints anything.
+      expect(mockRealRunReports).toHaveBeenCalledExactlyOnceWith(forecast.notices[0]);
+      expect(mockRealRunReports.mock.invocationCallOrder[0]!).toBeLessThan(mockMaybeSwitch.mock.invocationCallOrder.at(-1)!);
       expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
       expect(statusModule.publishStatus).not.toHaveBeenCalled();
     });

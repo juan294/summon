@@ -37,6 +37,8 @@ export interface ProjectRow {
   programStatus?: ProgramState;
   /** An `unknown` row only: what can settle it, so a refusal gives advice that fits (BE-L1). */
   cause?: UnknownCause;
+  /** The directory of the record this row was read from (may differ from a registered one); unset for a never-launched row. */
+  recordedDirectory?: string;
 }
 
 /** One column: what the root pane's program reports (`idle` and nothing shows a space). */
@@ -331,6 +333,7 @@ function statusToRow(name: string, directory: string, status: ResolvedStatus): P
     state,
     uptime: status.uptime !== null ? formatUptime(status.uptime) : "\u2014",
     gitBranch,
+    recordedDirectory: status.directory,
     ...(status.reason ? { reason: status.reason } : {}),
     ...(status.notices && status.notices.length > 0 ? { notices: status.notices } : {}),
     ...(status.programStatus ? { programStatus: status.programStatus.state } : {}),

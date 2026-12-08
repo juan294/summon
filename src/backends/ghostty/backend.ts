@@ -38,12 +38,12 @@ function prepareLaunch(layout: PlannedLayout, ctx: BackendLaunchContext, starshi
 // --- Spinner helpers (UX-L2 #519; the line itself and isStaticLaunchSpinner are in ui/progress.ts) ---
 
 /**
- * Run `fn` with a brief spinner on stdout; when `fn` returns a promise, the spinner stays until it settles (R2 K4).
+ * Run `fn` with a brief spinner on stdout that stays until `fn` settles (R2 K4).
  * In static mode (non-TTY or NO_COLOR), writes a single labelled line to stdout then runs fn.
  * In TTY mode, writes an initial spinner frame, runs fn, then clears.
  * The label is also written to stderr so pipeline consumers still get progress feedback.
  */
-export function withLaunchSpinner<T extends void | Promise<void>>(label: string, fn: () => T): T {
+export async function withLaunchSpinner(label: string, fn: () => Promise<void>): Promise<void> {
   // FE-M5/UX-M6: keep stderr progress so pipelines are not polluted
   process.stderr.write(`${label}\n`);
   if (isStaticLaunchSpinner()) {
@@ -54,18 +54,12 @@ export function withLaunchSpinner<T extends void | Promise<void>>(label: string,
   // Initial spinner frame on stdout for an interactive TTY, cleared afterwards
   const line = transientLine();
   line.show(label);
-  // WB L1: on a hung-up terminal this write can fail; it must never replace the launch outcome (an interrupt included).
-  const clear = (): void => unlessTerminalGone(() => line.clear());
-  let result: T;
   try {
-    result = fn();
-  } catch (error) {
-    clear();
-    throw error;
+    await fn();
+  } finally {
+    // WB L1: on a hung-up terminal this write can fail; it must never replace the launch outcome (an interrupt included).
+    unlessTerminalGone(() => line.clear());
   }
-  if (result instanceof Promise) return result.finally(clear) as T;
-  clear();
-  return result;
 }
 
 /** The window or tab a failed launch script opened and recorded (BE-M2). */

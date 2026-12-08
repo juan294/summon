@@ -20,7 +20,7 @@ const { launchArtifactPaths, writeLaunchManifest, listLaunchManifests } = await 
 const { readStatusRecord, withOwnedRecord, statusTestHooks, launchLockFile, LAUNCH_LOCK_STALE_MS } = await import("../../status-record.js");
 const { withFileLock, STALE_LOCK_MS } = await import("../../file-lock.js");
 const { STATUS_DIR } = await import("../../paths.js");
-const { createWorkspace, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, planAdoption, adoptionPreview, previewAdoptionForLaunch, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
+const { createWorkspace, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, planAdoption, adoptionPreview, previewAdoptionForLaunch, realRunReports, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
 const { selectInApp } = await import("./app.js");
 const { sessionListings, sessionState } = await import("./status.js");
 const { writingRoutine } = await import("../../ui/output.js");
@@ -1676,7 +1676,9 @@ describe("a launch dry run after late adoption, with the app clients and notices
     const before = files();
     const dry = server({ [SESSION]: blockId(1) });
     const adoption = previewAdoptionForLaunch("chapa", depsFor({ [SERVER]: dry }), TARGET);
-    const decision = maybeSwitchToExisting("chapa", false, { targetDir: TARGET, cliFor: () => dry, dryRun: true, adoption });
+    // The Rex backend prints the forecast's notices before the decision, as below (R2-S2).
+    for (const text of adoption.notices) realRunReports(text);
+    const decision = maybeSwitchToExisting("chapa", false, { targetDir: TARGET, cliFor: () => dry, dryRun: true, record: adoption.record });
     expect(decision).toEqual({ kind: "switched", preview: [`-- Server: ${SERVER}`, `-- Session: ${SESSION} (use --new-window for a fresh one)`] });
     expect(stderrText).toBe(dryNote(`adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`));
     expect(files()).toEqual(before);
@@ -1692,7 +1694,7 @@ describe("a launch dry run after late adoption, with the app clients and notices
     writePane(ID, "editor", SESSION, blockId(1));
     const dry = server({ [SESSION]: blockId(1) });
     const adoption = previewAdoptionForLaunch("chapa", depsFor({ [SERVER]: dry }), TARGET);
-    const decision = maybeSwitchToExisting("chapa", false, { targetDir: TARGET, cliFor: () => dry, dryRun: true, adoption });
+    const decision = maybeSwitchToExisting("chapa", false, { targetDir: TARGET, cliFor: () => dry, dryRun: true, record: adoption.record });
     const real = server({ [SESSION]: blockId(1) });
     adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: real }), TARGET);
     expect(decision).toEqual(maybeSwitchToExisting("chapa", false, { targetDir: TARGET, cliFor: () => real }));
