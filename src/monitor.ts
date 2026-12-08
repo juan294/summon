@@ -10,7 +10,7 @@ import { listProjects } from "./config.js";
 import { bold, dim, green, red, yellow, cyan, invert } from "./ui/ansi.js";
 import { getDisplayWidth, truncate } from "./ui/width.js";
 import { escapeControlChars } from "./ui/sanitize.js";
-import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled, debugLog, isDebug, isInteractiveTerminal } from "./utils.js";
+import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled, debugLog, isDebug, isInteractiveTerminal, unlessTerminalGone, CANCELLED_EXIT_CODE } from "./utils.js";
 import { createMonitorInputDecoder, type MonitorInput } from "./monitor-input.js";
 import { createMonitorVisibility, type VisibilityEffects } from "./monitor-visibility.js";
 import { selfInvocation } from "./self.js";
@@ -511,25 +511,26 @@ export async function printStatusOnce(): Promise<void> {
 
 // --- TUI Monitor ---
 
+/** The signals that end the dashboard, each with its exit code (128 + the signal number). */
+const EXIT_SIGNALS: ReadonlyArray<readonly [NodeJS.Signals, number]> = [["SIGINT", CANCELLED_EXIT_CODE], ["SIGTERM", 143], ["SIGHUP", 129]];
+
 /**
  * The first rows, before the first frame. A read that failed on its own (spawn error, failure exit,
  * bad output) is done once in-process; one ended by a signal is not run again. Ctrl+C or SIGTERM
  * while it runs stop it before Summon exits.
  */
 async function firstRows(first: Promise<ProjectRow[]>, abort: AbortController): Promise<ProjectRow[]> {
-  const onSignal = (code: number) => () => { abort.abort(); process.exit(code); };
-  const onSigint = onSignal(130);
-  const onSigterm = onSignal(143);
-  process.once("SIGINT", onSigint);
-  process.once("SIGTERM", onSigterm);
+  // SIGHUP is not handled while the first rows load.
+  const handlers = EXIT_SIGNALS.filter(([signal]) => signal !== "SIGHUP")
+    .map(([signal, code]) => [signal, () => { abort.abort(); process.exit(code); }] as const);
+  for (const [signal, handler] of handlers) process.once(signal, handler);
   try {
     return await first;
   } catch (error) {
     if (error instanceof ChildReadError && error.signal) throw error;
     return loadProjectRows();
   } finally {
-    process.off("SIGINT", onSigint);
-    process.off("SIGTERM", onSigterm);
+    for (const [signal, handler] of handlers) process.off(signal, handler);
   }
 }
 
@@ -566,9 +567,8 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     refreshTimer: ReturnType<typeof setInterval> | null;
     visibilityTimer: ReturnType<typeof setTimeout> | null;
     inputTimer: ReturnType<typeof setTimeout> | null;
-    onSigint: () => void;
-    onSigterm: () => void;
-    onSighup: () => void;
+    /** One handler per EXIT_SIGNALS entry, registered with `once` on enter and removed on cleanup. */
+    signalHandlers: ReadonlyArray<readonly [NodeJS.Signals, () => void]>;
   };
   let session: Session;
   const getWidth = () => process.stdout.columns || 80;
@@ -712,12 +712,10 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     process.off("SIGWINCH", onResize);
     process.off("exit", cleanup);
     process.off("uncaughtException", onUncaughtException);
-    process.off("SIGINT", s.onSigint);
-    process.off("SIGTERM", s.onSigterm);
-    process.off("SIGHUP", s.onSighup);
+    for (const [signal, handler] of s.signalHandlers) process.off(signal, handler);
     // WB M4: after a hangup the terminal is gone and both calls can fail with EIO; the restore never throws.
-    try { for (const wire of restore) process.stdout.write(wire); } catch { /* the terminal is gone */ }
-    try { if (process.stdin.isTTY) process.stdin.setRawMode(s.wasRaw); } catch { /* the terminal is gone */ }
+    unlessTerminalGone(() => { for (const wire of restore) process.stdout.write(wire); });
+    unlessTerminalGone(() => { if (process.stdin.isTTY) process.stdin.setRawMode(s.wasRaw); });
   }
   function onSignal(owner: Session, exitCode: number): void {
     if (!current(owner)) return;
@@ -762,17 +760,13 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
       wasRaw: !!process.stdin.isRaw, decoder: createMonitorInputDecoder(),
       visibility: createMonitorVisibility(isInteractiveTerminal() && process.env["SUMMON_NO_VISIBILITY"] !== "1"),
       refreshTimer: null, visibilityTimer: null, inputTimer: null,
-      onSigint: () => onSignal(owner, 130),
-      onSigterm: () => onSignal(owner, 143),
-      onSighup: () => onSignal(owner, 129),
+      signalHandlers: EXIT_SIGNALS.map(([signal, code]) => [signal, () => onSignal(owner, code)] as const),
     };
     session = owner;
     prevFrame = null;
     process.once("exit", cleanup);
     process.once("uncaughtException", onUncaughtException);
-    process.once("SIGINT", owner.onSigint);
-    process.once("SIGTERM", owner.onSigterm);
-    process.once("SIGHUP", owner.onSighup);
+    for (const [signal, handler] of owner.signalHandlers) process.once(signal, handler);
     process.on("SIGWINCH", onResize);
     // The decoder is installed before any query is emitted.
     process.stdin.on("data", onInput);
