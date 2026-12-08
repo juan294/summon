@@ -751,12 +751,13 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
   const cleanHint = "summon clean --orphans names it";
   const notices: LaunchNotice[] = [];
   let expected = plan.gen;
-  let adopted = false;
+  // Whether this pass already adopted or removed something: a later superseded write then says "nothing more".
+  let acted = false;
   // BE-L1: a record file that does not parse refuses every write but a launch's; no other launch is involved.
   const superseded = (): LaunchNotice => ({
     text: file.kind === "unreadable"
       ? `${project} ${recordUnreadable(project, file.directory)}; nothing adopted or removed until then`
-      : `another launch of ${project} published meanwhile; nothing ${adopted ? "more " : ""}adopted or removed`,
+      : `another launch of ${project} published meanwhile; nothing ${acted ? "more " : ""}adopted or removed`,
   });
   // Preserve oldest-first recovery within a checkout. An explicit launch prefers a confirmed live orphan of that checkout.
   const chosen = chosenAdoption(decisions, options.targetDir);
@@ -766,6 +767,7 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
       const removal = steps.remove(decision.manifest, expected);
       if (removal.outcome === "superseded") { notices.push(superseded()); return notices; }
       if (removal.failures.length === 0) {
+        acted = true;
         // Housekeeping after a session ended outside Summon (D1 routine); its failure below is for the user to read.
         notices.push({ text: `removed the files of earlier launch ${decision.manifest.launchId} (its Rex session is gone)`, routine: true });
       } else {
@@ -779,7 +781,7 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
     }
     if (steps.adopt(decision, expected) === "superseded") { notices.push(superseded()); return notices; }
     expected = decision.manifest.launchId;
-    adopted = true;
+    acted = true;
     notices.push({ text: `adopted earlier launch ${decision.manifest.launchId} of ${project} (Rex session ${decision.sessionId})` });
     // A launch whose answer was lost left its background panes tiled: finish the job once. A pane that floats already is left alone (D9).
     notices.push(...plain(decision.unconfirmed.map((name) => `pane ${name} stays in the layout as a normal split (its block was not confirmed)`)));

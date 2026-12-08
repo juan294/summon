@@ -831,6 +831,25 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
   });
 
+  it("says nothing more was adopted or removed when a launch publishes after this pass removed a gone launch's files", () => {
+    const GONE_SESSION = "session:0000bbbb-0000-0000-0000-000000000009";
+    const ID3 = "2f2f2f2f-2f2f-4f2f-8f2f-2f2f2f2f2f2f";
+    writeLaunchManifest(manifestFor());
+    writeLaunchManifest(manifestFor(ID2, { startedAt: "2026-10-29T11:00:00.000Z" }));
+    writePane(ID, "editor", GONE_SESSION, blockId(2));
+    writePane(ID2, "editor", SESSION, blockId(1));
+    const cli = fakeCli({ "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] }), "session-view": () => ok("session-view", viewJson([blockId(1)])) });
+    let locks = 0;
+    // The first lock is the removal; before the second (the adoption's write) another launch publishes.
+    statusTestHooks.beforeLock = () => { if (++locks === 2) writeFileSync(join(STATUS_DIR, "chapa.json"), JSON.stringify(recordFor(ID3))); };
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([
+      `removed the files of earlier launch ${ID} (its Rex session is gone)`,
+      "another launch of chapa published meanwhile; nothing more adopted or removed",
+    ]);
+    expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(false);
+    expect(readStatusRecord("chapa")?.launchId).toBe(ID3);
+  });
+
   it("still stops at a launch that publishes after the adoption's write, keeping the later launch's files", () => {
     const GONE_SESSION = "session:0000bbbb-0000-0000-0000-000000000009";
     const ID3 = "2f2f2f2f-2f2f-4f2f-8f2f-2f2f2f2f2f2f";
@@ -1622,6 +1641,12 @@ describe("a launch dry run after late adoption, with the app clients and notices
       writeLaunchManifest(manifestFor(ID2, { startedAt: "2026-10-29T11:00:00.000Z" }));
       writePane(ID, "editor", SESSION, blockId(1));
       writePane(ID2, "editor", SESSION_B, blockId(2));
+    }, { [SESSION]: blockId(1) }],
+    ["an older gone launch removed, then a newer live launch adopted", () => {
+      writeLaunchManifest(manifestFor());
+      writeLaunchManifest(manifestFor(ID2, { startedAt: "2026-10-29T11:00:00.000Z" }));
+      writePane(ID, "editor", SESSION_B, blockId(2));
+      writePane(ID2, "editor", SESSION, blockId(1));
     }, { [SESSION]: blockId(1) }],
     ["an unreadable record over a gone launch", () => {
       writeFileSync(join(STATUS_DIR, "chapa.json"), "{");
