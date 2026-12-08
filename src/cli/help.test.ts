@@ -232,6 +232,14 @@ describe("help accuracy and alignment (UX-L2 #730)", () => {
     const dryRun = text.slice(text.indexOf("-n, --dry-run"));
     expect(dryRun.slice(0, 200)).toMatch(/launch.*other commands refuse it/s);
   });
+
+  it("says a --dry-run of a running workspace previews the real run's switch or refusal (R2-S2)", async () => {
+    const text = await overview();
+    const dryRun = text.slice(text.indexOf("-n, --dry-run"), text.indexOf("Config keys:"));
+    expect(dryRun).toMatch(/running workspace/);
+    expect(dryRun).toMatch(/switch/);
+    expect(dryRun).toMatch(/refus\w* \(exit 2\)/);
+  });
 });
 
 // UX-L1 (#729): exitWithUsageHint turns "Usage: summon <command>" into "Run 'summon <command> --help'",
