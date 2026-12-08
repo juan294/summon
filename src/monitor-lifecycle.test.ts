@@ -146,11 +146,14 @@ describe("real monitor visibility lifecycle", () => {
     ["SIGINT", 130, 2],
     ["SIGTERM", 143, 1],
     ["SIGTERM", 143, 2],
+    // WB M4: a hangup restores the terminal like the other signals and exits 128 + 1.
+    ["SIGHUP", 129, 1],
+    ["SIGHUP", 129, 2],
   ] as const)(
     "%s restores terminal state once and exits %s from original visibility mode %s",
     async (signal, exitCode, mode) => {
       const originalListeners = process.listeners(signal);
-      const originalSignalCounts = ["SIGINT", "SIGTERM"].map(
+      const originalSignalCounts = ["SIGINT", "SIGTERM", "SIGHUP"].map(
         (name) => process.listenerCount(name),
       );
       const exit = vi.spyOn(process, "exit").mockImplementation((() => {
@@ -175,7 +178,7 @@ describe("real monitor visibility lifecycle", () => {
       expect(process.stdin.setRawMode).toHaveBeenLastCalledWith(false);
       expect(vi.getTimerCount()).toBe(0);
       expect(process.listeners(signal)).toEqual(originalListeners);
-      ["SIGINT", "SIGTERM"].forEach((name, index) => {
+      ["SIGINT", "SIGTERM", "SIGHUP"].forEach((name, index) => {
         expect(process.listenerCount(name)).toBe(originalSignalCounts[index]);
       });
 
@@ -187,8 +190,30 @@ describe("real monitor visibility lifecycle", () => {
     },
   );
 
+  it("SIGHUP on a hung-up terminal still exits 129: a failing write or raw-mode reset never throws (WB M4)", () => {
+    const originalListeners = process.listeners("SIGHUP");
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => {
+      throw new Error("intercepted signal exit");
+    }) as never);
+    start();
+    negotiate(2);
+    const handler = process.listeners("SIGHUP").find((listener) => !originalListeners.includes(listener));
+    expect(handler).toBeDefined();
+    const eio = () => { throw Object.assign(new Error("write EIO"), { code: "EIO" }); };
+    vi.mocked(process.stdout.write).mockImplementation(eio);
+    vi.mocked(process.stdin.setRawMode).mockImplementation(eio);
+
+    // The only throw is the intercepted exit: the restore swallowed the EIO errors.
+    expect(() => handler!("SIGHUP")).toThrow("intercepted signal exit");
+    pending = undefined;
+    expect(exit).toHaveBeenCalledExactlyOnceWith(129);
+    expect(process.stdin.setRawMode).toHaveBeenLastCalledWith(false);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(process.listeners("SIGHUP")).toEqual(originalListeners);
+  });
+
   it("failed focus reentry keeps one signal handler per signal and normal quit removes them", async () => {
-    const signals = ["SIGINT", "SIGTERM"] as const;
+    const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
     const originalCounts = signals.map((signal) => process.listenerCount(signal));
     const originalHandlers = process.listeners("SIGINT");
     const exit = vi.spyOn(process, "exit").mockImplementation((() => {

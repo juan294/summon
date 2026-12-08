@@ -571,6 +571,7 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     inputTimer: ReturnType<typeof setTimeout> | null;
     onSigint: () => void;
     onSigterm: () => void;
+    onSighup: () => void;
   };
   let session: Session;
   const getWidth = () => process.stdout.columns || 80;
@@ -708,9 +709,7 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     if (s.visibilityTimer) clearTimeout(s.visibilityTimer);
     if (s.inputTimer) clearTimeout(s.inputTimer);
     s.decoder.reset();
-    for (const wire of s.visibility.dispose().writes) process.stdout.write(wire);
-    process.stdout.write(SHOW_CURSOR + EXIT_ALT_SCREEN);
-    if (process.stdin.isTTY) process.stdin.setRawMode(s.wasRaw);
+    const restore = [...s.visibility.dispose().writes, SHOW_CURSOR + EXIT_ALT_SCREEN];
     process.stdin.off("data", onInput);
     process.stdin.pause();
     process.off("SIGWINCH", onResize);
@@ -718,6 +717,10 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     process.off("uncaughtException", onUncaughtException);
     process.off("SIGINT", s.onSigint);
     process.off("SIGTERM", s.onSigterm);
+    process.off("SIGHUP", s.onSighup);
+    // WB M4: after a hangup the terminal is gone and both calls can fail with EIO; the restore never throws.
+    try { for (const wire of restore) process.stdout.write(wire); } catch { /* the terminal is gone */ }
+    try { if (process.stdin.isTTY) process.stdin.setRawMode(s.wasRaw); } catch { /* the terminal is gone */ }
   }
   function onSignal(owner: Session, exitCode: number): void {
     if (!current(owner)) return;
@@ -764,6 +767,7 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
       refreshTimer: null, visibilityTimer: null, inputTimer: null,
       onSigint: () => onSignal(owner, 130),
       onSigterm: () => onSignal(owner, 143),
+      onSighup: () => onSignal(owner, 129),
     };
     session = owner;
     prevFrame = null;
@@ -771,6 +775,7 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     process.once("uncaughtException", onUncaughtException);
     process.once("SIGINT", owner.onSigint);
     process.once("SIGTERM", owner.onSigterm);
+    process.once("SIGHUP", owner.onSighup);
     process.on("SIGWINCH", onResize);
     // The decoder is installed before any query is emitted.
     process.stdin.on("data", onInput);
