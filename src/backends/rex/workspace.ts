@@ -9,7 +9,7 @@ import { createRexCli, resolveBlockSession } from "./cli.js";
 import { SESSION_GONE, focusRex, inspectRex, sessionListings, sessionState, titleRex, viewBlockIds, viewSession } from "./status.js";
 import type { SessionListings, SessionView } from "./status.js";
 import type { RexIdentity } from "./types.js";
-import { adoptDeps, adoptOrphans, earlierSessionFate, inProgress, launchInProgress, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, withRecoveryCommand } from "./launch.js";
+import { adoptDeps, adoptOrphans, earlierSessionFate, inProgress, launchInProgressOnce, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, withRecoveryCommand } from "./launch.js";
 import { endRexLaunch } from "./reconcile.js";
 import { requireRexBinary, rexBinaryPath, rexCommandGate } from "./read.js";
 import type { RexCommandGate } from "./read.js";
@@ -131,7 +131,7 @@ function closeRex(project: string, record: Parameters<WorkspaceBackend["close"]>
 }
 
 /** `--orphans`: what to say and do about one launch that is not the current record's (one `ls` per server). */
-function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | null, binary: string, listings: SessionListings): string {
+function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | null, binary: string, listings: SessionListings, held: () => boolean): string {
   const id = manifest.launchId;
   const paths = launchArtifactPaths(project, id);
   const rootName = manifest.paneOrder[0];
@@ -142,7 +142,7 @@ function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | n
   if (root === "unresolved") return `${where}: the session owning the root block could not be verified; left in place.`;
   const unconfirmed = typeof root === "string" || readPaneMapping(manifest, root, lookup).malformed.length > 0;
   // WB L2: a launch of the project holds its lock and may be this one: never offer to remove its files meanwhile.
-  if (unconfirmed && launchInProgress(project)) return `${where}: ${inProgress(`[${project}]`)}.`;
+  if (unconfirmed && held()) return `${where}: ${inProgress(`[${project}]`)}.`;
   if (unconfirmed) {
     const files = launchArtifactFiles(project, id, manifest.paneOrder);
     const present = launchFileList(files).filter((file) => existsSync(file));
@@ -152,7 +152,7 @@ function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | n
   }
   if (!manifest.server || !cli) return `${where}: manifest names no server; left in place.`;
   // BE-M1: never decide "gone" from a listing taken before this launch's pane file was read, nor while a launch is in progress.
-  const fate = earlierSessionFate(project, listings, cli, root.sessionId);
+  const fate = earlierSessionFate(project, listings, cli, root.sessionId, held);
   if (fate.kind === "unlisted") return `${where}: server unreachable (${fate.reason}); left in place.`;
   /** The line for a removal; `tail` (the P17 limitation) comes before a recovery command, which is always last. */
   const removed = (done: string, tail = ""): string => {
@@ -222,11 +222,13 @@ export const RexWorkspace: WorkspaceBackend = {
   reviewLaunches(project, current) {
     const binary = requireRexBinary();
     const listings = sessionListings();
+    // WB L2 / BE-M1: the project's launch lock is read at most once for the whole review.
+    const held = launchInProgressOnce(project);
     let reviewed = 0;
     for (const manifest of listLaunchManifests(project)) {
       if (manifest.launchId === current) continue;
       reviewed += 1;
-      out(reviewOrphan(project, manifest, current, binary, listings));
+      out(reviewOrphan(project, manifest, current, binary, listings, held));
     }
     return reviewed;
   },
