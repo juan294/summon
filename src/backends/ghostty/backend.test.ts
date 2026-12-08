@@ -14,7 +14,7 @@ vi.mock("node:child_process", () => ({
   execFile: (...args: unknown[]) => mockExecFile(...args),
 }));
 vi.mock("../../launch-guards.js", async (original) => ({
-  ...(await original<typeof import("../../launch-guards.js")>()),
+  ...((await original()) as typeof import("../../launch-guards.js")),
   ensureGhostty: vi.fn(),
   ensureAccessibility: vi.fn(),
 }));

@@ -38,7 +38,7 @@ vi.mock("./config.js", () => ({
 // seam is exercised by steering the resolved detection directly.
 const mockResolveBackendForLaunch = vi.fn((): unknown => ({ ok: true, backend: "ghostty", placement: "outside", notices: [] }));
 vi.mock("./backend.js", async (original) => ({
-  ...(await original<typeof import("./backend.js")>()),
+  ...((await original()) as typeof import("./backend.js")),
   resolveBackendForLaunch: () => mockResolveBackendForLaunch(),
 }));
 
@@ -67,7 +67,7 @@ const mockCreateRexBackend = vi.fn((context: unknown, deps: unknown) => ({
   async launch(layout: { kind: string; plan: unknown }, ctx: Record<string, unknown>) { launchEvents.push("create"); rexLaunches.push({ kind: layout.kind, plan: layout.plan, ctx }); return { backend: "rex" as const, rex: REX_IDENTITY }; },
 }));
 vi.mock("./backends/rex/backend.js", async (original) => {
-  const actual = await original<typeof import("./backends/rex/backend.js")>();
+  const actual = (await original()) as typeof import("./backends/rex/backend.js");
   realRexBackend.create = actual.createRexBackend as unknown as typeof realRexBackend.create;
   return { ...actual, createRexBackend: (context: unknown, deps: unknown) => mockCreateRexBackend(context, deps) };
 });
