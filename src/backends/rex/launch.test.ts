@@ -20,7 +20,7 @@ const { launchArtifactPaths, writeLaunchManifest, listLaunchManifests } = await 
 const { readStatusRecord, withOwnedRecord, statusTestHooks, launchLockFile, LAUNCH_LOCK_STALE_MS } = await import("../../status-record.js");
 const { withFileLock, STALE_LOCK_MS } = await import("../../file-lock.js");
 const { STATUS_DIR } = await import("../../paths.js");
-const { createWorkspace, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, planAdoption, adoptionPreview, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
+const { createWorkspace, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, planAdoption, adoptionPreview, previewAdoptionForLaunch, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
 const { selectInApp } = await import("./app.js");
 const { sessionListings, sessionState } = await import("./status.js");
 const { writingRoutine } = await import("../../ui/output.js");
@@ -1470,8 +1470,8 @@ describe("maybeSwitchToExisting (plan P2) and showWorkspace", () => {
 describe("maybeSwitchToExisting in a dry run (R2 K2): the same decision, read-only", () => {
   const liveRecord = () => recordFor(ID, { rex: { server: SERVER, hostId: "host-1", sessionId: SESSION, windowId: WINDOW, rootBlockId: blockId(1), blocks: [{ name: "editor", blockId: blockId(1), label: "editor · vim" }, { name: "sidebar", blockId: blockId(5), label: "sidebar · lazygit" }] } });
   const lsPresent = () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] });
-  /** Every read a dry run may make; a writing call (focus, the client listing of a show, select) is not answered and throws. */
-  const readOnlyCli = (present: string[]) => fakeCli({ "ls": lsPresent, "session-view": () => ok("session-view", viewJson(present)) });
+  /** Every read a dry run may make (R2-S2: the client listing a real show makes); a writing call (focus, select) is not answered and throws. */
+  const readOnlyCli = (present: string[], clients: unknown[] = [CLIENT]) => fakeCli({ "ls": lsPresent, "session-view": () => ok("session-view", viewJson(present)), "client-ls": () => ok("client-ls", { clients }) });
   const recordFile = () => readFileSync(join(STATUS_DIR, "chapa.json"), "utf-8");
   let stderrText = "";
   let errSpy: ReturnType<typeof vi.spyOn>;
@@ -1481,13 +1481,13 @@ describe("maybeSwitchToExisting in a dry run (R2 K2): the same decision, read-on
   });
   afterEach(() => { errSpy.mockRestore(); });
 
-  it("previews the switch to a running session with only ls and session.view, and shows, focuses or prints nothing", () => {
+  it("previews the switch to a running session with only ls, session.view and the client listing, and shows, focuses or prints nothing", () => {
     withOwnedRecord("chapa", "replace", liveRecord);
     const before = recordFile();
     const cli = readOnlyCli([blockId(1), blockId(5)]);
     const decision = maybeSwitchToExisting("chapa", false, { targetDir: "/Users/me/code/chapa", cliFor: () => cli, dryRun: true });
     expect(decision).toEqual({ kind: "switched", preview: [`-- Server: ${SERVER}`, `-- Session: ${SESSION} (use --new-window for a fresh one)`] });
-    expect(cli.calls.map((c) => c.op)).toEqual(["ls", "session-view"]);
+    expect(cli.calls.map((c) => c.op)).toEqual(["ls", "session-view", "client-ls"]);
     expect(stderrText).toBe("");
     expect(recordFile()).toBe(before);
   });
@@ -1496,7 +1496,7 @@ describe("maybeSwitchToExisting in a dry run (R2 K2): the same decision, read-on
     withOwnedRecord("chapa", "replace", liveRecord);
     const cli = readOnlyCli([blockId(5)]);
     expect(maybeSwitchToExisting("chapa", false, { targetDir: "/Users/me/code/chapa", cliFor: () => cli, dryRun: true })).toMatchObject({ kind: "switched" });
-    expect(cli.calls.map((c) => c.op)).toEqual(["ls", "session-view"]);
+    expect(cli.calls.map((c) => c.op)).toEqual(["ls", "session-view", "client-ls"]);
   });
 
   it("applies a delayed pane file in memory: the decision matches the real run's, and the record on disk is not written", () => {
@@ -1510,7 +1510,7 @@ describe("maybeSwitchToExisting in a dry run (R2 K2): the same decision, read-on
     const cli = readOnlyCli([blockId(4)]);
     expect(maybeSwitchToExisting("chapa", false, { targetDir: "/Users/me/code/chapa", cliFor: () => cli, dryRun: true })).toMatchObject({ kind: "switched" });
     expect(recordFile()).toBe(before);
-    expect(cli.calls.map((c) => c.op)).toEqual(["ls", "session-view"]);
+    expect(cli.calls.map((c) => c.op)).toEqual(["ls", "session-view", "client-ls"]);
   });
 
   it("refuses, proceeds and applies --new-window and the other-checkout rule exactly as the real run does", () => {
@@ -1528,6 +1528,142 @@ describe("maybeSwitchToExisting in a dry run (R2 K2): the same decision, read-on
     expect(maybeSwitchToExisting("chapa", false, { targetDir: "/Users/me/code/chapa", cliFor: () => gone, dryRun: true })).toEqual({ kind: "proceed" });
     withOwnedRecord("chapa", "replace", () => unidentified(liveRecord()));
     expect(maybeSwitchToExisting("chapa", false, { targetDir: "/Users/me/code/chapa", cliFor: () => gone, dryRun: true })).toMatchObject({ kind: "refused", reason: expect.stringContaining("no Rex identity") });
+  });
+});
+
+describe("a launch dry run after late adoption, with the app clients and notices of a real run (R2-S2)", () => {
+  const SESSION_B = "session:0000bbbb-0000-0000-0000-000000000001";
+  const TARGET = "/Users/me/code/chapa";
+  const dryNote = (text: string) => `summon: note: a real run reports: ${text}\n`;
+  /** Every file under the status directory with its content: a dry run leaves each as it was. */
+  const files = () => readdirSync(STATUS_DIR, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => `${join(entry.parentPath, entry.name)} ${readFileSync(join(entry.parentPath, entry.name), "utf-8")}`)
+    .sort();
+  /** A server whose sessions each show one block; reads only, plus the client listing and select of a real show. */
+  const server = (sessions: Record<string, string>, clients: unknown[] = [CLIENT]) => fakeCli({
+    "ls": () => ok("ls", { sessions: Object.keys(sessions).map((session_id) => ({ session_id, label: "chapa" })) }),
+    "session-view": (_argv, input) => {
+      const id = JSON.parse(input!).session_id as string;
+      return sessions[id] ? ok("session-view", { ...viewJson([sessions[id]!]), session_id: id }) : fail("session-view", "not-found", "none", "session not found");
+    },
+    "client-ls": () => ok("client-ls", { clients }),
+    "do-select": () => ok("do-select", {}),
+  });
+  let stderrText = "";
+  let errSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    stderrText = "";
+    errSpy = vi.spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => { stderrText += String(chunk); return true; });
+  });
+  afterEach(() => { errSpy.mockRestore(); });
+
+  // (c) The notices and the record of the real launch's late adoption (adoptOrphansForLaunch), forecast without a write.
+  const cases: Array<[label: string, seed: () => void, sessions: Record<string, string>]> = [
+    ["a lost answer whose session runs, with no record", () => {
+      writeLaunchManifest(manifestFor());
+      writePane(ID, "editor", SESSION, blockId(1));
+    }, { [SESSION]: blockId(1) }],
+    ["a launch whose session is gone", () => {
+      writeLaunchManifest(manifestFor());
+      writePane(ID, "editor", SESSION, blockId(1));
+    }, {}],
+    ["an unreadable launch lock (R2 K5)", () => {
+      writeLaunchManifest(manifestFor());
+      writeLaunchManifest(manifestFor(ID2, { startedAt: "2026-10-29T11:00:00.000Z" }));
+      writePane(ID2, "editor", SESSION, blockId(1));
+      writeFileSync(`${launchLockFile("chapa")}.lock`, "not a lock directory");
+    }, {}],
+    ["two live launches: the requested checkout's is adopted, the other is an extra session", () => {
+      writeLaunchManifest(manifestFor(ID, { directory: "/Users/me/other/chapa" }));
+      writeLaunchManifest(manifestFor(ID2, { startedAt: "2026-10-29T11:00:00.000Z" }));
+      writePane(ID, "editor", SESSION_B, blockId(2));
+      writePane(ID2, "editor", SESSION, blockId(1));
+    }, { [SESSION]: blockId(1), [SESSION_B]: blockId(2) }],
+    ["an unreadable record over a gone launch", () => {
+      writeFileSync(join(STATUS_DIR, "chapa.json"), "{");
+      writeLaunchManifest(manifestFor());
+      writePane(ID, "editor", SESSION, blockId(1));
+    }, {}],
+  ];
+  it.each(cases)("%s: forecasts the real adoption's notices and record, writes nothing and makes only the real run's reads", (_label, seed, sessions) => {
+    seed();
+    const before = files();
+    const dry = server(sessions);
+    const forecast = previewAdoptionForLaunch("chapa", depsFor({ [SERVER]: dry }), TARGET);
+    expect(files()).toEqual(before);
+    const real = server(sessions);
+    const reported = adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: real }), TARGET).map((notice) => notice.text);
+    expect(reported.length).toBeGreaterThan(0);
+    expect(forecast.notices).toEqual(reported);
+    expect(forecast.record ?? null).toEqual(readStatusRecord("chapa"));
+    const realOps = new Set(real.calls.map((call) => call.op));
+    expect(dry.calls.map((call) => call.op).filter((op) => !realOps.has(op))).toEqual([]);
+  });
+
+  // (a) A lost answer the real launch adopts first, then switches to.
+  it("previews the switch a real launch makes after adopting a lost answer, printing the adoption as a real run's report", () => {
+    writeLaunchManifest(manifestFor());
+    writePane(ID, "editor", SESSION, blockId(1));
+    const before = files();
+    const dry = server({ [SESSION]: blockId(1) });
+    const adoption = previewAdoptionForLaunch("chapa", depsFor({ [SERVER]: dry }), TARGET);
+    const decision = maybeSwitchToExisting("chapa", false, { targetDir: TARGET, cliFor: () => dry, dryRun: true, adoption });
+    expect(decision).toEqual({ kind: "switched", preview: [`-- Server: ${SERVER}`, `-- Session: ${SESSION} (use --new-window for a fresh one)`] });
+    expect(stderrText).toBe(dryNote(`adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`));
+    expect(files()).toEqual(before);
+    expect(dry.calls.map((call) => call.op)).not.toContain("do-select");
+    // The real run: adopt, then switch.
+    const real = server({ [SESSION]: blockId(1) });
+    adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: real }), TARGET);
+    expect(maybeSwitchToExisting("chapa", false, { targetDir: TARGET, cliFor: () => real })).toEqual({ kind: "switched" });
+  });
+
+  it("an adopted record of another checkout is refused as the real run refuses it", () => {
+    writeLaunchManifest(manifestFor(ID, { directory: "/Users/me/other/chapa" }));
+    writePane(ID, "editor", SESSION, blockId(1));
+    const dry = server({ [SESSION]: blockId(1) });
+    const adoption = previewAdoptionForLaunch("chapa", depsFor({ [SERVER]: dry }), TARGET);
+    const decision = maybeSwitchToExisting("chapa", false, { targetDir: TARGET, cliFor: () => dry, dryRun: true, adoption });
+    const real = server({ [SESSION]: blockId(1) });
+    adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: real }), TARGET);
+    expect(decision).toEqual(maybeSwitchToExisting("chapa", false, { targetDir: TARGET, cliFor: () => real }));
+    expect(decision).toMatchObject({ kind: "refused" });
+  });
+
+  // (b) No connected app client: the real switch ends "unshown"; the preview says so with the real run's reason.
+  it("with no connected app client previews the unshown outcome with the real run's reason", () => {
+    withOwnedRecord("chapa", "replace", () => recordFor(ID, { rex: { server: SERVER, hostId: "host-1", sessionId: SESSION, windowId: WINDOW, rootBlockId: blockId(1), blocks: [{ name: "editor", blockId: blockId(1), label: "editor · vim" }] } }));
+    const dry = server({ [SESSION]: blockId(1) }, []);
+    const decision = maybeSwitchToExisting("chapa", false, { targetDir: TARGET, cliFor: () => dry, dryRun: true });
+    const reason = "no Rex app is connected; open Rex and pick [chapa]";
+    expect(decision).toEqual({ kind: "unshown", preview: [`-- Server: ${SERVER}`, `-- Session: ${SESSION} (use --new-window for a fresh one)`, `-- Not shown: ${reason}; run summon open chapa`] });
+    expect(stderrText).toBe("");
+    const real = server({ [SESSION]: blockId(1) }, []);
+    expect(maybeSwitchToExisting("chapa", false, { targetDir: TARGET, cliFor: () => real })).toEqual({ kind: "unshown" });
+    expect(stderrText).toContain(`could not be shown (${reason}); run summon open chapa`);
+  });
+
+  it("with several app clients notes the real run's choice as its report, and still previews the switch", () => {
+    withOwnedRecord("chapa", "replace", () => recordFor(ID, { rex: { server: SERVER, hostId: "host-1", sessionId: SESSION, windowId: WINDOW, rootBlockId: blockId(1), blocks: [{ name: "editor", blockId: blockId(1), label: "editor · vim" }] } }));
+    const older = { ...CLIENT, client_id: "client:old", connected_at: "2026-10-28T08:00:00Z" };
+    const dry = server({ [SESSION]: blockId(1) }, [CLIENT, older]);
+    expect(maybeSwitchToExisting("chapa", false, { targetDir: TARGET, cliFor: () => dry, dryRun: true })).toMatchObject({ kind: "switched" });
+    const dryText = stderrText;
+    stderrText = "";
+    const real = server({ [SESSION]: blockId(1) }, [CLIENT, older]);
+    maybeSwitchToExisting("chapa", false, { targetDir: TARGET, cliFor: () => real });
+    const realNote = stderrText.split("\n").find((line) => line.includes("Several Rex apps"))!;
+    expect(realNote).toBe("summon: note: Several Rex apps are connected; using Studio (client:app), not client:old");
+    expect(dryText).toBe(dryNote(realNote.replace("summon: note: ", "")));
+  });
+
+  it("marks the pane-file notices of a real read as its report", () => {
+    writeLaunchManifest(manifestFor());
+    withOwnedRecord("chapa", "replace", () => recordFor(ID, { rex: { server: SERVER, hostId: "host-1", sessionId: SESSION, windowId: WINDOW, rootBlockId: blockId(1), blocks: [{ name: "editor", blockId: blockId(1), label: "editor · vim" }] } }));
+    writePane(ID, "right-1", SESSION, blockId(3), { raw: "nope" });
+    maybeSwitchToExisting("chapa", false, { targetDir: TARGET, cliFor: () => server({ [SESSION]: blockId(1) }), dryRun: true });
+    expect(stderrText).toBe(dryNote("pane right-1 of chapa has an unreadable pane file; summon clean --orphans names it"));
   });
 });
 

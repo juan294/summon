@@ -69,7 +69,9 @@ vi.mock("./backends/rex/launch.js", () => ({
   adoptOrphansForLaunch: (project: string, _deps: unknown) => mockAdoptOrphansForLaunch(project),
   adoptDeps: (...args: unknown[]) => mockAdoptDeps(...args),
   maybeSwitchToExisting: (...args: unknown[]) => mockMaybeSwitch(...args),
+  previewAdoptionForLaunch: (project: string, ...rest: unknown[]) => mockPreviewAdoption(project, ...rest),
 }));
+const mockPreviewAdoption = vi.fn((_project: string, ..._rest: unknown[]): unknown => ({ notices: [] }));
 const mockAdoptDeps = vi.fn((..._args: unknown[]) => ({}));
 const SHARED_LISTINGS = { of: () => ({ ok: true, sessions: [] }) };
 vi.mock("./backends/rex/status.js", () => ({ sessionState: (...args: unknown[]) => mockSessionState(...args), sessionListings: () => SHARED_LISTINGS }));
@@ -4362,6 +4364,37 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
       expect(rexLaunches).toEqual([]);
       expect(rexCalls()).toEqual([]);
       expect(statusModule.publishStatus).not.toHaveBeenCalled();
+      expect(stderrText).toBe("");
+    });
+
+    it("decides on the late adoption a real run would make, forecast read-only, never the adoption itself (R2-S2)", async () => {
+      vi.mocked(listConfig).mockReturnValue(new Map());
+      const forecast = { notices: ["adopted earlier launch x of workspace (Rex session s)"], record: { project: "workspace", backend: "rex" } };
+      mockPreviewAdoption.mockReturnValueOnce(forecast);
+      mockMaybeSwitch.mockReturnValue({ kind: "switched", preview: PREVIEW });
+      await expect(launch("/tmp/workspace", { dryRun: true })).resolves.toBe("dry-run");
+      expect(mockPreviewAdoption).toHaveBeenCalledWith("workspace", expect.anything(), "/tmp/workspace");
+      // The same shared listing as the decision (PE-L1), through the adoption deps of a real run.
+      expect(mockAdoptDeps).toHaveBeenCalledWith("/usr/local/bin/rex", SHARED_LISTINGS);
+      expect(mockMaybeSwitch).toHaveBeenCalledWith("workspace", false, expect.objectContaining({ dryRun: true, adoption: forecast, listings: SHARED_LISTINGS }));
+      expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
+      expect(statusModule.publishStatus).not.toHaveBeenCalled();
+    });
+
+    it("previews the unshown outcome of a real run with no connected app, exits 0 and needs no editor (R2-S2)", async () => {
+      vi.mocked(listConfig).mockReturnValue(new Map());
+      const notShown = "-- Not shown: no Rex app is connected; open Rex and pick [workspace]; run summon open workspace";
+      mockMaybeSwitch.mockReturnValue({ kind: "unshown", preview: [...PREVIEW, notShown] });
+      await expect(launch("/tmp/workspace", { dryRun: true })).resolves.toBe("dry-run");
+      expect(stdoutText).toBe([
+        "-- summon dry-run: a real run finds [workspace] running but cannot show it, and launches nothing",
+        "-- Target: /tmp/workspace",
+        "-- Backend: rex",
+        ...PREVIEW,
+        notShown,
+      ].join("\n") + "\n");
+      expect(rexLaunches).toEqual([]);
+      expect(mockCloseLauncherTab).not.toHaveBeenCalled();
       expect(stderrText).toBe("");
     });
 

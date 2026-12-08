@@ -4,7 +4,7 @@
  * would send) and its notes. Runs no terminal command.
  */
 import type { PlannedLayout } from "./tree.js";
-import type { BackendLaunchContext, TerminalBackend } from "./backends/port.js";
+import type { BackendLaunchContext, LaunchDecision, TerminalBackend } from "./backends/port.js";
 import { getPresetConfigPath } from "./starship.js";
 import { note } from "./ui/output.js";
 import { escapeControlChars } from "./ui/sanitize.js";
@@ -46,10 +46,14 @@ function layoutHeader(layout: PlannedLayout): string {
 
 /**
  * R2 K2: a dry run whose pre-launch decision is a switch: what a real run would show instead of launching (the
- * backend's preview lines). Nothing else is previewed, so no editor is needed.
+ * backend's preview lines). R2-S2: `unshown` is the switch a real run makes when no app can show the workspace.
+ * Nothing else is previewed, so no editor is needed.
  */
-export function printDryRunSwitch(projectName: string, targetDir: string, backend: TerminalBackend, preview: readonly string[]): void {
-  const lines = [`-- summon dry-run: a real run switches to [${projectName}] and launches nothing`, `-- Target: ${targetDir}`, `-- Backend: ${backend.id}`, ...preview];
+export function printDryRunSwitch(projectName: string, targetDir: string, backend: TerminalBackend, decision: Extract<LaunchDecision, { kind: "switched" | "unshown" }>): void {
+  const outcome = decision.kind === "switched"
+    ? `a real run switches to [${projectName}] and launches nothing`
+    : `a real run finds [${projectName}] running but cannot show it, and launches nothing`;
+  const lines = [`-- summon dry-run: ${outcome}`, `-- Target: ${targetDir}`, `-- Backend: ${backend.id}`, ...(decision.preview ?? [])];
   console.log(lines.map(escapeControlChars).join("\n"));
 }
 

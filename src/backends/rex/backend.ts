@@ -15,7 +15,7 @@ import { createRexCli, probeWhoami } from "./cli.js";
 import type { RexCli } from "./cli.js";
 import { discoverRexApp, openRexApp } from "./app.js";
 import { buildSessionCreateRequest } from "./layout.js";
-import { adoptDeps, adoptOrphansForLaunch, createWorkspace, keptSession, maybeSwitchToExisting, showRecordedWorkspace } from "./launch.js";
+import { adoptDeps, adoptOrphansForLaunch, createWorkspace, keptSession, maybeSwitchToExisting, previewAdoptionForLaunch, showRecordedWorkspace } from "./launch.js";
 import type { CreateContext, LaunchOutcome } from "./launch.js";
 import { sessionListings } from "./status.js";
 import type { SessionListings } from "./status.js";
@@ -198,11 +198,17 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
      * A session the record's --new-window launch announced is not repeated on every launch (F12); status still names it.
      * PE-L1: one `rex ls` per server serves both steps. The kept-session check in the launch runs after the wizard and
      * on-start, so it lists afresh rather than reuse a listing that may be minutes old.
-     * R2 K2: a dry run takes the same P2 decision read-only (reads only: `rex ls`, `session.view`, pane files), with no
-     * late adoption (it writes) and no launcher-tab watch; a switch comes back with its preview.
+     * R2 K2: a dry run takes the same P2 decision read-only (reads only: `rex ls`, `session.view`, pane files, the app
+     * client listing), with no launcher-tab watch; a switch comes back with its preview. R2-S2: late adoption is
+     * forecast, not run (it writes): the decision is taken on the record it would publish, and its notices are printed
+     * as a real run's report.
      */
     beforeLaunch(project: string, targetDir: string, options = {}): LaunchDecision {
-      if (options.dryRun) return maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings: sessionListings(), dryRun: true });
+      if (options.dryRun) {
+        const listings = sessionListings();
+        const adoption = previewAdoptionForLaunch(project, adoptDeps(context.rexBinary, listings), targetDir);
+        return maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings, dryRun: true, adoption });
+      }
       startLauncherTabWatch(context);
       const listings = sessionListings();
       // An adoption that minimizes background panes can take a while when Rex is slow: the transient line says so, and is gone before any notice.
