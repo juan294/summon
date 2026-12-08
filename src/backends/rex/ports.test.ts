@@ -289,6 +289,18 @@ describe("readLivePorts", () => {
     expect(new Set(result.ports.map((p) => `${p.pane}|${p.recorded}`))).toEqual(new Set(["pnpm dev|false", "unrecorded pane|false"]));
   });
 
+  // R2 K6: two unrecorded blocks without a label share the name "unrecorded pane": the note gives it once, with its count.
+  it("names two unlabeled unrecorded panes once, with their count, when neither supports live ports", async () => {
+    const blocks = { blocks: [
+      { block_id: "block:e", label: "editor", flavor: "com.superlogical.terminal.shell" },
+      { block_id: "block:y", label: "", flavor: "com.superlogical.terminal.shell" },
+      { block_id: "block:z", label: "", flavor: "com.superlogical.terminal.shell" },
+    ] };
+    const { run } = runner({ blocks, ports: (id) => ok("block-call", id === "block:e" ? { status: "ok", ports: [], processes: [] } : { status: "unsupported", ports: [], processes: [] }) });
+    const result = await readLivePorts(TARGET, createLiveBudget(), run);
+    expect(result).toEqual({ status: "partial", ports: [], reason: "2 panes named unrecorded pane do not support live ports" });
+  });
+
   it("a block that has no ports method (an older server past the probe) reads as unsupported", async () => {
     const { run } = runner({ ports: () => failure("block-call", 1, 'Error: block 622fe8 has no method "ports"; methods: process, title') });
     expect(await readLivePorts(TARGET, createLiveBudget(), run)).toEqual({ status: "unsupported", ports: [], reason: PORTS_UNSUPPORTED });
