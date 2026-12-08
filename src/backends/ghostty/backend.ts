@@ -53,7 +53,12 @@ export function withLaunchSpinner(label: string, fn: () => void): void {
   try {
     fn();
   } finally {
-    line.clear();
+    // WB L1: on a hung-up terminal this write can fail; it must never replace the launch outcome (an interrupt included).
+    try {
+      line.clear();
+    } catch {
+      // nothing to clear on a terminal that is gone
+    }
   }
 }
 
@@ -115,9 +120,18 @@ end tell`;
   }
 }
 
-/** The signals that interrupt a launch (WB L1). */
-type InterruptSignal = "SIGINT" | "SIGTERM";
-const INTERRUPT_SIGNALS: readonly InterruptSignal[] = ["SIGINT", "SIGTERM"];
+/** The signals that interrupt a launch (WB L1): Ctrl+C, a kill, and a closed terminal. */
+type InterruptSignal = "SIGINT" | "SIGTERM" | "SIGHUP";
+const INTERRUPT_SIGNALS: readonly InterruptSignal[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+
+function isInterruptSignal(value: unknown): value is InterruptSignal {
+  return INTERRUPT_SIGNALS.includes(value as InterruptSignal);
+}
+
+/** A terminal write error while the signals are held (EIO after a hangup) must not end the process before the signal does. */
+function ignoreWriteError(): void {
+  // the held signal, or the launch outcome, decides how the process ends
+}
 
 /** The launch script ended because the user interrupted it (WB L1). */
 class LaunchInterrupted extends Error {
@@ -127,15 +141,27 @@ class LaunchInterrupted extends Error {
 }
 
 /**
- * WB L1: hold SIGINT and SIGTERM while the launch script runs. Without a listener Node dies at once and nothing removes
- * the setup file; with one, Node waits for the synchronous osascript run (which Ctrl+C ends too, being in the same process
- * group), so the launch can remove the file first and then `raise` the signal again. A signal that reached only Summon is
- * delivered once the run returns: the listener ends the process with it (the file is left: the script ran, the shell reads
- * it). `settle` keeps the listeners one more turn of the event loop, so such a held signal is never lost.
+ * WB L1: hold SIGINT, SIGTERM and SIGHUP while the launch script runs. Without a listener Node dies at once and nothing
+ * removes the setup file; with one, Node waits for the synchronous osascript run (which Ctrl+C or a terminal hangup ends
+ * too, being in the same process group), so the launch can remove the file first and then `raise` the signal again.
+ *
+ * A signal that reached only Summon is delivered once the run returns: the listener ends the process with it (the file is
+ * left: the script ran, the shell reads it). libuv delivers such a held signal in a poll phase. The launch may run in a
+ * poll phase itself (it resumed from I/O, such as an answered prompt), and the check phase that follows comes before the
+ * next poll phase, so `settle` releases after two check phases: at least one poll phase comes between the run and the
+ * release, and the held signal is delivered before its listener goes.
+ *
+ * While the signals are held, a write error on stdout or stderr (EIO on a hung-up terminal, reported asynchronously) is
+ * ignored, so it cannot end the process with an uncaught error before the held signal ends it.
  */
 function holdInterrupts(): { raise(signal: InterruptSignal): void; settle(): void } {
+  let held = true;
   const release = (): void => {
+    if (!held) return;
+    held = false;
     for (const signal of INTERRUPT_SIGNALS) process.removeListener(signal, onSignal);
+    process.stdout.removeListener("error", ignoreWriteError);
+    process.stderr.removeListener("error", ignoreWriteError);
   };
   // With its listeners gone, the signal has its default action again: the process ends with its usual status.
   const raise = (signal: InterruptSignal): void => {
@@ -146,7 +172,9 @@ function holdInterrupts(): { raise(signal: InterruptSignal): void; settle(): voi
     raise(signal as InterruptSignal);
   }
   for (const signal of INTERRUPT_SIGNALS) process.on(signal, onSignal);
-  return { raise, settle: () => { setImmediate(release); } };
+  process.stdout.on("error", ignoreWriteError);
+  process.stderr.on("error", ignoreWriteError);
+  return { raise, settle: () => { setImmediate(() => setImmediate(release)); } };
 }
 
 function executeScript(script: string, inventory: PaneDescriptor[], targetLabel?: string): NativeMetadata | undefined {
@@ -155,7 +183,6 @@ function executeScript(script: string, inventory: PaneDescriptor[], targetLabel?
   withLaunchSpinner(label, () => {
     try {
       output = execFileSync("osascript", [], { input: script, encoding: "utf-8", timeout: 30_000 });
-      process.stderr.write("✓ Workspace ready.\n");
     } catch (caught) {
       const code = (caught as NodeJS.ErrnoException).code;
       if (code === "ETIMEDOUT") {
@@ -164,7 +191,7 @@ function executeScript(script: string, inventory: PaneDescriptor[], targetLabel?
       }
       // WB L1: Ctrl+C (or a signal to the process group) ended osascript; this is the user's interrupt, not a failure.
       const signal = (caught as { signal?: unknown }).signal;
-      if (signal === "SIGINT" || signal === "SIGTERM") throw new LaunchInterrupted(signal, caught);
+      if (isInterruptSignal(signal)) throw new LaunchInterrupted(signal, caught);
 
       const { message, created } = parseRollbackMark(getErrorMessage(caught));
       fail(`failed to execute workspace script: ${message}`);
@@ -202,6 +229,12 @@ function executeScript(script: string, inventory: PaneDescriptor[], targetLabel?
         err("Tip: Run 'summon doctor' to diagnose issues.");
       }
       throw new Error(`Failed to execute workspace script: ${message}`, { cause: caught });
+    }
+    // The script ran: a failed write (a hung-up terminal) must not turn a ready workspace into a failure (WB L1).
+    try {
+      process.stderr.write("✓ Workspace ready.\n");
+    } catch {
+      // the workspace is ready; the root shell still reads its setup file
     }
   });
   // Parsing is deliberately outside launch rollback: an already-ready workspace stays open.
