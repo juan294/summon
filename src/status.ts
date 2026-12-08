@@ -187,7 +187,7 @@ export function readProjectStatus(projectName: string, options: ReadOptions = {}
  * Every row `readAllStatuses` would list for one project: its record, or one unverified-launch row per manifest, or
  * the `unknown` row of a record that does not parse (BE-L1).
  */
-export function readProjectStatuses(projectName: string, options: ReadOptions = {}): ResolvedStatus[] {
+function readProjectStatuses(projectName: string, options: ReadOptions = {}): ResolvedStatus[] {
   const read = newStatusRead(options);
   const file = readRecordFile(projectName);
   if (file.kind === "record") return [read.resolveRecord(projectName, file.record, [])];

@@ -5,7 +5,7 @@ import { readMaySpawn, readAllStatuses, rexBinaryPath, readProjectStatus, getGit
 import { isLiveState as isLiveWorkspaceState, unverifiedMessage } from "./status-record.js";
 import type { UnknownCause } from "./status-record.js";
 import type { ProgramState } from "./backends/rex/status.js";
-import type { ResolvedStatus } from "./status.js";
+import type { ReadOptions, ResolvedStatus } from "./status.js";
 import { listProjects } from "./config.js";
 import { bold, dim, green, red, yellow, cyan, invert } from "./ui/ansi.js";
 import { getDisplayWidth, truncate } from "./ui/width.js";
@@ -346,37 +346,13 @@ function neverLaunchedRow(name: string, directory: string): ProjectRow {
 /**
  * One project's row from one status read (`summon open <project>`); undefined when it is not registered.
  * A launch with a manifest but no record is `unknown` here as in the full listing (never launched over).
+ * `summon open --dry-run` (UX-M1) passes `{ reconcile: false }`.
  */
-export function loadProjectRow(name: string): ProjectRow | undefined {
-  return registeredRow(name, readProjectStatus);
-}
-
-/** `summon open --dry-run <project>` (UX-M1): the row `loadProjectRow` gives, read without writing (PREVIEW_READ). */
-export function loadPreviewRow(name: string): ProjectRow | undefined {
-  return registeredRow(name, (project) => readProjectStatus(project, PREVIEW_READ));
-}
-
-function registeredRow(name: string, statusOf: (name: string) => ResolvedStatus | null): ProjectRow | undefined {
+export function loadProjectRow(name: string, ...read: [options?: ReadOptions]): ProjectRow | undefined {
   const directory = listProjects().get(name);
   if (directory === undefined) return undefined;
-  const status = statusOf(name);
+  const status = readProjectStatus(name, ...read);
   return status ? statusToRow(name, directory, status) : neverLaunchedRow(name, directory);
-}
-
-/**
- * UX-M1, WB I1: the status read of a dry run. It reads liveness as `summon open` does (Rex is asked, read-only: `ls`,
- * `session.view`) and reconciles nothing, so it writes nothing: no adoption, no pane refresh, no end of a launch. A
- * project with manifests but no record gives one `unknown` row per launch, as a real read does when late adoption
- * finds nothing.
- */
-const PREVIEW_READ = { reconcile: false } as const;
-
-/**
- * `summon open --dry-run` (UX-M1): the rows `loadProjectRows` lists, in the same order, read as it reads them (the
- * root pane's program status included, also a read) with PREVIEW_READ.
- */
-export function loadPreviewRows(): ProjectRow[] {
-  return rowsFromStatuses(readAllStatuses({ ...MONITOR_READ_OPTIONS, ...PREVIEW_READ }));
 }
 
 /** The monitor's status read: every row, with the Rex program status. */
@@ -384,8 +360,12 @@ function readMonitorStatuses(): ResolvedStatus[] {
   return readAllStatuses(MONITOR_READ_OPTIONS);
 }
 
-export function loadProjectRows(): ProjectRow[] {
-  return rowsFromStatuses(readMonitorStatuses());
+/**
+ * Every row, read as the monitor reads them (the root pane's program status included). `summon open --dry-run`
+ * (UX-M1) passes `{ reconcile: false }`: the same rows in the same order, read without writing.
+ */
+export function loadProjectRows(options: ReadOptions = {}): ProjectRow[] {
+  return rowsFromStatuses(readAllStatuses({ ...MONITOR_READ_OPTIONS, ...options }));
 }
 
 /** The rows for one status read: every registered project, then the statuses of unregistered ones, live rows first. */
@@ -466,7 +446,7 @@ type RowLoader = (signal: AbortSignal) => ProjectRow[] | Promise<ProjectRow[]>;
  */
 function defaultRowLoader(): RowLoader {
   const self = selfInvocation();
-  if (!self) return loadProjectRows;
+  if (!self) return () => loadProjectRows();
   let inChild = false;
   const decide = (statuses: ResolvedStatus[]): ProjectRow[] => {
     // A status whose read runs a process (Rex): the next read runs in the child.

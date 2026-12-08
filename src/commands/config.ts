@@ -34,14 +34,16 @@ export async function handleSetCommand({ args }: CommandContext): Promise<void> 
   if (!key) {
     exitWithUsageHint("Usage: summon set <key> [value]");
   }
+  // Every message shows the key escaped (a no-op for a valid key or an env.<KEY> that passed ENV_KEY_RE).
+  const shownKey = escapeControlChars(key);
   if (!VALID_KEYS.includes(key) && !key.startsWith("env.")) {
     // WB M2: `summon config` suggests `summon set <key>` for an unknown key it lists, so removal works; setting one does not.
     if (value === undefined && configHasKey(key)) {
       removeConfig(key);
-      console.log(`Removed ${escapeControlChars(key)}`);
+      console.log(`Removed ${shownKey}`);
       return;
     }
-    exitWithUsageHint(`Unknown config key "${escapeControlChars(key)}". Valid keys: ${VALID_KEYS.join(", ")}, env.<KEY>`, "set");
+    exitWithUsageHint(`Unknown config key "${shownKey}". Valid keys: ${VALID_KEYS.join(", ")}, env.<KEY>`, "set");
   }
   if (key.startsWith("env.")) {
     const envName = key.slice(4);
@@ -58,11 +60,13 @@ export async function handleSetCommand({ args }: CommandContext): Promise<void> 
     }
   }
   // WB D2: a value every launch would refuse (resolveConfig, SE-L2) is refused here, and shown escaped.
-  const control = value === undefined ? undefined : storedValueControlChar(value);
-  if (value !== undefined && control !== undefined) {
-    fail(`${key} value "${escapeControlChars(value)}" contains the control character ${unicodeEscape(control)}.`);
-    err("Config values must be printable text on one line (a tab is allowed).");
-    process.exit(1);
+  if (value !== undefined) {
+    const control = storedValueControlChar(value);
+    if (control !== undefined) {
+      fail(`${shownKey} value "${escapeControlChars(value)}" contains the control character ${unicodeEscape(control)}.`);
+      err("Config values must be printable text on one line (a tab is allowed).");
+      process.exit(1);
+    }
   }
   if (key === "panes" && value !== undefined) {
     validateIntFlag("panes", value, PANES_MIN);
@@ -74,7 +78,7 @@ export async function handleSetCommand({ args }: CommandContext): Promise<void> 
     validateLayoutOrExit(value, "layout");
   }
   if (BOOLEAN_KEYS.has(key) && value !== undefined && value !== "true" && value !== "false") {
-    fail(`${key} must be "true" or "false", got "${value}".`);
+    fail(`${shownKey} must be "true" or "false", got "${value}".`);
     process.exit(1);
   }
   if (key === "font-size" && value !== undefined) {
@@ -87,17 +91,17 @@ export async function handleSetCommand({ args }: CommandContext): Promise<void> 
 
   if (value !== undefined) {
     if (value === "" && (key === "editor" || key === "sidebar" || key === "shell" || key === "on-start" || key === "on-stop")) {
-      fail(`${key} cannot be set to an empty string.`);
-      err(`To reset to default, run: summon set ${key} (without a value)`);
+      fail(`${shownKey} cannot be set to an empty string.`);
+      err(`To reset to default, run: summon set ${shownKey} (without a value)`);
       process.exit(1);
     }
     setConfig(key, value);
-    console.log(`Set ${key} → ${escapeControlChars(value)}`);
+    console.log(`Set ${shownKey} → ${escapeControlChars(value)}`);
     return;
   }
 
   removeConfig(key);
-  console.log(`Removed ${key} (will use default)`);
+  console.log(`Removed ${shownKey} (will use default)`);
 }
 
 export async function handleConfigCommand({ args }: CommandContext): Promise<void> {
@@ -193,9 +197,10 @@ export async function handleExportCommand({ args }: CommandContext): Promise<voi
     }
     for (const [key, value] of config) {
       if (!key.startsWith("env.")) continue;
+      const envKey = key.slice(4);
       // WB D3: a launch ignores a denylisted key, so an exported `.summon` does not carry it.
-      if (isDenylistedEnvKey(key.slice(4))) {
-        warn(`skipped denylisted env var key "${escapeControlChars(key.slice(4))}"; every launch ignores it.`);
+      if (isDenylistedEnvKey(envKey)) {
+        warn(`skipped denylisted env var key "${escapeControlChars(envKey)}"; every launch ignores it.`);
         continue;
       }
       lines.push(`${key}=${value}`);
