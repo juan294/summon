@@ -214,6 +214,28 @@ describe("readLivePorts", () => {
     expect(result.ports.map((p) => p.port)).toEqual([3000, 5173]);
   });
 
+  // WB I4: one wording with inspect: a slow pane among panes that answered is named; so is a pane without live ports.
+  it.each([
+    ["its own Rex timeout", () => classifyRexFailure("block-call", rawResult({ timedOut: true }))],
+    ["the shared deadline", () => new Promise<RexResult>(() => {})],
+  ])("names a pane that did not answer in time (%s) and a pane without live ports (WB I4)", async (_what, slow) => {
+    const blocks = { blocks: [
+      { block_id: "block:e", label: "editor", flavor: "com.superlogical.terminal.shell" },
+      { block_id: "block:s", label: "server", flavor: "com.superlogical.terminal.shell" },
+      { block_id: "block:x", label: "sidebar", flavor: "com.superlogical.terminal.shell" },
+    ] };
+    const { run } = runner({ blocks, ports: (id) => id === "block:e" ? slow() : id === "block:x" ? ok("block-call", { status: "unsupported", ports: [], processes: [] }) : ok("block-call", SERVER_PORTS) });
+    const result = await readLivePorts(TARGET, createLiveBudget(300), run);
+    expect(result.status).toBe("partial");
+    expect(result.reason).toBe("pane editor did not answer in time; pane sidebar does not support live ports");
+    expect(result.ports.map((p) => p.port)).toEqual([3000, 5173]);
+  });
+
+  it("says timed out, naming no pane, when no pane answered in time (WB I4)", async () => {
+    const { run } = runner({ ports: () => classifyRexFailure("block-call", rawResult({ timedOut: true })) });
+    expect(await readLivePorts(TARGET, createLiveBudget(), run)).toEqual({ status: "unavailable", ports: [], reason: PORTS_TIMED_OUT });
+  });
+
   it("a block list that fails is unavailable with Rex's reason", async () => {
     const run: RexAsyncRunner = async (op, argv, opts) => (op === "block-ls" ? failure(op, 4, "Error: could not connect to server") : runner({}).run(op, argv, opts));
     expect(await readLivePorts(TARGET, createLiveBudget(), run)).toEqual({ status: "unavailable", ports: [], reason: "Error: could not connect to server" });
@@ -275,7 +297,7 @@ describe("readLivePorts", () => {
   it("does not blame the server version when every pane answers unsupported", async () => {
     const { run } = runner({ ports: () => ok("block-call", { status: "unsupported", ports: [], processes: [] }) });
     const result = await readLivePorts(TARGET, createLiveBudget(), run);
-    expect(result).toEqual({ status: "unavailable", ports: [], reason: "2 terminal panes do not support live ports" });
+    expect(result).toEqual({ status: "unavailable", ports: [], reason: "2 panes do not support live ports (editor, server)" });
   });
 
   it("never runs more ports calls at once than IO_CONCURRENCY", async () => {

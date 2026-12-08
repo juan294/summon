@@ -7,7 +7,7 @@ import { isDisplaySafe } from "../../ui/sanitize.js";
 import type { RexFailure, RexIdentity, RexResult } from "./types.js";
 // The workspace commands print one way for both backends (the port's result types).
 import type { FocusResult, LivePortsStatus, NativeFailure, TitleOperation, TitleResult, TitleScope } from "../port.js";
-import { NO_PORTS_METHOD_RE, PORTS_CALL_TIMEOUT_MS, PORTS_DESCRIBE_ARGV, PORTS_UNSUPPORTED, parsePortsReply, summarizePortReplies } from "./ports-reply.js";
+import { NO_PORTS_METHOD_RE, PORTS_CALL_TIMEOUT_MS, PORTS_DESCRIBE_ARGV, PORTS_TIMED_OUT, PORTS_UNSUPPORTED, parsePortsReply, summarizePortReplies } from "./ports-reply.js";
 import type { PaneReply, ReplyPort } from "./ports-reply.js";
 
 /**
@@ -408,7 +408,8 @@ function serverHasPorts(cli: RexCli): "has" | "lacks" {
 function panePorts(result: RexResult | undefined, pane: string, replies: PaneReply[]): ReplyPort[] | undefined {
   if (!result) return undefined;
   if (!result.ok) {
-    replies.push(NO_PORTS_METHOD_RE.test(result.reason) ? { pane, noMethod: true } : { pane, failed: result.reason });
+    // WB I4: a timeout reads as `summon ports` reads it.
+    replies.push(NO_PORTS_METHOD_RE.test(result.reason) ? { pane, noMethod: true } : { pane, failed: result.kind === "timeout" ? PORTS_TIMED_OUT : result.reason });
     return undefined;
   }
   const parsed = parsePortsReply(result.json);

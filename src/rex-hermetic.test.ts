@@ -508,7 +508,7 @@ describe("live ports through the built CLI and a fake rex (plan 2026-11-19-rex-l
   });
 
   // AR-M1 (v2.2.2 known issue 8): one pane without the method is a per-pane note in ports and inspect alike.
-  it("one pane without the method: ports and inspect both read the other panes and say one pane does not support live ports", () => {
+  it("one pane without the method: ports and inspect both read the other panes and name the pane that does not support live ports (WB I4)", () => {
     const { blocks } = record("theta").rex as unknown as { blocks: Array<{ blockId: string }> };
     const other = blocks.find((b) => b.blockId !== rootBlock)!.blockId;
     writeState({ ...readState(), noPorts: false, noPortsBlocks: [rootBlock], ports: { [other]: PORTS_REPLY } });
@@ -516,10 +516,10 @@ describe("live ports through the built CLI and a fake rex (plan 2026-11-19-rex-l
     expect(run.status, run.stderr).toBe(0);
     const json = JSON.parse(run.stdout) as { live: Array<{ project: string; port: number }>; notes: Array<{ project: string; status: string; reason: string }> };
     expect(json.live.filter((l) => l.project === "theta").map((l) => l.port)).toEqual([3000, 52206]);
-    expect(json.notes).toContainEqual(expect.objectContaining({ project: "theta", status: "partial", reason: "1 terminal pane does not support live ports" }));
+    expect(json.notes).toContainEqual(expect.objectContaining({ project: "theta", status: "partial", reason: "pane editor does not support live ports" }));
     const inspected = cli("inspect", "theta");
     expect(inspected.status, inspected.stderr).toBe(0);
-    expect(inspected.stdout).toContain("live ports: 1 terminal pane does not support live ports");
+    expect(inspected.stdout).toContain("live ports: pane editor does not support live ports");
     expect(inspected.stdout).not.toContain("this Rex server has no live ports");
     expect(inspected.stdout).toContain("    ports: 3000 127.0.0.1 (node), 52206 127.0.0.1 (claude)");
   });
