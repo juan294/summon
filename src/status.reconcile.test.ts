@@ -250,10 +250,14 @@ describe("late adoption of a launch with a background pane through a status read
     writeFileSync(fixture, JSON.stringify({ sessions: [{ session_id: SESSION, label: ORPHAN }], view, layers: true }));
   }
 
-  it("a reconciling read adopts the launch and minimizes its background pane; a non-reconciling read adopts nothing and sends nothing", { timeout: 15_000 }, () => {
+  it("a reconciling read adopts the launch and minimizes its background pane; a non-reconciling read adopts it in memory only and sends nothing", { timeout: 15_000 }, () => {
     lostLaunch();
     const before = configTree();
-    expect(readProjectStatus(ORPHAN, READ_ONLY)).toMatchObject({ state: "unknown", reason: "unverified launch" });
+    // R2 K1: the row a reconciling read gives after adopting (its session, its state), with nothing written or sent.
+    const preview = readProjectStatus(ORPHAN, READ_ONLY);
+    expect(preview).toMatchObject({ state: "active", launchId: GEN, backend: "rex", rex: { sessionId: SESSION, rootBlockId: EDITOR } });
+    expect(preview?.notices ?? []).toEqual([]);
+    expect(readStatusRecord(ORPHAN)).toBeNull();
     expect(configTree()).toEqual(before);
     expect(rexCalls().filter((call) => /describe|float_block|set_layer_state/.test(call))).toEqual([]);
 

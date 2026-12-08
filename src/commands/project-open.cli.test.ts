@@ -333,6 +333,85 @@ describe("summon open --dry-run lists the rows summon open lists (review D2, D4)
     expect(dry.wrote).toBe(false);
   });
 
+  // R2 K1: a launch whose answer was lost, its session running and its root pane file written. The real picker adopts it
+  // before it lists the rows; the dry run decides the same adoption in memory, so it shows the same rows, numbers,
+  // states and decision, writes nothing and asks Rex nothing the real read does not ask.
+  const LOST_LAUNCH = "00000000-0000-4000-8000-0000000000d1";
+  const OLD_LAUNCH = "00000000-0000-4000-8000-0000000000d0";
+  const lostAnswer = (status: string, project: string, directory: string) => {
+    manifest(status, project, LOST_LAUNCH, directory, "rex", new Date(Date.now() - 30_000).toISOString());
+    writeFileSync(join(status, `${project}.launches`, `${LOST_LAUNCH}.pane.editor`), `${REX_IDENTITY.sessionId}\n${REX_IDENTITY.rootBlockId}\n`);
+  };
+  /** No record at all: only the lost launch. `beta`, registered first, was never launched, so the order shows. */
+  const seedLostNoRecord = ({ root, status, register }: Sandbox) => {
+    for (const name of ["beta", "lost"]) mkdirSync(join(root, name));
+    register([["beta", join(root, "beta")], ["lost", join(root, "lost")]]);
+    lostAnswer(status, "lost", join(root, "lost"));
+  };
+  /** The docs reviewer's case: a registered project whose older record stopped (session gone) and a newer lost launch. */
+  const seedLostOverStopped = ({ root, status, register }: Sandbox) => {
+    for (const name of ["beta", "alpha"]) mkdirSync(join(root, name));
+    register([["beta", join(root, "beta")], ["alpha", join(root, "alpha")]]);
+    writeFileSync(join(status, "alpha.json"), record("alpha", join(root, "alpha"), "2026-12-01T10:00:00.000Z", { backend: "rex", rex: REX_IDENTITY_2, launchId: OLD_LAUNCH }));
+    lostAnswer(status, "alpha", join(root, "alpha"));
+  };
+
+  describe.each([
+    ["a lost launch with no record", "lost", seedLostNoRecord, ["1 ● lost active", "2 ○ beta stopped"]],
+    ["a newer lost launch over an older stopped record", "alpha", seedLostOverStopped, ["1 ● alpha active", "2 ○ beta stopped"]],
+  ] as const)("%s (R2 K1)", (_what, name, seed, rows) => {
+    it("the dry-run picker shows the rows, numbers and states the real picker shows after adopting, and its switch", () => {
+      const real = runOpen([], "0", seed);
+      expect(real.status, real.stderr).toBe(130);
+      expect(pickerRows(real.stdout)).toEqual(rows);
+      // The real read adopted: it wrote the record. The dry run must not.
+      expect(real.wrote).toBe(true);
+      const dry = runOpen(["--dry-run"], "1", seed);
+      expect(dry.status, dry.stderr).toBe(0);
+      expect(pickerRows(dry.stdout)).toEqual(pickerRows(real.stdout));
+      expect(dry.stdout).toContain("1 active / 2 total");
+      expect(dry.stdout).toContain(`-- summon dry-run: a real run switches to [${name}] and launches nothing`);
+      expect(dry.stdout).not.toContain("-- Target:");
+      expect(dry.rexMutated).toBe(false);
+      expect(dry.wrote).toBe(false);
+      // Every Rex call of the dry run is one the real picker's read also makes.
+      const realCalls = new Set(real.rexCalls);
+      expect(dry.rexCalls.filter((call) => !realCalls.has(call))).toEqual([]);
+    });
+
+    it("open <name> --dry-run decides the switch a real run makes, and writes nothing", () => {
+      const dry = runOpen([name, "--dry-run"], "", seed);
+      expect(dry.status, dry.stderr).toBe(0);
+      expect(dry.stdout).toContain(`-- summon dry-run: a real run switches to [${name}] and launches nothing`);
+      expect(dry.stdout).not.toContain("-- Target:");
+      expect(dry.rexMutated).toBe(false);
+      expect(dry.wrote).toBe(false);
+    });
+  });
+
+  // R2 K1: the real switch checks the adopted record's directory (focusWorkspace re-reads it), not the older record's.
+  it("checks the directory of the record a real run adopts, not of the older stopped record it replaces (R2 K1)", () => {
+    const seed = ({ root, status, register }: Sandbox) => {
+      mkdirSync(join(root, "one", "alpha"), { recursive: true });
+      mkdirSync(join(root, "two", "alpha"), { recursive: true });
+      register([["alpha", join(root, "two", "alpha")]]);
+      writeFileSync(join(status, "alpha.json"), record("alpha", join(root, "one", "alpha"), "2026-12-01T10:00:00.000Z", { backend: "rex", rex: REX_IDENTITY_2, launchId: OLD_LAUNCH }));
+      lostAnswer(status, "alpha", join(root, "two", "alpha"));
+    };
+    // The real run adopts and is not refused (its focus then fails only because this fake Rex refuses every change).
+    const real = runOpen(["alpha"], "", seed);
+    expect(real.stderr).not.toContain("belongs to");
+    expect(real.wrote).toBe(true);
+    for (const args of [["alpha", "--dry-run"], ["--dry-run"]]) {
+      const dry = runOpen(args, "1", seed);
+      expect(dry.status, dry.stderr).toBe(0);
+      expect(dry.stdout).toContain("-- summon dry-run: a real run switches to [alpha] and launches nothing");
+      expect(dry.stdout).not.toContain("a real run refuses");
+      expect(dry.rexMutated).toBe(false);
+      expect(dry.wrote).toBe(false);
+    }
+  });
+
   it("a Rex launch without a record is an unknown row; the dry run runs no rex for it and writes nothing", () => {
     const run = runOpen(["--dry-run"], "1", ({ root, status }) => {
       mkdirSync(join(root, "lost"));

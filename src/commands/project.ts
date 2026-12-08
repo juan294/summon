@@ -7,7 +7,7 @@ import {
 import { withTrustPrompt } from "../trust.js";
 import { promptUser, exitWithUsageHint, PromptCancelled, CANCELLED_EXIT_CODE } from "../utils.js";
 import { fail, warn } from "../ui/output.js";
-import { readStatusRecord, unverifiedMessage } from "../status-record.js";
+import { unverifiedMessage } from "../status-record.js";
 import { recordedDirectoryConflict } from "../project-directory.js";
 import { parseMenuNumber, projectArgOrExit } from "../validation.js";
 import type { ProjectRow } from "../monitor.js";
@@ -127,8 +127,10 @@ async function openRow(row: ProjectRow, overrides: CommandContext["overrides"]):
   if (isLiveState(row.state)) {
     // A running workspace is focused whatever the launch flags say (--new-window included).
     if (dryRun) {
-      // As focusWorkspace does first: a record from another checkout of the name is refused (v2.2.0 F2, review D1).
-      const recorded = readStatusRecord(row.name)?.directory;
+      // As focusWorkspace does first: a record from another checkout of the name is refused (v2.2.0 F2, review D1). It
+      // checks the record a real run focuses: after late adoption, the adopted one (R2 K1), read here without writing.
+      const { readProjectStatus } = await import("../status.js");
+      const recorded = readProjectStatus(row.name, PREVIEW_READ)?.directory;
       const conflict = recorded === undefined ? undefined : recordedDirectoryConflict(row.name, recorded, row.directory);
       if (conflict) refuse(conflict, true);
       console.log(`${DRY_RUN} a real run switches to [${name}]${row.reason ? ` (${escapeControlChars(row.reason)})` : ""} and launches nothing`);
@@ -165,9 +167,10 @@ async function launchProject(directory: string, overrides: CommandContext["overr
 
 /**
  * UX-M1, WB I1: the status read of a dry run. It reads liveness as `summon open` does (Rex is asked, read-only: `ls`,
- * `session.view`) and reconciles nothing, so it writes nothing: no adoption, no pane refresh, no end of a launch. A
- * project with manifests but no record gives one `unknown` row per launch, as a real read does when late adoption
- * finds nothing.
+ * `session.view`) and reconciles nothing, so it writes nothing: no adoption, no pane refresh, no end of a launch. Late
+ * adoption is decided all the same and applied in memory (R2 K1), so a launch whose answer was lost shows the row a
+ * real read gives after adopting it. A project with manifests but no record gives one `unknown` row per launch, as a
+ * real read does when late adoption finds nothing.
  */
 const PREVIEW_READ = { reconcile: false } as const;
 

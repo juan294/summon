@@ -126,7 +126,12 @@ export interface RecordReader {
   /** The record's state (P10). `notices` are carried from an earlier step of the same read. */
   resolve(project: string, record: WorkspaceStatus, read: StatusRead, notices?: string[]): ResolvedStatus;
   /** Launches with a manifest but no record (P13): one adoption attempt when the read reconciles; `attempted` is false when it could not run. */
-  adoptUnrecorded?(project: string, read: StatusRead): { attempted: boolean; notices: string[] };
+  adoptUnrecorded?(project: string, read: StatusRead): {
+    attempted: boolean;
+    notices: string[];
+    /** A read that does not reconcile: the record late adoption would publish, held in memory only (R2 K1). */
+    record?: WorkspaceStatus;
+  };
 }
 
 /** One TCP port a program in a workspace pane listens on (Rex `ports`, API revision 16 and later). */

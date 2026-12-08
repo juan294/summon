@@ -35,6 +35,9 @@ const mockReadStatusRecord = vi.fn((_project: string): unknown => null);
 const mockDetection = vi.fn((): unknown => ({ ok: true, backend: "rex", placement: "inside-rex", server: "unix:///s", rexBinary: "/r", notices: [] }));
 const mockCloseLauncherTab = vi.fn();
 vi.mock("../status-record.js", async (original) => ({ ...(await original<typeof import("../status-record.js")>()), readStatusRecord: (project: string) => mockReadStatusRecord(project) }));
+// R2 K1: the dry run checks the directory of the record a real run focuses, read without writing (after late adoption).
+const mockReadProjectStatus = vi.fn((_project: string, _options?: unknown): unknown => null);
+vi.mock("../status.js", async (original) => ({ ...(await original<typeof import("../status.js")>()), readProjectStatus: (project: string, options?: unknown) => mockReadProjectStatus(project, options) }));
 vi.mock("../backend.js", async (original) => ({ ...(await original<typeof import("../backend.js")>()), resolveBackendForLaunch: () => mockDetection() }));
 const mockStartWatch = vi.fn();
 vi.mock("../backends/rex/launcher-tab.js", () => ({ closeLauncherTabAfterRexLaunch: (...args: unknown[]) => mockCloseLauncherTab(...args), startLauncherTabWatch: (...args: unknown[]) => mockStartWatch(...args) }));
@@ -904,23 +907,25 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
   });
 
   it("refuses a running workspace recorded from another checkout, as the real focus does (v2.2.0 F2, review D1)", async () => {
-    mockReadStatusRecord.mockImplementation((project: string) => (project === "gamma" ? { project, directory: "/src/other/gamma" } : null));
+    mockReadProjectStatus.mockImplementation((project: string) => (project === "gamma" ? { project, directory: "/src/other/gamma" } : null));
     mockLoadProjectRow.mockReturnValue(live);
     const { out, exit } = await run({ args: ["gamma"], overrides: { dryRun: true } });
+    expect(mockReadProjectStatus).toHaveBeenCalledWith("gamma", { reconcile: false });
     expect(exit).toBe("exit:2");
     expect(out).toContain("-- summon dry-run: a real run refuses: Workspace [gamma] belongs to /src/other/gamma. Register /src/gamma under a different name");
     expect(out).not.toContain("switches to");
     expect(mockFocusWorkspace).not.toHaveBeenCalled();
-    mockReadStatusRecord.mockReset().mockReturnValue(null);
+    mockReadProjectStatus.mockReset().mockReturnValue(null);
   });
 
   it("still predicts the switch when the record is from the registered directory", async () => {
-    mockReadStatusRecord.mockImplementation((project: string) => (project === "gamma" ? { project, directory: "/src/gamma" } : null));
+    mockReadProjectStatus.mockImplementation((project: string) => (project === "gamma" ? { project, directory: "/src/gamma" } : null));
     mockLoadProjectRow.mockReturnValue(live);
     const { out, exit } = await run({ args: ["gamma"], overrides: { dryRun: true } });
+    expect(mockReadProjectStatus).toHaveBeenCalledWith("gamma", { reconcile: false });
     expect(exit).toBeUndefined();
     expect(out).toContain("-- summon dry-run: a real run switches to [gamma]");
-    mockReadStatusRecord.mockReset().mockReturnValue(null);
+    mockReadProjectStatus.mockReset().mockReturnValue(null);
   });
 
   it("open <name> --dry-run names an unregistered project as the real run does (exit 1)", async () => {
