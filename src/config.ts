@@ -355,6 +355,11 @@ export function setConfig(key: string, value: string): void {
   });
 }
 
+/** WB M2: whether the config file holds `key`, read without the unknown-key warning listConfig prints. */
+export function configHasKey(key: string): boolean {
+  return readKVCached(CONFIG_FILE).has(key);
+}
+
 export function removeConfig(key: string): boolean {
   return mutateKV(CONFIG_FILE, (config) => {
     const existed = config.delete(key);

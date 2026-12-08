@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import type { SpawnSyncReturns } from "node:child_process";
 import { resolve, dirname, join, relative, isAbsolute } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
@@ -2123,6 +2124,68 @@ describe("CLI integration", () => {
       expect(result.status).toBe(0);
       expect(result.stdout).not.toContain(SKIP_HINT);
       expect(result.configWritten).toBe(false);
+    });
+  });
+
+  // WB D2, D3, M2 against a real config file: what `summon set`, `config` and `export` store and print.
+  describe("summon set/config/export with a real config file (WB D2, D3, M2)", () => {
+    function inFreshHome(body: (cli: (...args: string[]) => SpawnSyncReturns<string>, configFile: string, home: string) => void) {
+      const home = mkdtempSync(join(tmpdir(), "summon-wb-config-"));
+      try {
+        const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, NO_COLOR: "1" };
+        for (const key of Object.keys(env)) if (/^(REX_|SUMMON_)/.test(key)) delete env[key];
+        const cli = (...args: string[]) => spawnSync("node", [CLI_PATH, ...args], { encoding: "utf-8", cwd: home, env, input: "", timeout: 30_000 });
+        body(cli, join(home, ".config", "summon", "config"), home);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    }
+
+    it("D2: refuses a control character, keeps the file, and never echoes it raw", () => {
+      inFreshHome((cli, configFile) => {
+        expect(cli("set", "editor", "vim").status).toBe(0);
+        const refused = cli("set", "editor", "vi\u001b]0;PWN\u0007m");
+        expect(refused.status).toBe(1);
+        expect(refused.stderr).toContain("contains the control character \\u001b");
+        // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
+        expect(`${refused.stdout}${refused.stderr}`).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
+        expect(readFileSync(configFile, "utf-8")).toBe("editor=vim\n");
+      });
+    });
+
+    it("D3: refuses set env.REX_SERVER; export skips a stored denylisted key with a warning", () => {
+      inFreshHome((cli, configFile, home) => {
+        const refused = cli("set", "env.REX_SERVER", "http://x");
+        expect(refused.status).toBe(1);
+        expect(refused.stderr).toContain('env var key "REX_SERVER" is denylisted');
+        mkdirSync(dirname(configFile), { recursive: true });
+        writeFileSync(configFile, "editor=vim\nenv.PORT=3000\nenv.SUMMON_TAB_TITLE=evil\n");
+        const out = join(home, "exported.summon");
+        const exported = cli("export", out);
+        expect(exported.status, exported.stderr).toBe(0);
+        expect(exported.stderr).toContain('skipped denylisted env var key "SUMMON_TAB_TITLE"');
+        const text = readFileSync(out, "utf-8");
+        expect(text).toContain("env.PORT=3000");
+        expect(text).not.toContain("SUMMON_TAB_TITLE");
+      });
+    });
+
+    it("M2: summon set <unknown key> removes it; summon config with arguments is a usage error", () => {
+      inFreshHome((cli, configFile) => {
+        mkdirSync(dirname(configFile), { recursive: true });
+        writeFileSync(configFile, "editor=vim\nbogus-key=1\n");
+        expect(cli("config").stdout).toContain("Remove with: summon set bogus-key");
+        const removed = cli("set", "bogus-key");
+        expect(removed.status, removed.stderr).toBe(0);
+        expect(removed.stdout).toContain("Removed bogus-key");
+        expect(readFileSync(configFile, "utf-8")).toBe("editor=vim\n");
+        expect(cli("set", "bogus-key").status).toBe(1);
+        const misuse = cli("config", "set", "editor", "nano");
+        expect(misuse.status).toBe(1);
+        expect(misuse.stderr).toContain("summon set <key> <value>");
+        expect(misuse.stderr).toContain("Run 'summon set --help'");
+        expect(readFileSync(configFile, "utf-8")).toBe("editor=vim\n");
+      });
     });
   });
 
