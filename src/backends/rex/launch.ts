@@ -717,24 +717,57 @@ export function adoptionPreview(plan: AdoptionPlan, targetDir?: string): Workspa
   return chosenAdoption(plan.decisions, targetDir)?.record;
 }
 
+/**
+ * The writes of PASS 2, given as steps so that the forecast of a dry run (R2-S2) walks the plan with the same code and
+ * texts as the real pass (`walkAdoption`). `expected` is the record generation the write requires.
+ */
+interface AdoptionSteps {
+  remove(manifest: LaunchManifest, expected: string | null): OrphanRemoval;
+  adopt(decision: AdoptDecision, expected: string | null): "written" | "superseded";
+  /** The minimize step's notices (D9); called only for an adopted launch with panes to minimize. */
+  minimize(decision: AdoptDecision): string[];
+}
+
 /** PASS 2: the plan's mutations in startedAt order, each under the lock with the generation PASS 1 read. */
 function applyAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan" }>, deps: AdoptDeps, options: AdoptOptions): LaunchNotice[] {
-  const { file, gen, decisions } = plan;
+  return walkAdoption(project, plan, options, {
+    remove: (manifest, expected) => removeOrphanLaunch(project, expected, manifest),
+    adopt: (decision, expected) => withOwnedRecord(project, { launchId: expected }, () => decision.record).outcome === "superseded" ? "superseded" : "written",
+    minimize: (decision) => {
+      deps.progress?.(`Summoning ${project}… minimizing background panes`);
+      return minimizePanes(deps.cliFor(decision.server), decision.sessionId, decision.minimize, { onlyTiled: true }).notices;
+    },
+  });
+}
+
+/**
+ * PASS 2's walk over the plan, its notices and where it stops, with the writes left to `steps`. R2-S2 D1: once the
+ * chosen launch is adopted, the record carries its launch id, so later writes of the same pass expect that id (the
+ * adoption's own write is not another launch); a launch that publishes meanwhile still supersedes the pass.
+ */
+function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan" }>, options: AdoptOptions, steps: AdoptionSteps): LaunchNotice[] {
+  const { file, decisions } = plan;
   const reportLeftovers = options.reportLeftovers ?? true;
   const cleanHint = "summon clean --orphans names it";
   const notices: LaunchNotice[] = [];
+  let expected = plan.gen;
+  // Whether this pass already adopted or removed something: a later superseded write then says "nothing more".
+  let acted = false;
   // BE-L1: a record file that does not parse refuses every write but a launch's; no other launch is involved.
-  const superseded = file.kind === "unreadable"
-    ? `${project} ${recordUnreadable(project, file.directory)}; nothing adopted or removed until then`
-    : `another launch of ${project} published meanwhile; nothing adopted or removed`;
+  const superseded = (): LaunchNotice => ({
+    text: file.kind === "unreadable"
+      ? `${project} ${recordUnreadable(project, file.directory)}; nothing adopted or removed until then`
+      : `another launch of ${project} published meanwhile; nothing ${acted ? "more " : ""}adopted or removed`,
+  });
   // Preserve oldest-first recovery within a checkout. An explicit launch prefers a confirmed live orphan of that checkout.
   const chosen = chosenAdoption(decisions, options.targetDir);
   for (const decision of decisions) {
     if (decision.kind === "report") { notices.push({ text: decision.notice }); continue; }
     if (decision.kind === "remove") {
-      const removal = removeOrphanLaunch(project, gen, decision.manifest);
-      if (removal.outcome === "superseded") { notices.push({ text: superseded }); return notices; }
+      const removal = steps.remove(decision.manifest, expected);
+      if (removal.outcome === "superseded") { notices.push(superseded()); return notices; }
       if (removal.failures.length === 0) {
+        acted = true;
         // Housekeeping after a session ended outside Summon (D1 routine); its failure below is for the user to read.
         notices.push({ text: `removed the files of earlier launch ${decision.manifest.launchId} (its Rex session is gone)`, routine: true });
       } else {
@@ -746,20 +779,23 @@ function applyAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "pla
       if (reportLeftovers) notices.push({ text: extraSessionNotice(project, decision.sessionId, decision.manifest.launchId) });
       continue;
     }
-    const { outcome } = withOwnedRecord(project, { launchId: gen }, () => decision.record);
-    if (outcome === "superseded") { notices.push({ text: superseded }); return notices; }
+    if (steps.adopt(decision, expected) === "superseded") { notices.push(superseded()); return notices; }
+    expected = decision.manifest.launchId;
+    acted = true;
     notices.push({ text: `adopted earlier launch ${decision.manifest.launchId} of ${project} (Rex session ${decision.sessionId})` });
     // A launch whose answer was lost left its background panes tiled: finish the job once. A pane that floats already is left alone (D9).
     notices.push(...plain(decision.unconfirmed.map((name) => `pane ${name} stays in the layout as a normal split (its block was not confirmed)`)));
-    if (decision.minimize.length > 0) {
-      deps.progress?.(`Summoning ${project}… minimizing background panes`);
-      notices.push(...plain(minimizePanes(deps.cliFor(decision.server), decision.sessionId, decision.minimize, { onlyTiled: true }).notices));
-    }
+    if (decision.minimize.length > 0) notices.push(...plain(steps.minimize(decision)));
   }
   return notices;
 }
 
 // --- Showing a recorded workspace (P2 switch, `summon session`) ---
+
+/** Why a show found no app client to select the session in. */
+function noAppConnected(project: string): string {
+  return `no Rex app is connected; open Rex and pick [${project}]`;
+}
 
 export type ShowResult = { shown: true; clientId: string } | { shown: false; reason: string };
 
@@ -771,7 +807,7 @@ export type ShowResult = { shown: true; clientId: string } | { shown: false; rea
 export function showWorkspace(cli: RexCli, record: RexWorkspaceStatus, liveBlocks: string[] = [], callerSession?: string): ShowResult {
   const identity = record.rex;
   const choice = pickAppClient(cli, callerSession);
-  if (!choice) return { shown: false, reason: `no Rex app is connected; open Rex and pick [${record.project}]` };
+  if (!choice) return { shown: false, reason: noAppConnected(record.project) };
   if (choice.others.length > 0) note(multipleAppsNotice(choice));
   const firstLive = identity.blocks.find((b) => liveBlocks.includes(b.name));
   if (firstLive && !liveBlocks.includes(identity.blocks[0]?.name ?? "")) {
@@ -801,6 +837,45 @@ export interface SwitchDeps {
    * returned with its preview instead of focusing or selecting anything.
    */
   dryRun?: boolean;
+  /**
+   * R2-S2, dry run only: the launch's late adoption as `previewAdoptionForLaunch` forecasts it. Its notices are printed
+   * as a real run's report, and the decision is taken on the record it would publish.
+   */
+  adoption?: AdoptionForecast | undefined;
+}
+
+/** What a launch's late adoption would report and publish (R2-S2), decided without a write. */
+export interface AdoptionForecast {
+  /** The texts `adoptOrphansForLaunch` would print, in its order. */
+  notices: string[];
+  /** The record it would publish; none when it adopts nothing. */
+  record?: WorkspaceStatus;
+}
+
+/** R2-S2: a notice a real run prints, as a dry run shows it. */
+function realRunReports(text: string): void {
+  note(`a real run reports: ${text}`);
+}
+
+/**
+ * R2-S2: `adoptOrphansForLaunch` forecast read-only, for a launch dry run. PASS 1 (`planAdoption`) runs as in the real
+ * launch, with the same reads; PASS 2 is walked by the same code (`walkAdoption`) with steps that write nothing and
+ * succeed as the plan expects (a removal's file failure and the minimize step's answers cannot be known without the
+ * writes; the minimize step is never sent). A record file that does not parse supersedes the first write, as in PASS 2.
+ */
+export function previewAdoptionForLaunch(project: string, deps: AdoptDeps, targetDir: string): AdoptionForecast {
+  const options: AdoptOptions = { forLaunch: true, targetDir };
+  const plan = planAdoption(project, deps, options);
+  if (plan.kind === "settled") return { notices: plan.notices.map((notice) => notice.text) };
+  // The writes as the plan expects them to go: a record file that does not parse refuses them, as it does in PASS 2.
+  const refused = plan.file.kind === "unreadable";
+  const notices = walkAdoption(project, plan, options, {
+    remove: () => (refused ? { outcome: "superseded" } : { outcome: "removed", failures: [] }),
+    adopt: () => (refused ? "superseded" : "written"),
+    minimize: () => [],
+  }).map((notice) => notice.text);
+  const record = adoptionPreview(plan, targetDir);
+  return { notices, ...(record ? { record } : {}) };
 }
 
 /**
@@ -810,7 +885,8 @@ export interface SwitchDeps {
  * explicit way to replace it.
  */
 export function maybeSwitchToExisting(project: string, newWindow: boolean, deps: SwitchDeps): SwitchDecision {
-  const record = readStatusRecord(project);
+  if (deps.dryRun) for (const text of deps.adoption?.notices ?? []) realRunReports(text);
+  const record = (deps.dryRun ? deps.adoption?.record : undefined) ?? readStatusRecord(project);
   if (!record || record.backend !== "rex") return { kind: "proceed" };
   const sameDirectory = sameProjectDirectory(record.directory, deps.targetDir);
   if (sameDirectory && newWindow) return { kind: "proceed" };
@@ -824,7 +900,7 @@ export function maybeSwitchToExisting(project: string, newWindow: boolean, deps:
     if (deps.dryRun) {
       // R2 K2: the pane files a real run would record, applied to a copy.
       const { notices, additions } = paneMappingAdditions(record, lookup);
-      for (const line of notices) note(line);
+      for (const line of notices) realRunReports(line);
       identity = { ...identity, blocks: [...identity.blocks, ...additions] };
     } else {
       const refreshed = refreshPaneMapping(record, lookup);
@@ -841,8 +917,15 @@ export function maybeSwitchToExisting(project: string, newWindow: boolean, deps:
   if (state.state === "unknown") return { kind: "refused", reason: `${project} is recorded in Rex but could not be verified on ${identity.server}: ${state.reason ?? "unknown"}. Open the Rex app and retry, or run summon doctor.` };
   if (state.state === "stopped" && (sameDirectory || !hasUnverifiedLiveBlocks(record, state.reason))) return { kind: "proceed" };
   if (!sameDirectory) return { kind: "refused", reason: conflict() };
-  // R2 K2: a dry run shows, focuses and prints nothing; the launcher prints the preview.
-  if (deps.dryRun) return { kind: "switched", preview: [`-- Server: ${identity.server}`, `-- Session: ${identity.sessionId} (use --new-window for a fresh one)`] };
+  // R2 K2: a dry run shows, focuses and selects nothing; the launcher prints the preview. R2-S2: it lists the app
+  // clients as the real show does (a read), so it previews the real outcome when none is connected.
+  if (deps.dryRun) {
+    const preview = [`-- Server: ${identity.server}`, `-- Session: ${identity.sessionId} (use --new-window for a fresh one)`];
+    const choice = pickAppClient(cli, deps.callerSession);
+    if (!choice) return { kind: "unshown", preview: [...preview, `-- Not shown: ${noAppConnected(project)}; run summon open ${project}`] };
+    if (choice.others.length > 0) realRunReports(multipleAppsNotice(choice));
+    return { kind: "switched", preview };
+  }
   const shown = showWorkspace(cli, { ...record, rex: identity }, state.liveBlocks, deps.callerSession);
   // D1: the switch line is routine (the launcher tab may close); the failure below is for the user to read.
   if (!shown.shown) {

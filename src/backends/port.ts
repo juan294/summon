@@ -67,7 +67,7 @@ export type BackendLaunchResult =
  * What a backend decides before a launch creates anything: go on, show the running workspace instead (P2), or refuse (exit 2).
  * A dry run's switch carries `preview`, the header lines naming what a real run would show (R2 K2).
  */
-export type LaunchDecision = { kind: "proceed" } | { kind: "switched"; preview?: string[] } | { kind: "unshown" } | { kind: "refused"; reason: string };
+export type LaunchDecision = { kind: "proceed" } | { kind: "switched"; preview?: string[] } | { kind: "unshown"; preview?: string[] } | { kind: "refused"; reason: string };
 
 /** The launch options a backend may adjust or comment on, after the nested-workspace check. */
 export interface LaunchOptionsInput {

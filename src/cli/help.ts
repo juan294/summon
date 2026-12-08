@@ -164,6 +164,7 @@ async function buildHelp(): Promise<string> {
     wrap(`  --float                     Float workspace window on top`),
     wrap(`  -n, --dry-run               Print the generated launch script or request without launching`),
     wrap(`                              ${note("Launches only (a target, open, switch, a session); other commands refuse it")}`),
+    wrap(`                              ${note("A running Rex workspace: previews the real run's switch, or its refusal (exit 2)")}`),
     "",
     bold("Config keys:") + note(" (set via 'summon set <key> <value>' or in .summon file)"),
     wrap(`  editor          Command for coding panes (set during setup)`),

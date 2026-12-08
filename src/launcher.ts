@@ -242,8 +242,9 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
   const projectName = resolveProjectName(targetDir, options.projectName);
   const backend: TerminalBackend = await createTerminalBackend(launchContext, { newWindow: cliOverrides?.["new-window"] === "true" });
   // Rex: late adoption and the P2 switch, before the wizard, the pane probe and on-start, so a switch never reruns them.
-  // R2 K2: a dry run takes the same decision read-only (no adoption, no show, nothing written) and exits as the real
-  // run would: a switch is previewed with exit 0, a refusal exits 2, and only a launch goes on to the editor check.
+  // R2 K2: a dry run takes the same decision read-only (adoption forecast, not run; no show; nothing written) and exits
+  // as the real run would: a switch, or a running workspace no app can show (R2-S2), is previewed with exit 0, a
+  // refusal exits 2, and only a launch goes on to the editor check.
   const before: LaunchDecision = backend.beforeLaunch?.(projectName, targetDir, { dryRun }) ?? { kind: "proceed" };
   if (dryRun) {
     if (before.kind === "refused") {
@@ -251,7 +252,7 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
       process.exit(2);
     }
     if (before.kind !== "proceed") {
-      printDryRunSwitch(projectName, targetDir, backend, before.kind === "switched" ? before.preview ?? [] : []);
+      printDryRunSwitch(projectName, targetDir, backend, before);
       return "dry-run";
     }
   } else {
