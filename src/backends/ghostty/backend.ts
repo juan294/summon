@@ -141,20 +141,6 @@ class LaunchInterrupted extends Error {
   }
 }
 
-/**
- * WB L1: hold SIGINT, SIGTERM and SIGHUP while the launch script runs. Without a listener Node dies at once and nothing
- * removes the setup file; with one, Node waits for the synchronous osascript run (which Ctrl+C or a terminal hangup ends
- * too, being in the same process group), so the launch can remove the file first and then `raise` the signal again.
- *
- * A signal that reached only Summon is delivered once the run returns: the listener ends the process with it (the file is
- * left: the script ran, the shell reads it). libuv delivers such a held signal in a poll phase. The launch may run in a
- * poll phase itself (it resumed from I/O, such as an answered prompt), and the check phase that follows comes before the
- * next poll phase, so `settle` releases after two check phases: at least one poll phase comes between the run and the
- * release, and the held signal is delivered before its listener goes.
- *
- * While the signals are held, a write error on stdout or stderr (EIO on a hung-up terminal, reported asynchronously) is
- * ignored, so it cannot end the process with an uncaught error before the held signal ends it.
- */
 /** Launches whose hold is not released yet. They share one set of listeners: launches can overlap, because a hold is
  * released two check phases after its run. */
 let interruptHolds = 0;
@@ -179,6 +165,20 @@ function raiseHeld(signal: InterruptSignal): void {
   process.kill(process.pid, signal);
 }
 
+/**
+ * WB L1: hold SIGINT, SIGTERM and SIGHUP while the launch script runs. Without a listener Node dies at once and nothing
+ * removes the setup file; with one, Node waits for the synchronous osascript run (which Ctrl+C or a terminal hangup ends
+ * too, being in the same process group), so the launch can remove the file first and then `raise` the signal again.
+ *
+ * A signal that reached only Summon is delivered once the run returns: the listener ends the process with it (the file is
+ * left: the script ran, the shell reads it). libuv delivers such a held signal in a poll phase. The launch may run in a
+ * poll phase itself (it resumed from I/O, such as an answered prompt), and the check phase that follows comes before the
+ * next poll phase, so `settle` releases after two check phases: at least one poll phase comes between the run and the
+ * release, and the held signal is delivered before its listener goes.
+ *
+ * While the signals are held, a write error on stdout or stderr (EIO on a hung-up terminal, reported asynchronously) is
+ * ignored, so it cannot end the process with an uncaught error before the held signal ends it.
+ */
 function holdInterrupts(): { raise(signal: InterruptSignal): void; settle(): void } {
   if (interruptHolds === 0) {
     for (const signal of INTERRUPT_SIGNALS) process.on(signal, onHeldSignal);
