@@ -428,35 +428,45 @@ function listingAfterRead(listings: SessionListings, cli: RexCli, sessionId: str
   return listings.of(cli);
 }
 
+/** The project's launch lock as the BE-M1 rule reads it. `unreadable` (R2 K5) counts as held: nothing is removed. */
+export type LaunchLockHold = { kind: "free" } | { kind: "held" } | { kind: "unreadable"; path: string };
+
+/** A lock that keeps an earlier launch's files in place. */
+export type BlockingHold = Exclude<LaunchLockHold, { kind: "free" }>;
+
 /**
  * BE-M1: a launch of the project holds its launch lock from the manifest write to the record's publication, so while
  * the lock is live no earlier launch is removed as gone. An expired or dead lock allows the removal; a lock that cannot
- * be read counts as live (the next read decides).
+ * be read counts as live (the next read decides), and is named as unreadable (R2 K5).
  */
-export function launchInProgress(project: string): boolean {
+export function launchLockHold(project: string): LaunchLockHold {
+  const path = `${launchLockFile(project)}.lock`;
   try {
-    return inspectLock(`${launchLockFile(project)}.lock`, LAUNCH_LOCK_STALE_MS).kind === "live";
+    return inspectLock(path, LAUNCH_LOCK_STALE_MS).kind === "live" ? { kind: "held" } : { kind: "free" };
   } catch {
-    return true;
+    return { kind: "unreadable", path };
   }
 }
 
-/** `launchInProgress(project)` read at most once by the returned function: one adoption pass, one `clean --orphans` review. */
-export function launchInProgressOnce(project: string): () => boolean {
-  let held: boolean | undefined;
-  return () => (held ??= launchInProgress(project));
+/** `launchLockHold(project)` read at most once by the returned function: one adoption pass, one `clean --orphans` review. */
+export function launchLockOnce(project: string): () => LaunchLockHold {
+  let hold: LaunchLockHold | undefined;
+  return () => (hold ??= launchLockHold(project));
 }
 
-/** WB L2: the words for a launch left alone because a launch of `project` holds its lock (`project` as the caller shows it). */
-export function inProgress(project: string): string {
-  return `a launch of ${project} is in progress; left in place`;
+/**
+ * WB L2, R2 K5: the words for a launch left alone because of the project's launch lock (`project` as the caller shows
+ * it): a launch in progress, or a lock path that cannot be read (display-safe).
+ */
+export function leftForLock(project: string, hold: BlockingHold): string {
+  return hold.kind === "held" ? `a launch of ${project} is in progress; left in place` : `launch lock unreadable: ${escapeControlChars(hold.path)}; left in place`;
 }
 
 /** What became of an earlier launch's session, as the BE-M1 rule decides it (adoption and the `clean --orphans` review both use it). */
 export type EarlierSessionFate =
   | { kind: "unlisted"; reason: string }
   | { kind: "gone" }
-  | { kind: "in-progress" }
+  | { kind: "in-progress"; hold: BlockingHold }
   | { kind: "unreadable"; reason: string }
   | { kind: "present"; view: SessionView };
 
@@ -464,10 +474,13 @@ export type EarlierSessionFate =
  * BE-M1: the session is gone only when a listing taken after the pane-file read lacks it (or `session.view` says
  * not-found) and no launch of the project holds its lock; a launch in progress may own it, so its files stay.
  */
-export function earlierSessionFate(project: string, listings: SessionListings, cli: RexCli, sessionId: string, held: () => boolean = () => launchInProgress(project)): EarlierSessionFate {
+export function earlierSessionFate(project: string, listings: SessionListings, cli: RexCli, sessionId: string, lock: () => LaunchLockHold = () => launchLockHold(project)): EarlierSessionFate {
   const listed = listingAfterRead(listings, cli, sessionId);
   if (!listed.ok) return { kind: "unlisted", reason: listed.reason };
-  const gone = (): EarlierSessionFate => (held() ? { kind: "in-progress" } : { kind: "gone" });
+  const gone = (): EarlierSessionFate => {
+    const hold = lock();
+    return hold.kind === "free" ? { kind: "gone" } : { kind: "in-progress", hold };
+  };
   if (!listed.sessions.some((s) => s.sessionId === sessionId)) return gone();
   const viewed = viewSession(cli, sessionId);
   if (!viewed.ok) return viewed.kind === "not-found" ? gone() : { kind: "unreadable", reason: viewed.reason };
@@ -613,7 +626,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
   const cleanHint = "summon clean --orphans names it";
   // `repeated`: the `clean --orphans` review says the same about this launch, so `reportLeftovers: false` drops it.
   const report = (notice: string, repeated = true): void => { if (reportLeftovers || !repeated) decisions.push({ kind: "report", notice }); };
-  const held = launchInProgressOnce(project);
+  const lock = launchLockOnce(project);
   for (const manifest of manifests) {
     const id = manifest.launchId;
     const rootName = manifest.paneOrder[0];
@@ -624,16 +637,18 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     const mapping = typeof root === "string" ? undefined : readPaneMapping(manifest, root, lookup);
     // WB L2: while a launch of the project holds its lock, a launch without a confirmed session may be that one.
     const sessionUnconfirmed = mapping === undefined || mapping.malformed.length > 0;
-    if (sessionUnconfirmed && held()) { report(`earlier launch ${id} of ${project}: ${inProgress(project)}`); continue; }
+    const hold = sessionUnconfirmed ? lock() : undefined;
+    if (hold && hold.kind !== "free") { report(`earlier launch ${id} of ${project}: ${leftForLock(project, hold)}`); continue; }
     if (root === "block-gone") { report(`earlier launch ${id} of ${project} has a closed root block without a recorded session; ${cleanHint}`); continue; }
     if (root === "absent") { report(`earlier launch ${id} of ${project} never confirmed its session; ${cleanHint}`); continue; }
     if (root === "malformed" || mapping === undefined) { report(`earlier launch ${id} of ${project} left an unreadable pane file (${rootName ?? "root"}); ${cleanHint}`); continue; }
     if (mapping.malformed.length > 0) { report(`earlier launch ${id} of ${project} left an unreadable pane file (${mapping.malformed.join(", ")}); ${cleanHint}`); continue; }
     const cli = deps.cliFor(manifest.server);
-    const fate = earlierSessionFate(project, listings, cli, root.sessionId, held);
+    const fate = earlierSessionFate(project, listings, cli, root.sessionId, lock);
     if (fate.kind === "unlisted" || fate.kind === "unreadable") { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: ${fate.reason}; nothing adopted or removed`); continue; }
-    // A launch in progress may own the session: its files stay until a later read (BE-M1).
-    if (fate.kind === "in-progress") continue;
+    // A launch in progress may own the session: its files stay until a later read (BE-M1). An unreadable lock keeps
+    // them too, and says so: no later read removes them until the lock is fixed (R2 K5).
+    if (fate.kind === "in-progress") { if (fate.hold.kind === "unreadable") report(`earlier launch ${id} of ${project}: ${leftForLock(project, fate.hold)}`); continue; }
     if (fate.kind === "gone") { decisions.push({ kind: "remove", manifest }); continue; }
     if (mapping.foreign.length > 0) { report(`earlier launch ${id} of ${project} has pane files that do not belong to its session (${mapping.foreign.join(", ")}); ${cleanHint}`, false); continue; }
     if (live) { if (!announced.has(id)) report(extraSessionNotice(project, root.sessionId, id)); continue; }

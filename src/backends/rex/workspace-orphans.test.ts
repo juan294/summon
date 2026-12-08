@@ -109,6 +109,25 @@ describe("summon clean --orphans review (BE-M1)", () => {
     expect(existsSync(paths(GEN2).manifest)).toBe(false);
   });
 
+  // R2 K5: a lock path that cannot be read still keeps every file (the cautious rule), and says why.
+  it("names an unreadable launch lock instead of a launch in progress, and removes nothing", () => {
+    writeStatus(record());
+    writeLaunchManifest(manifest(GEN2));
+    writePane(GEN2, SESSION2);
+    writeLaunchManifest(manifest(GEN3, "2026-10-29T08:30:00.000Z"));
+    server({ [SESSION]: [BLOCK] });
+    const lock = `${launchLockFile("chapa")}.lock`;
+    writeFileSync(lock, "not a lock directory");
+    RexWorkspace.reviewLaunches!("chapa", GEN);
+    expect(stdout()).toContain(`${where(GEN2)}: launch lock unreadable: ${lock}; left in place.`);
+    expect(stdout()).toContain(`${where(GEN3, "2026-10-29T08:30:00.000Z")}: launch lock unreadable: ${lock}; left in place.`);
+    expect(stdout()).not.toContain("in progress");
+    expect(stdout()).not.toContain("rm -f");
+    expect(existsSync(paths(GEN2).manifest)).toBe(true);
+    expect(existsSync(paths(GEN3).manifest)).toBe(true);
+    rmSync(lock);
+  });
+
   it("leaves a gone session's files while the project's launch lock is live, and removes them once it is released", () => {
     writeStatus(record());
     writeLaunchManifest(manifest(GEN2));

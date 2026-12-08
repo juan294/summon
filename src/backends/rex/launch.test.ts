@@ -915,6 +915,28 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([`earlier launch ${ID} of chapa never confirmed its session; summon clean --orphans names it`]);
   });
 
+  // R2 K5: a launch lock path that cannot be read keeps every file, as a live lock does, and status says why.
+  it("names an unreadable launch lock, never a launch in progress, and adopts or removes nothing for it", () => {
+    writeLaunchManifest(manifestFor());
+    writeLaunchManifest(manifestFor(ID2, { startedAt: "2026-10-29T11:00:00.000Z" }));
+    writePane(ID2, "editor", SESSION, blockId(1));
+    const cli = fakeCli({ "ls": () => ok("ls", { sessions: [] }) });
+    const lock = `${launchLockFile("chapa")}.lock`;
+    writeFileSync(lock, "not a lock directory");
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([
+      `earlier launch ${ID} of chapa: launch lock unreadable: ${lock}; left in place`,
+      `earlier launch ${ID2} of chapa: launch lock unreadable: ${lock}; left in place`,
+    ]);
+    expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
+    expect(existsSync(launchArtifactPaths("chapa", ID2).manifest)).toBe(true);
+    // Fixed: the gone session's files go, the unconfirmed launch is reported as before.
+    rmSync(lock);
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([
+      `earlier launch ${ID} of chapa never confirmed its session; summon clean --orphans names it`,
+      `removed the files of earlier launch ${ID2} (its Rex session is gone)`,
+    ]);
+  });
+
   it("reports an absent token, a malformed pane file and a foreign pane file without touching them", async () => {
     writeLaunchManifest(manifestFor());
     const cli = fakeCli({ "ls": () => ok("ls", { sessions: [] }) });
