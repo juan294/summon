@@ -9,6 +9,7 @@ import { NO_LIVE_PANES, programStatusOf, sessionListings, sessionState } from ".
 import type { SessionListings } from "./status.js";
 import type { RexIdentity } from "./types.js";
 import { adoptOnce, reconcileStoppedLaunch, refreshUnverifiedPanes } from "./reconcile.js";
+import { adoptDeps, adoptionPreview, planAdoption } from "./launch.js";
 import { liveUptime, readStatusRecord, rexIdentityMissing, unknownRow, unverifiedMessage, unverifiedPanes } from "../../status-record.js";
 import type { WorkspaceStatus } from "../../status-record.js";
 import type { ResolvedStatus } from "../../status.js";
@@ -72,8 +73,15 @@ export function resolveRexStatus(projectName: string, record: WorkspaceStatus, r
   const binary = rexBinaryPath();
   if (!binary) return unknownRow(record, REX_CLI_MISSING, carried);
   const state = rexState(read);
-  const notices = [...carried, ...(read.options.reconcile ? adoptOnce(projectName, binary, state.adopted) : [])];
-  let current = notices.length > carried.length ? readStatusRecord(projectName) ?? record : record;
+  let current: WorkspaceStatus = record;
+  const notices = [...carried];
+  if (read.options.reconcile) {
+    notices.push(...adoptOnce(projectName, binary, state.adopted));
+    if (notices.length > carried.length) current = readStatusRecord(projectName) ?? record;
+  } else {
+    // R2 K1: a read that writes nothing resolves the record late adoption would publish, in memory only.
+    current = previewOnce(projectName, binary, state) ?? record;
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
     // The newer generation belongs to whichever backend launched it.
     if (current.backend !== "rex") return read.resolveRecord(projectName, current, notices);
@@ -132,13 +140,27 @@ function resolveRexGeneration(projectName: string, record: WorkspaceStatus, bina
 }
 
 /**
- * Launches with a manifest but no record (P13): one late-adoption attempt per project and read when the read
- * reconciles. `attempted` is false without a `rex` binary, so the reader does not look for an adopted record.
+ * Launches with a manifest but no record (P13): one late-adoption attempt per project and read. A reconciling read
+ * adopts (the reader then reads the published record); one that writes nothing returns the record adoption would
+ * publish, in memory only (R2 K1). `attempted` is false without a `rex` binary, so the reader looks for no adopted record.
  */
-export function adoptUnrecordedRex(projectName: string, read: StatusRead): { attempted: boolean; notices: string[] } {
+export function adoptUnrecordedRex(projectName: string, read: StatusRead): { attempted: boolean; notices: string[]; record?: WorkspaceStatus } {
   const binary = rexBinaryPath();
   if (!binary) return { attempted: false, notices: [] };
-  return { attempted: true, notices: read.options.reconcile ? adoptOnce(projectName, binary, rexState(read).adopted) : [] };
+  const state = rexState(read);
+  if (read.options.reconcile) return { attempted: true, notices: adoptOnce(projectName, binary, state.adopted) };
+  const record = previewOnce(projectName, binary, state);
+  return { attempted: true, notices: [], ...(record ? { record } : {}) };
+}
+
+/**
+ * R2 K1: late adoption's decision without its writes, at most once per project and read (the `adopted` set of a
+ * reconciling read). The adoption shares the read's listings, so it lists no server the read would not list.
+ */
+function previewOnce(projectName: string, binary: string, state: RexReadState): WorkspaceStatus | undefined {
+  if (state.adopted.has(projectName)) return undefined;
+  state.adopted.add(projectName);
+  return adoptionPreview(planAdoption(projectName, adoptDeps(binary, state.listings)));
 }
 
 // --- Rex workspace commands: the shared pre-flight (plan P10 reader rules) ---

@@ -97,9 +97,35 @@ export function failedReply(pane: string, failure: Pick<RexFailure, "kind" | "re
   return { pane, failed: failure.kind === "timeout" ? PORTS_TIMED_OUT : reason };
 }
 
-/** One note that names its panes: `pane a <one>`, or `2 panes <many> (a, b)`; `many` is `one` unless the verb changes. */
+/** Each pane name once, in first-seen order, with the number of panes that carry it. */
+function countByName(panes: readonly string[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const pane of panes) counts.set(pane, (counts.get(pane) ?? 0) + 1);
+  return counts;
+}
+
+/** Who a note is about: `pane a`, or `2 panes named a` when panes share the name (R2 K6: a shared name is given once). */
+function namedPanes(name: string, count: number): string {
+  return count === 1 ? `pane ${name}` : `${count} panes named ${name}`;
+}
+
+/**
+ * One note that names its panes: `pane a <one>`, `2 panes named a <many>`, or `3 panes <many> (a, 2 panes named b)`;
+ * `many` is `one` unless the verb changes. R2 K6: each name is given once and the counts add up to the panes.
+ */
 function panesNote(panes: readonly string[], one: string, many: string = one): string {
-  return panes.length === 1 ? `pane ${panes[0]} ${one}` : `${panes.length} panes ${many} (${[...new Set(panes)].join(", ")})`;
+  const counts = countByName(panes);
+  if (counts.size === 1) {
+    const [name, count] = [...counts][0]!;
+    return `${namedPanes(name, count)} ${count === 1 ? one : many}`;
+  }
+  const names = [...counts].map(([name, count]) => (count === 1 ? name : namedPanes(name, count)));
+  return `${panes.length} panes ${many} (${names.join(", ")})`;
+}
+
+/** The note of the panes of one name whose `ports` call failed: each distinct reason once (R2 K6). */
+function failedNote(name: string, reasons: readonly string[]): string {
+  return `${namedPanes(name, reasons.length)} did not answer (${[...new Set(reasons)].join("; ")})`;
 }
 
 /**
@@ -110,7 +136,8 @@ function panesNote(panes: readonly string[], one: string, many: string = one): s
  * then the read just timed out (WB I4: one wording for `inspect` and `ports`).
  */
 export function summarizePortReplies(replies: readonly PaneReply[]): { status: LivePortsStatus; reason?: string } {
-  const reasons = new Set<string>();
+  // A reply's reason once, and the failed calls of one pane name in one note, each where it first appears.
+  const pending = new Map<string, string | { pane: string; failures: string[] }>();
   const timedOut: string[] = [];
   const unsupported: string[] = [];
   let read = 0;
@@ -118,7 +145,12 @@ export function summarizePortReplies(replies: readonly PaneReply[]): { status: L
   for (const reply of replies) {
     if ("failed" in reply) {
       if (reply.failed === PORTS_TIMED_OUT) timedOut.push(reply.pane);
-      else reasons.add(`pane ${reply.pane} did not answer (${reply.failed})`);
+      else {
+        const key = `failed\n${reply.pane}`;
+        const group = pending.get(key);
+        if (typeof group === "object") group.failures.push(reply.failed);
+        else pending.set(key, { pane: reply.pane, failures: [reply.failed] });
+      }
     } else if ("noMethod" in reply) {
       unsupported.push(reply.pane);
       noMethod++;
@@ -126,11 +158,12 @@ export function summarizePortReplies(replies: readonly PaneReply[]): { status: L
       unsupported.push(reply.pane);
     } else {
       read++;
-      if (reply.parsed.reason) reasons.add(reply.parsed.reason);
+      if (reply.parsed.reason) pending.set(`reason\n${reply.parsed.reason}`, reply.parsed.reason);
     }
   }
-  if (read === 0 && unsupported.length > 0 && noMethod === unsupported.length && reasons.size === 0 && timedOut.length === 0) return { status: "unsupported", reason: PORTS_UNSUPPORTED };
-  const onlyTimeouts = read === 0 && unsupported.length === 0 && reasons.size === 0;
+  const reasons = [...pending.values()].map((entry) => (typeof entry === "string" ? entry : failedNote(entry.pane, entry.failures)));
+  if (read === 0 && unsupported.length > 0 && noMethod === unsupported.length && reasons.length === 0 && timedOut.length === 0) return { status: "unsupported", reason: PORTS_UNSUPPORTED };
+  const onlyTimeouts = read === 0 && unsupported.length === 0 && reasons.length === 0;
   const notes = [
     ...(timedOut.length === 0 ? [] : [onlyTimeouts ? PORTS_TIMED_OUT : panesNote(timedOut, "did not answer in time")]),
     ...reasons,

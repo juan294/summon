@@ -54,7 +54,8 @@ export interface ReadOptions {
   /**
    * Run the Rex reconciliation steps (backends/rex/reconcile.ts): late adoption, the pane-file refresh
    * and the end of a launch that ended outside Summon, each of which may write the record, save a
-   * snapshot and remove launch files. On by default (every status command reconciles); `false` writes nothing.
+   * snapshot and remove launch files. On by default (every status command reconciles); `false` writes nothing and
+   * shows the record late adoption would publish, held in memory (R2 K1).
    */
   reconcile?: boolean;
 }
@@ -157,18 +158,20 @@ function unverifiedLaunchRows(projects: Iterable<string>, recordedProjects: Set<
     // each backend that wrote one of these manifests tries it once.
     let attempted = false;
     const notices: string[] = [];
+    // R2 K1: a read that writes nothing gets the record adoption would publish, in memory; a reconciling read reads it back.
+    let preview: WorkspaceStatus | undefined;
     for (const backend of new Set(manifests.map((m) => m.backend))) {
       const adoption = recordReaderFor(backend).adoptUnrecorded?.(projectName, read);
       if (!adoption) continue;
       attempted ||= adoption.attempted;
       notices.push(...adoption.notices);
+      preview ??= adoption.record;
     }
-    if (attempted && readStatusRecord(projectName)) {
-      const adopted = resolveStatus(projectName, read);
-      if (adopted) {
-        rows.push({ ...adopted, ...(notices.length > 0 ? { notices: [...notices, ...(adopted.notices ?? [])] } : {}) });
-        continue;
-      }
+    const adoptedRecord = preview ?? (attempted ? readStatusRecord(projectName) : null);
+    if (adoptedRecord) {
+      const adopted = read.resolveRecord(projectName, adoptedRecord, []);
+      rows.push({ ...adopted, ...(notices.length > 0 ? { notices: [...notices, ...(adopted.notices ?? [])] } : {}) });
+      continue;
     }
     rows.push(...manifestRows(manifests, () => UNVERIFIED_LAUNCH, notices));
   }

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, rmSync, writeFileSync, existsSync, readFileSync, utimesSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, rmSync, writeFileSync, existsSync, readFileSync, utimesSync, readdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -20,7 +20,7 @@ const { launchArtifactPaths, writeLaunchManifest, listLaunchManifests } = await 
 const { readStatusRecord, withOwnedRecord, statusTestHooks, launchLockFile, LAUNCH_LOCK_STALE_MS } = await import("../../status-record.js");
 const { withFileLock, STALE_LOCK_MS } = await import("../../file-lock.js");
 const { STATUS_DIR } = await import("../../paths.js");
-const { createWorkspace, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
+const { createWorkspace, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, planAdoption, adoptionPreview, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
 const { selectInApp } = await import("./app.js");
 const { sessionListings, sessionState } = await import("./status.js");
 const { writingRoutine } = await import("../../ui/output.js");
@@ -915,6 +915,28 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([`earlier launch ${ID} of chapa never confirmed its session; summon clean --orphans names it`]);
   });
 
+  // R2 K5: a launch lock path that cannot be read keeps every file, as a live lock does, and status says why.
+  it("names an unreadable launch lock, never a launch in progress, and adopts or removes nothing for it", () => {
+    writeLaunchManifest(manifestFor());
+    writeLaunchManifest(manifestFor(ID2, { startedAt: "2026-10-29T11:00:00.000Z" }));
+    writePane(ID2, "editor", SESSION, blockId(1));
+    const cli = fakeCli({ "ls": () => ok("ls", { sessions: [] }) });
+    const lock = `${launchLockFile("chapa")}.lock`;
+    writeFileSync(lock, "not a lock directory");
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([
+      `earlier launch ${ID} of chapa: launch lock unreadable: ${lock}; left in place`,
+      `earlier launch ${ID2} of chapa: launch lock unreadable: ${lock}; left in place`,
+    ]);
+    expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
+    expect(existsSync(launchArtifactPaths("chapa", ID2).manifest)).toBe(true);
+    // Fixed: the gone session's files go, the unconfirmed launch is reported as before.
+    rmSync(lock);
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([
+      `earlier launch ${ID} of chapa never confirmed its session; summon clean --orphans names it`,
+      `removed the files of earlier launch ${ID2} (its Rex session is gone)`,
+    ]);
+  });
+
   it("reports an absent token, a malformed pane file and a foreign pane file without touching them", async () => {
     writeLaunchManifest(manifestFor());
     const cli = fakeCli({ "ls": () => ok("ls", { sessions: [] }) });
@@ -984,6 +1006,49 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     expect(readStatusRecord("chapa")).toMatchObject({ directory: requested, launchId: ID2, rex: { sessionId: second } });
     expect(notices.map(n => n.text).join("\n")).toContain(`extra Rex session [chapa] ${SESSION}`);
     expect(listLaunchManifests("chapa").map(m => m.launchId)).toEqual([ID, ID2]);
+  });
+
+  // R2 K1: PASS 1 alone decides what PASS 2 publishes, and writes nothing.
+  it("planAdoption decides the record adoptOrphans publishes, reading only: no file written, no Rex change", () => {
+    const second = recordFor(ID2).rex.sessionId;
+    const requested = "/other/chapa";
+    writeLaunchManifest(manifestFor(ID));
+    writeLaunchManifest(manifestFor(ID2, { startedAt: "2026-10-29T11:00:00.000Z", directory: requested }));
+    writePane(ID, "editor", SESSION, blockId(1));
+    writePane(ID2, "editor", second, blockId(2));
+    const cli = fakeCli({
+      ls: () => ok("ls", { sessions: [SESSION, second].map(session_id => ({ session_id, label: "chapa" })) }),
+      "session-view": (_argv, input) => {
+        const id = JSON.parse(input!).session_id as string;
+        return ok("session-view", { ...viewJson([id === SESSION ? blockId(1) : blockId(2)]), session_id: id });
+      },
+    });
+    const files = () => readdirSync(STATUS_DIR, { recursive: true }).map(String).sort();
+    const before = files();
+    const plan = planAdoption("chapa", depsFor({ [SERVER]: cli }));
+    expect(files()).toEqual(before);
+    expect(readStatusRecord("chapa")).toBeNull();
+    expect(new Set(cli.calls.map((c) => c.op))).toEqual(new Set(["ls", "session-view"]));
+    // The oldest live orphan, as PASS 2 adopts it; a launch from another checkout prefers its own.
+    const oldest = adoptionPreview(plan);
+    const fromRequested = adoptionPreview(plan, requested);
+    expect(oldest).toMatchObject({ launchId: ID, rex: { sessionId: SESSION } });
+    expect(fromRequested).toMatchObject({ launchId: ID2, directory: requested, rex: { sessionId: second } });
+    // What the writing call then publishes is exactly the preview.
+    adoptOrphans("chapa", depsFor({ [SERVER]: cli }));
+    expect(readStatusRecord("chapa")).toEqual(oldest);
+  });
+
+  it("adoptionPreview has no record when the plan settles or the record file does not parse (R2 K1)", () => {
+    writeLaunchManifest(manifestFor());
+    writePane(ID, "editor", SESSION, blockId(1));
+    const cli = fakeCli({ "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] }), "session-view": () => liveView([blockId(1)]) });
+    writeFileSync(join(STATUS_DIR, "chapa.json"), "{");
+    expect(adoptionPreview(planAdoption("chapa", depsFor({ [SERVER]: cli })))).toBeUndefined();
+    rmSync(join(STATUS_DIR, "chapa.json"));
+    writeFileSync(launchArtifactPaths("chapa", ID).pane("editor").file, "not a pane file");
+    const settled = planAdoption("chapa", depsFor({ [SERVER]: cli }));
+    expect(adoptionPreview(settled)).toBeUndefined();
   });
 
   it("treats a live Ghostty record like any live record (the orphan is reported, not adopted)", async () => {
