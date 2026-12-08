@@ -21,13 +21,15 @@ export interface DryRunInputs {
  * backend would run, then its notes.
  */
 export function printDryRun(layout: PlannedLayout, { ctx, backend, starshipPreset }: DryRunInputs): void {
-  const headerLines = ["-- summon dry-run", layoutHeader(layout), `-- Target: ${escapeControlChars(ctx.targetDir)}`];
+  const headerLines = ["-- summon dry-run", layoutHeader(layout), `-- Target: ${ctx.targetDir}`];
   const starshipConfigPath = starshipPreset ? getPresetConfigPath(starshipPreset) : null;
   if (starshipPreset) headerLines.push(`-- Starship preset: ${starshipPreset} (${starshipConfigPath})`);
   headerLines.push(`-- Backend: ${backend.id}`);
   headerLines.push(`-- Launch: ${ctx.launchId}`);
   const { body, notes } = backend.dryRun(layout, ctx, starshipConfigPath, headerLines);
-  console.log(`${headerLines.join("\n")}\n${body}`);
+  // WB D5: a header line is an AppleScript comment; a control character in its text (a newline in a pane command, a
+  // directory name) would end the comment or act on the terminal, so every line is printed escaped (SE-M1).
+  console.log(`${headerLines.map(escapeControlChars).join("\n")}\n${body}`);
   for (const line of notes) note(line);
 }
 
