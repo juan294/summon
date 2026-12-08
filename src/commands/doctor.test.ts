@@ -660,6 +660,18 @@ describe("doctor live ports (plan 2026-11-19-rex-live-ports)", () => {
     }
   });
 
+  it("names a project whose .summon is refused and still checks the others (WB I7)", async () => {
+    const refused = join(home, "proj-refused");
+    mkdirSync(join(refused, ".summon"), { recursive: true });
+    writeFileSync(join(home, ".config/summon/projects"), `proj-refused=${refused}\n`);
+    resetConfigCache();
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    await handleDoctorCommand(context());
+    const notes = stderr.mock.calls.map((call) => String(call[0])).filter((text) => text.startsWith("summon: note:"));
+    expect(notes).toEqual(["summon: note: proj-refused: .summon not read (not a regular file); its port claims are skipped\n"]);
+    expect(output()).toMatch(/No port conflicts \(1 projects checked\)/);
+  });
+
   it("the doctor run prints the live-ports section after the port conflicts and keeps the check count", async () => {
     await handleDoctorCommand(context());
     const text = output();
