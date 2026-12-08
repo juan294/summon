@@ -466,7 +466,9 @@ export const IO_CONCURRENCY: number = (() => {
  *   Escape (\x1b)    → throws PromptCancelled
  *   Ctrl+C (\x03)    → throws PromptCancelled
  *
- * Other keys are ignored — waits for the next keypress.
+ * WB T1: a paste or automation can deliver the key and Enter in one read, so y, Y, n or N followed only by CR/LF
+ * ("y\r", "Y\r\n") decides the same as the key, and a read of only CR/LF is Enter. Longer text ("yes", "yy") decides
+ * nothing. Other keys are ignored — waits for the next keypress.
  */
 export async function confirm(question: string): Promise<boolean> {
   process.stdout.write(`${question} [y/N] `);
@@ -485,7 +487,9 @@ export async function confirm(question: string): Promise<boolean> {
     stdin.resume();
     stdin.setEncoding("utf-8");
 
-    const onKey = (key: string) => {
+    const onKey = (chunk: string) => {
+      // One decision key (or none: Enter) followed only by CR/LF reads as that key.
+      const key = /^[yYnN]?[\r\n]+$/.test(chunk) ? chunk[0]! : chunk;
       if (hasRawMode) {
         (stdin as NodeJS.ReadStream).setRawMode(false);
       }

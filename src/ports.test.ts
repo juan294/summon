@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import * as nodeFs from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -272,6 +273,74 @@ describe("detectProjectPorts", () => {
     const ports = await detectProjectPorts("proj-summon-dir", dir, "active");
 
     expect(ports.map((p) => p.port)).toEqual([3100]);
+  });
+
+  describe("a refused .summon is named in one note (WB I7)", () => {
+    let stderr: ReturnType<typeof vi.spyOn>;
+    const notes = () => stderr.mock.calls.map((call: unknown[]) => String(call[0])).filter((text: string) => text.startsWith("summon: note:"));
+    beforeEach(() => {
+      stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    });
+    afterEach(() => stderr.mockRestore());
+
+    it.each([
+      ["a directory", (file: string) => mkdirSync(file), "not a regular file"],
+      ["a FIFO", (file: string) => execFileSync("/usr/bin/mkfifo", [file]), "not a regular file"],
+      ["a device (symlink to /dev/zero)", (file: string) => symlinkSync("/dev/zero", file), "not a regular file"],
+      ["an oversize file", (file: string) => writeFileSync(file, `env.PORT=3000\n${"#".repeat(1024 * 1024)}\n`), "larger than 1 MiB"],
+    ])("%s: one note naming the project and the reason, and the other sources still report", async (_label, make, reason) => {
+      const dir = projectDir("proj-refused");
+      make(join(dir, ".summon"));
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { dev: "vite --port 3100" } }));
+
+      const ports = await detectProjectPorts("proj-refused", dir, "stopped");
+
+      expect(ports.map((p) => p.port)).toEqual([3100]);
+      const lines = notes();
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toBe(`summon: note: proj-refused: .summon not read (${reason}); its port claims are skipped\n`);
+    });
+
+    it("an unreadable regular file: the note says permission denied", async () => {
+      const dir = projectDir("proj-eacces");
+      writeFileSync(join(dir, ".summon"), "env.PORT=3000\n", { mode: 0o000 });
+      await detectProjectPorts("proj-eacces", dir, "stopped");
+      expect(notes()).toEqual(["summon: note: proj-eacces: .summon not read (permission denied); its port claims are skipped\n"]);
+    });
+
+    it("escapes control characters in the project name", async () => {
+      const dir = projectDir("proj-escape");
+      mkdirSync(join(dir, ".summon"));
+      await detectProjectPorts("evil\x1b]0;x\x07", dir, "stopped");
+      expect(notes()).toHaveLength(1);
+      expect(notes()[0]).not.toContain("\x1b");
+      expect(notes()[0]).not.toContain("\x07");
+      expect(notes()[0]).toContain("evil\\u001b]0;x\\u0007");
+    });
+
+    it.each([
+      ["no .summon", () => {}],
+      ["a trusted regular .summon", (file: string) => writeFileSync(file, "env.PORT=3000\n")],
+      ["an untrusted regular .summon", (file: string) => { writeFileSync(file, "env.PORT=3000\n"); isTrustedContent.mockReturnValue(false); }],
+    ])("%s: no note", async (_label, make) => {
+      const dir = projectDir("proj-quiet");
+      make(join(dir, ".summon"));
+      await detectProjectPorts("proj-quiet", dir, "stopped");
+      expect(notes()).toEqual([]);
+    });
+
+    it("summon ports and doctor (detectAllPorts): one note per refused project, the others report", async () => {
+      const refused = projectDir("proj-fifo");
+      execFileSync("/usr/bin/mkfifo", [join(refused, ".summon")]);
+      const fine = projectDir("proj-fine");
+      writeFileSync(join(fine, ".summon"), "env.PORT=4100\n");
+      listProjects.mockReturnValue(new Map([["proj-fifo", refused], ["proj-fine", fine]]));
+
+      const report = await detectAllPorts();
+
+      expect(report.assignments.map((a) => [a.project, a.port])).toEqual([["proj-fine", 4100]]);
+      expect(notes()).toEqual(["summon: note: proj-fifo: .summon not read (not a regular file); its port claims are skipped\n"]);
+    });
   });
 
   it("collects ports from multiple scripts in package.json", async () => {

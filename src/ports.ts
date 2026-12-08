@@ -5,10 +5,11 @@ import { readAllStatuses } from "./status.js";
 import type { ResolvedStatus } from "./status.js";
 import { isLiveState } from "./status-record.js";
 import type { WorkspaceState } from "./status-record.js";
-import { isTrustedContent, readSummonFile } from "./trust.js";
+import { isTrustedContent, readSummonFile, SummonFileRefusedError } from "./trust.js";
 import { getErrorMessage, runPool, IO_CONCURRENCY } from "./utils.js";
 import type { LivePort, LivePortsResult, LivePortsStatus } from "./backends/port.js";
 import { escapeControlChars } from "./ui/sanitize.js";
+import { note } from "./ui/output.js";
 
 export interface PortAssignment {
   port: number;
@@ -61,6 +62,19 @@ function fixedPort(raw: string | undefined): number | undefined {
   return port >= 1 && port <= 65535 ? port : undefined;
 }
 
+/** Why a project's `.summon` was not read, in the refusal's own words (display-safe). */
+function summonSkipReason(projectDir: string, error: unknown): string {
+  if (error instanceof SummonFileRefusedError) {
+    try {
+      // The refusal was a regular file only when it was too large; never opened again here.
+      if (statSync(join(projectDir, ".summon")).isFile()) return `larger than ${MAX_CONFIG_FILE_BYTES / (1024 * 1024)} MiB`;
+    } catch { /* gone meanwhile */ }
+    return "not a regular file";
+  }
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "EACCES" || code === "EPERM" ? "permission denied" : escapeControlChars(getErrorMessage(error));
+}
+
 export async function detectProjectPorts(
   projectName: string,
   projectDir: string,
@@ -71,11 +85,13 @@ export async function detectProjectPorts(
 
   // 1. Read .summon env vars, only if trusted. SE-L1: read once, bounded; the bytes checked are the bytes parsed. A file
   // that cannot be read or is refused (a FIFO, device or oversized file) gives no ports, and the other projects report.
+  // WB I7: one note says so, for `summon ports` and `summon doctor` alike.
   let summon: string | null;
   try {
     summon = readSummonFile(projectDir);
-  } catch {
+  } catch (error) {
     summon = null;
+    note(`${escapeControlChars(projectName)}: .summon not read (${summonSkipReason(projectDir, error)}); its port claims are skipped`);
   }
   if (summon !== null && isTrustedContent(projectDir, summon)) {
     const config = readKVFromString(summon);
