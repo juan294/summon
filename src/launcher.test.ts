@@ -7,10 +7,16 @@ import type { CLIOverrides } from "./config-resolve.js";
 const ORIG_STDOUT_IS_TTY = process.stdout.isTTY;
 const mockExecSync = vi.fn();
 const mockExecFileSync = vi.fn();
-vi.mock("node:child_process", () => ({
-  execSync: (...args: unknown[]) => mockExecSync(...args),
-  execFileSync: (...args: unknown[]) => mockExecFileSync(...args),
-}));
+vi.mock("node:child_process", async () => {
+  // R2 K4: the Ghostty launch script runs through execFile; it answers through mockExecFileSync, so these tests keep
+  // pinning the script and its outcomes through execFileSync's contract.
+  const { execFileFromSync } = await import("./fixtures/exec-file-from-sync.js");
+  return {
+    execSync: (...args: unknown[]) => mockExecSync(...args),
+    execFileSync: (...args: unknown[]) => mockExecFileSync(...args),
+    execFile: execFileFromSync((...args) => mockExecFileSync(...args)),
+  };
+});
 
 // Mock config
 const mockReadKVFile = vi.fn((_path: string) => new Map<string, string>());

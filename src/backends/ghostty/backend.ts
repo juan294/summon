@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import type { PlannedLayout } from "../../tree.js";
 import { findPaneByName } from "../../tree.js";
 import { generateAppleScript, generateTreeAppleScript } from "./script.js";
@@ -38,29 +38,34 @@ function prepareLaunch(layout: PlannedLayout, ctx: BackendLaunchContext, starshi
 // --- Spinner helpers (UX-L2 #519; the line itself and isStaticLaunchSpinner are in ui/progress.ts) ---
 
 /**
- * Run `fn` (a synchronous block) with a brief spinner on stdout.
+ * Run `fn` with a brief spinner on stdout; when `fn` returns a promise, the spinner stays until it settles (R2 K4).
  * In static mode (non-TTY or NO_COLOR), writes a single labelled line to stdout then runs fn.
- * In TTY mode, writes an initial spinner frame, runs fn (which may block), then clears.
+ * In TTY mode, writes an initial spinner frame, runs fn, then clears.
  * The label is also written to stderr so pipeline consumers still get progress feedback.
  */
-export function withLaunchSpinner(label: string, fn: () => void): void {
+export function withLaunchSpinner<T extends void | Promise<void>>(label: string, fn: () => T): T {
   // FE-M5/UX-M6: keep stderr progress so pipelines are not polluted
   process.stderr.write(`${label}\n`);
   if (isStaticLaunchSpinner()) {
     // Static mode: one labelled line to stdout (matches session.ts spinner convention)
     process.stdout.write(`${label}\n`);
-    fn();
-    return;
+    return fn();
   }
   // Initial spinner frame on stdout for an interactive TTY, cleared afterwards
   const line = transientLine();
   line.show(label);
+  // WB L1: on a hung-up terminal this write can fail; it must never replace the launch outcome (an interrupt included).
+  const clear = (): void => unlessTerminalGone(() => line.clear());
+  let result: T;
   try {
-    fn();
-  } finally {
-    // WB L1: on a hung-up terminal this write can fail; it must never replace the launch outcome (an interrupt included).
-    unlessTerminalGone(() => line.clear());
+    result = fn();
+  } catch (error) {
+    clear();
+    throw error;
   }
+  if (result instanceof Promise) return result.finally(clear) as T;
+  clear();
+  return result;
 }
 
 /** The window or tab a failed launch script opened and recorded (BE-M2). */
@@ -147,8 +152,15 @@ let interruptHolds = 0;
 /** Bumped by a raise, so a hold taken before it never releases a later one. */
 let holdGeneration = 0;
 
+/** Launch scripts that run now: a held signal stops them instead of ending the process at once (R2 K4). */
+const runningScripts = new Set<(signal: InterruptSignal) => void>();
+
 function onHeldSignal(signal: NodeJS.Signals): void {
-  raiseHeld(signal as InterruptSignal);
+  if (runningScripts.size === 0) {
+    raiseHeld(signal as InterruptSignal);
+    return;
+  }
+  for (const stop of runningScripts) stop(signal as InterruptSignal);
 }
 
 function removeHeldListeners(): void {
@@ -167,14 +179,14 @@ function raiseHeld(signal: InterruptSignal): void {
 
 /**
  * WB L1: hold SIGINT, SIGTERM and SIGHUP while the launch script runs. Without a listener Node dies at once and nothing
- * removes the setup file; with one, Node waits for the synchronous osascript run (which Ctrl+C or a terminal hangup ends
- * too, being in the same process group), so the launch can remove the file first and then `raise` the signal again.
+ * removes the setup file. R2 K4: the script runs asynchronously, so a held signal is handled during the run, whether it
+ * reached the whole process group (Ctrl+C, a terminal hangup) or Summon alone (a kill of its pid): the run stops
+ * osascript (runLaunchScript), the launch removes the file and then `raise`s the signal again.
  *
- * A signal that reached only Summon is delivered once the run returns: the listener ends the process with it (the file is
- * left: the script ran, the shell reads it). libuv delivers such a held signal in a poll phase. The launch may run in a
- * poll phase itself (it resumed from I/O, such as an answered prompt), and the check phase that follows comes before the
- * next poll phase, so `settle` releases after two check phases: at least one poll phase comes between the run and the
- * release, and the held signal is delivered before its listener goes.
+ * After the run, until `settle` releases the hold, a signal ends the process at once (the file is left: the script ran,
+ * the shell reads it). libuv delivers a signal in a poll phase, and stopping its listener first drops it. The run ends in
+ * a poll phase (osascript's exit), and the check phase that follows comes before the next poll phase, so `settle`
+ * releases after two check phases: a signal that arrived as the run ended is still delivered before its listener goes.
  *
  * While the signals are held, a write error on stdout or stderr (EIO on a hung-up terminal, reported asynchronously) is
  * ignored, so it cannot end the process with an uncaught error before the held signal ends it.
@@ -198,13 +210,68 @@ function holdInterrupts(): { raise(signal: InterruptSignal): void; settle(): voi
   return { raise: raiseHeld, settle: () => { setImmediate(() => setImmediate(release)); } };
 }
 
-function executeScript(script: string, inventory: PaneDescriptor[], targetLabel?: string): NativeMetadata | undefined {
+/** The launch script's bound (BE-M12): past it, execFile ends osascript with SIGTERM and the launch fails. */
+const LAUNCH_SCRIPT_TIMEOUT_MS = 30_000;
+/** How long a stopped osascript gets after SIGTERM before SIGKILL (R2 K4). */
+const SCRIPT_STOP_GRACE_MS = 500;
+
+/**
+ * Run the launch script through osascript without blocking the event loop (R2 K4), so a held signal is handled during the
+ * run: osascript gets SIGTERM, then SIGKILL after a short grace, and the run rejects with LaunchInterrupted once osascript
+ * has exited. Other outcomes keep execFileSync's contract: a run past its bound rejects with code `ETIMEDOUT`, a failure
+ * with execFile's error ("Command failed: osascript" and the script's stderr), and osascript's stderr is passed through to
+ * the terminal as execFileSync did.
+ */
+function runLaunchScript(script: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let interrupted: InterruptSignal | undefined;
+    let forceKill: NodeJS.Timeout | undefined;
+    let done = false;
+    const finish = (outcome: () => void): void => {
+      if (done) return;
+      done = true;
+      runningScripts.delete(stop);
+      clearTimeout(forceKill);
+      outcome();
+    };
+    const finishInterrupted = (): void => finish(() => reject(new LaunchInterrupted(interrupted!, undefined)));
+    const child = execFile("osascript", [], { encoding: "utf-8", timeout: LAUNCH_SCRIPT_TIMEOUT_MS }, (error, stdout, stderr) => {
+      if (interrupted) {
+        finishInterrupted();
+        return;
+      }
+      finish(() => {
+        if (stderr) unlessTerminalGone(() => process.stderr.write(stderr));
+        if (!error) {
+          resolve(stdout);
+          return;
+        }
+        // `killed`: execFile ended osascript itself, which it does at the bound or past maxBuffer (an interrupt returned above).
+        const timedOut = error.killed === true && error.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+        reject(timedOut ? Object.assign(error, { code: "ETIMEDOUT" }) : error);
+      });
+    });
+    const stop = (signal: InterruptSignal): void => {
+      if (interrupted) return;
+      interrupted = signal;
+      child.once("exit", finishInterrupted);
+      child.kill("SIGTERM");
+      forceKill = setTimeout(() => child.kill("SIGKILL"), SCRIPT_STOP_GRACE_MS);
+    };
+    runningScripts.add(stop);
+    child.stdin?.on("error", () => { /* osascript exited before it read the script */ });
+    child.stdin?.end(script);
+  });
+}
+
+async function executeScript(script: string, inventory: PaneDescriptor[], targetLabel?: string): Promise<NativeMetadata | undefined> {
   let output = "";
   const label = `Summoning ${targetLabel ?? "workspace"}…`;
-  withLaunchSpinner(label, () => {
+  await withLaunchSpinner(label, async () => {
     try {
-      output = execFileSync("osascript", [], { input: script, encoding: "utf-8", timeout: 30_000 });
+      output = await runLaunchScript(script);
     } catch (caught) {
+      if (caught instanceof LaunchInterrupted) throw caught;
       const code = (caught as NodeJS.ErrnoException).code;
       if (code === "ETIMEDOUT") {
         err("Ghostty did not respond within 30 seconds. Is Ghostty running?");
@@ -428,7 +495,7 @@ export const GhosttyBackend: TerminalBackend = {
     writeRootSetup(ctx.projectName, ctx.launchId, setup);
     const interrupts = holdInterrupts();
     try {
-      return asResult(executeScript(script, inventory, ctx.projectName));
+      return asResult(await executeScript(script, inventory, ctx.projectName));
     } catch (error) {
       // A failed or interrupted script: the root pane never sources the file (WB L1 for the interrupt).
       removeRootSetup(ctx.projectName, ctx.launchId);

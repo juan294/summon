@@ -7,8 +7,11 @@ import { readFile } from "node:fs/promises";
 
 // BE-M2 / PE-L3: Ghostty failure rollback closes only the window or tab the script created.
 const mockExecFileSync = vi.fn();
+// R2 K4: the launch script runs through execFile; by default it answers through mockExecFileSync (execFileFromSync).
+const mockExecFile = vi.fn();
 vi.mock("node:child_process", () => ({
   execFileSync: (...args: unknown[]) => mockExecFileSync(...args),
+  execFile: (...args: unknown[]) => mockExecFile(...args),
 }));
 vi.mock("../../launch-guards.js", async (original) => ({
   ...(await original<typeof import("../../launch-guards.js")>()),
@@ -24,6 +27,8 @@ vi.mock("../../paths.js", () => ({
 }));
 
 const { GhosttyBackend, closeCreatedContainer } = await import("./backend.js");
+const { execFileFromSync, fakeChild } = await import("../../fixtures/exec-file-from-sync.js");
+import type { FakeChild } from "../../fixtures/exec-file-from-sync.js";
 const { ghosttyRootSetup, launchArtifactPaths, rootSetupLine } = await import("../../launch-identity.js");
 const { planLayout } = await import("../../layout.js");
 import type { BackendLaunchContext } from "../port.js";
@@ -58,6 +63,8 @@ let stdoutSpy: ReturnType<typeof spyStdout>;
 
 beforeEach(() => {
   mockExecFileSync.mockReset();
+  mockExecFile.mockReset();
+  mockExecFile.mockImplementation(execFileFromSync((...args) => mockExecFileSync(...args)));
   stderrSpy = spyStderr();
   stdoutSpy = spyStdout();
 });
@@ -254,6 +261,125 @@ describe("root pane setup script (SE-M2)", () => {
     expect(() => process.stdout.emit("error", Object.assign(new Error("write EIO"), { code: "EIO" }))).not.toThrow();
     await settled();
     expect(errorListeners()).toEqual(errorsBefore);
+  });
+
+  // R2 K4: the launch script runs asynchronously, so a signal that reaches only Summon (a kill of its pid) is handled during
+  // the run: osascript is stopped at once, the file removed, and the process ends by that signal.
+  type Callback = (error: Error | null, stdout: string, stderr: string) => void;
+  /** A launch script that runs until it is killed; `exitOn` says which signals end it (it ignores the others). */
+  function hangingScript(exitOn: readonly string[] = ["SIGTERM", "SIGKILL"]) {
+    const run: { child?: FakeChild; options?: Record<string, unknown>; input?: string; started: Promise<void> } = { started: Promise.resolve() };
+    let started!: () => void;
+    run.started = new Promise((resolve) => { started = resolve; });
+    mockExecFile.mockImplementation((_file: string, _args: string[], options: Record<string, unknown>, callback: Callback) => {
+      const end = (signal: string) => {
+        run.child!.emit("exit", null, signal);
+        setImmediate(() => callback(Object.assign(new Error("Command failed: osascript"), { code: null, killed: true, signal }), "", ""));
+      };
+      run.options = options;
+      run.child = fakeChild((input) => { run.input = input; started(); }, (signal) => { if (exitOn.includes(signal)) end(signal); });
+      return run.child;
+    });
+    return run;
+  }
+
+  it.each(SIGNALS)("a %s sent to Summon alone during the run stops osascript at once, removes the file and ends the process by it (R2 K4)", async (signal) => {
+    await settled();
+    const before = counts();
+    const errorsBefore = errorListeners();
+    const run = hangingScript();
+    const launched = GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx);
+    const outcome = launched.then(() => "resolved", (error: Error) => error);
+    await run.started;
+    expect(run.input).toContain("new surface configuration");
+    expect(existsSync(setupFile())).toBe(true);
+    await turn();
+    expect(run.child!.kills).toEqual([]); // still running: nothing waits for it to return on its own
+    process.emit(signal, signal);
+    expect(run.child!.kills).toEqual(["SIGTERM"]);
+    const error = await outcome;
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/interrupted/);
+    expect(existsSync(setupFile())).toBe(false);
+    expect(kill.mock.calls).toEqual([[process.pid, signal]]);
+    // An interrupt is not a failure: no hints, no rollback, no success line.
+    expect(stderrText()).not.toContain("Is Ghostty running?");
+    expect(stderrText()).not.toContain("failed to execute workspace script");
+    expect(stderrText()).not.toContain("Workspace ready");
+    expect(rollbackCalls()).toEqual([]);
+    await settled();
+    expect(counts()).toEqual(before);
+    expect(errorListeners()).toEqual(errorsBefore);
+  });
+
+  it("sends SIGKILL to an osascript that ignores SIGTERM after a short grace, then ends by the signal (R2 K4)", async () => {
+    await settled();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const run = hangingScript(["SIGKILL"]);
+      const outcome = GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx).then(() => "resolved", (error: Error) => error);
+      await run.started;
+      process.emit("SIGTERM", "SIGTERM");
+      expect(run.child!.kills).toEqual(["SIGTERM"]);
+      await vi.advanceTimersByTimeAsync(499);
+      expect(run.child!.kills).toEqual(["SIGTERM"]);
+      expect(kill).not.toHaveBeenCalled(); // Summon waits for osascript to end before it ends itself
+      await vi.advanceTimersByTimeAsync(1);
+      expect(run.child!.kills).toEqual(["SIGTERM", "SIGKILL"]);
+      expect(String(await outcome)).toMatch(/interrupted/);
+      expect(kill.mock.calls).toEqual([[process.pid, "SIGTERM"]]);
+      expect(existsSync(setupFile())).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a signal to the process group, which ends osascript too, ends the launch once by that signal (R2 K4)", async () => {
+    await settled();
+    const before = counts();
+    const run = hangingScript([]); // the stop request is not what ends it: the group signal is
+    const outcome = GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx).then(() => "resolved", (error: Error) => error);
+    await run.started;
+    process.emit("SIGINT", "SIGINT");
+    run.child!.emit("exit", null, "SIGINT");
+    expect(String(await outcome)).toMatch(/interrupted/);
+    expect(kill.mock.calls).toEqual([[process.pid, "SIGINT"]]);
+    expect(existsSync(setupFile())).toBe(false);
+    expect(stderrText()).not.toContain("Is Ghostty running?");
+    await settled();
+    expect(counts()).toEqual(before);
+  });
+
+  it("a successful run prints the success line, keeps the file and passes the 30 s bound to the run (R2 K4)", async () => {
+    await settled();
+    const before = counts();
+    let options: Record<string, unknown> | undefined;
+    mockExecFile.mockImplementation((file: string, args: string[], opts: Record<string, unknown>, callback: Callback) => {
+      options = opts;
+      return execFileFromSync(() => "")(file, args, opts, (error, stdout) => callback(error, stdout, "osascript: a warning\n"));
+    });
+    await GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx);
+    expect(options?.["timeout"]).toBe(30_000);
+    expect(stderrText()).toContain("✓ Workspace ready.\n");
+    // osascript's own stderr still reaches the terminal, as execFileSync passed it through.
+    expect(stderrText()).toContain("osascript: a warning\n");
+    expect(existsSync(setupFile())).toBe(true);
+    expect(kill).not.toHaveBeenCalled();
+    await settled();
+    expect(counts()).toEqual(before);
+  });
+
+  it("a run that hit its 30 s bound (killed by execFile, no signal to Summon) is the timeout failure, not an interrupt (R2 K4)", async () => {
+    await settled();
+    const before = counts();
+    mockExecFile.mockImplementation((_file: string, _args: string[], _opts: Record<string, unknown>, callback: Callback) =>
+      fakeChild(() => setImmediate(() => callback(Object.assign(new Error("Command failed: osascript"), { code: null, killed: true, signal: "SIGTERM" }), "", ""))));
+    await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx)).rejects.toThrow("Ghostty did not respond within 30 seconds");
+    expect(stderrText()).toContain("Is Ghostty running?");
+    expect(existsSync(setupFile())).toBe(false);
+    expect(kill).not.toHaveBeenCalled();
+    await settled();
+    expect(counts()).toEqual(before);
   });
 
   it("a timeout is still a failure, not an interrupt", async () => {
