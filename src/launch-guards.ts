@@ -95,8 +95,9 @@ export async function confirmDangerousCommands(
   const shown = ([key, value]: [string, string]): string => `  ${escapeControlChars(key)} = ${escapeControlChars(value)}`;
   warn(`config contains commands with shell metacharacters:\n${dangerous.map(shown).join("\n")}`);
 
-  for (const [key, value] of dangerous) {
-    const answer = await promptLower(`${shown([key, value])}\nContinue? [y/N/s(kip pane)] `);
+  // WB D5: the warning above lists each command; each question names its key only, so no entry is printed twice.
+  for (const [key] of dangerous) {
+    const answer = await promptLower(`Continue with ${escapeControlChars(key)}? [y/N/s(kip pane)] `);
     if (answer === "s" || answer === "skip") {
       skipped.add(key);
     } else if (answer === "y" || answer === "yes") {
