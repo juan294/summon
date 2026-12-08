@@ -43,15 +43,34 @@ describe("GhosttyWorkspace sweep of unread setup scripts (SE-M2)", () => {
     expect(existsSync(old)).toBe(false);
   });
 
-  it("keeps a fresh setup script (a launch in progress), the current launch's script, and a Rex launch's files", () => {
+  it("keeps a fresh setup script (a launch in progress) and a Rex launch's files", () => {
     const fresh = writeSetup(FRESH, 5_000);
-    const current = writeSetup(CURRENT, HOUR);
     const rex = writeSetup(REX, HOUR);
     writeLaunchManifest({ version: 1, launchId: REX, project: "chapa", directory: "/tmp/chapa", layout: "minimal", panes: ["editor"], paneOrder: ["editor"], blockLabels: { editor: "editor" }, backend: "rex", server: "unix:///tmp/rex.sock", startedAt: "2026-10-29T08:00:00.000Z" });
     GhosttyWorkspace.sweepLaunches!("chapa", CURRENT);
     expect(existsSync(fresh)).toBe(true);
-    expect(existsSync(current)).toBe(true);
     expect(existsSync(rex)).toBe(true);
+  });
+
+  // WB L1: the current record's launch gets the same age rule; its root shell never read the file, which still holds the
+  // workspace environment. A fresh one (the launch that just published) is never raced.
+  it("removes the current launch's unread setup script once it is older than the bound, and keeps it while fresh", () => {
+    const current = writeSetup(CURRENT, 5_000);
+    GhosttyWorkspace.sweepLaunches!("chapa", CURRENT);
+    expect(existsSync(current)).toBe(true);
+    writeSetup(CURRENT, HOUR);
+    GhosttyWorkspace.sweepLaunches!("chapa", CURRENT);
+    expect(existsSync(current)).toBe(false);
+  });
+
+  it("never removes the current launch's liveness pair, whatever the age of its setup script", () => {
+    writeSetup(CURRENT, HOUR);
+    const { pid, active } = launchArtifactPaths("chapa", CURRENT);
+    writeFileSync(pid, "999999\n");
+    writeFileSync(active, `${CURRENT}\n`);
+    GhosttyWorkspace.sweepLaunches!("chapa", CURRENT);
+    expect(existsSync(pid)).toBe(true);
+    expect(existsSync(active)).toBe(true);
   });
 
   it("does not count a setup script as a launch file pair, and --orphans reports it on its own line", () => {
