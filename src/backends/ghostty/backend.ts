@@ -155,27 +155,47 @@ class LaunchInterrupted extends Error {
  * While the signals are held, a write error on stdout or stderr (EIO on a hung-up terminal, reported asynchronously) is
  * ignored, so it cannot end the process with an uncaught error before the held signal ends it.
  */
+/** Launches whose hold is not released yet. They share one set of listeners: launches can overlap, because a hold is
+ * released two check phases after its run. */
+let interruptHolds = 0;
+/** Bumped by a raise, so a hold taken before it never releases a later one. */
+let holdGeneration = 0;
+
+function onHeldSignal(signal: NodeJS.Signals): void {
+  raiseHeld(signal as InterruptSignal);
+}
+
+function removeHeldListeners(): void {
+  for (const signal of INTERRUPT_SIGNALS) process.removeListener(signal, onHeldSignal);
+  process.stdout.removeListener("error", ignoreWriteError);
+  process.stderr.removeListener("error", ignoreWriteError);
+}
+
+// With its listeners gone, the signal has its default action again: the process ends with its usual status.
+function raiseHeld(signal: InterruptSignal): void {
+  if (interruptHolds > 0) removeHeldListeners();
+  interruptHolds = 0;
+  holdGeneration++;
+  process.kill(process.pid, signal);
+}
+
 function holdInterrupts(): { raise(signal: InterruptSignal): void; settle(): void } {
+  if (interruptHolds === 0) {
+    for (const signal of INTERRUPT_SIGNALS) process.on(signal, onHeldSignal);
+    process.stdout.on("error", ignoreWriteError);
+    process.stderr.on("error", ignoreWriteError);
+  }
+  interruptHolds++;
+  const generation = holdGeneration;
   let held = true;
   const release = (): void => {
-    if (!held) return;
+    // A raise already removed the listeners and reset the count.
+    if (!held || generation !== holdGeneration) return;
     held = false;
-    for (const signal of INTERRUPT_SIGNALS) process.removeListener(signal, onSignal);
-    process.stdout.removeListener("error", ignoreWriteError);
-    process.stderr.removeListener("error", ignoreWriteError);
+    interruptHolds--;
+    if (interruptHolds === 0) removeHeldListeners();
   };
-  // With its listeners gone, the signal has its default action again: the process ends with its usual status.
-  const raise = (signal: InterruptSignal): void => {
-    release();
-    process.kill(process.pid, signal);
-  };
-  function onSignal(signal: NodeJS.Signals): void {
-    raise(signal as InterruptSignal);
-  }
-  for (const signal of INTERRUPT_SIGNALS) process.on(signal, onSignal);
-  process.stdout.on("error", ignoreWriteError);
-  process.stderr.on("error", ignoreWriteError);
-  return { raise, settle: () => { setImmediate(() => setImmediate(release)); } };
+  return { raise: raiseHeld, settle: () => { setImmediate(() => setImmediate(release)); } };
 }
 
 function executeScript(script: string, inventory: PaneDescriptor[], targetLabel?: string): NativeMetadata | undefined {

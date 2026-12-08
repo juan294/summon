@@ -127,6 +127,42 @@ describe("root pane setup script (SE-M2)", () => {
     return "";
   };
 
+  it("shares one listener per signal across launches whose holds overlap, and removes them after the last one settles", async () => {
+    await settled();
+    const before = counts();
+    const errorsBefore = errorListeners();
+    mockExecFileSync.mockReturnValue("");
+    // Twelve launches with no turn of the event loop between them: their holds overlap (the release waits two turns).
+    for (let i = 0; i < 12; i++) await GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx);
+    expect(counts()).toEqual(plusOne(before));
+    expect(errorListeners()).toEqual({ out: errorsBefore.out + 1, err: errorsBefore.err + 1 });
+    await settled();
+    expect(counts()).toEqual(before);
+    expect(errorListeners()).toEqual(errorsBefore);
+  });
+
+  it("keeps a later launch's listeners when the release of an interrupted launch comes after it started", async () => {
+    await settled();
+    const before = counts();
+    let during: Record<string, number> | undefined;
+    // The first launch is interrupted (the mocked kill leaves the process alive); the second starts at once.
+    mockExecFileSync.mockImplementationOnce(interruptWith("SIGINT"));
+    await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx)).rejects.toThrow();
+    mockExecFileSync.mockImplementation((_bin: string, _args: string[], opts?: { input?: string }) => {
+      if (opts?.input?.includes("new surface configuration")) during = counts();
+      return "";
+    });
+    // One turn later, so the second hold is released one turn after the first launch's leftover release.
+    await turn();
+    await GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx);
+    expect(during).toEqual(plusOne(before));
+    // The first launch's leftover release runs in the next turn: it must not take the second launch's listeners away.
+    await turn();
+    expect(counts()).toEqual(plusOne(before));
+    await settled();
+    expect(counts()).toEqual(before);
+  });
+
   it.each(SIGNALS)("is removed when %s interrupts the script, and the signal then ends the process", async (signal) => {
     await settled();
     const before = counts();
