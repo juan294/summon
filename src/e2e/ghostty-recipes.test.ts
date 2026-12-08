@@ -13,7 +13,7 @@ import { cliBuild } from "../fixtures/cli-builds.js";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const docs = () => readFileSync(join(ROOT, "docs/ghostty.md"), "utf8");
 const BUNDLE_COMMAND = "env '/Applications/Ghostty.app/Contents/MacOS/ghostty' +ssh -- dev-host";
-const SHELL_BASE = "layout=cli\neditor=vi\nsidebar=\n";
+const SHELL_BASE = "layout=cli\neditor=vi\n";
 const TREE_BASE = "tree=editor | remote / shell\npane.editor=vi\n";
 const recipes = [
   { name: "shell PATH", command: "ghostty +ssh -- dev-host", project: SHELL_BASE + "shell=ghostty +ssh -- dev-host\n" },

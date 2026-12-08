@@ -194,7 +194,7 @@ async function main(): Promise<void> {
       const isDirectoryTarget = parsed.subcommand !== undefined && !isCommand(parsed.subcommand);
       if (parsed.subcommand === undefined || isDirectoryTarget) {
         console.log("Press Ctrl+C at any time to skip setup. Re-run later with: summon setup");
-        // UX-L5 (N3): a skip (Ctrl+C, Esc or EOF at any wizard prompt) exits 130 and counts as setup, so the wizard
+        // UX-L5 (N3): a skip (Ctrl+C or EOF at any wizard prompt) exits 130 and counts as setup, so the wizard
         // does not return on every run. A crash exits 1 and writes nothing; a completed wizard has already saved, and
         // markFirstRunSkipped never touches an existing config file. An exit hook, because the wizard's grid builder
         // exits 130 itself (its callers in the monitor and `session` treat a thrown cancel differently).

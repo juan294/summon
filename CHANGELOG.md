@@ -12,10 +12,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The README is now a short overview: install, first run and links. The commands, flags, config keys, environment variables and trust model it listed are in the user manual and the Rex and Ghostty guides, and `SECURITY.md` links the manual's trust section. The Ghostty guide now explains `--clean`, which the README described as on by default; it has been off by default since #362.
 - `CONTRIBUTING.md` names Node 24 (`.nvmrc`) as the development line, because tsup 9 and ESLint 10 declare newer Node ranges than the published `>=22.12` floor, and shows how to check the floor with the built CLI.
 - Development tooling moved to Vitest 5 and `@vitest/coverage-v8` 5, ESLint 10.16, typescript-eslint 8.74 and Vite 8.4.1. Summon still has no runtime dependencies.
+- `--dry-run` previews launches only: a launch target, `open`, `switch` and a session launch. Every other command refuses it with exit 1 and changes nothing. `--json` and `--names` on a command that ignores them print a "has no effect" warning.
+- Commands that only read no longer create `~/.config/summon/config` and `projects`, and a write creates only the file it changes. The welcome wizard now shows on the first interactive launch even after `summon list` or `summon status`, and skipping it with Ctrl+C or EOF at a prompt counts as setup. A run whose stdin or stdout is not a terminal never starts the wizard: `summon . > log` with no editor configured reports "No editor configured" instead of waiting for hidden input.
+- `summon doctor` writes its report to stdout, so `summon doctor > report.txt` and `summon doctor | pbcopy` capture it. The exit code is unchanged (2 when issues are found), and warnings stay on stderr.
+- Color is decided for each output stream: an error redirected to a file has no escape codes, and an error keeps its color when only stdout is piped. `FORCE_COLOR` turns color on for any value except `0` and `false`. `NO_COLOR` still wins.
+- Workspace env keys that start with `REX_` or `SUMMON_` are ignored with a warning, from machine config, `.summon` or `--env`. They replaced the values Rex and Summon give each pane, so status and adoption could read the wrong session.
+- A command or env value that holds a control character is refused, with an error that names the key and where it came from. A tab stays allowed, and a command can still hold the newline that the metacharacter prompt asks about. Under Rex, a pane command with a tab is refused before the launch (v2.2.2 known issue 4); Ghostty still accepts it.
+- A `.summon` file that is not a regular file (a FIFO or a device) or is larger than 1 MiB is refused instead of hanging a launch, `summon trust`, `summon ports` or `summon doctor`. `summon session --all` skips such a project and continues. A symlink to a regular file still works.
+- A session file can still be a symlink, but its target must be a regular file of at most 1 MiB, and each line that is not a comment must be a valid project name. Other files are refused.
+- `summon add` warns when a project name is also a subcommand, such as `status`, and says to launch it with `summon open <name>`.
+- Usage errors point to the command's own help (`Run 'summon set --help'`). An unknown flag gets one help hint and Summon's wording instead of Node's. Config and session warnings use the `summon: warning:` prefix.
+- The status dashboard footer is the same in every mode and always shows `r refresh`. When the terminal does not report whether the dashboard is visible, the `?` help says that it refreshes every 3 s, also while it is hidden.
+- Help aligns the command descriptions in one column, lists `new-tab` among the config keys, shows `env.<KEY>` in `summon set --help` and `--detach-tab` under the `keybindings` options.
+- A lock timeout names the lock it waited for (status record, launch, trust or config), and a status record warning names the record file.
+
+### Fixed
+
+- `summon clean -n`, `remove -n`, `layout delete -n`, `session remove -n` and `doctor --fix -n` did the real, unrecoverable work. They now refuse `--dry-run`.
+- Layout completion in zsh and bash lists custom layouts again: `summon layout list --names` was rejected by the argument parser.
+- Fish completes project names and directories as the first word, projects after `remove`, and the sub-actions zsh and bash already had. Bash offers a command's own flags (`doctor --fix`, `keybindings --vim`, `session --all`).
+- The selected row of the status dashboard stays highlighted across colored text. The arrow keys work when the terminal is in application cursor mode, and a terminal under 5 rows shows "Terminal too short" instead of a frame that scrolls.
+- `B` and `BACK` go back on every setup wizard step, as `b` and `back` did.
+- `summon inspect` reads live ports by the same rule as `summon ports` (v2.2.2 known issue 8): a pane without live ports is a note for that pane and no longer hides the other panes. After a read times out, inspect does not ask the later panes for it and says how many it skipped, so a stuck server no longer holds the command for minutes.
+- `summon focus`, `inspect` and `title` for a project that was never launched print one message for both backends; Rex users no longer get Ghostty advice. A launch whose answer was lost is named as unverified, with a pointer to `summon status` and `summon clean <project> --orphans`.
+- `summon clean --orphans` and late adoption no longer remove a Rex launch that another process is still starting. `clean --orphans` lists it as in progress.
+- An `on-stop` hook runs once when a workspace ends (v2.2.2 known issue 1). It ran twice in bash and zsh after a hangup. A `!` in the hook is no longer subject to history expansion.
+- A path to a registered project typed in another letter case or through a symlink launches under the registered name (v2.2.2 known issue 3). Directories that differ only in case on a case-sensitive volume stay separate.
+- An unregistered recorded workspace opened from the `summon open` picker or the dashboard keeps its recorded name (v2.2.2 known issue 2).
+- `summon open --dry-run` shows the rows of the real picker in the same order and takes the same decision (v2.2.2 known issues 5 and 7): a running workspace previews a switch, also with `--new-window`, a workspace in another checkout previews the refusal with exit 2, and every unverified launch has its own row.
+- A status record that exists but cannot be read no longer hides the project. `summon status`, the dashboard, `focus`, `inspect`, `title`, `open` and `clean` show it as `unknown` with the fix: `run summon '<directory>' to replace it`.
+- The Starship preset calls stop after 5 s; a launch continues without the preset and removes a half-written preset file.
+- Ghostty root-pane setup files of earlier launches that the pane never read are removed after ten minutes. `summon clean --orphans` reports them.
+- `summon --names` (and `--json`, `--orphans`) without a command says "has no effect without a command" instead of naming an empty command.
 
 ### Security
 
 - Updated `minimatch` and `cross-spawn`, reached only through ESLint, to patched releases for GHSA-3924-r96c-gp9w, GHSA-ghv9-86vm-4v8m and GHSA-m6qr-m48x-3xhh.
+- The Ghostty root pane no longer types one `export` line per workspace variable, which the shell saved in its history. The variables, the bootstrap and the cleanup trap are in a per-launch setup file (mode 600, in a 700 directory) that the pane sources with one fixed line and then removes. Under fish, the typed line and the file use fish syntax.
+- The completion scripts keep only valid project and session names, and bash and fish also keep only valid layout names. A name with shell syntax, such as a hand-made layout file with a quote or `$(...)`, could run code when bash or fish completed it. zsh never evaluates the names it offers.
+- Commit subjects, branch names and file names in `summon briefing`, `summon snapshot show` and the dry-run header are shown with control and bidi characters escaped, so a repository cannot retitle the terminal or rewrite lines. Config warnings escape the config text the same way. A `|` in a commit subject no longer shifts text into the author in the briefing.
 
 ## [2.2.2] - 2026-11-25
 

@@ -118,12 +118,11 @@ Validation distinguishes deterministic behavior from native observations. A 30-s
 
 Ghostty 1.4 adds `ghostty +ssh`. Summon passes this explicit pane command through its existing command handling; it does not replace ordinary `ssh` commands automatically. `dev-host` below is an example SSH alias, not a host contacted during validation.
 
-For a local editor, plain sidebar and remote shell pane, put this in the project's `.summon`:
+For a local editor and a remote shell pane, put this in the project's `.summon` (an empty `sidebar=` counts as unset, so the machine config or the default `lazygit` applies; pass `--sidebar ""` for a plain-shell sidebar on one launch):
 
 ```ini
 layout=cli
 editor=vi
-sidebar=
 shell=ghostty +ssh -- dev-host
 ```
 
