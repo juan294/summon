@@ -38,15 +38,17 @@ export async function handleAddCommand({ args }: CommandContext): Promise<void> 
   }
   const resolved = expandHome(path);
   const pathExists = existsSync(resolved);
+  // WB M1: the directory is printed with its controls and bidi overrides escaped; the registry keeps it as given.
+  const shown = escapeControlChars(resolved);
   if (!pathExists) {
-    warn(`path does not exist: ${resolved}`);
+    warn(`path does not exist: ${shown}`);
   }
   addProject(name, resolved);
   // UX-M1 (#395): distinguish between clean registration and registration with a warning
   if (pathExists) {
-    console.log(`${sym.ok} Registered: ${name} → ${resolved}`);
+    console.log(`${sym.ok} Registered: ${name} → ${shown}`);
   } else {
-    console.log(`${sym.warn} Registered with warning: ${name} → ${resolved} (path does not exist)`);
+    console.log(`${sym.warn} Registered with warning: ${name} → ${shown} (path does not exist)`);
   }
 }
 
@@ -85,7 +87,8 @@ export async function handleListCommand({ values }: Pick<CommandContext, "values
 
   console.log("Registered projects:");
   for (const [name, path] of projects) {
-    console.log(`  ${name} → ${path}`);
+    // WB M1: the registry is a hand-editable file; names and directories print escaped.
+    console.log(`  ${escapeControlChars(name)} → ${escapeControlChars(path)}`);
   }
 }
 
@@ -161,7 +164,7 @@ async function launchProject(directory: string, overrides: CommandContext["overr
 }
 
 export async function handleOpenCommand({ args, overrides }: CommandContext): Promise<void> {
-  // UX-M1: a dry run reads the same rows from the records alone: it reconciles nothing and runs no Rex command.
+  // UX-M1, WB I1: a dry run reads the same rows as a real run, Rex included, but reconciles nothing, so it writes nothing.
   const dryRun = overrides.dryRun === true;
   if (args.length > 0) {
     const target = projectArgOrExit(args, 1, "Usage: summon open [project]");

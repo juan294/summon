@@ -58,7 +58,7 @@ vi.mock("./snapshot.js", async (original) => ({
   writeSnapshotFile: (snapshot: unknown) => snapshotMocks.writeSnapshotFile(snapshot),
 }));
 
-const { compareStatuses, recordedProjectNames, readMaySpawn, statusesMaySpawn, readStatus, readAllStatuses, readProjectStatus, getGitBranch, resetRexBinaryMemo } = await import("./status.js");
+const { compareStatuses, readMaySpawn, statusesMaySpawn, readStatus, readAllStatuses, readProjectStatus, getGitBranch, resetRexBinaryMemo } = await import("./status.js");
 const { writeStatus, publishStatus, parseWorkspaceStatus, readStatusRecord, withOwnedRecord, statusTestHooks, removeLaunchFileSet } = await import("./status-record.js");
 const { NO_LIVE_PANES } = await import("./backends/rex/status.js");
 const { launchArtifactFiles } = await import("./launch-identity.js");
@@ -1440,15 +1440,6 @@ describe("readAllStatuses discovery of unverified launches (plan P13 §6)", () =
     };
   }
 
-  // BE-L1 follow-up: every project a status read can list a row for, including one whose only file is an unreadable record.
-  it("names every project with a record, launches or an unreadable record, once each, for a preview", () => {
-    writeLaunchManifest({ ...manifest("demo", GEN_A), directory: "/first/demo" });
-    writeLaunchManifest({ ...manifest("demo", GEN_B), directory: "/second/demo" });
-    writeStatus(makeStatus({ project: "kept" }));
-    writeFileSync(join(TEST_STATUS_DIR, "lone.json"), "{");
-    expect(recordedProjectNames().sort()).toEqual(["demo", "kept", "lone"]);
-  });
-
   it("readProjectStatus resolves one project the same way: the unverified row for a manifest without a record, null for nothing", () => {
     mkdirSync(TEST_STATUS_DIR, { recursive: true });
     writeLaunchManifest(manifest("orphan", GEN_A));
@@ -1514,6 +1505,53 @@ describe("readAllStatuses discovery of unverified launches (plan P13 §6)", () =
       expect(readProjectStatus("byhand", RECONCILE)).toMatchObject({ project: "byhand", state: "unknown", reason });
     } finally {
       stderr.mockRestore();
+    }
+  });
+
+  // WB M3: without a usable recorded directory, the registered one is the fix (absolute, display-safe, shell-quoted).
+  it.each([
+    ["{", "/Users/me/reg it's", "record unreadable; run summon '/Users/me/reg it'\\''s' to replace it"],
+    [JSON.stringify({ ...makeStatus({ project: "reg", directory: "relative/dir" }), version: 2 }), "/Users/me/reg", "record unreadable; run summon '/Users/me/reg' to replace it"],
+    [JSON.stringify({ ...makeStatus({ project: "reg", directory: "/recorded/dir" }), version: 2 }), "/Users/me/reg", "record unreadable; run summon '/recorded/dir' to replace it"],
+    ["{", "/tmp/x\u001b[2Jy", "record unreadable; launch reg again to replace it"],
+    ["{", "relative/reg", "record unreadable; launch reg again to replace it"],
+  ])("an unreadable record of a registered project (case %#) names the registered directory when its own is unusable (WB M3)", (raw, registered, reason) => {
+    const configDir = join(tmpdir(), `summon-config-test-${process.pid}`);
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      mkdirSync(TEST_STATUS_DIR, { recursive: true });
+      mkdirSync(configDir, { recursive: true });
+      writeFileSync(join(configDir, "projects"), `reg=${registered}\n`);
+      writeFileSync(join(TEST_STATUS_DIR, "reg.json"), raw);
+      expect(readProjectStatus("reg", RECONCILE)).toMatchObject({ project: "reg", state: "unknown", reason, cause: "record-unreadable" });
+    } finally {
+      stderr.mockRestore();
+      rmSync(join(configDir, "projects"), { force: true });
+    }
+  });
+
+  it("reads the registry by config.ts's rule, without loading config.ts (WB M3 parity)", async () => {
+    const { readKVFromString } = await import("./config.js");
+    const { parseRegistry } = await import("./status-record.js");
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      for (const content of ["", "\n\n", "a=/x\r\nb = /y z \r# c=/no\n  # d=/no\nmalformed\ne=/p=q\na=/later\n=/empty\n  f  =  /sp  \n"]) {
+        expect(parseRegistry(content)).toEqual(readKVFromString(content));
+      }
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("falls back to the project's name when the registry is not a regular file (WB M3)", () => {
+    const configDir = join(tmpdir(), `summon-config-test-${process.pid}`);
+    mkdirSync(join(configDir, "projects"), { recursive: true });
+    try {
+      mkdirSync(TEST_STATUS_DIR, { recursive: true });
+      writeFileSync(join(TEST_STATUS_DIR, "reg.json"), "{");
+      expect(readProjectStatus("reg", RECONCILE)).toMatchObject({ reason: "record unreadable; launch reg again to replace it" });
+    } finally {
+      rmSync(join(configDir, "projects"), { recursive: true, force: true });
     }
   });
 

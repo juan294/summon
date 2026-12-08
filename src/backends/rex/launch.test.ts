@@ -905,6 +905,16 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     expect(cli.calls).toEqual([]);
   });
 
+  it("names an unconfirmed launch as in progress while the project's launch lock is live, never as never confirmed (WB L2)", () => {
+    writeLaunchManifest(manifestFor());
+    const cli = fakeCli({ "ls": () => ok("ls", { sessions: [] }) });
+    const held = withFileLock(launchLockFile("chapa"), "launch", () => adoptOrphans("chapa", depsFor({ [SERVER]: cli })));
+    expect(held).toEqual([`earlier launch ${ID} of chapa: a launch of chapa is in progress; left in place`]);
+    expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
+    // The lock released: the same launch is reported as before.
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([`earlier launch ${ID} of chapa never confirmed its session; summon clean --orphans names it`]);
+  });
+
   it("reports an absent token, a malformed pane file and a foreign pane file without touching them", async () => {
     writeLaunchManifest(manifestFor());
     const cli = fakeCli({ "ls": () => ok("ls", { sessions: [] }) });

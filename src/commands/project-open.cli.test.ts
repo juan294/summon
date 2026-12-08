@@ -7,7 +7,7 @@ import { cliBuild } from "../fixtures/cli-builds.js";
 import { writeFakeRex } from "../fixtures/fake-rex.js";
 
 // UX-M1: `summon open --dry-run` through the bundled CLI under a synthetic HOME. Its picker lists the rows the real
-// picker lists, in the real order, with states taken from the records alone; it runs no `rex` and writes nothing.
+// picker lists, in the real order, with the states a real read gives (WB I1: Rex is asked, read-only); it writes nothing.
 let tempRoot = "";
 let cli = "";
 let caseIndex = 0;
@@ -24,6 +24,41 @@ const REX_IDENTITY = {
   blocks: [{ name: "editor", blockId: "block:0000aaaa-0000-0000-0000-000000000010", label: "editor" }],
 };
 
+/** Another session of the same server, for a second Rex record. */
+const SESSION_2 = "session:0000aaaa-0000-0000-0000-000000000003";
+const ROOT_2 = "block:0000aaaa-0000-0000-0000-000000000030";
+const REX_IDENTITY_2 = { ...REX_IDENTITY, sessionId: SESSION_2, rootBlockId: ROOT_2, blocks: [{ name: "editor", blockId: ROOT_2, label: "editor" }] };
+
+/** The fake Rex server's sessions: each present session id with the blocks its `session.view` shows. */
+type RexServer = Record<string, string[]>;
+
+/** The default server: gamma's session is running; beta's (REX_IDENTITY_2) is gone. */
+const DEFAULT_SERVER: RexServer = { [REX_IDENTITY.sessionId]: [REX_IDENTITY.rootBlockId] };
+
+/**
+ * A fake `rex` that answers the reads a status read makes (`ls`, `session.view`, a block's `program_status`) from
+ * `server`; any other operation marks `mutated` and fails, so a dry run that changes Rex is caught.
+ */
+function fakeRexBody(server: RexServer, mutated: string, calls: string): string {
+  return [
+    "const fs = require('node:fs');",
+    `const server = ${JSON.stringify(server)};`,
+    "const a = process.argv.slice(2);",
+    `fs.appendFileSync(${JSON.stringify(calls)}, a.join(' ') + '\\n');`,
+    "let input = ''; try { input = fs.readFileSync(0, 'utf8'); } catch {}",
+    "if (a.includes('ls')) { console.log(JSON.stringify({ sessions: Object.keys(server).map((id) => ({ session_id: id, label: 'x' })) })); process.exit(0); }",
+    "if (a.includes('session.view')) {",
+    "  const id = JSON.parse(input || '{}').session_id;",
+    "  if (!server[id]) { console.error('session not found'); process.exit(1); }",
+    "  console.log(JSON.stringify({ session_id: id, label: 'x', revision: 1, windows: [{ window_id: 'window:0000aaaa-0000-0000-0000-000000000002', label: 'x', layers: [{ layer_id: 'l', kind: 'tiled', bounds: [0, 0, 1, 1], layout: null, blocks: server[id].map((b) => ({ block_id: b, host_id: 'host-1' })) }] }] }));",
+    "  process.exit(0);",
+    "}",
+    "if (a.includes('program_status')) { console.log(JSON.stringify({})); process.exit(0); }",
+    `fs.writeFileSync(${JSON.stringify(mutated)}, a.join(' '));`,
+    "process.exit(1);",
+  ].join("\n") + "\n";
+}
+
 function record(project: string, directory: string, startedAt: string, extra: Record<string, unknown>): string {
   return JSON.stringify({ project, directory, pid: 1, startedAt, layout: "minimal", panes: ["editor"], source: "summon", version: 1, ...extra });
 }
@@ -39,21 +74,22 @@ function tree(dir: string): string[] {
   return entries.sort();
 }
 
-type Run = { status: number | null; stdout: string; stderr: string; rexCalled: boolean; wrote: boolean };
+/** `rexMutated`: the run asked Rex for anything but a read; `rexCalls`: every `rex` argv it ran. */
+type Run = { status: number | null; stdout: string; stderr: string; rexMutated: boolean; rexCalls: string[]; wrote: boolean };
 
 /** The sandbox a seed writes into: `root` holds the project folders, `status` the records, `projects` the registry. */
 interface Sandbox { root: string; status: string; register(entries: Array<[name: string, dir: string]>): void }
 
 /**
- * Registered: alpha (never launched), beta (a Rex record that ended), gamma (a Rex record without an end: live as
- * recorded). Recorded but unregistered: delta (a Ghostty record whose launch sidecars are gone: stopped) and echo (a
+ * Registered: alpha (never launched), beta (a Rex record that ended; its session is gone), gamma (a Rex record whose
+ * session is running). Recorded but unregistered: delta (a Ghostty record whose launch sidecars are gone: stopped) and echo (a
  * Rex record without an identity: unknown, as every reader treats it); zeta (a stopped Ghostty record in delta's
  * folder, so its recorded name differs from the folder name).
  */
 function seedDefault({ root, status, register }: Sandbox): void {
   for (const name of ["alpha", "beta", "gamma", "delta"]) mkdirSync(join(root, name));
   register(["alpha", "beta", "gamma"].map((name) => [name, join(root, name)]));
-  writeFileSync(join(status, "beta.json"), record("beta", join(root, "beta"), "2026-12-01T10:00:00.000Z", { backend: "rex", rex: REX_IDENTITY, endedAt: "2026-12-01T11:00:00.000Z" }));
+  writeFileSync(join(status, "beta.json"), record("beta", join(root, "beta"), "2026-12-01T10:00:00.000Z", { backend: "rex", rex: REX_IDENTITY_2, endedAt: "2026-12-01T11:00:00.000Z" }));
   writeFileSync(join(status, "gamma.json"), record("gamma", join(root, "gamma"), new Date(Date.now() - 60_000).toISOString(), { backend: "rex", rex: REX_IDENTITY }));
   writeFileSync(join(status, "delta.json"), record("delta", join(root, "delta"), "2026-12-02T10:00:00.000Z", { backend: "ghostty", launchId: "00000000-0000-4000-8000-000000000001" }));
   writeFileSync(join(status, "zeta.json"), record("zeta", join(root, "delta"), "2026-12-01T09:00:00.000Z", { backend: "ghostty", launchId: "00000000-0000-4000-8000-000000000002" }));
@@ -75,11 +111,12 @@ function pickerRows(stdout: string): string[] {
   return stdout.split("\n").filter((line) => /^\s+\d+\s{2}/.test(line)).map((line) => line.trim().split(/\s+/).slice(0, 4).join(" "));
 }
 
-function runOpen(args: string[], answer: string, seed: (sandbox: Sandbox) => void = seedDefault): Run {
+function runOpen(args: string[], answer: string, seed: (sandbox: Sandbox) => void = seedDefault, server: RexServer = DEFAULT_SERVER): Run {
   const root = join(tempRoot, `case-${caseIndex++}`);
   const home = join(root, "home");
   const binDir = join(root, "bin");
-  const marker = join(root, "rex-called");
+  const marker = join(root, "rex-mutated");
+  const callLog = join(root, "rex-calls");
   const status = join(home, ".config", "summon", "status");
   mkdirSync(status, { recursive: true });
   mkdirSync(binDir, { recursive: true });
@@ -89,7 +126,7 @@ function runOpen(args: string[], answer: string, seed: (sandbox: Sandbox) => voi
     writeFileSync(join(home, ".config", "summon", "projects"), entries.map(([name, dir]) => `${name}=${dir}\n`).join(""));
   register([]);
   seed({ root, status, register });
-  writeFakeRex(join(binDir, "rex"), `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "x"); process.exit(1);\n`);
+  writeFakeRex(join(binDir, "rex"), fakeRexBody(server, marker, callLog));
   const before = tree(home);
   const result = spawnSync(process.execPath, [cli, "open", ...args], {
     encoding: "utf-8",
@@ -99,19 +136,21 @@ function runOpen(args: string[], answer: string, seed: (sandbox: Sandbox) => voi
     timeout: 30_000,
   });
   const after = tree(home);
-  return { status: result.status, stdout: result.stdout, stderr: result.stderr, rexCalled: existsSync(marker), wrote: after.join("\n") !== before.join("\n") };
+  const rexCalls = existsSync(callLog) ? readFileSync(callLog, "utf-8").split("\n").filter(Boolean) : [];
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr, rexMutated: existsSync(marker), rexCalls, wrote: after.join("\n") !== before.join("\n") };
 }
 
 describe("summon open --dry-run (UX-M1)", () => {
-  it("lists live rows first, as the real picker does, and predicts the switch without running rex or writing", () => {
+  it("lists live rows first, as the real picker does, and predicts the switch reading Rex without changing it or writing", () => {
     const run = runOpen(["--dry-run"], "1");
     expect(run.status, run.stderr).toBe(0);
     expect(pickerRows(run.stdout)).toEqual(["1 ● gamma active", "2 ○ alpha stopped", "3 ○ beta stopped", "4 ○ delta stopped", "5 ○ zeta stopped", "6 ○ echo unknown"]);
     expect(run.stdout).toContain("1 active / 6 total");
-    expect(run.stdout).toContain("-- summon dry-run: a real run switches to [gamma] (as recorded; a dry run asks Rex nothing) and launches nothing");
+    expect(run.stdout).toContain("-- summon dry-run: a real run switches to [gamma] and launches nothing");
+    expect(run.stdout).not.toContain("as recorded");
     expect(run.stdout).not.toContain("-- Target:");
     expect(run.stderr).not.toContain("is recorded but not registered");
-    expect(run.rexCalled).toBe(false);
+    expect(run.rexMutated).toBe(false);
     expect(run.wrote).toBe(false);
   });
 
@@ -119,7 +158,7 @@ describe("summon open --dry-run (UX-M1)", () => {
     const run = runOpen(["--dry-run"], "4");
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toContain(`-- Target: ${join(tempRoot, `case-${caseIndex - 1}`, "delta")}`);
-    expect(run.rexCalled).toBe(false);
+    expect(run.rexMutated).toBe(false);
     expect(run.wrote).toBe(false);
   });
 
@@ -129,7 +168,7 @@ describe("summon open --dry-run (UX-M1)", () => {
     expect(run.status, run.stderr).toBe(2);
     expect(run.stdout).toContain("-- summon dry-run: a real run refuses: [echo] could not be verified:");
     expect(run.stdout).not.toContain("-- Target:");
-    expect(run.rexCalled).toBe(false);
+    expect(run.rexMutated).toBe(false);
     expect(run.wrote).toBe(false);
   });
 
@@ -138,7 +177,7 @@ describe("summon open --dry-run (UX-M1)", () => {
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toContain("SUMMON_TAB_TITLE=zeta");
     expect(run.stdout).not.toContain("SUMMON_TAB_TITLE=delta");
-    expect(run.rexCalled).toBe(false);
+    expect(run.rexMutated).toBe(false);
     expect(run.wrote).toBe(false);
   });
 
@@ -147,7 +186,7 @@ describe("summon open --dry-run (UX-M1)", () => {
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toContain("-- summon dry-run: a real run switches to [gamma]");
     expect(run.stdout).not.toContain("-- Target:");
-    expect(run.rexCalled).toBe(false);
+    expect(run.rexMutated).toBe(false);
     expect(run.wrote).toBe(false);
   });
 
@@ -180,7 +219,7 @@ describe("summon open --dry-run (UX-M1)", () => {
       expect(run.status, run.stderr).toBe(2);
       expect(run.stdout).toContain(`-- summon dry-run: a real run refuses: Workspace [alpha] belongs to ${join(root, "one", "alpha")}. Register ${join(root, "two", "alpha")} under a different name`);
       expect(run.stdout).not.toContain("switches to");
-      expect(run.rexCalled).toBe(false);
+      expect(run.rexMutated).toBe(false);
       expect(run.wrote).toBe(false);
     });
   });
@@ -207,6 +246,48 @@ describe("summon open --dry-run lists the rows summon open lists (review D2, D4)
     expect(dry.wrote).toBe(false);
   });
 
+  // WB I1, I2: a Rex session that ended outside Summon (server restart, `rex kill`) while its record says it runs.
+  const seedEndedOutside = ({ root, status, register }: Sandbox) => {
+    for (const name of ["one", "two", "three"]) mkdirSync(join(root, name));
+    register([["one", join(root, "one")], ["two", join(root, "two")], ["three", join(root, "three")]]);
+    const startedAt = new Date(Date.now() - 60_000).toISOString();
+    writeFileSync(join(status, "one.json"), record("one", join(root, "one"), startedAt, { backend: "rex", rex: REX_IDENTITY, launchId: "00000000-0000-4000-8000-0000000000c1" }));
+    writeFileSync(join(status, "two.json"), record("two", join(root, "two"), startedAt, { backend: "rex", rex: REX_IDENTITY_2, launchId: "00000000-0000-4000-8000-0000000000c2" }));
+  };
+
+  it("reads Rex as the real picker does: a session ended outside Summon is stopped, at the same number, and is launched (WB I1)", () => {
+    const real = runOpen([], "0", seedEndedOutside);
+    const dry = runOpen(["--dry-run"], "2", seedEndedOutside);
+    expect(real.status, real.stderr).toBe(130);
+    expect(pickerRows(real.stdout)).toEqual(["1 ● one active", "2 ○ two stopped", "3 ○ three stopped"]);
+    expect(pickerRows(dry.stdout)).toEqual(pickerRows(real.stdout));
+    expect(dry.stdout).toContain("1 active / 3 total");
+    // Row 2 is the ended session: a real run launches it, so the dry run previews that launch, not a switch.
+    expect(dry.status, dry.stderr).toBe(0);
+    expect(dry.stdout).not.toContain("switches to");
+    expect(dry.stdout).toContain(`-- Target: ${join(tempRoot, `case-${caseIndex - 1}`, "two")}`);
+    // Read-only: Rex was asked (its reads only), and no file under HOME changed, records and manifests included.
+    expect(dry.rexCalls.some((call) => call.split(" ").includes("ls")), dry.rexCalls.join("\n")).toBe(true);
+    expect(dry.rexMutated).toBe(false);
+    expect(dry.wrote).toBe(false);
+    // `open <name> --dry-run` reads the same way.
+    const named = runOpen(["two", "--dry-run"], "", seedEndedOutside);
+    expect(named.status, named.stderr).toBe(0);
+    expect(named.stdout).not.toContain("switches to");
+    expect(named.stdout).toContain(`-- Target: ${join(tempRoot, `case-${caseIndex - 1}`, "two")}`);
+    expect(named.rexMutated).toBe(false);
+    expect(named.wrote).toBe(false);
+  });
+
+  it("shows the real picker's detail for a stopped Rex row, not its directory (WB I2)", () => {
+    const real = runOpen([], "0", seedEndedOutside);
+    const dry = runOpen(["--dry-run"], "0", seedEndedOutside);
+    const rowOf = (stdout: string, name: string) => stdout.split("\n").find((line) => /^\s+\d+\s{2}/.test(line) && line.includes(` ${name} `));
+    expect(rowOf(real.stdout, "two")).toContain("Rex session no longer exists");
+    expect(rowOf(dry.stdout, "two")).toBe(rowOf(real.stdout, "two"));
+    expect(dry.wrote).toBe(false);
+  });
+
   // BE-L1 follow-up: a refused unknown row ends with advice that fits its cause; an unreadable record is fixed by a launch.
   it("refuses a registered project whose record is unreadable with the replace hint and no Rex advice, real and dry run", () => {
     const seedBroken = ({ root, status, register }: Sandbox) => {
@@ -221,7 +302,7 @@ describe("summon open --dry-run lists the rows summon open lists (review D2, D4)
       expect(run.status, run.stderr).toBe(2);
       expect(args.includes("--dry-run") ? run.stdout : run.stderr).toContain(message);
       expect(run.stdout + run.stderr).not.toContain("Rex app");
-      expect(run.rexCalled).toBe(false);
+      expect(run.rexMutated).toBe(false);
       expect(run.wrote).toBe(false);
     }
   });
@@ -260,7 +341,7 @@ describe("summon open --dry-run lists the rows summon open lists (review D2, D4)
     expect(pickerRows(run.stdout)).toEqual(["1 ○ lost unknown"]);
     expect(run.status, run.stderr).toBe(2);
     expect(run.stdout).toContain("-- summon dry-run: a real run refuses: [lost] could not be verified: unverified launch");
-    expect(run.rexCalled).toBe(false);
+    expect(run.rexMutated).toBe(false);
     expect(run.wrote).toBe(false);
   });
 });

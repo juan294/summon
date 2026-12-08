@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
-import { STATUS_DIR } from "./paths.js";
+import { join } from "node:path";
+import { CONFIG_DIR, STATUS_DIR } from "./paths.js";
 import { debugLog, atomicWrite, confinedPath } from "./utils.js";
 import { escapeControlChars, isDisplaySafe } from "./ui/sanitize.js";
 import { shellQuote } from "./shell-escape.js";
@@ -86,15 +87,50 @@ export function rexIdentityMissing(project: string): string {
   return `the record has no Rex identity; run summon ${project} --new-window to relaunch`;
 }
 
+/** An absolute, display-safe directory a fix can name; undefined otherwise. */
+function usableDirectory(directory: string | undefined): string | undefined {
+  return isDisplaySafe(directory) && directory.startsWith("/") ? directory : undefined;
+}
+
+/**
+ * The registry's entries as config.ts `readKVFromString` reads them (CRLF normalized, `#` lines skipped after
+ * trimStart, split on the first `=`, key and value trimmed, the last duplicate wins), without its warnings. Exported
+ * for the parity test only: a status read must not load config.ts (the monitor child reads every 3 s).
+ */
+export function parseRegistry(content: string): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const line of content.trim().replace(/\r\n?/g, "\n").split("\n")) {
+    if (line.trimStart().startsWith("#")) continue;
+    const idx = line.indexOf("=");
+    if (idx !== -1) map.set(line.slice(0, idx).trim(), line.slice(idx + 1).trim());
+  }
+  return map;
+}
+
+/** WB M3: the project's registered directory; undefined when the registry is missing or cannot be read (never warns or throws). */
+function registeredDirectory(project: string): string | undefined {
+  try {
+    const file = join(CONFIG_DIR, "projects");
+    // As config.ts reads it: a regular file of at most 1 MiB (a FIFO or device would block the read).
+    const stat = statSync(file);
+    if (!stat.isFile() || stat.size > 1_048_576) return undefined;
+    return parseRegistry(readFileSync(file, "utf-8")).get(project);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * BE-L1: the reason given for a project whose record file exists but does not parse (invalid JSON, a failed shape
  * check, a newer schema). A launch replaces it ("replace"); no other write treats it as absent. With the recorded
  * directory the fix is `summon <directory>`, which works whether or not the project is registered (a registered
- * directory launches under its registered name); a directory that is not an absolute, display-safe path is left out.
+ * directory launches under its registered name). A recorded directory that is not an absolute, display-safe path is
+ * left out; the registered one takes its place when it is usable (WB M3), else the fix names the project.
  */
 export function recordUnreadable(project: string, directory?: string): string {
-  return isDisplaySafe(directory) && directory.startsWith("/")
-    ? `record unreadable; run summon ${shellQuote(directory)} to replace it`
+  const fix = usableDirectory(directory) ?? usableDirectory(registeredDirectory(project));
+  return fix !== undefined
+    ? `record unreadable; run summon ${shellQuote(fix)} to replace it`
     : `record unreadable; launch ${project} again to replace it`;
 }
 

@@ -430,12 +430,17 @@ function listingAfterRead(listings: SessionListings, cli: RexCli, sessionId: str
  * the lock is live no earlier launch is removed as gone. An expired or dead lock allows the removal; a lock that cannot
  * be read counts as live (the next read decides).
  */
-function launchInProgress(project: string): boolean {
+export function launchInProgress(project: string): boolean {
   try {
     return inspectLock(`${launchLockFile(project)}.lock`, LAUNCH_LOCK_STALE_MS).kind === "live";
   } catch {
     return true;
   }
+}
+
+/** WB L2: the words for a launch left alone because a launch of `project` holds its lock (`project` as the caller shows it). */
+export function inProgress(project: string): string {
+  return `a launch of ${project} is in progress; left in place`;
 }
 
 /** What became of an earlier launch's session, as the BE-M1 rule decides it (adoption and the `clean --orphans` review both use it). */
@@ -578,11 +583,14 @@ function adoptNotices(project: string, deps: AdoptDeps, options: { reportLeftove
     const paths = launchArtifactPaths(project, id);
     const lookup: BlockSessionLookup = (blockId) => resolveBlockSession(deps.cliFor(manifest.server), blockId);
     const root = rootName === undefined ? "malformed" : readPaneFile(paths.pane(rootName).file, lookup);
+    // WB L2: while a launch of the project holds its lock, a launch without a confirmed session may be that one.
+    if (typeof root === "string" && root !== "unresolved" && launchInProgress(project)) { report(`earlier launch ${id} of ${project}: ${inProgress(project)}`); continue; }
     if (root === "block-gone") { report(`earlier launch ${id} of ${project} has a closed root block without a recorded session; ${cleanHint}`); continue; }
     if (root === "unresolved") { unknowns.push(`earlier launch ${id} of ${project} could not be verified on ${manifest.server}: the root block could not be resolved; nothing adopted or removed`); continue; }
     if (root === "absent") { report(`earlier launch ${id} of ${project} never confirmed its session; ${cleanHint}`); continue; }
     if (root === "malformed") { report(`earlier launch ${id} of ${project} left an unreadable pane file (${rootName ?? "root"}); ${cleanHint}`); continue; }
     const mapping = readPaneMapping(manifest, root, lookup);
+    if (mapping.malformed.length > 0 && launchInProgress(project)) { report(`earlier launch ${id} of ${project}: ${inProgress(project)}`); continue; }
     if (mapping.malformed.length > 0) { report(`earlier launch ${id} of ${project} left an unreadable pane file (${mapping.malformed.join(", ")}); ${cleanHint}`); continue; }
     const cli = deps.cliFor(manifest.server);
     const fate = earlierSessionFate(project, listings, cli, root.sessionId);

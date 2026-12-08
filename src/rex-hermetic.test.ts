@@ -215,7 +215,7 @@ beforeEach(() => {
 });
 
 describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", () => {
-  it("open and switch dry runs predict the switch to a running named or picker target without inspecting or changing Rex (UX-M1)", () => {
+  it("open and switch dry runs predict the switch to a running named or picker target, reading Rex without changing it (UX-M1, WB I1)", () => {
     const fixture = mkdtempSync(join(root, "preview-"));
     const dir = join(fixture, "preview");
     mkdirSync(dir);
@@ -239,7 +239,10 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
       // A real open switches to the running workspace (UX-M1): the dry run says so and previews no new session.
       expect(result.stdout).toContain("-- summon dry-run: a real run switches to [preview]");
       expect(result.stdout).not.toContain('"initial_windows":');
-      expect(readFileSync(calls, "utf8")).toBe("");
+      // WB I1: the dry run reads liveness as a real open does, read-only: listings, views and (picker) program status.
+      const ops = readFileSync(calls, "utf8").split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { argv: string[] }).argv.slice(7).join(" "));
+      expect(ops.length).toBeGreaterThan(0);
+      for (const op of ops) expect(op).toMatch(/^(ls --json|api call session\.view -|block call -s \S+ -b \S+ program_status)$/);
       expect(readFileSync(file, "utf8")).toBe(original);
     }
   });
@@ -505,7 +508,7 @@ describe("live ports through the built CLI and a fake rex (plan 2026-11-19-rex-l
   });
 
   // AR-M1 (v2.2.2 known issue 8): one pane without the method is a per-pane note in ports and inspect alike.
-  it("one pane without the method: ports and inspect both read the other panes and say one pane does not support live ports", () => {
+  it("one pane without the method: ports and inspect both read the other panes and name the pane that does not support live ports (WB I4)", () => {
     const { blocks } = record("theta").rex as unknown as { blocks: Array<{ blockId: string }> };
     const other = blocks.find((b) => b.blockId !== rootBlock)!.blockId;
     writeState({ ...readState(), noPorts: false, noPortsBlocks: [rootBlock], ports: { [other]: PORTS_REPLY } });
@@ -513,10 +516,10 @@ describe("live ports through the built CLI and a fake rex (plan 2026-11-19-rex-l
     expect(run.status, run.stderr).toBe(0);
     const json = JSON.parse(run.stdout) as { live: Array<{ project: string; port: number }>; notes: Array<{ project: string; status: string; reason: string }> };
     expect(json.live.filter((l) => l.project === "theta").map((l) => l.port)).toEqual([3000, 52206]);
-    expect(json.notes).toContainEqual(expect.objectContaining({ project: "theta", status: "partial", reason: "1 terminal pane does not support live ports" }));
+    expect(json.notes).toContainEqual(expect.objectContaining({ project: "theta", status: "partial", reason: "pane editor does not support live ports" }));
     const inspected = cli("inspect", "theta");
     expect(inspected.status, inspected.stderr).toBe(0);
-    expect(inspected.stdout).toContain("live ports: 1 terminal pane does not support live ports");
+    expect(inspected.stdout).toContain("live ports: pane editor does not support live ports");
     expect(inspected.stdout).not.toContain("this Rex server has no live ports");
     expect(inspected.stdout).toContain("    ports: 3000 127.0.0.1 (node), 52206 127.0.0.1 (claude)");
   });

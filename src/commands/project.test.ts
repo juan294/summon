@@ -294,6 +294,26 @@ describe("handleRemoveCommand", () => {
   });
 });
 
+// WB M1: a directory name with terminal controls or bidi overrides is printed escaped, never raw.
+const HOSTILE_DIR = "/tmp/repo-\u001b]0;PWN\u0007\u202ex";
+const ESCAPED_DIR = "/tmp/repo-\\u001b]0;PWN\\u0007\\u202ex";
+
+describe("summon add prints a hostile directory escaped (WB M1)", () => {
+  it.each([[true, "\u2713 Registered: demo \u2192 "], [false, "\u26a0 Registered with warning: demo \u2192 "]])("path exists: %s", async (exists, prefix) => {
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockExistsSync.mockReturnValue(exists);
+    await handleAddCommand(makeContext({ args: ["demo", HOSTILE_DIR] }));
+    const printed = [...logSpy.mock.calls.flat(), ...errSpy.mock.calls.map((c) => String(c[0]))].join("\n");
+    expect(printed).toContain(`${prefix}${ESCAPED_DIR}`);
+    for (const raw of ["\u0007", "\u001b", "\u202e"]) expect(printed).not.toContain(raw);
+    // The registry keeps the directory as given.
+    expect(mockAddProject).toHaveBeenCalledWith("demo", HOSTILE_DIR);
+    errSpy.mockRestore();
+    logSpy.mockRestore();
+  });
+});
+
 describe("handleListCommand", () => {
   it("prints an empty-state hint", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -318,6 +338,13 @@ describe("handleListCommand", () => {
     expect(logSpy).toHaveBeenNthCalledWith(1, "Registered projects:");
     expect(logSpy).toHaveBeenNthCalledWith(2, "  api → /tmp/api");
     expect(logSpy).toHaveBeenNthCalledWith(3, "  web → /tmp/web");
+  });
+
+  it("prints a hand-edited name and a hostile directory escaped (WB M1)", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockListProjects.mockReturnValue(new Map([["we\u202eb", HOSTILE_DIR]]));
+    await handleListCommand();
+    expect(logSpy).toHaveBeenNthCalledWith(2, `  we\\u202eb → ${ESCAPED_DIR}`);
   });
 });
 

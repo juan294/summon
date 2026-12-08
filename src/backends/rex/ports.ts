@@ -113,7 +113,7 @@ export async function readLivePorts(target: LiveTarget, budget: LiveBudget, run:
     const recorded = names.has(block.blockId);
     if (budget.expired()) return { pane, recorded, failed: PORTS_TIMED_OUT };
     const answer = await bounded("block-call", ["block", "call", "-s", target.sessionId, "-b", block.blockId, "ports"], target, budget, run);
-    if (!answer.ok) return NO_PORTS_METHOD_RE.test(answer.reason) ? { pane, recorded, noMethod: true } : { pane, recorded, failed: describedReason(answer, budget) };
+    if (!answer.ok) return NO_PORTS_METHOD_RE.test(answer.reason) ? { pane, recorded, noMethod: true } : { pane, recorded, failed: answer.kind === "timeout" ? PORTS_TIMED_OUT : describedReason(answer, budget) };
     return { pane, recorded, parsed: parsePortsReply(answer.json) };
   });
 

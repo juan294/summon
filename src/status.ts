@@ -14,7 +14,7 @@ import type { BackendId } from "./backend-detect.js";
 import type { ProgramStatus } from "./backends/rex/status.js";
 import type { StatusRead } from "./backends/port.js";
 import { recordReaderFor } from "./backends/read.js";
-import { liveUptime, readRecordFile, readStatusRecord, recordUnreadable, rexIdentityMissing, unknownRow } from "./status-record.js";
+import { readRecordFile, readStatusRecord, recordUnreadable, unknownRow } from "./status-record.js";
 import type { RecordFile, UnknownCause, WorkspaceState, WorkspaceStatus } from "./status-record.js";
 
 // The monitor passes the `rex` binary its parent resolved to its child read (PE-H1); the memo is the Rex reader's.
@@ -57,22 +57,6 @@ export interface ReadOptions {
    * snapshot and remove launch files. On by default (every status command reconciles); `false` writes nothing.
    */
   reconcile?: boolean;
-  /**
-   * UX-M1 (`summon open --dry-run`): a record whose backend reads liveness by running a process (Rex) is taken as
-   * stored, so the read runs no backend command: ended, without an identity (unknown, as every reader treats it) or
-   * live. Other records are read as usual. Pass `reconcile: false` with it.
-   */
-  recordedOnly?: boolean;
-}
-
-/** Said on a live row whose state a `recordedOnly` read took from its record, without asking the backend. */
-const RECORDED_LIVE = "as recorded; a dry run asks Rex nothing";
-
-/** A record of a process-reading backend as a `recordedOnly` read gives it. */
-function recordedStatus(projectName: string, record: WorkspaceStatus): ResolvedStatus {
-  if (record.endedAt) return { ...record, state: "stopped", uptime: null };
-  if (record.backend === "rex" && !record.rex) return unknownRow(record, rexIdentityMissing(projectName));
-  return { ...record, state: "active", uptime: liveUptime("active", record.startedAt), reason: RECORDED_LIVE };
 }
 
 /** One read: its options, each backend's per-read state, and dispatch of every record to its own backend. */
@@ -87,9 +71,7 @@ function newStatusRead(options: ReadOptions): StatusRead {
       if (!scratch.has(id)) scratch.set(id, create());
       return scratch.get(id) as T;
     },
-    resolveRecord: (projectName, record, notices) => options.recordedOnly && readSpawns(record.backend)
-      ? recordedStatus(projectName, record)
-      : recordReaderFor(record.backend).resolve(projectName, record, read, notices),
+    resolveRecord: (projectName, record, notices) => recordReaderFor(record.backend).resolve(projectName, record, read, notices),
   };
   return read;
 }
@@ -226,15 +208,6 @@ function scanStatusDir(): { recorded: string[]; launchDirProjects: string[] } {
       .filter((entry) => entry.isDirectory() && entry.name.endsWith(".launches"))
       .map((entry) => entry.name.slice(0, -".launches".length)),
   };
-}
-
-/**
- * Every project a status read can list a row for (a record, launches, or a record file that does not parse, BE-L1),
- * from one listing of STATUS_DIR: the dry-run picker reads each with PREVIEW_READ.
- */
-export function recordedProjectNames(): string[] {
-  const { recorded, launchDirProjects } = scanStatusDir();
-  return [...new Set([...recorded, ...launchDirProjects])];
 }
 
 /** A read of a record or manifest of this backend may run a process (the record port's `spawnsProcess`). */

@@ -87,31 +87,45 @@ export type PaneReply =
   | { pane: string; noMethod: true }
   | { pane: string; parsed: ParsedPorts };
 
+/** One note that names its panes: `pane a <one>`, or `2 panes <many> (a, b)`. */
+function panesNote(panes: readonly string[], one: string, many: string): string {
+  return panes.length === 1 ? `pane ${panes[0]} ${one}` : `${panes.length} panes ${many} (${[...new Set(panes)].join(", ")})`;
+}
+
 /**
  * The status of a workspace's live ports from the answers of its panes (AR-M1: `inspect`, `ports` and `doctor` share
- * it). A pane without the method or that answers unsupported counts per pane; the server has no live ports only when
- * every pane that answered lacks the method and nothing else went wrong.
+ * it). A pane without the method or that answers unsupported is named; the server has no live ports only when every
+ * pane that answered lacks the method and nothing else went wrong. A pane that did not answer in time (`failed:
+ * PORTS_TIMED_OUT`, whether the deadline or Rex's own timeout ended it) is named too, unless no pane answered at all:
+ * then the read just timed out (WB I4: one wording for `inspect` and `ports`).
  */
 export function summarizePortReplies(replies: readonly PaneReply[]): { status: LivePortsStatus; reason?: string } {
   const reasons = new Set<string>();
+  const timedOut: string[] = [];
+  const unsupported: string[] = [];
   let read = 0;
-  let unsupported = 0;
   let noMethod = 0;
   for (const reply of replies) {
     if ("failed" in reply) {
-      reasons.add(reply.failed === PORTS_TIMED_OUT ? PORTS_TIMED_OUT : `pane ${reply.pane} did not answer (${reply.failed})`);
+      if (reply.failed === PORTS_TIMED_OUT) timedOut.push(reply.pane);
+      else reasons.add(`pane ${reply.pane} did not answer (${reply.failed})`);
     } else if ("noMethod" in reply) {
-      unsupported++;
+      unsupported.push(reply.pane);
       noMethod++;
     } else if (reply.parsed.status === "unsupported") {
-      unsupported++;
+      unsupported.push(reply.pane);
     } else {
       read++;
       if (reply.parsed.reason) reasons.add(reply.parsed.reason);
     }
   }
-  if (read === 0 && unsupported > 0 && noMethod === unsupported && reasons.size === 0) return { status: "unsupported", reason: PORTS_UNSUPPORTED };
-  if (unsupported > 0) reasons.add(`${unsupported} terminal pane${unsupported === 1 ? " does" : "s do"} not support live ports`);
-  if (reasons.size === 0) return { status: "ok" };
-  return { status: read === 0 ? "unavailable" : "partial", reason: [...reasons].join("; ") };
+  if (read === 0 && unsupported.length > 0 && noMethod === unsupported.length && reasons.size === 0 && timedOut.length === 0) return { status: "unsupported", reason: PORTS_UNSUPPORTED };
+  const onlyTimeouts = read === 0 && unsupported.length === 0 && reasons.size === 0;
+  const notes = [
+    ...(timedOut.length === 0 ? [] : [onlyTimeouts ? PORTS_TIMED_OUT : panesNote(timedOut, "did not answer in time", "did not answer in time")]),
+    ...reasons,
+    ...(unsupported.length === 0 ? [] : [panesNote(unsupported, "does not support live ports", "do not support live ports")]),
+  ];
+  if (notes.length === 0) return { status: "ok" };
+  return { status: read === 0 ? "unavailable" : "partial", reason: notes.join("; ") };
 }
