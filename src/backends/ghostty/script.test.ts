@@ -1708,7 +1708,8 @@ describe("root pane setup of a tracked launch (SE-M2)", () => {
   it("types one fixed line that sources the per-launch setup script, then cd and clear", () => {
     const script = generateAppleScript(planLayout(), "/tmp/test", "/tmp/star.toml", ENV, "myapp", LAUNCH_ID, "/bin/zsh");
     expect(typedInto(script, "paneRoot")).toEqual([rootSetupLine("myapp", LAUNCH_ID), "cd '/tmp/test'", "clear"]);
-    expect(rootSetupLine("myapp", LAUNCH_ID)).toBe(` . '${launchArtifactPaths("myapp", LAUNCH_ID).setup}'`);
+    const path = launchArtifactPaths("myapp", LAUNCH_ID).setup;
+    expect(rootSetupLine("myapp", LAUNCH_ID)).toBe(` [ -r '${path}' ] && . '${path}'`);
   });
 
   it("never types an environment value, the bootstrap, the trap or the on-stop hook into any pane", () => {
@@ -1777,7 +1778,8 @@ describe("login shell form of the typed lines (BE-M3)", () => {
   it("a fish login shell gets `source` and fish quoting in the typed lines (generated text only; fish is not run here)", () => {
     const script = generateAppleScript(planLayout(), "/tmp/a\\b c", null, undefined, "myapp", LAUNCH_ID, FISH);
     expect(typedInto(script, "paneRoot")).toEqual([rootSetupLine("myapp", LAUNCH_ID, true), "cd '/tmp/a\\\\b c'", "clear"]);
-    expect(rootSetupLine("myapp", LAUNCH_ID, true).startsWith(" source '")).toBe(true);
+    expect(rootSetupLine("myapp", LAUNCH_ID, true).startsWith(" test -r '")).toBe(true);
+    expect(rootSetupLine("myapp", LAUNCH_ID, true)).toContain("; and source '");
   });
 
   it("an untracked fish script types `set -gx` exports", () => {

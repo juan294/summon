@@ -377,10 +377,10 @@ describe("Ghostty root-pane setup script (SE-M2, BE-M3)", () => {
     removeRootSetup("chapa", ID); // a missing file is fine
   });
 
-  it("the typed line names only the per-launch file, never a value", () => {
-    const line = rootSetupLine("chapa", ID);
-    expect(line).toBe(` . '${launchArtifactPaths("chapa", ID).setup}'`);
-    expect(rootSetupLine("chapa", ID, true)).toBe(` source '${launchArtifactPaths("chapa", ID).setup}'`);
+  it("the typed line names only the per-launch file, never a value, and loads it only when it is readable (R2 K3)", () => {
+    const path = launchArtifactPaths("chapa", ID).setup;
+    expect(rootSetupLine("chapa", ID)).toBe(` [ -r '${path}' ] && . '${path}'`);
+    expect(rootSetupLine("chapa", ID, true)).toBe(` test -r '${path}'; and source '${path}'`);
   });
 
   it("holds the exports, then the bootstrap, then the trap, in the POSIX form for bash and zsh", () => {
@@ -446,6 +446,24 @@ describe("Ghostty root-pane setup script (SE-M2, BE-M3)", () => {
         // The bootstrap ran in that shell; its trap removed the sidecars again at exit.
         expect(existsSync(join(home, ".config", "summon", "status", "chapa.launches"))).toBe(true);
         expect(existsSync(join(home, ".config", "summon", "status", "chapa.launches", `${ID}.active`))).toBe(false);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+  }
+
+  for (const shell of [["bash", "--norc", "--noprofile", "-i"], ["zsh", "-f", "-i"]] as const) {
+    const available = spawnSync(shell[0], ["-c", "exit 0"]).status === 0;
+    it.skipIf(!available)(`${shell[0]}: the typed line prints nothing when an interrupted launch already removed the file (R2 K3)`, () => {
+      const home = mkdtempSync(join(tmpdir(), "summon-setup-home-"));
+      try {
+        writeRootSetup("chapa", ID, ghosttyRootSetup(setupInput(`/bin/${shell[0]}`)));
+        removeRootSetup("chapa", ID); // what an interrupted launch does before the abandoned pane reads the line
+        const input = [rootSetupLine("chapa", ID), 'printf "<%s>\\n" "${SUMMON_WORKSPACE-unset}"', "exit", ""].join("\n");
+        const result = spawnSync(shell[0], shell.slice(1), { input, encoding: "utf-8", env: { PATH: process.env["PATH"], HOME: home, TERM: "dumb" }, timeout: 20_000 });
+        expect(result.stdout, result.stderr).toContain("<unset>\n");
+        expect(result.stderr).not.toMatch(/no such file|not found|can't open|cannot open/i);
+        expect(result.stderr).not.toContain(launchArtifactPaths("chapa", ID).setup);
       } finally {
         rmSync(home, { recursive: true, force: true });
       }

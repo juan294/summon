@@ -86,8 +86,8 @@ function pinned(): Map<string, string> {
  * `input text` plus its Enter, becomes one <ROOT SETUP> line; a run of exports alone (untracked) stays as it is.
  */
 function collapseRootSetup(lines: string[]): { lines: string[]; collapsed: number } {
-  const SETUP = /^\s*input text "(export |mkdir -p \\"\$HOME\/\.config\/summon\/status|__summon_cleanup\(\)| \. ')/;
-  const PART = /^\s*input text "( \. '|mkdir -p \\"\$HOME\/\.config\/summon\/status|__summon_cleanup\(\))/;
+  const SETUP = /^\s*input text "(export |mkdir -p \\"\$HOME\/\.config\/summon\/status|__summon_cleanup\(\)| \[ -r ')/; // R2 K3: the setup line loads the file only when readable
+  const PART = /^\s*input text "( \[ -r '|mkdir -p \\"\$HOME\/\.config\/summon\/status|__summon_cleanup\(\))/;
   const out: string[] = [];
   let collapsed = 0;
   for (let i = 0; i < lines.length;) {
