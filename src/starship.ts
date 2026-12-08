@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { CONFIG_DIR } from "./paths.js";
 import { atomicWrite, resolveCommand, SAFE_COMMAND_RE, getErrorMessage, QUICK_PROCESS_LIMITS } from "./utils.js";
@@ -66,14 +66,18 @@ export function isValidPreset(name: string): boolean {
 /**
  * A cached preset to reuse: a non-empty regular file that ends with a newline, as every `starship preset` output does.
  * WB D1: a file an older Summon wrote in place and lost to Ctrl+C is empty or cut short (usually inside a string), so it
- * is generated again instead of being passed to every later launch. One descriptor; only the last byte is read.
+ * is generated again instead of being passed to every later launch. SE-L1, as config.ts readCappedRegularFile: the path
+ * is checked first (a symlink is followed), so a FIFO or device is refused without being opened; the descriptor is
+ * checked again (the path can change between the two), and only its last byte is read.
  */
 function isCompletePreset(path: string): boolean {
+  const nonEmptyFile = (stat: { isFile(): boolean; size: number }) => stat.isFile() && stat.size > 0;
   let fd: number | undefined;
   try {
+    if (!nonEmptyFile(statSync(path))) return false;
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size === 0) return false;
+    if (!nonEmptyFile(stat)) return false;
     const last = Buffer.alloc(1);
     return readSync(fd, last, 0, 1, stat.size - 1) === 1 && last[0] === 0x0a;
   } catch {

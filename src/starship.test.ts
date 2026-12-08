@@ -32,6 +32,10 @@ vi.mock("node:fs", () => ({
     if (!fsStore.has(path)) throw enoent(path);
     return openFiles.push(path) - 1;
   },
+  statSync: (path: string) => {
+    if (!fsStore.has(path)) throw enoent(path);
+    return { isFile: () => true, size: Buffer.byteLength(fsStore.get(path)!) };
+  },
   fstatSync: (fd: number) => ({ isFile: () => true, size: contentOf(fd).length }),
   readSync: (fd: number, buffer: Buffer, offset: number, length: number, position: number) => contentOf(fd).copy(buffer, offset, position, position + length),
   closeSync: () => {},

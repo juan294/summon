@@ -109,15 +109,20 @@ export function parseRegistry(content: string): Map<string, string> {
 
 /**
  * WB M3: the registry's entries; undefined when it is missing or cannot be read (never warns or throws). As config.ts
- * reads it: a regular file of at most 1 MiB. One descriptor, opened without blocking (a FIFO would block the read), is
- * checked and read.
+ * reads it: a regular file of at most 1 MiB. SE-L1, as config.ts readCappedRegularFile: the path is checked first (a
+ * symlink is followed), so a FIFO or device is refused without being opened; the descriptor, opened without blocking,
+ * is checked again (the path can change between the two) and read.
  */
 function readRegistry(): Map<string, string> | undefined {
+  // config.ts PROJECTS_FILE and MAX_CONFIG_FILE_BYTES are the source of this path and cap (not imported: see parseRegistry).
+  const file = join(CONFIG_DIR, "projects");
+  const usable = (stat: { isFile(): boolean; size: number }) => stat.isFile() && stat.size <= 1_048_576;
   let fd: number | undefined;
   try {
-    fd = openSync(join(CONFIG_DIR, "projects"), constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
+    if (!usable(statSync(file))) return undefined;
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > 1_048_576) return undefined;
+    if (!usable(stat)) return undefined;
     const buffer = Buffer.alloc(stat.size);
     let length = 0;
     while (length < buffer.length) {
