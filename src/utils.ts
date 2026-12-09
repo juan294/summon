@@ -3,6 +3,10 @@ import { execFileSync } from "node:child_process";
 import { join, resolve, sep } from "node:path";
 import { homedir, availableParallelism } from "node:os";
 import { randomBytes } from "node:crypto";
+import { supportsColor } from "./ui/color-support.js";
+import { holdProgress } from "./ui/progress.js";
+
+export { supportsColor };
 
 /**
  * Regex for safe bare command names — only letters, digits, hyphens, dots, underscores, plus signs.
@@ -95,8 +99,10 @@ export const QUICK_PROCESS_LIMITS = { timeout: 5000, killSignal: "SIGKILL" } as 
  */
 export async function promptUser(question: string): Promise<string> {
   const { createInterface } = await import("node:readline");
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  return new Promise((resolve, reject) => {
+  if (process.stdin.readableEnded) throw new PromptCancelled();
+  const release = holdProgress();
+  return new Promise<string>((resolve, reject) => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
     const onClose = () => {
       // Ctrl+C or EOF — throw so callers can clean up
       console.log();
@@ -108,7 +114,7 @@ export async function promptUser(question: string): Promise<string> {
       rl.close();
       resolve(answer.trim());
     });
-  });
+  }).finally(release);
 }
 
 /**
@@ -398,26 +404,6 @@ export function unlessTerminalGone(write: () => void): void {
 }
 
 /**
- * Lazily check whether output written to `stream` may carry ANSI color.
- * Evaluated at call time so that FORCE_COLOR / NO_COLOR changes after module
- * load are respected (e.g. piped output, testing). A stderr writer passes
- * process.stderr, so `summon x 2> file` gets no escape codes while stdout is a
- * terminal, and the reverse (UX-L3 #731).
- *
- * Priority:
- *   - NO_COLOR (non-empty value) → false  (https://no-color.org/)
- *   - FORCE_COLOR=0 or "false"   → false
- *   - FORCE_COLOR, any other value (1, 2, 3, "true", empty) → true
- *   - Otherwise: stream.isTTY
- */
-export function supportsColor(stream: { isTTY?: boolean } = process.stdout): boolean {
-  if (process.env["NO_COLOR"]) return false;
-  const force = process.env["FORCE_COLOR"];
-  if (force !== undefined) return force !== "0" && force !== "false";
-  return !!stream.isTTY;
-}
-
-/**
  * Bounded-concurrency map that preserves input order.
  * Runs at most `limit` concurrent async tasks. `limit` must be >= 1.
  *
@@ -483,56 +469,42 @@ export const IO_CONCURRENCY: number = (() => {
  * nothing. Other keys are ignored — waits for the next keypress.
  */
 export async function confirm(question: string): Promise<boolean> {
-  process.stdout.write(`${question} [y/N] `);
-
+  const release = holdProgress();
   return new Promise<boolean>((resolve, reject) => {
+    process.stdout.write(`${question} [y/N] `);
     const stdin = process.stdin;
-
-    // If raw mode is available (TTY), use single-keypress mode.
-    // In non-TTY / test environments where setRawMode is not present, fall
-    // back to a readline-style approach via the once("data") path.
-    const hasRawMode = typeof (stdin as NodeJS.ReadStream).setRawMode === "function";
-
-    if (hasRawMode) {
-      (stdin as NodeJS.ReadStream).setRawMode(true);
-    }
-    stdin.resume();
-    stdin.setEncoding("utf-8");
-
+    const hasRawMode = typeof stdin.setRawMode === "function";
+    const cleanup = () => {
+      stdin.off("end", onEnd);
+      stdin.off("data", onKey);
+      if (hasRawMode) stdin.setRawMode(false);
+      stdin.pause();
+      process.stdout.write("\n");
+    };
+    const onEnd = () => {
+      cleanup();
+      reject(new PromptCancelled());
+    };
     const onKey = (chunk: string) => {
       // One decision key (or none: Enter) followed only by CR/LF reads as that key.
       const key = /^[yYnN]?[\r\n]+$/.test(chunk) ? chunk[0]! : chunk;
-      if (hasRawMode) {
-        (stdin as NodeJS.ReadStream).setRawMode(false);
+      if (key === "\x03" || key === "\x04" || key === "\x1b") {
+        onEnd();
+      } else if (["y", "Y", "n", "N", "\r", "\n"].includes(key)) {
+        cleanup();
+        resolve(key === "y" || key === "Y");
+      } else {
+        stdin.once("data", onKey);
       }
-      stdin.pause();
-      process.stdout.write("\n");
-
-      if (key === "\x03" || key === "\x1b") {
-        reject(new PromptCancelled());
-        return;
-      }
-      if (key === "\r" || key === "\n") {
-        resolve(false);
-        return;
-      }
-      if (key === "y" || key === "Y") {
-        resolve(true);
-        return;
-      }
-      if (key === "n" || key === "N") {
-        resolve(false);
-        return;
-      }
-
-      // Unrecognised key — keep listening
-      if (hasRawMode) {
-        (stdin as NodeJS.ReadStream).setRawMode(true);
-      }
-      stdin.resume();
-      stdin.once("data", onKey);
     };
-
+    if (stdin.readableEnded) {
+      onEnd();
+      return;
+    }
+    if (hasRawMode) stdin.setRawMode(true);
+    stdin.setEncoding("utf-8");
+    stdin.on("end", onEnd);
     stdin.once("data", onKey);
-  });
+    stdin.resume();
+  }).finally(release);
 }

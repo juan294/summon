@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { traditionalPaneNames } from "../../layout.js";
 import type { PlannedLayout } from "../../tree.js";
 import { transientLine } from "../../ui/progress.js";
@@ -10,12 +10,13 @@ import type { LaunchManifest } from "../../launch-identity.js";
 import { LAUNCH_LOCK_STALE_MS, launchLockFile, readStatusRecord } from "../../status-record.js";
 import { withFileLockAsync } from "../../file-lock.js";
 import { note, out, warn } from "../../ui/output.js";
+import { escapeControlChars } from "../../ui/sanitize.js";
 import { sym } from "../../ui/symbols.js";
 import { createRexCli, probeWhoami } from "./cli.js";
 import type { RexCli } from "./cli.js";
 import { discoverRexApp, openRexApp } from "./app.js";
 import { buildSessionCreateRequest } from "./layout.js";
-import { adoptDeps, adoptOrphansForLaunch, createWorkspace, keptSession, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace } from "./launch.js";
+import { adoptDeps, adoptOrphansForLaunch, createWorkspace, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace } from "./launch.js";
 import type { CreateContext, LaunchOutcome } from "./launch.js";
 import { sessionListings } from "./status.js";
 import type { SessionListings } from "./status.js";
@@ -50,23 +51,43 @@ export interface RexBackendDeps {
  */
 const LAUNCH_LOCK_TIMEOUT_MS = LAUNCH_LOCK_STALE_MS + 30_000;
 
+function permissionRefusal(path: string, code: string | undefined): LaunchDecision | undefined {
+  if (code !== "EACCES" && code !== "EPERM") return undefined;
+  return { kind: "refused", reason: `launch lock unreadable: ${escapeControlChars(path)} (${code}). Fix its permissions or remove it, then retry.` };
+}
+
 /**
  * The per-project launch lock (BE-L1): held from the decision under the lock through `session.create` to the record's
  * publication, never across a prompt or on-start. A second launcher of the same project waits here, with a transient
  * progress line on stdout (never stderr, so the D1 watch does not count it).
  */
-async function rexLaunchLock<T>(project: string, action: () => Promise<T>): Promise<T> {
+async function rexLaunchLock(project: string, action: () => Promise<LaunchDecision>): Promise<LaunchDecision> {
+  const file = launchLockFile(project);
+  const lock = `${file}.lock`;
   const line = transientLine();
+  let acquired = false;
   try {
-    return await withFileLockAsync(launchLockFile(project), async () => {
+    return await withFileLockAsync(file, async () => {
+      acquired = true;
       line.clear();
       return action();
     }, {
       timeoutMs: LAUNCH_LOCK_TIMEOUT_MS,
       staleMs: LAUNCH_LOCK_STALE_MS,
+      releaseOnSignals: true,
       timeoutMessage: `Timed out waiting for another summon launch of ${project} to finish. Retry when it is done; summon doctor names a lock that stays.`,
       onWait: () => line.show(`Summoning ${project}… waiting for another launch of ${project}`),
     });
+  } catch (error) {
+    if (acquired) throw error;
+    const cause = error as NodeJS.ErrnoException;
+    const readingDirectory = cause.syscall === "scandir" && cause.path === lock;
+    const readingOwner = cause.syscall === "lstat" && cause.path !== undefined && dirname(cause.path) === lock;
+    if (readingDirectory || readingOwner) {
+      const refusal = permissionRefusal(lock, cause.code);
+      if (refusal) return refusal;
+    }
+    throw error;
   } finally {
     line.clear();
   }
@@ -209,7 +230,12 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
         const adoption = previewAdoptionForLaunch(project, adoptDeps(context.rexBinary, listings), targetDir);
         if (adoption.refusal) return { kind: "refused", reason: adoption.refusal };
         for (const text of adoption.notices) realRunReports(text);
-        return maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings, dryRun: true, record: adoption.record });
+        const decision = maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings, dryRun: true, record: adoption.record });
+        if (decision.kind === "proceed") {
+          const hold = launchLockHold(project);
+          if (hold.kind === "unreadable") return permissionRefusal(hold.path, hold.code) ?? decision;
+        }
+        return decision;
       }
       startLauncherTabWatch(context);
       const listings = sessionListings();

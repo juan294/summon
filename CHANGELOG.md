@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a launch record is unreadable, launching the same checkout recovers its verified running Rex session. The dry run previews that recovery.
 - When Rex cannot list its app clients, Summon shows the reason and points to `summon doctor`. An empty list still prompts you to open Rex.
 - `summon ports` and `summon inspect` name recorded panes in layout order when reporting incomplete live ports. `summon ports` lists manually added panes afterward in Rex’s block order.
+- During `summon session`, the progress spinner pauses while a question is waiting for input.
+- When permissions prevent Summon from reading the Rex launch lock, the launch and its dry run both exit 2 and show how to fix it.
+- An interrupted Rex launch releases its lock on Ctrl+C, SIGTERM or SIGHUP, so `summon doctor` no longer reports a stale lock after a normal interrupt.
 
 ## [2.3.0] - 2026-12-09
 

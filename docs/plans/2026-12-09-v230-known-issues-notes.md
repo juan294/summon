@@ -23,6 +23,10 @@ Two implementers owned the focused edits for 1A and 1D within this worktree. Eac
 - Phase 2 found that the oldest live orphan can belong to a different checkout. When the record is unreadable, a foreign-only match now returns the existing checkout refusal through the Rex backend after checking the record under the lock. The preview makes the same decision. A missing target directory never grants recovery authority. The ordinary status-reader policy is unchanged.
 - Phase 2 confirmed a race between the shared Rex listing and publication of a new record. If the cached list omits the session in the new record, the switch check refreshes the list. A regression publishes a new generation between planning and writing and verifies the selected session ID.
 
+- K6 needed two additional production files. The existing lock-path helper creates the status directory. The preview now asks for the path read-only in `src/status-record.ts`. The lock reader in `src/backends/rex/launch.ts` carries the filesystem error code so preview and launch can name the same refusal. The full launcher mock supplies a free lock, and the built-CLI suite exercises real filesystem permissions.
+- Unit 3B proposed a separate hold registry to avoid an import cycle. Instead, `src/ui/color-support.ts` holds the existing color check. The progress module owns the timer and its holds together, and `src/utils.ts` keeps its existing color export. Raw confirmation and grid input now handle Ctrl+D and an ended stream so a cancelled prompt releases its hold.
+- Unit 3A assumed Node would deliver a queued signal on return from a synchronous Rex process. The regression showed that promise continuations could finish the launch or start the next request first. The lock keeps its listeners through a poll phase, and the creation path yields after the listing, creation and app calls. The background-pane pass in `src/backends/rex/minimize.ts` now shares its decisions between two callers. The launch waits for signal delivery after each Rex operation, while adoption uses the existing synchronous entry. This preserves the manifest for recovery when an interrupt arrives during creation.
+
 ## Review and verification
 
 The independent reviewer checked all six issues, read the manual against `src/launcher.ts:273`, and found one recovery instruction that failed for malformed environment names (R1). Summon now directs the user to the config file when `summon set` cannot edit the name. The subprocess regression failed before repair and passed afterward. The reviewer approved the repaired phase and confirmed approval after simplification.
@@ -88,3 +92,56 @@ The zero-runtime-dependency check and `git diff --check` passed. The native gate
 Phase 2 acceptance and its local commit remain pending on the branch above. Recheck the candidate digest before resuming. With host access, run the prepared `logs/phase-2/native-gates.sh` from this checkout. It records server identity, captures all pre-existing session IDs, runs the three required suites sequentially, and checks server identity and session IDs after each suite. Record Rex native 2, lifecycle 2 and CLI 14 passing with cleanup verified, then commit the accepted Phase 2 changes locally. A source change invalidates the corresponding evidence. Phase 3 requires separate authorization.
 
 Phase 2 accepted. Host verification on the reviewed candidate completed with 2 rex-native, 2 rex-lifecycle and 14 rex-cli tests passing. The server identity and sorted session IDs matched the baseline after each suite. This closes the sandbox verification gap above.
+
+
+## Phase 3
+
+The parent authorized K3, K6 and K9 in `2026-12-09-v230-known-issues-phases/phase-3.md` on `fix/v230-known-issues`. Implementation started from accepted Phase 2 commit `65090fa7f11c5161afca7bc6cc39fd91f260dba5` in `/Users/juan/code/summon-known-issues`. No project overlay exists at `.rpi/project/rpi-implement.md`. The parent owns the native Rex suites and local commit.
+
+| Issue | Verification through the affected path |
+| --- | --- |
+| K3 | The named-session test calls the metacharacter confirmation on a fake TTY. Timer tests cover answer and resume, EOF, raw and line confirmation, grid Escape, nested holds and a late release. Existing session tests cover static labels. The PTY replay uses the built CLI in an isolated HOME with a trusted on-stop hook and two registered projects. |
+| K6 | The built CLI encounters a mode-000 launch lock. Preview and launch both exit 2 with the lock path, errno and repair step. The server receives zero create requests. Status and orphan cleanup report that the files were left in place. Restoring mode 0700 lets one launch create one session. A first-launch preview also preserves the absence of the status directory. |
+| K9 | Real child processes receive SIGINT, SIGTERM and SIGHUP while holding the lock. A failed unlink still ends the child with the same signal, and the next acquisition can recover its dead token. Tests check listener removal after return and throw. A fake Rex process sends SIGINT to the built CLI during listing, creation, floating, minimizing, app listing and app selection. Each case checks the last request, preserved manifest and released lock. |
+
+Two implementers shared this worktree with disjoint ownership. Each had a 20-minute budget ending at focused green and returned red and green evidence. The lock owner covered the lock protocol and Rex boundary. The prompt owner covered progress, input and session tests. The phase owner covered the built-CLI checks, PTY replay, documentation, simplification and local gates. A third, fresh reviewer inspected the complete source and test changes with a 15-minute budget. All fixtures used disposable directories or in-process streams. The PTY driver supplied fake osascript and open executables and removed its temporary HOME when the CLI exited.
+
+The initial lock tests had seven failures. The CLI test reproduced six assertions across the preview and real launch. Two further child tests showed a queued interrupt being lost on return and throw. The initial prompt tests had eight failures. The isolated PTY showed 504 bytes of spinner output in 1.501 seconds while the question waited. Both fixture projects completed after the answer. Raw transcripts, the replay script, red and green logs and the candidate manifest are under `logs/phase-3/`.
+
+### Independent review
+
+| Finding | Disposition and evidence |
+| --- | --- |
+| R1 | Resolved. A readable 0555 lock with a dead owner failed during unlink. The backend had called this a read error. The regression now checks the original unlink error and verifies creation never starts. The refusal is limited to denied inspection of the lock or its owner token. See `lock-r1-red.log` and `lock-r1-green.log`. |
+| R2 | Resolved. When the fake Rex process interrupted its caller during the pre-create listing, the CLI still created and selected a session. An interrupt during creation also reached selection. The two subprocess tests now verify the exact last request, original signal, released lock, preserved manifest and absent published record. See `lock-r2-both-red.log` and `lock-r2-green.log`. |
+| R3 | Resolved. A new readline question on an already-ended stream hung. The regression timed out before the repair. The prompt now detects EOF before rendering. The focused run passed 180 tests. See `prompt-r3-red.log` and `prompt-r3-green.log`. |
+| R4 | Resolved. An interrupt during app listing still allowed selection. An interrupt during selection could publish the new record before Node delivered the signal. The built-CLI tests now stop at the interrupted call. See `lock-r4-red.log` and `lock-final-calls-green.log`. |
+| R5 | Resolved. An interrupt during the background-pane pass could still change a pane or list app clients. The unit test covers the recovery reads as well as float and minimize. The built-CLI tests interrupt both mutations. See `lock-r5-minimize-red.log`, `lock-r5-cli-red.log`, `lock-final-calls-red.log` and `lock-final-calls-green.log`. |
+
+### Simplification and tested identity
+
+The reuse pass kept one background-pane decision sequence for both adoption and launch. The launch entry accepts only the arguments its caller needs. The quality pass made the hermetic fixture state explicit so a missing record can be created directly. The efficiency pass removed six repeated test builds. Each signal-test child now loads the actual lock module with Node's TypeScript flag. All 19 selected regression cases passed after these edits. The reviewer approved the simplified candidate.
+
+The base is `65090fa7f11c5161afca7bc6cc39fd91f260dba5`. The SHA-256 of the sorted per-file manifest is `5deb4e9f4be4ee48140d9444ca969a051bc39457895033d03d6a8deb31d66f9d`. It covers all 19 changed source, test, Rex manual and changelog files, including the two new files. To verify the candidate in this checkout, run `python3 logs/phase-3/candidate.py | shasum -a 256`. The expected per-file values are in `logs/phase-3/verified-files.sha256`. The tracked handoff notes are outside the digest.
+
+### Phase 3 verification and handoff
+
+The following local gates ran sequentially on Node 24.23.0 with pnpm 10.29.2. The per-command exits are in `logs/phase-3/local-results.txt`. Each command has a corresponding `final-*.log`.
+
+| Gate | Exit | Result |
+| --- | ---: | --- |
+| `pnpm typecheck` | 0 | TypeScript passed |
+| `pnpm lint` | 0 | ESLint passed |
+| `pnpm build` | 0 | Production CLI built |
+| `pnpm test` | 0 | 121 files, 4,562 passed, 21 opt-in cases skipped |
+| `pnpm test:release` | 0 | 5 files, 82 passed |
+| `pnpm test:lua` | 0 | LuaJIT, Lua 5.1, 60 passed |
+| `pnpm test:coverage` | 0 | 4,562 passed, 21 skipped. Statements 97.39%, branches 93.50%, functions 98.02%, lines 98.85% |
+
+The final built CLI wrote zero extra bytes over the question during the 1.505-second PTY wait. After the answer, both calls reached the fake osascript, the CLI reported two launches and exited 0. See `logs/phase-3/pty-final.log` and `pty-final.raw`. All 12 selected subprocess interrupt cases also passed on Node 22.12.0, including the six lock-holder tests that load the TypeScript source directly. See `node22-signals.log`. The zero-runtime-dependency invariant and `git diff --check` passed. Recomputing the candidate manifest after the gates matched the approved digest byte for byte.
+
+Both Phase 3 implementation units and their local gates are complete. The parent still owns native Rex verification and the commit. Before accepting Phase 3, verify the candidate digest, run `rex-native`, `rex-lifecycle` and `rex-cli` one at a time against the isolated native test sessions, and record the results and matching before/after session inventories. The expected counts are 2, 2 and 14. The two new source-tree files, `src/ui/color-support.ts` and `src/ui/progress.test.ts`, must be included with the tracked changes in the local commit. The whole-plan validation phase starts after that acceptance.
+
+### Phase 3 acceptance
+
+The native run at 15:17 to 15:19 CET passed 2 rex-native, 2 rex-lifecycle and 14 rex-cli tests. The candidate manifest matched the final local gates. Server identity and session IDs matched after each suite. The two earlier runs stopped at the visible-window prerequisite. All 13 issues passed validation. V8 is resolved in the phase files. The other nonblocking findings retain the dispositions in the local validation report. No rpi-implement project overlay was present. Ghostty A9 remains a release gate.

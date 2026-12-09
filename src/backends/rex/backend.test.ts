@@ -1,5 +1,11 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { createRexBackend, unknownOutcomeMessage, unreachableMessage } from "./backend.js";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as records from "../../status-record.js";
 import type { RexBackendDeps } from "./backend.js";
 import { planLayout, getPreset } from "../../layout.js";
 import { buildTreePlan, parseTreeDSL, resolveTreeCommands } from "../../tree.js";
@@ -50,6 +56,49 @@ function deps(outcome: LaunchOutcome, extra: Partial<RexBackendDeps> = {}) {
 }
 
 describe("createRexBackend", () => {
+  it("propagates a denied unlink while recovering a readable dead-owner lock", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "summon-rex-backend-lock-"));
+    const file = join(dir, "proj.launch");
+    const lock = `${file}.lock`;
+    const path = vi.spyOn(records, "launchLockFile").mockReturnValue(file);
+    mkdirSync(lock);
+    try {
+      const dead = spawnSync(process.execPath, ["-e", ""], { timeout: 5000 });
+      expect(dead.status).toBe(0);
+      const token = join(lock, `${dead.pid}-${randomUUID()}.owner`);
+      writeFileSync(token, "");
+      chmodSync(lock, 0o555);
+      const backend = createRexBackend(CONTEXT, { newWindow: true });
+      const create = vi.fn(async () => {});
+      await expect(backend.exclusiveLaunch!("proj", dir, create)).rejects.toMatchObject({ code: "EACCES", syscall: "unlink", path: token });
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      path.mockRestore();
+      chmodSync(lock, 0o700);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("holds the interruptible launch lock around creation and propagates the action's own permission error", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "summon-rex-backend-lock-"));
+    const path = vi.spyOn(records, "launchLockFile").mockReturnValue(join(dir, "proj.launch"));
+    const denied = Object.assign(new Error("could not write manifest"), { code: "EACCES" });
+    const before = process.listenerCount("SIGINT");
+    let held = false;
+    try {
+      const backend = createRexBackend(CONTEXT, { newWindow: true });
+      await expect(backend.exclusiveLaunch!("proj", dir, async () => {
+        held = process.listenerCount("SIGINT") === before + 1;
+        throw denied;
+      })).rejects.toBe(denied);
+      expect(held).toBe(true);
+      expect(process.listenerCount("SIGINT")).toBe(before);
+    } finally {
+      path.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("probes the server, writes a manifest with the display panes and hands the request to createWorkspace", async () => {
     const { d, create, cli } = deps({ kind: "created", ids: IDS, clientId: "client:app", notices: ["Several Rex apps are connected; using a"] });
     const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);

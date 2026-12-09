@@ -243,10 +243,10 @@ export function lockStaleBound(directory: string): number | undefined {
 
 /**
  * BE-L1: the file a backend's per-project launch lock is named after (`<project>.launch.lock/` once held), distinct
- * from the record lock (`<project>.json.lock/`). The status directory exists afterwards.
+ * from the record lock (`<project>.json.lock/`). Only writers need the status directory created.
  */
-export function launchLockFile(projectName: string): string {
-  mkdirSync(STATUS_DIR, { recursive: true, mode: 0o700 });
+export function launchLockFile(projectName: string, options: { readOnly?: boolean } = {}): string {
+  if (!options.readOnly) mkdirSync(STATUS_DIR, { recursive: true, mode: 0o700 });
   return statusArtifactPath(projectName, "launch");
 }
 

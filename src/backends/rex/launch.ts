@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
 import type { LaunchArtifactPaths, LaunchManifest } from "../../launch-identity.js";
 import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
-import { inspectLock } from "../../file-lock.js";
+import { deliverPendingSignals, inspectLock } from "../../file-lock.js";
 import type { ConditionalRecordExpectation, LaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
 import type { RecordFile, RexWorkspaceStatus, WorkspaceState, WorkspaceStatus } from "../../status-record.js";
 import { err, note } from "../../ui/output.js";
@@ -19,7 +19,7 @@ import type { SessionListing, SessionListings, SessionView } from "./status.js";
 import { isKindId } from "./types.js";
 import type { RexBlockIdentity, RexFailure } from "./types.js";
 import type { SessionCreateRequest } from "./layout.js";
-import { minimizePanes } from "./minimize.js";
+import { minimizePanes, minimizePanesForLaunch } from "./minimize.js";
 import type { MinimizeTarget } from "./minimize.js";
 
 // The background-pane pass lives in minimize.ts; its entry points are part of this module's surface (the launch and adoption call it).
@@ -228,8 +228,11 @@ export async function createWorkspace(manifest: LaunchManifest, request: Session
   const before = listSessions(cli);
   const ids0 = before.ok ? new Set(before.sessions.map((s) => s.sessionId)) : null;
 
-  // 2. CREATE.
+  // Both CLI calls block Node. Honor an interrupt from the listing before creating
+  // anything, and one from creation before changing or showing the new session.
+  await deliverPendingSignals();
   const created = cli.call("session-create", ["api", "call", "session.create", "-"], { input: JSON.stringify(request), timeoutMs: 10_000, autostart: true });
+  await deliverPendingSignals();
   let ids: CreatedIds | undefined;
   /** Block id per pane name, from the create answer or else the panes' own files and the fresh layout's block order (for the background panes). */
   let paneBlocks: ReadonlyMap<string, string> | undefined;
@@ -300,19 +303,21 @@ export async function createWorkspace(manifest: LaunchManifest, request: Session
   if (targets.length > 0) {
     // Up to about 80 s under the launch lock when Rex is slow: the transient line says what the wait is for.
     ctx.progress?.(`Summoning ${project}… minimizing background panes`);
-    const minimized = minimizePanes(cli, ids.sessionId, targets);
+    const minimized = await minimizePanesForLaunch(cli, ids.sessionId, targets);
     notices.push(...minimized.notices);
     if (minimized.minimized.length > 0) ids = { ...ids, minimized: minimized.minimized };
   }
 
   // 6. CLIENT (P7): one listing; apps attached to the caller's session are preferred, else every app.
   let pick = pickAppClient(cli, ctx.callerSession);
+  await deliverPendingSignals();
   if (pick.kind === "none") {
     const bundle = ctx.app.discover();
     if (bundle) ctx.progress?.(`Summoning ${project}… opening the Rex app`);
     if (bundle && ctx.app.open(bundle)) {
       await clock.sleep(intervalMs);
       pick = await waitForAppClient(cli, ctx.callerSession, { timeoutMs: clientTimeoutMs, intervalMs, clock });
+      await deliverPendingSignals();
     }
   }
   if (pick.kind !== "chosen") {
@@ -329,6 +334,7 @@ export async function createWorkspace(manifest: LaunchManifest, request: Session
 
   // 8. SELECT.
   const selected = selectInApp(cli, choice.chosen.clientId, ids.sessionId, ids.windowId);
+  await deliverPendingSignals();
   if (!selected.ok) {
     notices.push(`Created in Rex but could not show it (${selected.reason}); pick [${project}] in Rex or run summon open ${project}`);
     return { kind: "created-unselected", ids, notices };
@@ -449,7 +455,7 @@ function listingAfterRead(listings: SessionListings, cli: RexCli, sessionId: str
 }
 
 /** The project's launch lock as the BE-M1 rule reads it. `unreadable` (R2 K5) counts as held: nothing is removed. */
-export type LaunchLockHold = { kind: "free" } | { kind: "held" } | { kind: "unreadable"; path: string };
+export type LaunchLockHold = { kind: "free" } | { kind: "held" } | { kind: "unreadable"; path: string; code: string | undefined };
 
 /** A lock that keeps an earlier launch's files in place. */
 export type BlockingHold = Exclude<LaunchLockHold, { kind: "free" }>;
@@ -460,11 +466,11 @@ export type BlockingHold = Exclude<LaunchLockHold, { kind: "free" }>;
  * be read counts as live (the next read decides), and is named as unreadable (R2 K5).
  */
 export function launchLockHold(project: string): LaunchLockHold {
-  const path = `${launchLockFile(project)}.lock`;
+  const path = `${launchLockFile(project, { readOnly: true })}.lock`;
   try {
     return inspectLock(path, LAUNCH_LOCK_STALE_MS).kind === "live" ? { kind: "held" } : { kind: "free" };
-  } catch {
-    return { kind: "unreadable", path };
+  } catch (error) {
+    return { kind: "unreadable", path, code: (error as NodeJS.ErrnoException).code };
   }
 }
 
