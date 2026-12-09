@@ -36,7 +36,7 @@ const mockExecFileAsync = {
 };
 
 vi.mock("node:child_process", async (importOriginal) => {
-  const real = await importOriginal<typeof import("node:child_process")>();
+  const real = (await importOriginal()) as typeof import("node:child_process");
   return {
     ...real,
     execFileSync: (...args: unknown[]) => mockExecFileSync(...args),
@@ -50,7 +50,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 const mockExistsSync = vi.fn((_path: string) => false);
 const mockMkdirSync = vi.fn();
 vi.mock("node:fs", async (importOriginal) => {
-  const real = await importOriginal<typeof import("node:fs")>();
+  const real = (await importOriginal()) as typeof import("node:fs");
   return {
     ...real,
     existsSync: (path: string) => mockExistsSync(path),
