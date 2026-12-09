@@ -71,6 +71,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The warning for a directory name with unsupported characters, the launch error for a path that holds a control character, `summon add` and `summon list` printed the directory as given, so a control or bidi character in it could retitle the terminal or rewrite lines. They now print it escaped; the project registry keeps the path as given.
 - `summon config`, `summon layout list` and `summon layout show` printed stored keys, values and layout names raw, so a control character in a hand-edited file, or in a value that an older Summon stored, reached the terminal. They now show such characters escaped.
 
+### Known issues
+
+Found by the release charters on this candidate. None loses data or blocks normal use; each is planned for a later release.
+
+- (S3) `summon open <project> --dry-run`, `summon switch <project> --dry-run` and the picker preview a switch when no Rex app is connected, while the real run exits 2 with "no Rex app is connected". 2.2.2 previewed a launch here, also wrong.
+- (S3) For an unreadable status record of a running Rex workspace, the printed fix (`run summon '<directory>' to replace it`) starts a second Rex session; Summon then reports the extra session with a `rex kill` hint. Close the extra session, or remove the unreadable record and run `summon status`.
+- (S3) During `summon session <name>` and `session --all`, the spinner draws over the `Continue with <key>? [y/N/s(kip pane)]` question. The warning list above it still names each command; type y, n or s. Same in 2.2.2.
+- (S3) `summon export` prints stored control and bidi characters raw and copies values that every launch refuses into the `.summon` it writes. Only a hand-edited config or a value stored by an older Summon can hold them; remove them with `summon set <key>`.
+- (S4) The control-character refusal for `--env` and `.summon` values ends with a `SUMMON_DEBUG=1` hint that only adds a stack trace.
+- (S4) With an unreadable launch lock, the dry run previews a launch while the real launch fails with a raw `EACCES` error. Same in 2.2.2.
+- (S4) A failed `client.list` is reported as "no Rex app is connected". Same in 2.2.2.
+- (S4) `summon inspect` and `summon ports` can list the same unsupported panes in a different order.
+- (S4) Ctrl+C during a Rex launch leaves the project's launch lock with a dead owner; `summon doctor` reports it until the next launch recovers the lock. Same in 2.2.2.
+- (S4) The user manual says a welcome wizard skipped with Ctrl+C does not come back; it comes back on the next interactive launch while no editor is configured. Set one with `summon set editor <command>`.
+- (S4) An empty `NO_COLOR` turns color off, unlike the no-color.org rule the manual cites.
+- (S4) `summon completions tcsh` points to `summon --help` instead of `summon completions --help`, and `summon open --layout` without a value prints Node's wording.
+- (S4) `summon config` lists a denylisted env key stored by an older Summon (such as `env.REX_SERVER`) without saying that launches ignore it.
+
 ## [2.2.2] - 2026-11-25
 
 ### Changed
