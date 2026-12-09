@@ -199,9 +199,8 @@ export function unknownRow(record: StatusRow, reason: string, notices: string[] 
 }
 
 /** Who may write the shared record (plan §3 "Status write protocol"). */
-export type RecordExpectation =
-  | { launchId: string | null }
-  | "replace";
+export type ConditionalRecordExpectation = { launchId: string | null } | { unreadable: true };
+export type RecordExpectation = ConditionalRecordExpectation | "replace";
 
 export type OwnedRecordOutcome = "written" | "unchanged" | "superseded";
 
@@ -324,6 +323,7 @@ export function unreadableRecordMessage(project: string, file: RecordFile): stri
  *
  * - `{ launchId: null }` requires that NO record file exists (a legacy record is present).
  * - `{ launchId: g }` requires a record whose `launchId` is g (a legacy record never matches).
+ * - `{ unreadable: true }` lets a launch recover only while the file is still unreadable.
  * - `"replace"` is for user-initiated launches only: it always publishes.
  *
  * `onWriteFailure` runs under the same lock when the record write itself fails, before
@@ -342,13 +342,13 @@ export function withOwnedRecord(
   statusTestHooks.beforeLock?.();
   try {
     return withFileLock(file, "status record", () => {
-      const exists = existsSync(file);
-      const current = exists ? readStatusRecord(projectName) : null;
+      const observed = readRecordFile(projectName);
+      const current = recordOf(observed);
       if (expectation !== "replace") {
-        const superseded = expectation.launchId === null
-          ? exists
-          : current === null || current.launchId !== expectation.launchId;
-        if (superseded) return { outcome: "superseded", afterErrors: [] };
+        const matches = "unreadable" in expectation
+          ? observed.kind === "unreadable"
+          : expectation.launchId === null ? observed.kind === "absent" : current?.launchId === expectation.launchId;
+        if (!matches) return { outcome: "superseded", afterErrors: [] };
       }
       const next = action(current);
       let outcome: "written" | "unchanged";

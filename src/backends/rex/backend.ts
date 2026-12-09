@@ -207,6 +207,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
       if (options.dryRun) {
         const listings = sessionListings();
         const adoption = previewAdoptionForLaunch(project, adoptDeps(context.rexBinary, listings), targetDir);
+        if (adoption.refusal) return { kind: "refused", reason: adoption.refusal };
         for (const text of adoption.notices) realRunReports(text);
         return maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings, dryRun: true, record: adoption.record });
       }
@@ -220,7 +221,8 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
       } finally {
         progress.clear();
       }
-      for (const notice of adopted) note(notice.text, { routine: notice.routine === true });
+      if (adopted.refusal) return { kind: "refused", reason: adopted.refusal };
+      for (const notice of adopted.notices) note(notice.text, { routine: notice.routine === true });
       decidedOn = readStatusRecord(project)?.launchId ?? null;
       return maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings });
     },

@@ -159,7 +159,7 @@ function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | n
   if (fate.kind === "unlisted") return `${where}: server unreachable (${fate.reason}); left in place.`;
   /** The line for a removal; `tail` (the P17 limitation) comes before a recovery command, which is always last. */
   const removed = (done: string, tail = ""): string => {
-    const removal = removeOrphanLaunch(project, gen, manifest);
+    const removal = removeOrphanLaunch(project, { launchId: gen }, manifest);
     if (removal.outcome === "superseded") return `${where}: ${done}; the current record is not this launch's, files left in place.${tail}`;
     const stranded = strandedTokenNotice(removal);
     if (stranded) return withRecoveryCommand(`${where}: ${done}; ${stranded.sentence}.${tail}`, stranded.command);
@@ -177,14 +177,17 @@ function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | n
   return removed(`closed its empty Rex session ${root.sessionId}`, ` ${LIMITATION}`);
 }
 
+/** Both paths use the liveness and pane mapping from the resolved record, including an adoption forecast. */
+function focusWorkspacePane(project: string, status: ResolvedStatus | null, pane?: string, mode: "focus" | "preview" = "focus") {
+  const gate = gateOf(project, status);
+  if (!gate.ok) return gate.failure;
+  return focusRex(gate.cli, gate.identity, status?.panes ?? [], project, gate.liveBlocks, pane, callerRexSession(), mode);
+}
+
 export const RexWorkspace: WorkspaceBackend = {
   id: "rex",
-  /** Under Rex the shared gate refuses `unknown` and `stopped` (plan P10) and the app attached to the caller's session is preferred (P7). */
-  focus(project, status, pane) {
-    const gate = gateOf(project, status);
-    if (!gate.ok) return gate.failure;
-    return focusRex(gate.cli, gate.identity, status?.panes ?? [], project, gate.liveBlocks, pane, callerRexSession());
-  },
+  focus: focusWorkspacePane,
+  previewFocus: (project, status) => focusWorkspacePane(project, status, undefined, "preview"),
 
   inspect: inspectRexWorkspace,
 
@@ -193,7 +196,10 @@ export const RexWorkspace: WorkspaceBackend = {
     const gate = rexCommandGate(project, status);
     if (!gate.ok) return { status: "unavailable", ports: [], reason: gate.failure.reason };
     const { readLivePorts } = await import("./ports.js");
-    return readLivePorts({ binary: gate.cli.binary, server: gate.cli.server, sessionId: gate.identity.sessionId, blocks: gate.identity.blocks }, budget);
+    // A pane file that arrived after adoption appends to the identity. Inspect walks status.panes.
+    const byName = new Map(gate.identity.blocks.map(block => [block.name, block]));
+    const blocks = status.panes.flatMap(name => byName.get(name) ?? []);
+    return readLivePorts({ binary: gate.cli.binary, server: gate.cli.server, sessionId: gate.identity.sessionId, blocks }, budget);
   },
 
   title(project, status, scope, operation, pane) {

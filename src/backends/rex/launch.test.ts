@@ -500,6 +500,23 @@ describe("createWorkspace", () => {
       expect(progress).not.toHaveBeenCalled();
     });
 
+    it("reports a failed listing without opening the app or losing the created workspace", async () => {
+      const open = vi.fn(() => true);
+      const cli = fakeCli({
+        "ls": () => ok("ls", { sessions: [] }),
+        "session-create": created,
+        "client-ls": () => fail("client-ls", "failed", "none", "Error: boom"),
+      });
+      const result = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(cli, { app: { discover: () => "/Applications/Rex Beta.app", open } }));
+      expect(result).toMatchObject({
+        kind: "created-unselected",
+        ids: { sessionId: SESSION },
+        notices: ["Created in Rex but the Rex app clients cannot be listed (boom); run summon doctor, or run summon open chapa"],
+      });
+      expect(open).not.toHaveBeenCalled();
+      expect(cli.calls.map((c) => c.op)).toEqual(["ls", "session-create", "client-ls"]);
+    });
+
     it("is created-unselected when no client appears in time, when the app bundle is missing, or when select fails", async () => {
       const noClient = fakeCli({ "ls": () => ok("ls", { sessions: [] }), "session-create": created, "client-ls": () => ok("client-ls", { clients: [] }) });
       const outcome = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(noClient));
@@ -747,16 +764,16 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     const paths = launchArtifactPaths("chapa", ID);
     const cli = fakeCli({ "ls": () => ok("ls", { sessions: [] }) });
     chmodSync(paths.dir, 0o500);
-    let failed: ReturnType<typeof adoptOrphansForLaunch>;
+    let failed: ReturnType<typeof adoptOrphansForLaunch>["notices"];
     try {
-      failed = adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: cli }), "/Users/me/code/chapa");
+      failed = adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: cli }), "/Users/me/code/chapa").notices;
     } finally {
       chmodSync(paths.dir, 0o700);
     }
     expect(failed).toHaveLength(1);
     expect(failed[0]!.text).toMatch(/^could not remove the files of earlier launch /);
     expect(failed[0]!.routine).toBeUndefined();
-    expect(adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: cli }), "/Users/me/code/chapa")).toEqual([{ text: `removed the files of earlier launch ${ID} (its Rex session is gone)`, routine: true }]);
+    expect(adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: cli }), "/Users/me/code/chapa").notices).toEqual([{ text: `removed the files of earlier launch ${ID} (its Rex session is gone)`, routine: true }]);
   });
 
   it("a selective removal failure keeps the manifest and the root token (the session proof), so the retry verifies and finishes", async () => {
@@ -1058,7 +1075,7 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
         return ok("session-view", { ...viewJson([id === SESSION ? blockId(1) : blockId(2)]), session_id: id });
       },
     });
-    const notices = adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: cli }), requested);
+    const { notices } = adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: cli }), requested);
     expect(readStatusRecord("chapa")).toMatchObject({ directory: requested, launchId: ID2, rex: { sessionId: second } });
     expect(notices.map(n => n.text).join("\n")).toContain(`extra Rex session [chapa] ${SESSION}`);
     expect(listLaunchManifests("chapa").map(m => m.launchId)).toEqual([ID, ID2]);
@@ -1095,12 +1112,26 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     expect(readStatusRecord("chapa")).toEqual(oldest);
   });
 
-  it("adoptionPreview has no record when the plan settles or the record file does not parse (R2 K1)", () => {
+  it("requires a launch checkout before replacing an unreadable record", () => {
+    writeLaunchManifest(manifestFor());
+    writePane(ID, "editor", SESSION, blockId(1));
+    const cli = fakeCli({ ls: () => ok("ls", { sessions: [{ session_id: SESSION }] }), "session-view": () => liveView([blockId(1)]) });
+    const file = join(STATUS_DIR, "chapa.json");
+    writeFileSync(file, "{");
+    const notices = adoptOrphans("chapa", depsFor({ [SERVER]: cli }), { forLaunch: true });
+    expect(notices).toEqual(["chapa record unreadable; launch chapa again to replace it; nothing adopted or removed until then"]);
+    expect(readFileSync(file, "utf8")).toBe("{");
+  });
+
+  it("previews an unreadable record only for a launch of its checkout", () => {
     writeLaunchManifest(manifestFor());
     writePane(ID, "editor", SESSION, blockId(1));
     const cli = fakeCli({ "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] }), "session-view": () => liveView([blockId(1)]) });
     writeFileSync(join(STATUS_DIR, "chapa.json"), "{");
-    expect(adoptionPreview(planAdoption("chapa", depsFor({ [SERVER]: cli })))).toBeUndefined();
+    const plan = planAdoption("chapa", depsFor({ [SERVER]: cli }));
+    expect(adoptionPreview(plan)).toBeUndefined();
+    expect(adoptionPreview(plan, "/other/chapa")).toBeUndefined();
+    expect(adoptionPreview(plan, "/Users/me/code/chapa")).toMatchObject({ launchId: ID, rex: { sessionId: SESSION } });
     rmSync(join(STATUS_DIR, "chapa.json"));
     writeFileSync(launchArtifactPaths("chapa", ID).pane("editor").file, "not a pane file");
     const settled = planAdoption("chapa", depsFor({ [SERVER]: cli }));
@@ -1179,7 +1210,7 @@ describe("adoptOrphans: background panes (plan D9, S6)", () => {
   it("says why when the minimize cannot be done, after the adoption line, and never as routine housekeeping", () => {
     orphan();
     const cli = server(layersView(ALL), { "api-describe": () => fail("api-describe", "not-found", "none", "API method not found") });
-    const notices = adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: cli }), "/Users/me/code/chapa");
+    const { notices } = adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: cli }), "/Users/me/code/chapa");
     expect(notices).toEqual([
       { text: `adopted earlier launch ${ID} of chapa (Rex session ${SESSION})` },
       { text: "this Rex build cannot minimize floating panes (session.set_layer_state is missing); shell stays in the layout. Update Rex to use background panes." },
@@ -1265,7 +1296,7 @@ describe("adoptOrphans: background panes (plan D9, S6)", () => {
   it("with a pane that has no file yet and one that has, minimizes the one and names the other, in that order after the adoption line", () => {
     orphan(["editor-2", "shell"], ["shell"]);
     const cli = server(layersView(ALL));
-    const notices = adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: cli }), "/Users/me/code/chapa");
+    const { notices } = adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: cli }), "/Users/me/code/chapa");
     expect(notices).toEqual([
       { text: `adopted earlier launch ${ID} of chapa (Rex session ${SESSION})` },
       { text: "pane shell stays in the layout as a normal split (its block was not confirmed)" },
@@ -1471,6 +1502,22 @@ describe("maybeSwitchToExisting (plan P2) and showWorkspace", () => {
     expect(routineText).toBe("Workspace [chapa] is already running in Rex; switched to it (use --new-window for a fresh one)\n");
   });
 
+  it("reports the listing failure when neither the real switch nor its preview can choose an app", () => {
+    withOwnedRecord("chapa", "replace", liveRecord);
+    const cli = fakeCli({
+      ls: lsPresent,
+      "session-view": () => ok("session-view", viewJson([blockId(1)])),
+      "client-ls": () => fail("client-ls", "failed", "none", "Error: boom"),
+    });
+    const deps = { targetDir: "/Users/me/code/chapa", cliFor: () => cli };
+    const reason = "the Rex app clients cannot be listed (boom); run summon doctor";
+    expect(maybeSwitchToExisting("chapa", false, { ...deps, dryRun: true })).toMatchObject({
+      kind: "unshown", preview: expect.arrayContaining([`-- Not shown: ${reason}; run summon open chapa`]),
+    });
+    expect(maybeSwitchToExisting("chapa", false, deps)).toEqual({ kind: "unshown" });
+    expect(stderrText).toContain(`could not be shown (${reason}); run summon open chapa`);
+  });
+
   it("reuse prefers the app attached to the caller's session over a newer unrelated app, with the several-apps notice (P7)", () => {
     withOwnedRecord("chapa", "replace", liveRecord);
     const attached = { client_id: "client:mine", connected_at: "2026-10-29T07:00:00Z", connection_state: "connected", info: { kind: "app", label: "Laptop" }, session_ids: ["session:caller"] };
@@ -1518,8 +1565,8 @@ describe("maybeSwitchToExisting (plan P2) and showWorkspace", () => {
     expect(typeof ((): unknown => showWorkspace(failing, unidentified(recordFor(ID))))).toBe("function");
     expect(showRecordedWorkspace("chapa", "/nonexistent/rex")).toEqual({ shown: false, reason: "chapa has no Rex record" });
     withOwnedRecord("chapa", "replace", liveRecord);
-    // A missing binary surfaces as "no app connected": nothing is spawned beyond the ENOENT attempt.
-    expect(showRecordedWorkspace("chapa", "/nonexistent/rex")).toEqual({ shown: false, reason: "no Rex app is connected; open Rex and pick [chapa]" });
+    // The failed listing preserves the CLI failure, including when the executable is missing.
+    expect(showRecordedWorkspace("chapa", "/nonexistent/rex")).toEqual({ shown: false, reason: "the Rex app clients cannot be listed (rex binary not found); run summon doctor" });
   });
 });
 
@@ -1661,12 +1708,36 @@ describe("a launch dry run after late adoption, with the app clients and notices
     const forecast = previewAdoptionForLaunch("chapa", depsFor({ [SERVER]: dry }), TARGET);
     expect(files()).toEqual(before);
     const real = server(sessions);
-    const reported = adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: real }), TARGET).map((notice) => notice.text);
+    const reported = adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: real }), TARGET).notices.map((notice) => notice.text);
     expect(reported.length).toBeGreaterThan(0);
     expect(forecast.notices).toEqual(reported);
     expect(forecast.record ?? null).toEqual(readStatusRecord("chapa"));
     const realOps = new Set(real.calls.map((call) => call.op));
     expect(dry.calls.map((call) => call.op).filter((op) => !realOps.has(op))).toEqual([]);
+  });
+
+  it.each([TARGET, "/other/chapa"])("switches to the newer session when a launch supersedes unreadable-record recovery of %s after PASS 1", (orphanDir) => {
+    const file = join(STATUS_DIR, "chapa.json");
+    writeFileSync(file, "{");
+    writeLaunchManifest(manifestFor(ID, { directory: orphanDir }));
+    writePane(ID, "editor", SESSION, blockId(1));
+    const newer = recordFor(ID2);
+    const sessions: Record<string, string> = { [SESSION]: blockId(1) };
+    const cli = server(sessions);
+    const listings = sessionListings();
+    statusTestHooks.beforeLock = () => {
+      delete statusTestHooks.beforeLock;
+      sessions[newer.rex.sessionId] = newer.rex.rootBlockId;
+      writeFileSync(file, JSON.stringify(newer));
+    };
+    const { notices } = adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: cli }, { listings }), TARGET);
+    expect(notices.map(n => n.text)).toEqual(["another launch of chapa published meanwhile; nothing adopted or removed"]);
+    expect(maybeSwitchToExisting("chapa", false, { targetDir: TARGET, cliFor: () => cli, listings })).toEqual({ kind: "switched" });
+    expect(cli.calls.filter(call => call.op === "do-select").map(call => call.argv)).toEqual([
+      expect.arrayContaining([`session_id=${newer.rex.sessionId}`]),
+    ]);
+    expect(readStatusRecord("chapa")?.launchId).toBe(ID2);
+    expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
   });
 
   // (a) A lost answer the real launch adopts first, then switches to.
@@ -1787,7 +1858,7 @@ describe("PE-L1: one session listing per server per launch", () => {
     seedRelaunch();
     const cli = relaunchCli();
     const listings = sessionListings();
-    const notices = adoptOrphansForLaunch("chapa", { ...depsFor({ [SERVER]: cli }), listings }, "/Users/me/code/chapa");
+    const { notices } = adoptOrphansForLaunch("chapa", { ...depsFor({ [SERVER]: cli }), listings }, "/Users/me/code/chapa");
     expect(notices.map((n) => n.text)).toEqual([`adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`]);
     expect(maybeSwitchToExisting("chapa", false, { targetDir: "/Users/me/code/chapa", cliFor: () => cli, listings })).toEqual({ kind: "switched" });
     expect(keptSession("chapa", () => cli, listings)?.keeps).toEqual([ID]);

@@ -3,7 +3,7 @@ import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaun
 import type { LaunchArtifactPaths, LaunchManifest } from "../../launch-identity.js";
 import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import { inspectLock } from "../../file-lock.js";
-import type { LaunchRemoval } from "../../status-record.js";
+import type { ConditionalRecordExpectation, LaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
 import type { RecordFile, RexWorkspaceStatus, WorkspaceState, WorkspaceStatus } from "../../status-record.js";
 import { err, note } from "../../ui/output.js";
 import { sameProjectDirectory, workspaceDirectoryConflict } from "../../project-directory.js";
@@ -12,7 +12,7 @@ import { getErrorMessage } from "../../utils.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
 import { createRexCli, resolveBlockSession, whoamiOf } from "./cli.js";
 import type { RexCli } from "./cli.js";
-import { pickAppClient, pollUntil, realClock, selectInApp, waitForAppClient } from "./app.js";
+import { appUnavailable, pickAppClient, pollUntil, realClock, selectInApp, waitForAppClient } from "./app.js";
 import type { AppClientChoice, PollOptions } from "./app.js";
 import { NO_LIVE_PANES, listSessions, sessionListings, sessionState, viewSession } from "./status.js";
 import type { SessionListing, SessionListings, SessionView } from "./status.js";
@@ -306,19 +306,20 @@ export async function createWorkspace(manifest: LaunchManifest, request: Session
   }
 
   // 6. CLIENT (P7): one listing; apps attached to the caller's session are preferred, else every app.
-  let choice: AppClientChoice | undefined = pickAppClient(cli, ctx.callerSession);
-  if (!choice) {
+  let pick = pickAppClient(cli, ctx.callerSession);
+  if (pick.kind === "none") {
     const bundle = ctx.app.discover();
     if (bundle) ctx.progress?.(`Summoning ${project}… opening the Rex app`);
     if (bundle && ctx.app.open(bundle)) {
       await clock.sleep(intervalMs);
-      choice = await waitForAppClient(cli, ctx.callerSession, { timeoutMs: clientTimeoutMs, intervalMs, clock });
+      pick = await waitForAppClient(cli, ctx.callerSession, { timeoutMs: clientTimeoutMs, intervalMs, clock });
     }
   }
-  if (!choice) {
-    notices.push(`Created in Rex but no Rex app is connected; open Rex and pick [${project}], or run summon open ${project}`);
+  if (pick.kind !== "chosen") {
+    notices.push(`Created in Rex but ${appUnavailable(pick, project)}, or run summon open ${project}`);
     return { kind: "created-unselected", ids, notices };
   }
+  const { choice } = pick;
   if (choice.others.length > 0) notices.push(multipleAppsNotice(choice));
 
   // 7. --new-window (P9 fallback, verified on the owner's machine on 2026-10-29): `client.window.new`
@@ -508,12 +509,12 @@ export function earlierSessionFate(project: string, listings: SessionListings, c
 
 /**
  * Remove every file of an earlier launch whose session is confirmed gone, under the status lock
- * with the generation the caller read (`gen`, null for no record). Failures are returned, never
+ * when the caller's record expectation still holds. Failures are returned, never
  * hidden: the manifest stays when another file could not go (`removeLaunchFileSet`).
  */
-export function removeOrphanLaunch(project: string, gen: string | null, manifest: LaunchManifest): OrphanRemoval {
+export function removeOrphanLaunch(project: string, expected: ConditionalRecordExpectation, manifest: LaunchManifest): OrphanRemoval {
   let removal: LaunchRemoval = { failures: [] };
-  const { outcome } = withOwnedRecord(project, { launchId: gen }, () => null, () => {
+  const { outcome } = withOwnedRecord(project, expected, () => null, () => {
     removal = removeManifestFiles(manifest);
   });
   return outcome === "superseded" ? { outcome } : { outcome: "removed", ...removal };
@@ -563,7 +564,7 @@ function extraSessionNotice(project: string, sessionId: string, launchId: string
  * still reported, and status always says both.
  */
 export function adoptOrphans(project: string, deps: AdoptDeps, options: { reportLeftovers?: boolean; forLaunch?: boolean } = {}): string[] {
-  return adoptNotices(project, deps, options).map((notice) => notice.text);
+  return adoptNotices(project, deps, options).notices.map((notice) => notice.text);
 }
 
 /** A notice of the launch path; `routine` is housekeeping that does not keep the D1 launcher tab open. */
@@ -572,8 +573,14 @@ export interface LaunchNotice {
   routine?: true;
 }
 
+interface AdoptionResult {
+  notices: LaunchNotice[];
+  /** A verified workspace of another checkout prevents recovery of an unreadable record. */
+  refusal?: string;
+}
+
 /** `adoptOrphans` with `forLaunch: true`, each notice marked routine at its source (D1): a gone session's files removed. */
-export function adoptOrphansForLaunch(project: string, deps: AdoptDeps, targetDir: string): LaunchNotice[] {
+export function adoptOrphansForLaunch(project: string, deps: AdoptDeps, targetDir: string): AdoptionResult {
   return adoptNotices(project, deps, { forLaunch: true, targetDir });
 }
 
@@ -582,9 +589,9 @@ function plain(texts: string[]): LaunchNotice[] {
   return texts.map((text) => ({ text }));
 }
 
-function adoptNotices(project: string, deps: AdoptDeps, options: AdoptOptions): LaunchNotice[] {
+function adoptNotices(project: string, deps: AdoptDeps, options: AdoptOptions): AdoptionResult {
   const plan = planAdoption(project, deps, options);
-  return plan.kind === "settled" ? plan.notices : applyAdoption(project, plan, deps, options);
+  return plan.kind === "settled" ? { notices: plan.notices } : applyAdoption(project, plan, deps, options);
 }
 
 interface AdoptOptions {
@@ -703,20 +710,22 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
   return { kind: "plan", file, gen, decisions };
 }
 
-/** The decision PASS 2 adopts, when none is superseded: the requested checkout's live orphan, else the oldest. */
-function chosenAdoption(decisions: readonly Decision[], targetDir: string | undefined): AdoptDecision | undefined {
-  const adopts = decisions.filter((d): d is AdoptDecision => d.kind === "adopt");
-  return (targetDir === undefined ? undefined : adopts.find((d) => sameProjectDirectory(d.manifest.directory, targetDir))) ?? adopts[0];
+/** Prefer the oldest live orphan of the requested checkout. A launch may repair an unreadable record only for that checkout. */
+function chooseAdoption(plan: Extract<AdoptionPlan, { kind: "plan" }>, targetDir?: string): { chosen?: AdoptDecision; refusal?: string } {
+  const adopts = plan.decisions.filter((d): d is AdoptDecision => d.kind === "adopt");
+  const oldest = adopts[0];
+  if (oldest && targetDir !== undefined) {
+    const match = adopts.find((d) => sameProjectDirectory(d.manifest.directory, targetDir));
+    if (match) return { chosen: match };
+    if (plan.file.kind === "unreadable") return { refusal: workspaceDirectoryConflict(oldest.manifest.project, oldest.manifest.directory, targetDir) };
+  }
+  return { chosen: oldest };
 }
 
-/**
- * R2 K1: the record PASS 2 would publish for this plan, held in memory only (a read that does not reconcile shows the
- * row a reconciling read gives after adopting). None when the plan adopts nothing or the record file does not parse
- * (BE-L1: no adoption publishes over it).
- */
+/** The record a read would adopt. Recovering an unreadable file requires an explicit launch of the matching checkout. */
 export function adoptionPreview(plan: AdoptionPlan, targetDir?: string): WorkspaceStatus | undefined {
-  if (plan.kind === "settled" || plan.file.kind === "unreadable") return undefined;
-  return chosenAdoption(plan.decisions, targetDir)?.record;
+  if (plan.kind === "settled" || (plan.file.kind === "unreadable" && targetDir === undefined)) return undefined;
+  return chooseAdoption(plan, targetDir).chosen?.record;
 }
 
 /**
@@ -724,17 +733,18 @@ export function adoptionPreview(plan: AdoptionPlan, targetDir?: string): Workspa
  * texts as the real pass (`walkAdoption`). `expected` is the record generation the write requires.
  */
 interface AdoptionSteps {
-  remove(manifest: LaunchManifest, expected: string | null): OrphanRemoval;
-  adopt(decision: AdoptDecision, expected: string | null): "written" | "superseded";
+  remove(manifest: LaunchManifest, expected: ConditionalRecordExpectation): OrphanRemoval;
+  /** A null record only checks the expectation, leaving the current file alone. */
+  publish(record: WorkspaceStatus | null, expected: ConditionalRecordExpectation): OwnedRecordOutcome;
   /** The minimize step's notices (D9); called only for an adopted launch with panes to minimize. */
   minimize(decision: AdoptDecision): string[];
 }
 
 /** PASS 2: the plan's mutations in startedAt order, each under the lock with the generation PASS 1 read. */
-function applyAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan" }>, deps: AdoptDeps, options: AdoptOptions): LaunchNotice[] {
+function applyAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan" }>, deps: AdoptDeps, options: AdoptOptions): AdoptionResult {
   return walkAdoption(project, plan, options, {
     remove: (manifest, expected) => removeOrphanLaunch(project, expected, manifest),
-    adopt: (decision, expected) => withOwnedRecord(project, { launchId: expected }, () => decision.record).outcome === "superseded" ? "superseded" : "written",
+    publish: (record, expected) => withOwnedRecord(project, expected, () => record).outcome,
     minimize: (decision) => {
       deps.progress?.(`Summoning ${project}… minimizing background panes`);
       return minimizePanes(deps.cliFor(decision.server), decision.sessionId, decision.minimize, { onlyTiled: true }).notices;
@@ -747,26 +757,33 @@ function applyAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "pla
  * chosen launch is adopted, the record carries its launch id, so later writes of the same pass expect that id (the
  * adoption's own write is not another launch); a launch that publishes meanwhile still supersedes the pass.
  */
-function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan" }>, options: AdoptOptions, steps: AdoptionSteps): LaunchNotice[] {
+function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan" }>, options: AdoptOptions, steps: AdoptionSteps): AdoptionResult {
   const { file, decisions } = plan;
   const reportLeftovers = options.reportLeftovers ?? true;
   const notices: LaunchNotice[] = [];
-  let expected = plan.gen;
+  const recovering = options.forLaunch && options.targetDir !== undefined && file.kind === "unreadable";
+  let expected: ConditionalRecordExpectation = recovering
+    ? { unreadable: true }
+    : { launchId: plan.gen };
   // Whether this pass already adopted or removed something: a later superseded write then says "nothing more".
   let acted = false;
   // BE-L1: a record file that does not parse refuses every write but a launch's; no other launch is involved.
   const superseded = (): LaunchNotice => ({
-    text: file.kind === "unreadable"
+    text: file.kind === "unreadable" && !recovering
       ? `${project} ${recordUnreadable(project, file.directory)}; nothing adopted or removed until then`
       : `another launch of ${project} published meanwhile; nothing ${acted ? "more " : ""}adopted or removed`,
   });
-  // Preserve oldest-first recovery within a checkout. An explicit launch prefers a confirmed live orphan of that checkout.
-  const chosen = chosenAdoption(decisions, options.targetDir);
+  const { chosen, refusal } = chooseAdoption(plan, options.targetDir);
+  if (refusal) {
+    // A newer record wins even when this pass only intends to refuse a namesake.
+    if (steps.publish(null, expected) === "superseded") return { notices: [superseded()] };
+    return { notices, refusal };
+  }
   for (const decision of decisions) {
     if (decision.kind === "report") { notices.push({ text: decision.notice }); continue; }
     if (decision.kind === "remove") {
       const removal = steps.remove(decision.manifest, expected);
-      if (removal.outcome === "superseded") { notices.push(superseded()); return notices; }
+      if (removal.outcome === "superseded") { notices.push(superseded()); return { notices }; }
       if (removal.failures.length === 0) {
         acted = true;
         // Housekeeping after a session ended outside Summon (D1 routine); its failure below is for the user to read.
@@ -780,23 +797,18 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
       if (reportLeftovers) notices.push({ text: extraSessionNotice(project, decision.sessionId, decision.manifest.launchId) });
       continue;
     }
-    if (steps.adopt(decision, expected) === "superseded") { notices.push(superseded()); return notices; }
-    expected = decision.manifest.launchId;
+    if (steps.publish(decision.record, expected) === "superseded") { notices.push(superseded()); return { notices }; }
+    expected = { launchId: decision.manifest.launchId };
     acted = true;
     notices.push({ text: `adopted earlier launch ${decision.manifest.launchId} of ${project} (Rex session ${decision.sessionId})` });
     // A launch whose answer was lost left its background panes tiled: finish the job once. A pane that floats already is left alone (D9).
     notices.push(...plain(decision.unconfirmed.map((name) => `pane ${name} stays in the layout as a normal split (its block was not confirmed)`)));
     if (decision.minimize.length > 0) notices.push(...plain(steps.minimize(decision)));
   }
-  return notices;
+  return { notices };
 }
 
 // --- Showing a recorded workspace (P2 switch, `summon session`) ---
-
-/** Why a show found no app client to select the session in. */
-function noAppConnected(project: string): string {
-  return `no Rex app is connected; open Rex and pick [${project}]`;
-}
 
 export type ShowResult = { shown: true; clientId: string } | { shown: false; reason: string };
 
@@ -807,8 +819,9 @@ export type ShowResult = { shown: true; clientId: string } | { shown: false; rea
  */
 export function showWorkspace(cli: RexCli, record: RexWorkspaceStatus, liveBlocks: string[] = [], callerSession?: string): ShowResult {
   const identity = record.rex;
-  const choice = pickAppClient(cli, callerSession);
-  if (!choice) return { shown: false, reason: noAppConnected(record.project) };
+  const pick = pickAppClient(cli, callerSession);
+  if (pick.kind !== "chosen") return { shown: false, reason: appUnavailable(pick, record.project) };
+  const { choice } = pick;
   if (choice.others.length > 0) note(multipleAppsNotice(choice));
   const firstLive = identity.blocks.find((b) => liveBlocks.includes(b.name));
   if (firstLive && !liveBlocks.includes(identity.blocks[0]?.name ?? "")) {
@@ -844,6 +857,7 @@ export interface SwitchDeps {
 
 /** What a launch's late adoption would report and publish (R2-S2), decided without a write. */
 export interface AdoptionForecast {
+  refusal?: string;
   /** The texts `adoptOrphansForLaunch` would print, in its order. */
   notices: string[];
   /** The record it would publish; none when it adopts nothing. */
@@ -859,21 +873,22 @@ export function realRunReports(text: string): void {
  * R2-S2: `adoptOrphansForLaunch` forecast read-only, for a launch dry run. PASS 1 (`planAdoption`) runs as in the real
  * launch, with the same reads; PASS 2 is walked by the same code (`walkAdoption`) with steps that write nothing and
  * succeed as the plan expects (a removal's file failure and the minimize step's answers cannot be known without the
- * writes; the minimize step is never sent). A record file that does not parse supersedes the first write, as in PASS 2.
+ * writes; the minimize step is never sent).
  */
 export function previewAdoptionForLaunch(project: string, deps: AdoptDeps, targetDir: string): AdoptionForecast {
   const options: AdoptOptions = { forLaunch: true, targetDir };
   const plan = planAdoption(project, deps, options);
   if (plan.kind === "settled") return { notices: plan.notices.map((notice) => notice.text) };
-  // The writes as the plan expects them to go: a record file that does not parse refuses them, as it does in PASS 2.
-  const refused = plan.file.kind === "unreadable";
-  const notices = walkAdoption(project, plan, options, {
-    remove: () => (refused ? { outcome: "superseded" } : { outcome: "removed", failures: [] }),
-    adopt: () => (refused ? "superseded" : "written"),
+  let record: WorkspaceStatus | null = null;
+  const result = walkAdoption(project, plan, options, {
+    remove: () => ({ outcome: "removed", failures: [] }),
+    publish: (next) => {
+      record = next;
+      return next ? "written" : "unchanged";
+    },
     minimize: () => [],
-  }).map((notice) => notice.text);
-  const record = adoptionPreview(plan, targetDir);
-  return { notices, ...(record ? { record } : {}) };
+  });
+  return { ...result, notices: result.notices.map((notice) => notice.text), ...(record ? { record } : {}) };
 }
 
 /**
@@ -910,7 +925,9 @@ export function maybeSwitchToExisting(project: string, newWindow: boolean, deps:
     }
   }
   const cli = deps.cliFor(identity.server);
-  const state = sessionState(cli, identity, project, deps.listings?.of(cli));
+  // Another launch can publish this record after adoption first listed the server.
+  const listed = deps.listings && listingAfterRead(deps.listings, cli, identity.sessionId);
+  const state = sessionState(cli, identity, project, listed);
   if (state.state === "unknown") return { kind: "refused", reason: `${project} is recorded in Rex but could not be verified on ${identity.server}: ${state.reason ?? "unknown"}. Open the Rex app and retry, or run summon doctor.` };
   if (state.state === "stopped" && (sameDirectory || !hasUnverifiedLiveBlocks(record, state.reason))) return { kind: "proceed" };
   if (!sameDirectory) return { kind: "refused", reason: conflict() };
@@ -918,8 +935,9 @@ export function maybeSwitchToExisting(project: string, newWindow: boolean, deps:
   // clients as the real show does (a read), so it previews the real outcome when none is connected.
   if (deps.dryRun) {
     const preview = [`-- Server: ${identity.server}`, `-- Session: ${identity.sessionId} (use --new-window for a fresh one)`];
-    const choice = pickAppClient(cli, deps.callerSession);
-    if (!choice) return { kind: "unshown", preview: [...preview, `-- Not shown: ${noAppConnected(project)}; run summon open ${project}`] };
+    const pick = pickAppClient(cli, deps.callerSession);
+    if (pick.kind !== "chosen") return { kind: "unshown", preview: [...preview, `-- Not shown: ${appUnavailable(pick, project)}; run summon open ${project}`] };
+    const { choice } = pick;
     if (choice.others.length > 0) realRunReports(multipleAppsNotice(choice));
     return { kind: "switched", preview };
   }

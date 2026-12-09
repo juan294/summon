@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -24,6 +25,16 @@ function writeSetup(launchId: string, ageMs: number): string {
   utimesSync(path, when, when);
   return path;
 }
+
+vi.mock("node:child_process", async (original) => ({
+  ...await original<typeof import("node:child_process")>(),
+  execFileSync: vi.fn(),
+}));
+
+it("previews a Ghostty switch without invoking osascript", () => {
+  expect(GhosttyWorkspace.previewFocus("chapa", null)).toEqual({ kind: "focused" });
+  expect(execFileSync).not.toHaveBeenCalled();
+});
 
 describe("GhosttyWorkspace sweep of unread setup scripts (SE-M2)", () => {
   let stdout: string[];

@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An empty `NO_COLOR` now allows `FORCE_COLOR` and the output stream to determine color. A non-empty `NO_COLOR` still disables color.
 - An unsupported shell for `summon completions` points to that command’s help. A missing flag value names the flag, and missing values and unknown flags point to the subcommand’s help when one was given first.
 - `summon config` marks stored denylisted environment keys, explains that every launch ignores them, and shows how to remove them.
+- Under Rex, dry runs of `summon open`, `summon switch` and the picker check whether an app can show the selected workspace. They print the same refusal and exit 2 when it cannot.
+- When a launch record is unreadable, launching the same checkout recovers its verified running Rex session. The dry run previews that recovery.
+- When Rex cannot list its app clients, Summon shows the reason and points to `summon doctor`. An empty list still prompts you to open Rex.
+- `summon ports` and `summon inspect` name recorded panes in layout order when reporting incomplete live ports. `summon ports` lists manually added panes afterward in Rex’s block order.
 
 ## [2.3.0] - 2026-12-09
 

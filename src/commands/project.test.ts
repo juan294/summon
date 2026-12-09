@@ -44,7 +44,8 @@ vi.mock("../backends/rex/launcher-tab.js", () => ({ closeLauncherTabAfterRexLaun
 // UX-M4: the trust prompt wraps launches; by default it runs the launch once, as the real one does on success.
 const mockWithTrustPrompt = vi.fn(async (attempt: () => Promise<unknown>) => attempt());
 vi.mock("../trust.js", () => ({ withTrustPrompt: (attempt: () => Promise<unknown>) => mockWithTrustPrompt(attempt) }));
-vi.mock("../workspace-focus.js", () => ({
+vi.mock("../workspace-focus.js", async (original) => ({
+  ...await original<typeof import("../workspace-focus.js")>(),
   focusWorkspace: (...args: unknown[]) => mockFocusWorkspace(...args),
 }));
 vi.mock("../launcher.js", () => ({
@@ -838,7 +839,7 @@ describe("summon open <project> (guide F1: the documented direct form)", () => {
 });
 
 describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
-  const live = { name: "gamma", directory: "/src/gamma", state: "active", uptime: "1h", gitBranch: "\u2026" };
+  const live = { name: "gamma", directory: "/src/gamma", state: "active", recordedStatus: { directory: "/src/gamma" }, uptime: "1h", gitBranch: "\u2026" };
   const stopped = { name: "alpha-one", directory: "/src/one/alpha", state: "stopped", uptime: "\u2014", gitBranch: "\u2014" };
   const unknown = { name: "web", directory: "/src/web", state: "unknown", uptime: "\u2014", gitBranch: "\u2014", reason: "unverified launch" };
   beforeEach(() => {
@@ -907,7 +908,7 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
   });
 
   it("refuses a running workspace recorded from another checkout, as the real focus does (v2.2.0 F2, review D1)", async () => {
-    mockLoadProjectRow.mockReturnValue({ ...live, recordedDirectory: "/src/other/gamma" });
+    mockLoadProjectRow.mockReturnValue({ ...live, recordedStatus: { directory: "/src/other/gamma" } });
     const { out, exit } = await run({ args: ["gamma"], overrides: { dryRun: true } });
     expect(mockLoadProjectRow).toHaveBeenCalledExactlyOnceWith("gamma", { reconcile: false });
     expect(mockReadProjectStatus).not.toHaveBeenCalled();
@@ -918,7 +919,7 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
   });
 
   it("still predicts the switch when the record is from the registered directory", async () => {
-    mockLoadProjectRow.mockReturnValue({ ...live, recordedDirectory: "/src/gamma" });
+    mockLoadProjectRow.mockReturnValue({ ...live, recordedStatus: { directory: "/src/gamma" } });
     const { out, exit } = await run({ args: ["gamma"], overrides: { dryRun: true } });
     expect(mockLoadProjectRow).toHaveBeenCalledExactlyOnceWith("gamma", { reconcile: false });
     expect(mockReadProjectStatus).not.toHaveBeenCalled();

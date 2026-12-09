@@ -28,6 +28,16 @@ export interface AppClientChoice {
   others: AppClient[];
 }
 
+export type AppPick =
+  | { kind: "chosen"; choice: AppClientChoice }
+  | { kind: "none" }
+  | { kind: "failed"; reason: string };
+
+export function appUnavailable(pick: Exclude<AppPick, { kind: "chosen" }>, project: string): string {
+  if (pick.kind === "failed") return `the Rex app clients cannot be listed (${pick.reason.replace(/^Error: /, "")}); run summon doctor`;
+  return `no Rex app is connected; open Rex and pick [${project}]`;
+}
+
 /** Clock seam for the wait loop (tests inject a fake). */
 export interface WaitClock {
   now: () => number;
@@ -113,18 +123,24 @@ export function selectInApp(cli: RexCli, clientId: string, sessionId: string, wi
 }
 
 /** Resolve a caller's block selector only when the session preference can affect the choice. */
-export function pickAppClient(cli: RexCli, callerSelector?: string): AppClientChoice | undefined {
+export function pickAppClient(cli: RexCli, callerSelector?: string): AppPick {
   const listed = listAppClients(cli);
-  if (!listed.ok) return;
+  if (!listed.ok) return { kind: "failed", reason: listed.reason };
   const preferSession = listed.clients.length > 1 && isKindId(callerSelector, "block")
     ? resolveBlockSession(cli, callerSelector)
     : callerSelector;
-  return chooseAppClient(listed.clients, preferSession ?? undefined);
+  const choice = chooseAppClient(listed.clients, preferSession ?? undefined);
+  return choice ? { kind: "chosen", choice } : { kind: "none" };
 }
 
 /** Poll `client.list` until an app client is connected or the deadline passes. */
-export function waitForAppClient(cli: RexCli, preferSession: string | undefined, options: PollOptions): Promise<AppClientChoice | undefined> {
-  return pollUntil(() => pickAppClient(cli, preferSession), options);
+export async function waitForAppClient(cli: RexCli, preferSession: string | undefined, options: PollOptions): Promise<AppPick> {
+  let last: AppPick = { kind: "none" };
+  await pollUntil(() => {
+    last = pickAppClient(cli, preferSession);
+    return last.kind === "chosen" ? last : undefined;
+  }, options);
+  return last;
 }
 
 /** First installed Rex app bundle: /Applications first, then ~/Applications (same bundles as the CLI search). */

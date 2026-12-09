@@ -1851,9 +1851,9 @@ describe("loadProjectRow (summon open <project>)", () => {
     const { loadProjectRow } = await import("./monitor.js");
     listProjects.mockReturnValue(new Map([["api", "/tmp/api"]]));
     readProjectStatus.mockReturnValue(makeResolvedStatus({ project: "api", directory: "/tmp/other/api", state: "active", uptime: 60_000 }));
-    expect(loadProjectRow("api", { reconcile: false })).toMatchObject({ name: "api", directory: "/tmp/api", recordedDirectory: "/tmp/other/api" });
+    expect(loadProjectRow("api", { reconcile: false })).toMatchObject({ name: "api", directory: "/tmp/api", recordedStatus: { directory: "/tmp/other/api" } });
     readProjectStatus.mockReturnValue(null);
-    expect(loadProjectRow("api")).not.toHaveProperty("recordedDirectory");
+    expect(loadProjectRow("api")).not.toHaveProperty("recordedStatus");
   });
 });
 
