@@ -157,6 +157,38 @@ describe("confirmDangerousCommands — TTY confirmation", () => {
     warnSpy.mockRestore();
   });
 
+  // SE-L2: the text the prompt gates cannot rewrite its own display; the command itself is unchanged.
+  it("shows control characters escaped in the warning and the prompt", async () => {
+    const value = "npm run dev\u001b[2K\rsafe; echo\tok\nrm -rf x";
+    mockQuestion.mockImplementation((_q: string, cb: (a: string) => void) => cb("y"));
+    const warnSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    const result = await confirmDangerousCommands([["pane.\u001bx", value]]);
+    const shown = "  pane.\\u001bx = npm run dev\\u001b[2K\\u000dsafe; echo\\u0009ok\\u000arm -rf x";
+    expect(warnSpy.mock.calls).toEqual([[`summon: warning: config contains commands with shell metacharacters:\n${shown}\n`]]);
+    expect(mockQuestion.mock.calls[0]![0]).toBe("Continue with pane.\\u001bx? [y/N/s(kip pane)] ");
+    expect(result.confirmed).toEqual([["pane.\u001bx", value]]);
+
+    warnSpy.mockRestore();
+  });
+
+  // WB D5: the warning lists each command once; each question names its key, so no entry is printed twice.
+  it("lists each dangerous command once, then asks about each by key", async () => {
+    mockQuestion.mockImplementation((_q: string, cb: (a: string) => void) => cb("y"));
+    const warnSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    await confirmDangerousCommands([["sidebar", "less\nrm -rf x"], ["shell", "npm run dev; echo done"]]);
+    const shownText = [...warnSpy.mock.calls.map((c) => String(c[0])), ...mockQuestion.mock.calls.map((c) => String(c[0]))].join("");
+    expect(shownText.split("sidebar = less\\u000arm -rf x")).toHaveLength(2);
+    expect(shownText.split("shell = npm run dev; echo done")).toHaveLength(2);
+    expect(mockQuestion.mock.calls.map((c) => c[0])).toEqual([
+      "Continue with sidebar? [y/N/s(kip pane)] ",
+      "Continue with shell? [y/N/s(kip pane)] ",
+    ]);
+
+    warnSpy.mockRestore();
+  });
+
   it("proceeds when user answers yes", async () => {
     mockQuestion.mockImplementation((_q: string, cb: (a: string) => void) => cb("yes"));
     const warnSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);

@@ -165,15 +165,19 @@ function release(file: string, attempt: LockAttempt): void {
   sweepStaleStaging(file);
 }
 
-/** Serialize synchronous read-modify-write transactions across processes, per file. */
-export function withFileLock<T>(file: string, action: () => T, timeoutMs = 3000): T {
+/**
+ * Serialize synchronous read-modify-write transactions across processes, per file. BE-L3: `label` names what the lock
+ * guards in the timeout message (`status record`, `trust`, `config`), given by the caller as AsyncLockOptions'
+ * `timeoutMessage` is, so a project named `trust` or `config` can never be mislabeled.
+ */
+export function withFileLock<T>(file: string, label: string, action: () => T, timeoutMs = 3000): T {
   const attempt = newAttempt(file);
   let result: T;
   try {
     const deadline = performance.now() + timeoutMs;
     while (!tryAcquire(attempt)) {
       if (performance.now() >= deadline) {
-        throw new Error(`Timed out waiting for config lock: ${attempt.directory}. Retry after the other summon process finishes; summon doctor names a lock that stays.`);
+        throw new Error(`Timed out waiting for ${label} lock: ${attempt.directory}. Retry after the other summon process finishes; summon doctor names a lock that stays.`);
       }
       Atomics.wait(pause, 0, 0, 10);
     }

@@ -37,6 +37,8 @@ export type ParsedValues = {
   all?: boolean;
   verbose?: boolean;
   json?: boolean;
+  /** `summon layout list --names` (FE-M1): bare names for the completion scripts. Never a launch flag. */
+  names?: boolean;
   set?: string;
   reset?: boolean;
   "detach-tab"?: boolean;
@@ -87,6 +89,7 @@ const parseOpts = {
     all: { type: "boolean" },
     verbose: { type: "boolean" },
     json: { type: "boolean" },
+    names: { type: "boolean" },
     set: { type: "string" },
     reset: { type: "boolean" },
     "detach-tab": { type: "boolean" },
@@ -105,15 +108,15 @@ function safeParse(args: string[]): { values: ParsedValues; positionals: string[
     };
   } catch (caught) {
     const msg = getErrorMessage(caught);
-    // UX-M3 (#396): transform raw parseArgs "Unknown option" into actionable message
-    const unknownMatch = msg.match(/Unknown option\s+'?(--[A-Za-z0-9-]+)/);
+    // UX-M3 (#396), UX-L1 (#729): an unknown long or short flag gets Summon's wording, not Node's
+    // text, and exitWithUsageHint adds the one help hint.
+    const unknownMatch = msg.match(/Unknown option\s+'?(--[A-Za-z0-9-]+|-[A-Za-z0-9])/);
     if (unknownMatch?.[1]) {
-      fail(`Unknown flag '${unknownMatch[1]}'. Run 'summon --help' to see available flags.`);
-    } else {
-      fail(msg);
-      if (msg.includes("ambiguous")) {
-        err("Tip: To pass a value starting with '-', use '--flag=-value' syntax.");
-      }
+      exitWithUsageHint(`Unknown flag '${unknownMatch[1]}'.`);
+    }
+    fail(msg);
+    if (msg.includes("ambiguous")) {
+      err("Tip: To pass a value starting with '-', use '--flag=-value' syntax.");
     }
     exitWithUsageHint();
   }

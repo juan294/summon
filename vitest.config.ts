@@ -5,10 +5,14 @@ export default defineConfig({
     include: ["src/**/*.test.ts"],
     // Bundles each CLI flavor once per run for the subprocess suites (read with cliBuild()).
     globalSetup: ["src/fixtures/cli-builds.setup.ts"],
-    // Backend detection (plan P5) reads the terminal that runs the tests. Pin Ghostty so every
-    // suite, including subprocess suites that spread process.env, behaves the same under Rex,
-    // iTerm or CI. Tests that need another terminal stub TERM_PROGRAM explicitly.
+    // Backend detection (plan P5) reads the terminal that runs the tests. Pin Ghostty, and delete
+    // the host's REX_* and SUMMON_* session variables before each file (setup file, QA-M1), so no
+    // suite, including subprocess suites that spread process.env, reaches the developer's live Rex
+    // server or reads the host's Rex or Summon session. Branches can still differ by machine: a
+    // host `rex` binary (on PATH or in /Applications) is still found, for example by the doctor
+    // tests. Tests that need another terminal or a Rex session stub those variables explicitly.
     env: { TERM_PROGRAM: "ghostty" },
+    setupFiles: ["src/fixtures/hermetic-env.setup.ts"],
     // Cap worker pool to reduce starvation risk on high-load machines.
     // Default is numCPUs; 8 leaves headroom while preserving parallelism.
     maxWorkers: 8,

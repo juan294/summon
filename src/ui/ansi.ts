@@ -29,8 +29,13 @@ export function cyan(s: string): string {
   return wrap("36", s);
 }
 
+/**
+ * Reverse video over the whole string. Every helper here ends with a full reset (`ESC[0m`),
+ * which would also end reverse video, so it is turned on again after each inner reset (FE-M2).
+ */
 export function invert(s: string): string {
-  return wrap("7", s);
+  // eslint-disable-next-line no-control-regex -- matches the SGR reset these helpers emit
+  return wrap("7", s.replace(/\x1b\[0m(?!$)/g, "\x1b[0m\x1b[7m"));
 }
 
 export function magenta(s: string): string {

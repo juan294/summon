@@ -1,11 +1,13 @@
 import { spawnSync } from "node:child_process";
+import type { SpawnSyncReturns } from "node:child_process";
 import { resolve, dirname, join, relative, isAbsolute } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { cliBuild } from "./fixtures/cli-builds.js";
+import { isHostSessionKey } from "./fixtures/hermetic-env.js";
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -24,6 +26,13 @@ afterAll(() => {
   rmSync(TEMP_HOME, { recursive: true, force: true });
 });
 
+/** process.env for a child CLI with `extra` set, without the inherited Rex and Summon session variables (QA-M1). */
+function childEnv(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+  for (const key of Object.keys(env)) if (isHostSessionKey(key)) delete env[key];
+  return env;
+}
+
 function run(...args: string[]) {
   return spawnSync("node", [CLI_PATH, ...args], {
     encoding: "utf-8",
@@ -37,7 +46,8 @@ describe("CLI integration", () => {
   it("launches a registered project named constructor and treats its help as an unknown command", () => {
     expect(run("add", "constructor", TEMP_HOME).status).toBe(0);
     try {
-      const preview = run("constructor", "--dry-run", "--layout", "minimal");
+      // WB I6: a dry run with no editor refuses, so the preview names one.
+      const preview = run("constructor", "--dry-run", "--layout", "minimal", "--editor", "vim");
       expect(preview.status, preview.stderr).toBe(0);
       expect(preview.stdout).toContain("-- summon dry-run");
       expect(run("constructor", "--help").status).toBe(1);
@@ -317,13 +327,14 @@ describe("CLI integration", () => {
 
   describe("--auto-resize / --no-auto-resize", () => {
     it("accepts --no-auto-resize and produces script WITHOUT resize commands", () => {
-      const result = run(".", "--no-auto-resize", "--dry-run");
+      // WB I6: a dry run with no editor refuses, so the preview names one.
+      const result = run(".", "--no-auto-resize", "--dry-run", "--editor", "vim");
       expect(result.status).toBe(0);
       expect(result.stdout).not.toContain("resize_split");
     });
 
     it("accepts --auto-resize and produces script WITH resize commands", () => {
-      const result = run(".", "--auto-resize", "--dry-run");
+      const result = run(".", "--auto-resize", "--dry-run", "--editor", "vim");
       expect(result.status).toBe(0);
       expect(result.stdout).toContain("resize_split");
     });
@@ -431,7 +442,8 @@ describe("CLI integration", () => {
     // adds overhead to subprocess spawning, occasionally causing spawnSync to return
     // a non-zero exit or timeout. Not fixable in test code; retry is the correct mitigation.
     it("accepts valid layout preset", { retry: 2 }, () => {
-      const result = run(".", "--layout", "minimal", "--dry-run");
+      // WB I6: a dry run with no editor refuses, so the preview names one.
+      const result = run(".", "--layout", "minimal", "--dry-run", "--editor", "vim");
       expect(result.status).toBe(0);
     });
   });
@@ -913,8 +925,8 @@ describe("CLI integration", () => {
       // With temp HOME, no Ghostty config exists → recommendations missing → exit 2 (diagnostic)
       const result = run("doctor");
       expect(result.status).toBe(2);
-      // FE-M5: diagnostic output goes to stderr, not stdout
-      expect(result.stderr).toContain("Checking Ghostty configuration");
+      // UX-L3 (#731): the doctor report goes to stdout
+      expect(result.stdout).toContain("Checking Ghostty configuration");
     });
 
     it("summon doctor --help shows usage", () => {
@@ -927,20 +939,25 @@ describe("CLI integration", () => {
       const result = run("doctor");
       // Exit 2 (diagnostic) when recommendations are missing, not a crash
       expect(result.status === 0 || result.status === 2).toBe(true);
-      // FE-M5: diagnostic output goes to stderr
-      expect(result.stderr).toContain("Checking permissions");
-      // The result depends on OS permissions, so check that one of the two messages appears
-      const hasGranted = result.stderr.includes("Accessibility permission is granted");
-      const hasNotGranted = result.stderr.includes("Accessibility permission is required");
-      expect(hasGranted || hasNotGranted).toBe(true);
+      // UX-L3 (#731): the doctor report goes to stdout
+      expect(result.stdout).toContain("Checking permissions");
+      // QA-M2 (#736): the result depends on OS permissions and on System Events answering within
+      // 2 s (it may not under load), so exactly one of the three documented outcomes appears.
+      // doctor.test.ts pins each outcome's wording with a mocked probe.
+      const outcomes = [
+        "Accessibility permission is granted",
+        "Accessibility permission is required",
+        "Accessibility permission could not be checked (System Events did not answer)",
+      ].filter((line) => result.stdout.includes(line));
+      expect(outcomes).toHaveLength(1);
     });
 
     it("doctor --fix preserves a missing target rather than writing speculative settings", () => {
       rmSync(join(TEMP_HOME, ".config", "ghostty"), { recursive: true, force: true });
       const result = run("doctor", "--fix");
       expect([0, 2]).toContain(result.status);
-      expect(result.stderr).not.toContain("Added ");
-      expect(result.stderr).toContain("- No Ghostty config");
+      expect(result.stdout).not.toContain("Added ");
+      expect(result.stdout).toContain("- No Ghostty config");
       expect(existsSync(join(TEMP_HOME, ".config", "ghostty", "config"))).toBe(false);
     });
 
@@ -952,8 +969,8 @@ describe("CLI integration", () => {
       writeFileSync(ghosttyConfig, original);
       const result = run("doctor", "--fix");
       expect([0, 2]).toContain(result.status);
-      expect(result.stderr).not.toContain("Added ");
-      expect(result.stderr).not.toContain("Backed up");
+      expect(result.stdout).not.toContain("Added ");
+      expect(result.stdout).not.toContain("Backed up");
       expect(readdirSync(ghosttyDir).filter(f => f.startsWith("config.bak"))).toHaveLength(0);
       expect(readFileSync(ghosttyConfig, "utf-8")).toBe(original);
     });
@@ -967,8 +984,8 @@ describe("CLI integration", () => {
       const result = run("doctor", "--fix");
       // Exit 0 if accessibility granted, or 2 if not
       expect(result.status === 0 || result.status === 2).toBe(true);
-      expect(result.stderr).not.toContain("Added");
-      expect(result.stderr).not.toContain("Backed up");
+      expect(result.stdout).not.toContain("Added");
+      expect(result.stdout).not.toContain("Backed up");
     });
 
     it("doctor --help mentions --fix", () => {
@@ -1435,18 +1452,18 @@ describe("CLI integration", () => {
       run("set", "editor", "nonexistent-editor-xyz-191");
       const result = run("doctor");
       expect(result.status === 0 || result.status === 2).toBe(true);
-      // FE-M5: diagnostic output goes to stderr
-      expect(result.stderr).toContain("nonexistent-editor-xyz-191");
-      expect(result.stderr).toContain("not found");
+      // UX-L3 (#731): the doctor report goes to stdout
+      expect(result.stdout).toContain("nonexistent-editor-xyz-191");
+      expect(result.stdout).toContain("not found");
     });
 
     it("doctor reports when configured sidebar command is not found", () => {
       run("set", "sidebar", "nonexistent-sidebar-xyz-191");
       const result = run("doctor");
       expect(result.status === 0 || result.status === 2).toBe(true);
-      // FE-M5: diagnostic output goes to stderr
-      expect(result.stderr).toContain("nonexistent-sidebar-xyz-191");
-      expect(result.stderr).toContain("not found");
+      // UX-L3 (#731): the doctor report goes to stdout
+      expect(result.stdout).toContain("nonexistent-sidebar-xyz-191");
+      expect(result.stdout).toContain("not found");
     });
 
     it("doctor reports configured commands that are found", () => {
@@ -1454,9 +1471,9 @@ describe("CLI integration", () => {
       run("set", "editor", "sh");
       const result = run("doctor");
       expect(result.status === 0 || result.status === 2).toBe(true);
-      // FE-M5: diagnostic output goes to stderr
-      expect(result.stderr).toContain("sh");
-      expect(result.stderr).toContain("found");
+      // UX-L3 (#731): the doctor report goes to stdout
+      expect(result.stdout).toContain("sh");
+      expect(result.stdout).toContain("found");
     });
   });
 
@@ -1522,7 +1539,7 @@ describe("CLI integration", () => {
       });
       rmSync(freshHome, { recursive: true, force: true });
       expect(result.status).toBe(2);
-      expect(result.stderr).toContain("Exit code 2");
+      expect(result.stdout).toContain("Exit code 2");
     });
   });
 
@@ -1612,25 +1629,25 @@ describe("CLI integration", () => {
     it("add missing args shows usage hint", () => {
       const result = run("add");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toContain("summon add --help");
     });
 
     it("remove missing name shows usage hint", () => {
       const result = run("remove");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toContain("summon remove --help");
     });
 
     it("set missing key shows usage hint", () => {
       const result = run("set");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toContain("summon set --help");
     });
 
     it("unknown config key shows usage hint", () => {
       const result = run("set", "foobar", "value");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toContain("summon set --help");
     });
 
     it("unsupported shell shows usage hint", () => {
@@ -1642,13 +1659,13 @@ describe("CLI integration", () => {
     it("completions missing shell shows usage hint", () => {
       const result = run("completions");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toContain("summon completions --help");
     });
 
     it("layout no action shows usage hint", () => {
       const result = run("layout");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toContain("summon layout --help");
     });
 
     it("unknown layout action shows usage hint", () => {
@@ -1705,8 +1722,8 @@ describe("CLI integration", () => {
       rmSync(freshHome, { recursive: true, force: true });
       expect(result.status).toBe(2);
       // Should NOT have leading \n  before "Exit code 2"
-      expect(result.stderr).not.toMatch(/\n\s+Exit code 2/);
-      expect(result.stderr).toContain("Exit code 2:");
+      expect(result.stdout).not.toMatch(/\n\s+Exit code 2/);
+      expect(result.stdout).toContain("Exit code 2:");
     });
   });
 
@@ -1722,11 +1739,11 @@ describe("CLI integration", () => {
         timeout: 30_000,
       });
       rmSync(freshHome, { recursive: true, force: true });
-      // FE-M5: diagnostic output goes to stderr, not stdout
+      // UX-L3 (#731): the doctor report goes to stdout
       // Should NOT use ! prefix
-      expect(result.stderr).not.toMatch(/^\s+!/m);
+      expect(result.stdout).not.toMatch(/^\s+!/m);
       // Should use - prefix for the missing config message
-      expect(result.stderr).toContain("- No Ghostty config");
+      expect(result.stdout).toContain("- No Ghostty config");
     });
   });
 
@@ -1902,8 +1919,7 @@ describe("CLI integration", () => {
         writeFileSync(join(dir, ".summon"), "editor=vim\n");
         const preload = join(home, "tty.mjs");
         writeFileSync(preload, "process.stdin.isTTY = true; process.stdout.isTTY = true;\n");
-        const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" };
-        for (const key of Object.keys(env)) if (/^(REX_|SUMMON_)/.test(key)) delete env[key];
+        const env = childEnv({ HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" });
         const result = spawnSync("node", ["--import", pathToFileURL(preload).href, CLI_PATH, dir, "--dry-run"], {
           encoding: "utf-8", cwd: home, env, input: answer, timeout: 30_000,
         });
@@ -2003,6 +2019,213 @@ describe("CLI integration", () => {
       });
       rmSync(freshHome, { recursive: true, force: true });
       expect(result.status === 0 || result.status === 1).toBe(true);
+    });
+  });
+
+  // UX-L5 (#744): first run is "no config file yet"; reads and `summon add` do not consume it, and only a terminal starts the wizard.
+  describe("first-run wizard after other commands (UX-L5 #744)", () => {
+    const SKIP_HINT = "Press Ctrl+C at any time to skip setup";
+    /** Runs `commands` in a fresh HOME, then bare `summon`; `tty` says which of stdin/stdout claim to be terminals. */
+    function bareAfter(commands: string[][], tty: { stdin: boolean; stdout: boolean }) {
+      const home = mkdtempSync(join(tmpdir(), "summon-firstrun-"));
+      try {
+        const env = childEnv({ HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" });
+        for (const args of commands) {
+          const step = spawnSync("node", [CLI_PATH, ...args], { encoding: "utf-8", cwd: home, env, input: "", timeout: 30_000 });
+          expect(step.status, `${args.join(" ")}: ${step.stderr}`).toBe(0);
+        }
+        const preload = join(home, "tty.mjs");
+        writeFileSync(preload, `${tty.stdin ? "process.stdin.isTTY = true;" : ""} ${tty.stdout ? "process.stdout.isTTY = true;" : ""}\n`);
+        // Empty stdin: the wizard, when it starts, exits at its first prompt (130) without saving anything.
+        const result = spawnSync("node", ["--import", pathToFileURL(preload).href, CLI_PATH], {
+          encoding: "utf-8", cwd: home, env, input: "", timeout: 30_000,
+        });
+        return { ...result, configWritten: existsSync(join(home, ".config", "summon", "config")) };
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    }
+    const terminal = { stdin: true, stdout: true };
+
+    it("a read command first (list, status) leaves the welcome wizard for bare summon", () => {
+      const result = bareAfter([["list"], ["status"]], terminal);
+      expect(result.stdout).toContain(SKIP_HINT);
+      expect(result.stdout).not.toContain("Usage: summon <path>");
+    });
+
+    it("summon add first still leaves the welcome wizard for bare summon", () => {
+      const result = bareAfter([["add", "app", "."]], terminal);
+      expect(result.stdout).toContain(SKIP_HINT);
+    });
+
+    it("a saved setting ends first run: bare summon shows the short usage", () => {
+      const result = bareAfter([["set", "editor", "vim"]], terminal);
+      expect(result.status).toBe(0);
+      expect(result.stdout).not.toContain(SKIP_HINT);
+      expect(result.stdout).toContain("Usage: summon <path>");
+    });
+
+    it("an emptied config file still counts as set up (no wizard on every run)", () => {
+      const result = bareAfter([["set", "editor", "vim"], ["set", "editor"]], terminal);
+      expect(result.stdout).not.toContain(SKIP_HINT);
+    });
+
+    it("N3: a skipped wizard (Ctrl+C or EOF, exit 130) counts as setup; the next bare summon shows the short usage", () => {
+      const home = mkdtempSync(join(tmpdir(), "summon-firstrun-skip-"));
+      try {
+        const env = childEnv({ HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" });
+        const preload = join(home, "tty.mjs");
+        writeFileSync(preload, "process.stdin.isTTY = true; process.stdout.isTTY = true;\n");
+        const bare = () => spawnSync("node", ["--import", pathToFileURL(preload).href, CLI_PATH], { encoding: "utf-8", cwd: home, env, input: "", timeout: 30_000 });
+        const configDir = join(home, ".config", "summon");
+        const first = bare(); // the wizard starts; empty stdin cancels its first prompt
+        expect(first.stdout).toContain(SKIP_HINT);
+        expect(first.status).toBe(130);
+        expect(readFileSync(join(configDir, "config"), "utf-8")).toBe("");
+        expect(statSync(join(configDir, "config")).mode & 0o777).toBe(0o600);
+        expect(statSync(configDir).mode & 0o777).toBe(0o700);
+        const second = bare();
+        expect(second.status).toBe(0);
+        expect(second.stdout).not.toContain(SKIP_HINT);
+        expect(second.stdout).toContain("Usage: summon <path>");
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+
+    it("N3: a crash inside the wizard (exit 1) is not a skip and writes nothing", () => {
+      const home = mkdtempSync(join(tmpdir(), "summon-firstrun-crash-"));
+      try {
+        const env = childEnv({ HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" });
+        // Terminals at both ends, and the wizard's first prompt throws an ordinary error.
+        const preload = join(home, "crash.mjs");
+        writeFileSync(preload, [
+          'import { createRequire, syncBuiltinESMExports } from "node:module";',
+          "process.stdin.isTTY = true; process.stdout.isTTY = true;",
+          'const readline = createRequire(import.meta.url)("node:readline");',
+          'readline.createInterface = () => { throw new Error("synthetic wizard crash"); };',
+          "syncBuiltinESMExports();",
+        ].join("\n"));
+        const result = spawnSync("node", ["--import", pathToFileURL(preload).href, CLI_PATH], { encoding: "utf-8", cwd: home, env, input: "", timeout: 30_000 });
+        expect(result.stdout).toContain(SKIP_HINT);
+        expect(result.stderr).toContain("synthetic wizard crash");
+        expect(result.status).toBe(1);
+        expect(existsSync(join(home, ".config", "summon", "config"))).toBe(false);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+
+    it("stdout not a terminal (scripted or piped): no wizard and nothing written", () => {
+      const result = bareAfter([], { stdin: true, stdout: false });
+      expect(result.status).toBe(0);
+      expect(result.stdout).not.toContain(SKIP_HINT);
+      expect(result.configWritten).toBe(false);
+    });
+
+    it("stdin not a terminal: no wizard and nothing written", () => {
+      const result = bareAfter([], { stdin: false, stdout: false });
+      expect(result.status).toBe(0);
+      expect(result.stdout).not.toContain(SKIP_HINT);
+      expect(result.configWritten).toBe(false);
+    });
+  });
+
+  // WB D2, D3, M2 against a real config file: what `summon set`, `config` and `export` store and print.
+  describe("summon set/config/export with a real config file (WB D2, D3, M2)", () => {
+    function inFreshHome(body: (cli: (...args: string[]) => SpawnSyncReturns<string>, configFile: string, home: string) => void) {
+      const home = mkdtempSync(join(tmpdir(), "summon-wb-config-"));
+      try {
+        const env = childEnv({ HOME: home, NO_COLOR: "1" });
+        const cli = (...args: string[]) => spawnSync("node", [CLI_PATH, ...args], { encoding: "utf-8", cwd: home, env, input: "", timeout: 30_000 });
+        body(cli, join(home, ".config", "summon", "config"), home);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    }
+
+    it("D2: refuses a control character, keeps the file, and never echoes it raw", () => {
+      inFreshHome((cli, configFile) => {
+        expect(cli("set", "editor", "vim").status).toBe(0);
+        const refused = cli("set", "editor", "vi\u001b]0;PWN\u0007m");
+        expect(refused.status).toBe(1);
+        expect(refused.stderr).toContain("contains the control character \\u001b");
+        // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
+        expect(`${refused.stdout}${refused.stderr}`).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
+        expect(readFileSync(configFile, "utf-8")).toBe("editor=vim\n");
+      });
+    });
+
+    it("D3: refuses set env.REX_SERVER; export skips a stored denylisted key with a warning", () => {
+      inFreshHome((cli, configFile, home) => {
+        const refused = cli("set", "env.REX_SERVER", "http://x");
+        expect(refused.status).toBe(1);
+        expect(refused.stderr).toContain('env var key "REX_SERVER" is denylisted');
+        mkdirSync(dirname(configFile), { recursive: true });
+        writeFileSync(configFile, "editor=vim\nenv.PORT=3000\nenv.SUMMON_TAB_TITLE=evil\n");
+        const out = join(home, "exported.summon");
+        const exported = cli("export", out);
+        expect(exported.status, exported.stderr).toBe(0);
+        expect(exported.stderr).toContain('skipped denylisted env var key "SUMMON_TAB_TITLE"');
+        const text = readFileSync(out, "utf-8");
+        expect(text).toContain("env.PORT=3000");
+        expect(text).not.toContain("SUMMON_TAB_TITLE");
+      });
+    });
+
+    it("M2: summon set <unknown key> removes it; summon config with arguments is a usage error", () => {
+      inFreshHome((cli, configFile) => {
+        mkdirSync(dirname(configFile), { recursive: true });
+        writeFileSync(configFile, "editor=vim\nbogus-key=1\n");
+        expect(cli("config").stdout).toContain("Remove with: summon set bogus-key");
+        const removed = cli("set", "bogus-key");
+        expect(removed.status, removed.stderr).toBe(0);
+        expect(removed.stdout).toContain("Removed bogus-key");
+        expect(readFileSync(configFile, "utf-8")).toBe("editor=vim\n");
+        expect(cli("set", "bogus-key").status).toBe(1);
+        const misuse = cli("config", "set", "editor", "nano");
+        expect(misuse.status).toBe(1);
+        expect(misuse.stderr).toContain("summon set <key> <value>");
+        expect(misuse.stderr).toContain("Run 'summon set --help'");
+        expect(readFileSync(configFile, "utf-8")).toBe("editor=vim\n");
+      });
+    });
+  });
+
+  // WB I6/D4: a dry run never starts the setup wizard (first run or no editor) and never writes the config.
+  describe("a first-run dry run (WB I6/D4)", () => {
+    const SKIP_HINT = "Press Ctrl+C at any time to skip setup";
+    /** `summon . --dry-run <extra>` in a fresh HOME with a terminal at both ends; empty stdin ends any prompt. */
+    function firstRunDryRun(...extra: string[]) {
+      const home = mkdtempSync(join(tmpdir(), "summon-firstrun-dry-"));
+      try {
+        const env = childEnv({ HOME: home, TERM_PROGRAM: "ghostty", NO_COLOR: "1" });
+        const preload = join(home, "tty.mjs");
+        writeFileSync(preload, "process.stdin.isTTY = true; process.stdout.isTTY = true;\n");
+        const result = spawnSync("node", ["--import", pathToFileURL(preload).href, CLI_PATH, ".", "--dry-run", ...extra], {
+          encoding: "utf-8", cwd: home, env, input: "", timeout: 30_000,
+        });
+        return { ...result, configWritten: existsSync(join(home, ".config", "summon", "config")) };
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    }
+
+    it("with no editor: no wizard, the non-interactive refusal, exit 1, nothing written", () => {
+      const result = firstRunDryRun();
+      expect(result.stdout).not.toContain(SKIP_HINT);
+      expect(result.stdout).not.toContain("-- summon dry-run");
+      expect(result.stderr).toContain("No editor configured. Run `summon setup` interactively or use: summon set editor <command>");
+      expect(result.status).toBe(1);
+      expect(result.configWritten).toBe(false);
+    });
+
+    it("with an editor from a flag: no wizard, the preview, exit 0, nothing written", () => {
+      const result = firstRunDryRun("--editor", "vim");
+      expect(result.stdout).not.toContain(SKIP_HINT);
+      expect(result.stdout).toContain("-- summon dry-run");
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.configWritten).toBe(false);
     });
   });
 
@@ -2166,10 +2389,10 @@ describe("CLI integration", () => {
 describe("P2 explicit native commands",()=>{
  it("inspect missing record returns structured unavailable exit2",()=>{
   const result=run("inspect","never-launched","--json");expect(result.status).toBe(2);
-  expect(JSON.parse(result.stdout)).toMatchObject({project:"never-launched",availability:"unavailable",state:"stopped",reason:expect.stringContaining("relaunch")});
+  expect(JSON.parse(result.stdout)).toMatchObject({project:"never-launched",availability:"unavailable",state:"stopped",reason:"[never-launched] was never launched: Summon has no workspace record for it."});
  });
- it("focus legacy/missing record explains recovery, never launches",()=>{
-  const result=run("focus","never-launched");expect(result.status).toBe(2);expect(result.stderr).toContain("identity");expect(result.stdout).not.toContain("Summoning");
+ it("focus without any record says never launched, never launches",()=>{
+  const result=run("focus","never-launched");expect(result.status).toBe(2);expect(result.stderr).toContain("[never-launched] was never launched: Summon has no workspace record for it.");expect(result.stderr).not.toContain("Ghostty");expect(result.stdout).not.toContain("Summoning");
  });
  it("documents inspect/focus on lazy help paths",()=>{
   for(const cmd of ["inspect","focus"]){const result=run(cmd,"--help");expect(result.status).toBe(0);expect(result.stdout).toContain(`Usage: summon ${cmd} <project>`);}
@@ -2183,7 +2406,7 @@ describe("P4 title CLI",()=>{
   }
  });
  it("reads missing identity without implicit relaunch and documents new commands",()=>{
-  const missing=run("title","never-launched");expect(missing.status).toBe(2);expect(missing.stderr).toContain("identity");
+  const missing=run("title","never-launched");expect(missing.status).toBe(2);expect(missing.stderr).toContain("[never-launched] was never launched: Summon has no workspace record for it.");expect(missing.stderr).not.toContain("Ghostty");
   const help=run("title","--help");expect(help.status).toBe(0);expect(help.stdout).toContain("--set");expect(help.stdout).toContain("--reset");
   expect(run("keybindings","--help").stdout).toContain("--detach-tab");
  });
@@ -2250,6 +2473,109 @@ describe("top-level operational error presentation", () => {
       expect(result.stderr.trim().split("\n")).toHaveLength(2);
       expect(result.stderr).toContain("Re-run with SUMMON_DEBUG=1");
       expect(result.stderr).not.toMatch(/\n\s+at /);
+    }
+  });
+});
+
+// UX-H1 (#714): --dry-run previews only a launch. Any other command refuses it before its handler runs,
+// so a "show me first" flag never performs a real delete. FE-M1 (#715): `layout list --names` reaches the handler.
+describe("command-scoped flags (UX-H1, FE-M1)", () => {
+  let home: string;
+  const runHome = (...args: string[]) => spawnSync("node", [CLI_PATH, ...args], {
+    encoding: "utf-8",
+    cwd: home,
+    env: { ...process.env, HOME: home },
+    timeout: 30_000,
+  });
+  const configDir = () => join(home, ".config", "summon");
+
+  beforeAll(() => {
+    home = mkdtempSync(join(tmpdir(), "summon-flags-"));
+    // WB I6: the launch previews below need an editor (a dry run with none refuses).
+    expect(runHome("set", "editor", "vim").status).toBe(0);
+    expect(runHome("add", "flagdemo", home).status).toBe(0);
+    expect(runHome("layout", "save", "keepme").status).toBe(0);
+    expect(runHome("session", "add", "flagsession", "flagdemo").status).toBe(0);
+  });
+
+  afterAll(() => {
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it.each([
+    [["layout", "delete", "keepme", "--dry-run"], "summon layout"],
+    [["layout", "delete", "keepme", "-n"], "summon layout"],
+    [["remove", "flagdemo", "-n"], "summon remove"],
+    [["session", "remove", "flagsession", "-n"], "summon session remove"],
+    [["session", "add", "other", "flagdemo", "-n"], "summon session add"],
+    [["clean", "flagdemo", "-n"], "summon clean"],
+    [["doctor", "--fix", "-n"], "summon doctor"],
+    [["status", "--once", "-n"], "summon status"],
+    [["list", "-n"], "summon list"],
+  ])("refuses %j with exit 1 and changes nothing", (args, label) => {
+    const result = runHome(...args);
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain(`summon: error: ${label} has no --dry-run; nothing was changed`);
+    expect(result.stdout).toBe("");
+    expect(existsSync(join(configDir(), "layouts", "keepme"))).toBe(true);
+    expect(runHome("list").stdout).toContain("flagdemo");
+    expect(existsSync(join(configDir(), "sessions", "flagsession"))).toBe(true);
+    expect(existsSync(join(configDir(), "sessions", "other"))).toBe(false);
+  });
+
+  it("refuses --dry-run without a launch target", () => {
+    const result = runHome("-n");
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain("summon: error: --dry-run needs a launch target");
+  });
+
+  it("keeps --dry-run on a launch target, open, switch and a session launch", () => {
+    for (const args of [["flagdemo", "-n"], ["open", "flagdemo", "-n"], ["switch", "flagdemo", "--dry-run"]]) {
+      const result = runHome(...args);
+      expect(result.status, `${args.join(" ")}: ${result.stderr}`).toBe(0);
+      expect(result.stdout).toContain("-- summon dry-run");
+    }
+    const session = runHome("session", "flagsession", "--dry-run");
+    expect(session.status, session.stderr).toBe(0);
+    expect(session.stdout).toContain("Dry run printed for flagdemo");
+  });
+
+  it("keeps --help ahead of the refusal", () => {
+    const result = runHome("clean", "--help", "-n");
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain("has no --dry-run");
+  });
+
+  it("warns that --json has no effect on a command without a JSON mode", () => {
+    const result = runHome("config", "--json");
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain("summon: warning: --json has no effect with the 'config' command.");
+  });
+
+  it("does not warn for --json on list, inspect and ports", () => {
+    expect(runHome("list", "--json").stderr).not.toContain("--json has no effect");
+    expect(runHome("inspect", "flagdemo", "--json").stderr).not.toContain("--json has no effect");
+  });
+
+  it("prints custom layout names for `layout list --names`, one bare name per line", () => {
+    const result = runHome("layout", "list", "--names");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("keepme\n");
+    expect(result.stderr).toBe("");
+  });
+
+  it("warns that --names has no effect outside `summon layout`", () => {
+    const result = runHome("list", "--names");
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain("summon: warning: --names has no effect with the 'list' command.");
+  });
+
+  it("names the missing command when a single-owner flag comes without one (UX-H1 #714 follow-up)", () => {
+    for (const flag of ["names", "json", "orphans"]) {
+      const result = runHome(`--${flag}`);
+      expect(result.status).toBe(0);
+      expect(result.stderr).toContain(`summon: warning: --${flag} has no effect without a command.`);
+      expect(result.stderr).not.toContain("''");
     }
   });
 });

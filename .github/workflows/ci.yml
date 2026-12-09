@@ -74,6 +74,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pnpm-
       - run: pnpm install --frozen-lockfile
+      - name: Install zsh
+        # src/completions.test.ts runs the generated zsh completion in a real
+        # zsh to prove hostile project and session names are never offered.
+        # ubuntu-latest ships without zsh.
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh
       - run: pnpm test
 
   # Release-required probes (E2E Pro Wave A3). These are the checks a release

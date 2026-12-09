@@ -230,7 +230,7 @@ Verified against repository evidence on 2026-07-28. Research:
 | Preview target | NONE -- no preview infrastructure exists |
 | Staging target | NONE |
 | Production target | npm `latest` dist-tag plus end-user Macs |
-| Test runner(s) | Vitest 4 |
+| Test runner(s) | Vitest 5 |
 | Unit command | `pnpm test` |
 | Integration command | NONE distinct -- all suites are unit-level, `child_process` mocked |
 | E2E command | `pnpm test:e2e` (advisory) and `pnpm test:release` (the gate) |

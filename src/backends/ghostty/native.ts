@@ -111,7 +111,7 @@ end tell
 }
 
 /** One bounded attempt. Never automatically retry an action with unknown outcome. */
-export function runNativeScript(
+function runNativeScript(
   script: string,
 ): { kind: "available"; value: unknown } | NativeFailure {
   try {

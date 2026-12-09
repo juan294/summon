@@ -185,7 +185,7 @@ export async function runRexAsync(op: RexOp, argv: readonly string[], opts: RunR
 
 export interface RexCallOptions {
   input?: string;
-  /** Defaults to the read-only budget (3 s). */
+  /** Defaults to the read budget, `REX_READ_TIMEOUT_MS` (8 s). */
   timeoutMs?: number;
   /** Defaults to false: reads never start a server. */
   autostart?: boolean;

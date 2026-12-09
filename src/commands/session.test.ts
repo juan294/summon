@@ -286,10 +286,15 @@ describe("session launch --all", () => {
 
 describe("session launch — skip untrusted projects and continue", () => {
   it("skips a project that fails the trust gate and continues with the rest", async () => {
-    const { SummonError } = await import("../trust.js");
+    const { UntrustedSummonError } = await import("../trust.js");
+    const { writingRoutine } = await import("../ui/output.js");
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const routineDuringWrite: boolean[] = [];
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => {
+      routineDuringWrite.push(writingRoutine());
+      return true;
+    });
 
     mockListProjects.mockReturnValue(
       new Map([
@@ -305,16 +310,19 @@ describe("session launch — skip untrusted projects and continue", () => {
     // Second project is untrusted; first and third succeed.
     mockLaunch
       .mockResolvedValueOnce("launched")
-      .mockRejectedValueOnce(new SummonError("This project has a .summon file. Run 'summon trust .' to allow it."))
+      .mockRejectedValueOnce(new UntrustedSummonError("/tmp/web", "editor=vim\n", false))
       .mockResolvedValueOnce("launched");
 
     await handleSessionCommand(makeContext({ values: { all: true }, args: [] }));
 
     // All three were attempted; the untrusted one was skipped, not fatal.
     expect(mockLaunch).toHaveBeenCalledTimes(3);
-    const allWarns = warnSpy.mock.calls.map((c) => c[0] as string).join("\n");
-    expect(allWarns).toContain("web");
-    expect(allWarns.toLowerCase()).toContain("untrusted");
+    // UX-L1 (#729): the skip lines use the summon: warning: voice. They stay unmarked (not routine),
+    // so the Rex launcher-tab watch (D1) keeps the tab open for the user to read them.
+    expect(warnSpy).not.toHaveBeenCalled();
+    const stderr = writeSpy.mock.calls.map((c) => String(c[0])).join("");
+    expect(stderr).toContain("summon: warning: [2/3] Skipped web \u2014 untrusted .summon file.\n  Run 'summon trust /tmp/web' to allow it, then re-run.\n");
+    expect(routineDuringWrite).not.toContain(true);
     const allLogs = logSpy.mock.calls.map((c) => c[0] as string).join("\n");
     expect(allLogs).toContain("Session complete");
 
@@ -323,6 +331,59 @@ describe("session launch — skip untrusted projects and continue", () => {
     writeSpy.mockRestore();
   });
 
+  it("skips a project whose .summon is refused (not a regular file, too large) and reports it (SE-L1 #726)", async () => {
+    const { SummonFileRefusedError } = await import("../trust.js");
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((code) => { throw new Error(`exit ${String(code)}`); });
+    try {
+      mockListProjects.mockReturnValue(new Map([["api", "/tmp/api"], ["web", "/tmp/web"], ["worker", "/tmp/worker"]]));
+      mockGetProject.mockImplementation((name: string) => ({ api: "/tmp/api", web: "/tmp/web", worker: "/tmp/worker" } as Record<string, string>)[name]);
+      mockLaunch
+        .mockResolvedValueOnce("launched")
+        .mockRejectedValueOnce(new SummonFileRefusedError("/tmp/web/.summon", "not a regular file"))
+        .mockRejectedValueOnce(new SummonFileRefusedError("/tmp/worker/.summon", "larger than 1 MiB"));
+
+      await handleSessionCommand(makeContext({ values: { all: true }, args: [] }));
+
+      expect(exitSpy).not.toHaveBeenCalled();
+      expect(mockLaunch).toHaveBeenCalledTimes(3);
+      const stderr = writeSpy.mock.calls.map((c) => String(c[0])).join("");
+      expect(stderr).toContain("summon: warning: [2/3] Skipped web \u2014 refused .summon file.\n  /tmp/web/.summon: not a regular file. A .summon must be a regular file of at most 1 MiB (a symlink to one is fine).\n");
+      expect(stderr).toContain("summon: warning: [3/3] Skipped worker \u2014 refused .summon file.\n  /tmp/worker/.summon: larger than 1 MiB.");
+      const logs = logSpy.mock.calls.map((c) => String(c[0])).join("\n");
+      expect(logs).toContain("Session complete: 1 launched, 2 skipped (refused .summon): web, worker.");
+    } finally {
+      logSpy.mockRestore();
+      writeSpy.mockRestore();
+      exitSpy.mockRestore();
+    }
+  });
+
+  // SE-L1/SE-L3 follow-up: only an untrusted .summon is skipped as untrusted; another SummonError is a launch failure.
+  it("a SummonError that is not an untrusted .summon is not skipped as untrusted: it fails the run as any error does", async () => {
+    const { SummonError } = await import("../trust.js");
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((code) => { throw new Error(`exit ${String(code)}`); });
+    try {
+      mockListProjects.mockReturnValue(new Map([["api", "/tmp/api"], ["web", "/tmp/web"]]));
+      mockGetProject.mockImplementation((name: string) => ({ api: "/tmp/api", web: "/tmp/web" } as Record<string, string>)[name]);
+      mockLaunch.mockResolvedValueOnce("launched").mockRejectedValueOnce(new SummonError("the session file is refused"));
+
+      await expect(handleSessionCommand(makeContext({ values: { all: true }, args: [] }))).rejects.toThrow("exit 1");
+
+      const stderr = writeSpy.mock.calls.map((c) => String(c[0])).join("");
+      expect(stderr).toContain("summon: error: launching web: the session file is refused\n");
+      expect(stderr).toContain("Already launched: api");
+      expect(stderr).not.toContain("Skipped web");
+      expect(stderr).not.toContain("summon trust");
+    } finally {
+      logSpy.mockRestore();
+      writeSpy.mockRestore();
+      exitSpy.mockRestore();
+    }
+  });
 });
 
 describe("session launch — skip tab-open failures and continue", () => {
@@ -353,9 +414,9 @@ describe("session launch — skip tab-open failures and continue", () => {
 
     // All three were attempted; the failed one was skipped, not fatal.
     expect(mockLaunch).toHaveBeenCalledTimes(3);
-    const allWarns = warnSpy.mock.calls.map((c) => c[0] as string).join("\n");
-    expect(allWarns).toContain("web");
-    expect(allWarns.toLowerCase()).toContain("tab failed");
+    expect(warnSpy).not.toHaveBeenCalled();
+    const stderr = writeSpy.mock.calls.map((c) => String(c[0])).join("");
+    expect(stderr).toContain("summon: warning: [2/3] web: tab failed to open \u2014 continuing.\n");
     const allLogs = logSpy.mock.calls.map((c) => c[0] as string).join("\n");
     expect(allLogs).toContain("Session complete");
     expect(allLogs).toContain("failed (tab did not open)");
@@ -858,9 +919,9 @@ describe("session launch under Rex (plan P11)", () => {
   it("one untrusted project does not stop the others, and the first launched one is shown", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { SummonError } = await import("../trust.js");
+    const { UntrustedSummonError } = await import("../trust.js");
     mockReadSession.mockReturnValue(["api", "web", "worker"]);
-    mockLaunch.mockRejectedValueOnce(new SummonError("untrusted")).mockResolvedValue("launched");
+    mockLaunch.mockRejectedValueOnce(new UntrustedSummonError("/tmp/api", "editor=vim\n", false)).mockResolvedValue("launched");
     await handleSessionCommand(makeContext({ args: ["myteam"] }));
     expect(mockLaunch).toHaveBeenCalledTimes(3);
     expect(mockShowRecordedWorkspace).toHaveBeenCalledWith("web", "/usr/local/bin/rex", undefined);

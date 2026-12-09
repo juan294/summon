@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { registryNames } from "../fixtures/registry-names.js";
 
 const mockExistsSync = vi.fn();
 const mockAddProject = vi.fn();
@@ -14,7 +15,8 @@ const mockExitWithUsageHint = vi.fn((message?: string) => {
 const mockLoadProjectRows = vi.fn();
 const mockRenderRow = vi.fn();
 
-vi.mock("node:fs", () => ({
+vi.mock("node:fs", async (original) => ({
+  ...(await original<typeof import("node:fs")>()),
   existsSync: (path: string) => mockExistsSync(path),
 }));
 
@@ -33,6 +35,9 @@ const mockReadStatusRecord = vi.fn((_project: string): unknown => null);
 const mockDetection = vi.fn((): unknown => ({ ok: true, backend: "rex", placement: "inside-rex", server: "unix:///s", rexBinary: "/r", notices: [] }));
 const mockCloseLauncherTab = vi.fn();
 vi.mock("../status-record.js", async (original) => ({ ...(await original<typeof import("../status-record.js")>()), readStatusRecord: (project: string) => mockReadStatusRecord(project) }));
+// R2 K1: the dry run checks the directory of the record a real run focuses; the row's own read carries it (no second read).
+const mockReadProjectStatus = vi.fn((_project: string, _options?: unknown): unknown => null);
+vi.mock("../status.js", async (original) => ({ ...(await original<typeof import("../status.js")>()), readProjectStatus: (project: string, options?: unknown) => mockReadProjectStatus(project, options) }));
 vi.mock("../backend.js", async (original) => ({ ...(await original<typeof import("../backend.js")>()), resolveBackendForLaunch: () => mockDetection() }));
 const mockStartWatch = vi.fn();
 vi.mock("../backends/rex/launcher-tab.js", () => ({ closeLauncherTabAfterRexLaunch: (...args: unknown[]) => mockCloseLauncherTab(...args), startLauncherTabWatch: (...args: unknown[]) => mockStartWatch(...args) }));
@@ -154,6 +159,39 @@ describe("handleAddCommand", () => {
     warnSpy.mockRestore();
   });
 
+  it.each(registryNames())("warns that a project named %s is launched with summon open, and still registers it (UX-L4)", async (name) => {
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await handleAddCommand(makeContext({ args: [name, "/tmp/x"] }));
+      expect(errSpy.mock.calls.map((c) => String(c[0]))).toEqual([
+        `summon: warning: '${name}' is also a summon command, so 'summon ${name}' runs the command; launch this project with 'summon open ${name}'.\n`,
+      ]);
+      expect(mockAddProject).toHaveBeenCalledWith(name, "/tmp/x");
+      expect(logSpy).toHaveBeenCalledWith(`\u2713 Registered: ${name} \u2192 /tmp/x`);
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
+
+  it("knows exactly the dispatch registry's subcommands (UX-L4)", async () => {
+    const { SUBCOMMAND_NAMES } = await import("./subcommand-names.js");
+    expect([...SUBCOMMAND_NAMES].sort()).toEqual(registryNames().sort());
+  });
+
+  it("does not warn for a name that is no command, even one that only starts like one (UX-L4)", async () => {
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      for (const name of ["status-page", "Status", "opener"]) await handleAddCommand(makeContext({ args: [name, "/tmp/x"] }));
+      expect(errSpy).not.toHaveBeenCalled();
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
+
   it("shows plain success message when path exists (UX-M1 #395)", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     mockExistsSync.mockReturnValue(true);
@@ -255,6 +293,26 @@ describe("handleRemoveCommand", () => {
   });
 });
 
+// WB M1: a directory name with terminal controls or bidi overrides is printed escaped, never raw.
+const HOSTILE_DIR = "/tmp/repo-\u001b]0;PWN\u0007\u202ex";
+const ESCAPED_DIR = "/tmp/repo-\\u001b]0;PWN\\u0007\\u202ex";
+
+describe("summon add prints a hostile directory escaped (WB M1)", () => {
+  it.each([[true, "\u2713 Registered: demo \u2192 "], [false, "\u26a0 Registered with warning: demo \u2192 "]])("path exists: %s", async (exists, prefix) => {
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockExistsSync.mockReturnValue(exists);
+    await handleAddCommand(makeContext({ args: ["demo", HOSTILE_DIR] }));
+    const printed = [...logSpy.mock.calls.flat(), ...errSpy.mock.calls.map((c) => String(c[0]))].join("\n");
+    expect(printed).toContain(`${prefix}${ESCAPED_DIR}`);
+    for (const raw of ["\u0007", "\u001b", "\u202e"]) expect(printed).not.toContain(raw);
+    // The registry keeps the directory as given.
+    expect(mockAddProject).toHaveBeenCalledWith("demo", HOSTILE_DIR);
+    errSpy.mockRestore();
+    logSpy.mockRestore();
+  });
+});
+
 describe("handleListCommand", () => {
   it("prints an empty-state hint", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -279,6 +337,13 @@ describe("handleListCommand", () => {
     expect(logSpy).toHaveBeenNthCalledWith(1, "Registered projects:");
     expect(logSpy).toHaveBeenNthCalledWith(2, "  api → /tmp/api");
     expect(logSpy).toHaveBeenNthCalledWith(3, "  web → /tmp/web");
+  });
+
+  it("prints a hand-edited name and a hostile directory escaped (WB M1)", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockListProjects.mockReturnValue(new Map([["we\u202eb", HOSTILE_DIR]]));
+    await handleListCommand();
+    expect(logSpy).toHaveBeenNthCalledWith(2, `  we\\u202eb → ${ESCAPED_DIR}`);
   });
 });
 
@@ -370,6 +435,20 @@ describe("handleOpenCommand", () => {
     logSpy.mockRestore();
   });
 
+  it("launches an unregistered recorded workspace under its recorded name (UX-M1)", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockLoadProjectRows.mockReturnValue([
+      { name: "alpha-one", directory: "/src/one/alpha", state: "stopped", uptime: "\u2014", gitBranch: "\u2014" },
+    ]);
+    mockPromptUser.mockResolvedValueOnce("1");
+    try {
+      await handleOpenCommand(makeContext());
+      expect(mockLaunch).toHaveBeenCalledWith("/src/one/alpha", {}, { projectName: "alpha-one" });
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
   it("launches stopped workspaces with overrides", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     mockLoadProjectRows.mockReturnValue([
@@ -379,7 +458,7 @@ describe("handleOpenCommand", () => {
 
     await handleOpenCommand(makeContext({ overrides: { layout: "pair" } }));
 
-    expect(mockLaunch).toHaveBeenCalledWith("/tmp/web", { layout: "pair" });
+    expect(mockLaunch).toHaveBeenCalledWith("/tmp/web", { layout: "pair" }, { projectName: "web" });
     expect(mockFocusWorkspace).not.toHaveBeenCalled();
     expect(logSpy).toHaveBeenCalled();
   });
@@ -696,7 +775,7 @@ describe("summon open <project> (guide F1: the documented direct form)", () => {
   it("launches a stopped workspace with the forwarded overrides", async () => {
     mockLoadProjectRow.mockReturnValue({ name: "api", directory: "/tmp/api", state: "stopped", uptime: "—", gitBranch: "—" });
     await handleOpenCommand(makeContext({ args: ["api"], overrides: { layout: "minimal" } }));
-    expect(mockLaunch).toHaveBeenCalledWith("/tmp/api", { layout: "minimal" });
+    expect(mockLaunch).toHaveBeenCalledWith("/tmp/api", { layout: "minimal" }, { projectName: "api" });
     expect(mockFocusWorkspace).not.toHaveBeenCalled();
   });
 
@@ -758,31 +837,107 @@ describe("summon open <project> (guide F1: the documented direct form)", () => {
   });
 });
 
-describe("handleOpenCommand --dry-run picker", () => {
-  const status = { recorded: [["alpha-one", "/src/one/alpha"], ["beta", "/src/beta"]] as Array<[string, string]> };
-  vi.doMock("../status.js", () => ({ recordedProjectDirectories: () => status.recorded, rexBinaryPath: () => null }));
-  const run = async (answer: string): Promise<{ out: string; errText: string }> => {
-    mockListProjects.mockReturnValue(new Map([["beta", "/src/beta"], ["alpha", "/src/two/alpha"]]));
+describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
+  const live = { name: "gamma", directory: "/src/gamma", state: "active", uptime: "1h", gitBranch: "\u2026" };
+  const stopped = { name: "alpha-one", directory: "/src/one/alpha", state: "stopped", uptime: "\u2014", gitBranch: "\u2014" };
+  const unknown = { name: "web", directory: "/src/web", state: "unknown", uptime: "\u2014", gitBranch: "\u2014", reason: "unverified launch" };
+  beforeEach(() => {
+    vi.spyOn(process, "exit").mockImplementation(((code: number) => {
+      throw new Error(`exit:${code}`);
+    }) as never);
+    mockLoadProjectRows.mockReturnValue([live, stopped, unknown]);
+  });
+  /** What the command printed, and the `exit:<code>` it ended with (process.exit throws here), if any. */
+  const run = async (context: Partial<Parameters<typeof handleOpenCommand>[0]>, answer = "1"): Promise<{ out: string; errText: string; exit?: string }> => {
     mockPromptUser.mockResolvedValue(answer);
     const out = vi.spyOn(console, "log").mockImplementation(() => {});
     const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    await handleOpenCommand(makeContext({ overrides: { dryRun: true } }));
-    const text = { out: out.mock.calls.map(String).join("\n"), errText: errSpy.mock.calls.map((call) => String(call[0])).join("") };
-    out.mockRestore();
-    errSpy.mockRestore();
-    return text;
+    const printed = () => ({ out: out.mock.calls.map(String).join("\n"), errText: errSpy.mock.calls.map((call) => String(call[0])).join("") });
+    try {
+      await handleOpenCommand(makeContext(context));
+      return printed();
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.startsWith("exit:2")) throw error;
+      return { ...printed(), exit: error.message };
+    } finally {
+      out.mockRestore();
+      errSpy.mockRestore();
+    }
   };
 
-  it("says that its order differs from the real picker", async () => {
-    const { out } = await run("1");
-    expect(out).toContain("registration order; 'summon open' lists running workspaces first, so its numbers can differ");
-    expect(mockLaunch).toHaveBeenLastCalledWith("/src/beta", { dryRun: true });
+  it("lists the real picker's rows in its order, rendered as it renders them, without a reconciling read", async () => {
+    const { out, errText } = await run({ overrides: { dryRun: true } }, "2");
+    expect(mockLoadProjectRows).toHaveBeenCalledExactlyOnceWith({ reconcile: false });
+    expect(mockRenderRow.mock.calls.map((call) => call[0])).toEqual([live, stopped, unknown]);
+    expect(mockRenderRow).toHaveBeenCalledWith(live, 75, false, { leadingPad: false });
+    expect(out).toContain("1 active / 3 total");
+    expect(out).not.toContain("registration order");
+    expect(errText).not.toContain("is recorded but not registered");
+    expect(mockLaunch).toHaveBeenCalledWith("/src/one/alpha", { dryRun: true }, { projectName: "alpha-one" });
   });
 
-  it("explains an unregistered recorded workspace before its preview, and only that one", async () => {
-    const unregistered = await run("3");
-    expect(unregistered.errText).toContain("[alpha-one] is recorded but not registered: a real run switches to it while it is running, refuses when it cannot be verified, and otherwise launches from /src/one/alpha as previewed.");
-    expect(mockLaunch).toHaveBeenLastCalledWith("/src/one/alpha", { dryRun: true });
-    expect((await run("2")).errText).not.toContain("is recorded but not registered");
+  it("says a real run switches to a running row, and previews no launch and focuses nothing", async () => {
+    const { out } = await run({ overrides: { dryRun: true } }, "1");
+    expect(out).toContain("-- summon dry-run: a real run switches to [gamma] and launches nothing");
+    expect(mockLaunch).not.toHaveBeenCalled();
+    expect(mockFocusWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("says a real run refuses an unknown row, exits 2 as it does, and previews no launch", async () => {
+    const { out, errText, exit } = await run({ overrides: { dryRun: true } }, "3");
+    expect(exit).toBe("exit:2");
+    expect(out).toContain("-- summon dry-run: a real run refuses: [web] could not be verified: unverified launch");
+    expect(errText).toBe("");
+    expect(mockLaunch).not.toHaveBeenCalled();
+    expect(mockFocusWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("open <name> --new-window --dry-run on a running workspace says it switches, as the real run does", async () => {
+    mockLoadProjectRow.mockReturnValue(live);
+    const { out } = await run({ args: ["gamma"], overrides: { dryRun: true, "new-window": "true" } });
+    expect(mockLoadProjectRow).toHaveBeenCalledExactlyOnceWith("gamma", { reconcile: false });
+    expect(out).toContain("-- summon dry-run: a real run switches to [gamma] and launches nothing");
+    expect(mockLaunch).not.toHaveBeenCalled();
+  });
+
+  it("open <name> --dry-run previews the launch of a stopped workspace", async () => {
+    mockLoadProjectRow.mockReturnValue(stopped);
+    await run({ args: ["alpha-one"], overrides: { dryRun: true, "new-window": "true" } });
+    expect(mockLaunch).toHaveBeenCalledWith("/src/one/alpha", { dryRun: true, "new-window": "true" }, { projectName: "alpha-one" });
+  });
+
+  it("refuses a running workspace recorded from another checkout, as the real focus does (v2.2.0 F2, review D1)", async () => {
+    mockLoadProjectRow.mockReturnValue({ ...live, recordedDirectory: "/src/other/gamma" });
+    const { out, exit } = await run({ args: ["gamma"], overrides: { dryRun: true } });
+    expect(mockLoadProjectRow).toHaveBeenCalledExactlyOnceWith("gamma", { reconcile: false });
+    expect(mockReadProjectStatus).not.toHaveBeenCalled();
+    expect(exit).toBe("exit:2");
+    expect(out).toContain("-- summon dry-run: a real run refuses: Workspace [gamma] belongs to /src/other/gamma. Register /src/gamma under a different name");
+    expect(out).not.toContain("switches to");
+    expect(mockFocusWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("still predicts the switch when the record is from the registered directory", async () => {
+    mockLoadProjectRow.mockReturnValue({ ...live, recordedDirectory: "/src/gamma" });
+    const { out, exit } = await run({ args: ["gamma"], overrides: { dryRun: true } });
+    expect(mockLoadProjectRow).toHaveBeenCalledExactlyOnceWith("gamma", { reconcile: false });
+    expect(mockReadProjectStatus).not.toHaveBeenCalled();
+    expect(exit).toBeUndefined();
+    expect(out).toContain("-- summon dry-run: a real run switches to [gamma]");
+  });
+
+  it("open <name> --dry-run names an unregistered project as the real run does (exit 1)", async () => {
+    mockLoadProjectRow.mockReturnValue(undefined);
+    await expect(run({ args: ["nope"], overrides: { dryRun: true } })).rejects.toThrow("exit:1");
+    expect(mockLaunch).not.toHaveBeenCalled();
+  });
+
+  it("escapes a recorded name and reason in what it prints (SE-M1)", async () => {
+    mockLoadProjectRow.mockReturnValue({ ...unknown, name: "w\x1b[2Jb", reason: "gone\x07" });
+    const { out, exit } = await run({ args: ["web"], overrides: { dryRun: true } });
+    expect(exit).toBe("exit:2");
+    // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
+    expect(out).not.toMatch(/[\x07\x1b]/);
+    expect(out).toContain("[w\\u001b[2Jb] could not be verified: gone\\u0007");
   });
 });

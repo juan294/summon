@@ -58,7 +58,7 @@ vi.mock("./snapshot.js", async (original) => ({
   writeSnapshotFile: (snapshot: unknown) => snapshotMocks.writeSnapshotFile(snapshot),
 }));
 
-const { recordedProjectDirectories, readMaySpawn, statusesMaySpawn, readStatus, readAllStatuses, readProjectStatus, getGitBranch, resetRexBinaryMemo } = await import("./status.js");
+const { compareStatuses, readMaySpawn, statusesMaySpawn, readStatus, readAllStatuses, readProjectStatus, getGitBranch, resetRexBinaryMemo } = await import("./status.js");
 const { writeStatus, publishStatus, parseWorkspaceStatus, readStatusRecord, withOwnedRecord, statusTestHooks, removeLaunchFileSet } = await import("./status-record.js");
 const { NO_LIVE_PANES } = await import("./backends/rex/status.js");
 const { launchArtifactFiles } = await import("./launch-identity.js");
@@ -398,14 +398,20 @@ describe("readAllStatuses", () => {
     expect(results[0]!.project).toBe("zzz-active");
   });
 
-  it("skips invalid files without throwing", () => {
+  // BE-L1 (#738): a record file that does not parse is listed as unknown with the fix, never hidden.
+  it("lists an unreadable record as an unknown row that says how to replace it, without throwing", () => {
     writeStatus(makeStatus({ project: "good" }));
     writeFileSync(join(TEST_STATUS_DIR, "good.pid"), String(process.pid));
     mkdirSync(TEST_STATUS_DIR, { recursive: true });
     writeFileSync(join(TEST_STATUS_DIR, "bad.json"), "not json");
     const results = readAllStatuses(RECONCILE);
-    expect(results).toHaveLength(1);
-    expect(results[0]!.project).toBe("good");
+    expect(results.map((r) => [r.project, r.state]).sort()).toEqual([["bad", "unknown"], ["good", "stopped"]]);
+    const bad = results.find((r) => r.project === "bad")!;
+    expect(bad).toMatchObject({ pid: null, panes: [], uptime: null, reason: "record unreadable; launch bad again to replace it", cause: "record-unreadable" });
+    // Only the unreadable row is flagged: consumers pick the advice from it (BE-L1 follow-up).
+    expect(results.find((r) => r.project === "good")).not.toHaveProperty("cause");
+    // Ordered by the file's modification time: a real date, so the sort stays total.
+    expect(Number.isNaN(Date.parse(bad.startedAt))).toBe(false);
   });
 
   it("sorts statuses with the same state by newest first", () => {
@@ -416,6 +422,18 @@ describe("readAllStatuses", () => {
     const results = readAllStatuses(RECONCILE);
 
     expect(results.map((status) => status.project)).toEqual(["newer", "older"]);
+  });
+
+  it("exports its order: active, partial, then the rest, each newest first (the open --dry-run picker reuses it)", () => {
+    const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    const rows = [
+      { id: "unknown-new", state: "unknown" as const, startedAt: at(1) },
+      { id: "stopped-old", state: "stopped" as const, startedAt: at(30) },
+      { id: "partial", state: "partial" as const, startedAt: at(5) },
+      { id: "active-old", state: "active" as const, startedAt: at(20) },
+      { id: "active-new", state: "active" as const, startedAt: at(2) },
+    ];
+    expect(rows.sort(compareStatuses).map((row) => row.id)).toEqual(["active-new", "active-old", "partial", "unknown-new", "stopped-old"]);
   });
 
   // PE-M1 #607: repeated calls with unchanged dir mtime return same results
@@ -962,6 +980,8 @@ describe("per-launch liveness (plan P12)", () => {
       rexMocks.sessionState.mockImplementation((_cli: unknown, _identity: unknown, project: unknown) => (project === "rex-b" ? { state: "partial", reason: "root pane closed", liveBlocks: ["editor"] } : { state: "unknown", reason: "boom", liveBlocks: [] }));
       const rows = readAllStatuses(RECONCILE);
       expect(rows.map((r) => [r.project, r.state])).toEqual([["ghost", "active"], ["rex-b", "partial"], ["rex-a", "unknown"]]);
+      // W3-S D: an unknown Rex row says so when it is built; live rows carry no cause.
+      expect(rows.map((r) => r.cause)).toEqual([undefined, undefined, "rex"]);
       expect(rexMocks.listSessions).toHaveBeenCalledTimes(1);
       expect(rexMocks.adoptOrphans).toHaveBeenCalledTimes(2);
       expect(rexMocks.discoverRex).toHaveBeenCalledTimes(1);
@@ -1054,6 +1074,38 @@ describe("optional identity fields (plan P16)", () => {
       const onGhostty = parseWorkspaceStatus({ ...makeStatus(), rex: rexIdentity(), native });
       expect(onGhostty?.rex).toBeUndefined();
       expect(onGhostty?.native).toBeDefined();
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  // BE-L3 (#739): a warning names the record file it comes from, so the user knows which file to fix.
+  it("names the record file in every parser warning read from disk", () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      mkdirSync(TEST_STATUS_DIR, { recursive: true });
+      const file = join(TEST_STATUS_DIR, "warned.json");
+      writeFileSync(file, JSON.stringify({ ...makeStatus({ project: "warned" }), launchId: "NOT-A-UUID", backend: "zsh" }));
+      expect(readStatusRecord("warned")?.launchId).toBeUndefined();
+      const lines = stderr.mock.calls.map(([text]) => String(text));
+      expect(lines).toEqual([
+        `summon: warning: ${file}: invalid launch id discarded; liveness falls back to the legacy markers.\n`,
+        `summon: warning: ${file}: unknown backend "zsh" discarded; treating the workspace as Ghostty.\n`,
+      ]);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("names the record file, not the project text inside it, when a newer summon wrote it (escaped)", () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      mkdirSync(TEST_STATUS_DIR, { recursive: true });
+      const file = join(TEST_STATUS_DIR, "newer.json");
+      writeFileSync(file, JSON.stringify({ ...makeStatus({ project: "x\u001b[2Jy" }), version: 2 }));
+      expect(readStatusRecord("newer")).toBeNull();
+      const lines = stderr.mock.calls.map(([text]) => String(text));
+      expect(lines).toEqual([`summon: warning: ${file} was written by a newer summon; upgrade to read it\n`]);
     } finally {
       stderr.mockRestore();
     }
@@ -1237,13 +1289,24 @@ describe("withOwnedRecord (plan §3 status write protocol)", () => {
     expect(readStatusRecord("p")?.launchId).toBe(GEN_A);
   });
 
+  // BE-L1 (#738): only the reporting changes; a write expecting no record still refuses a file it cannot read.
+  it("{ launchId: null } is superseded by an unreadable record and leaves it as it was", () => {
+    mkdirSync(TEST_STATUS_DIR, { recursive: true });
+    writeFileSync(join(TEST_STATUS_DIR, "p.json"), "not json");
+    const action = vi.fn(() => makeStatus({ project: "p", launchId: GEN_A }));
+    expect(withOwnedRecord("p", { launchId: null }, action).outcome).toBe("superseded");
+    expect(action).not.toHaveBeenCalled();
+    expect(readFileSync(join(TEST_STATUS_DIR, "p.json"), "utf8")).toBe("not json");
+  });
+
   it("a held lock surfaces the file-lock timeout error (status-record case)", () => {
     mkdirSync(TEST_STATUS_DIR, { recursive: true });
     const lockDir = join(TEST_STATUS_DIR, "p.json.lock");
     mkdirSync(lockDir);
     writeFileSync(join(lockDir, `${process.pid}-00000000-0000-4000-8000-000000000000.owner`), "");
     const action = vi.fn(() => null);
-    expect(() => withOwnedRecord("p", "replace", action)).toThrow("Timed out waiting for config lock");
+    // BE-L3 (#739): a status record lock is not called a config lock.
+    expect(() => withOwnedRecord("p", "replace", action)).toThrow(`Timed out waiting for status record lock: ${lockDir}.`);
     expect(action).not.toHaveBeenCalled();
     rmSync(lockDir, { recursive: true, force: true });
   });
@@ -1377,18 +1440,12 @@ describe("readAllStatuses discovery of unverified launches (plan P13 §6)", () =
     };
   }
 
-  it("keeps distinct manifest-only directories with the same name available for preview", () => {
-    writeLaunchManifest({ ...manifest("demo", GEN_A), directory: "/first/demo" });
-    writeLaunchManifest({ ...manifest("demo", GEN_B), directory: "/second/demo" });
-    expect([...recordedProjectDirectories()]).toEqual(expect.arrayContaining([
-      ["demo", "/first/demo"], ["demo", "/second/demo"],
-    ]));
-  });
-
   it("readProjectStatus resolves one project the same way: the unverified row for a manifest without a record, null for nothing", () => {
     mkdirSync(TEST_STATUS_DIR, { recursive: true });
     writeLaunchManifest(manifest("orphan", GEN_A));
     expect(readProjectStatus("orphan", RECONCILE)).toMatchObject({ project: "orphan", launchId: GEN_A, state: "unknown", uptime: null, reason: "unverified launch" });
+    // W3-S D: the cause is set when the row is built; a Rex launch is settled in Rex.
+    expect(readProjectStatus("orphan", RECONCILE)).toHaveProperty("cause", "rex");
     expect(readProjectStatus("nothing", RECONCILE)).toBeNull();
   });
 
@@ -1405,6 +1462,97 @@ describe("readAllStatuses discovery of unverified launches (plan P13 §6)", () =
     writeLaunchManifest(manifest("recorded", GEN_A));
     const rows = readAllStatuses(RECONCILE);
     expect(rows.map((r) => r.launchId)).toEqual([GEN_B]);
+  });
+
+  // BE-L1 (#738): an unreadable record (here a newer Summon's) hides neither the project nor its launches.
+  it("lists the launches of a project whose record is unreadable, with the reason, and attempts no adoption", () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      mkdirSync(TEST_STATUS_DIR, { recursive: true });
+      const raw = JSON.stringify({ ...makeStatus({ project: "newer", launchId: GEN_B }), version: 2 });
+      writeFileSync(join(TEST_STATUS_DIR, "newer.json"), raw);
+      writeLaunchManifest(manifest("newer", GEN_A));
+      rexMocks.adoptOrphans.mockClear();
+      const rows = readAllStatuses(RECONCILE);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ project: "newer", launchId: GEN_A, backend: "rex", state: "unknown", directory: "/tmp/newer", reason: "unverified launch; record unreadable; run summon '/tmp/newer' to replace it", cause: "record-unreadable" });
+      expect(readProjectStatus("newer", RECONCILE)).toMatchObject({ launchId: GEN_A, state: "unknown" });
+      // Adoption could never publish over a file it cannot read: no Rex call is made for it.
+      expect(rexMocks.adoptOrphans).not.toHaveBeenCalled();
+      // The read writes nothing: the newer record stays as it was.
+      expect(readFileSync(join(TEST_STATUS_DIR, "newer.json"), "utf8")).toBe(raw);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("readProjectStatus gives the unknown row of an unreadable record without launches", () => {
+    mkdirSync(TEST_STATUS_DIR, { recursive: true });
+    writeFileSync(join(TEST_STATUS_DIR, "broken.json"), "{");
+    expect(readProjectStatus("broken", RECONCILE)).toMatchObject({ project: "broken", state: "unknown", reason: "record unreadable; launch broken again to replace it" });
+  });
+
+  // The fix names the recorded directory when one is known, so it works for a project launched by path (not registered).
+  it.each([
+    ["/Users/me/it's here", "record unreadable; run summon '/Users/me/it'\\''s here' to replace it"],
+    ["relative/dir", "record unreadable; launch byhand again to replace it"],
+    ["/tmp/x\u001b[2Jy", "record unreadable; launch byhand again to replace it"],
+  ])("an unreadable record (directory case %#) gives its fix", (directory, reason) => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      mkdirSync(TEST_STATUS_DIR, { recursive: true });
+      writeFileSync(join(TEST_STATUS_DIR, "byhand.json"), JSON.stringify({ ...makeStatus({ project: "byhand", directory }), version: 2 }));
+      expect(readProjectStatus("byhand", RECONCILE)).toMatchObject({ project: "byhand", state: "unknown", reason });
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  // WB M3: without a usable recorded directory, the registered one is the fix (absolute, display-safe, shell-quoted).
+  it.each([
+    ["{", "/Users/me/reg it's", "record unreadable; run summon '/Users/me/reg it'\\''s' to replace it"],
+    [JSON.stringify({ ...makeStatus({ project: "reg", directory: "relative/dir" }), version: 2 }), "/Users/me/reg", "record unreadable; run summon '/Users/me/reg' to replace it"],
+    [JSON.stringify({ ...makeStatus({ project: "reg", directory: "/recorded/dir" }), version: 2 }), "/Users/me/reg", "record unreadable; run summon '/recorded/dir' to replace it"],
+    ["{", "/tmp/x\u001b[2Jy", "record unreadable; launch reg again to replace it"],
+    ["{", "relative/reg", "record unreadable; launch reg again to replace it"],
+  ])("an unreadable record of a registered project (case %#) names the registered directory when its own is unusable (WB M3)", (raw, registered, reason) => {
+    const configDir = join(tmpdir(), `summon-config-test-${process.pid}`);
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      mkdirSync(TEST_STATUS_DIR, { recursive: true });
+      mkdirSync(configDir, { recursive: true });
+      writeFileSync(join(configDir, "projects"), `reg=${registered}\n`);
+      writeFileSync(join(TEST_STATUS_DIR, "reg.json"), raw);
+      expect(readProjectStatus("reg", RECONCILE)).toMatchObject({ project: "reg", state: "unknown", reason, cause: "record-unreadable" });
+    } finally {
+      stderr.mockRestore();
+      rmSync(join(configDir, "projects"), { force: true });
+    }
+  });
+
+  it("reads the registry by config.ts's rule, without loading config.ts (WB M3 parity)", async () => {
+    const { readKVFromString } = await import("./config.js");
+    const { parseRegistry } = await import("./status-record.js");
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      for (const content of ["", "\n\n", "a=/x\r\nb = /y z \r# c=/no\n  # d=/no\nmalformed\ne=/p=q\na=/later\n=/empty\n  f  =  /sp  \n"]) {
+        expect(parseRegistry(content)).toEqual(readKVFromString(content));
+      }
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("falls back to the project's name when the registry is not a regular file (WB M3)", () => {
+    const configDir = join(tmpdir(), `summon-config-test-${process.pid}`);
+    mkdirSync(join(configDir, "projects"), { recursive: true });
+    try {
+      mkdirSync(TEST_STATUS_DIR, { recursive: true });
+      writeFileSync(join(TEST_STATUS_DIR, "reg.json"), "{");
+      expect(readProjectStatus("reg", RECONCILE)).toMatchObject({ reason: "record unreadable; launch reg again to replace it" });
+    } finally {
+      rmSync(join(configDir, "projects"), { recursive: true, force: true });
+    }
   });
 
   it("ignores launch directories without manifests and lock directories", () => {

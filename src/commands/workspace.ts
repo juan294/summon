@@ -1,7 +1,8 @@
 import type { CommandContext } from "./types.js";
-import { readStatus } from "../status.js";
-import { readStatusRecord } from "../status-record.js";
-import { focusWorkspace } from "../workspace-focus.js";
+import { resolveRecordStatus } from "../status.js";
+import { readRecordFile, unreadableRecordMessage } from "../status-record.js";
+import type { RecordFile } from "../status-record.js";
+import { focusRecorded, noRecordMessage } from "../workspace-focus.js";
 import { validateTitleText } from "../ui/sanitize.js";
 import { projectArgOrExit } from "../validation.js";
 import { escapeControlChars } from "../ui/sanitize.js";
@@ -11,21 +12,38 @@ import { fail } from "../ui/output.js";
 import { printProjectSuggestions } from "../cli/resolve-target.js";
 
 const projectArg = projectArgOrExit;
+
+/**
+ * AR-M2: nothing is recorded, so no backend is chosen: one neutral line (never launched, or an unverified launch), the
+ * closest registered names, exit 2. BE-L1: a record file that does not parse is the `unknown` row a status read lists,
+ * with its fix, and no suggestions (the name is Summon's own).
+ */
+function exitWithoutRecord(project: string, file: RecordFile, json = false): never {
+  const unreadable = unreadableRecordMessage(project, file);
+  const reason = unreadable ?? noRecordMessage(project);
+  // `inspect --json` keeps its no-record shape (no panes); the state is the one a status read gives.
+  if (json) console.log(JSON.stringify({ project, state: unreadable ? "unknown" : "stopped", availability: "unavailable", reason, panes: [] }, null, 2));
+  else fail(reason);
+  if (!unreadable) printProjectSuggestions(project);
+  process.exit(2);
+}
+
 export async function handleFocusCommand({
   args,
 }: CommandContext): Promise<void> {
   const project = projectArg(args, 2, "Usage: summon focus <project> [pane]");
-  const result = focusWorkspace(project, args[1]);
+  // UX-M3: a name Summon has never launched may be a typo of a registered project (exitWithoutRecord suggests names).
+  const file = readRecordFile(project);
+  if (file.kind !== "record") exitWithoutRecord(project, file);
+  const result = focusRecorded(project, file.record, args[1]);
   if (result.kind !== "focused") {
     fail(result.reason);
-    // UX-M3: a name Summon has never launched may be a typo of a registered project.
-    if (!readStatusRecord(project)) printProjectSuggestions(project);
     process.exit(2);
   }
   console.log(`Focused [${project}]${args[1] ? ` ${args[1]}` : ""}`);
 }
 
-/** `summon inspect`: the record's own backend prints it (Ghostty terminal ids, Rex block ids) and exits 2 when unavailable. */
+/** `summon inspect`: the record's own backend prints it (Ghostty terminal ids, Rex block ids) and exits 2 when unavailable or never launched. */
 export async function handleInspectCommand({
   args,
   values,
@@ -35,8 +53,10 @@ export async function handleInspectCommand({
     1,
     "Usage: summon inspect <project> [--json]",
   );
-  const status = readStatus(project);
-  workspaceBackendFor(status?.backend).inspect(project, status, values.json === true);
+  const file = readRecordFile(project);
+  if (file.kind !== "record") exitWithoutRecord(project, file, values.json === true);
+  const status = resolveRecordStatus(project, file.record);
+  workspaceBackendFor(status.backend).inspect(project, status, values.json === true);
 }
 
 export async function handleTitleCommand({
@@ -61,12 +81,12 @@ export async function handleTitleCommand({
         ? { kind: "reset" as const }
         : { kind: "read" as const };
   const scope = args[1] === undefined ? "tab" : "pane";
-  const status = readStatus(project);
-  const result = workspaceBackendFor(status?.backend).title(project, status, scope, operation, args[1]);
+  const file = readRecordFile(project);
+  if (file.kind !== "record") exitWithoutRecord(project, file);
+  const status = resolveRecordStatus(project, file.record);
+  const result = workspaceBackendFor(status.backend).title(project, status, scope, operation, args[1]);
   if (result.kind !== "title") {
     fail(result.reason);
-    // UX-M3: nothing recorded, so the name may be a typo of a registered project.
-    if (!status) printProjectSuggestions(project);
     process.exit(2);
   }
   console.log(

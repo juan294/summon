@@ -9,9 +9,22 @@ import { parseTreeDSL, resolveTreeCommands, buildTreePlan } from "../../tree.js"
 import { traditionalInventory } from "../ghostty/pane-inventory.js";
 import { resolveCommand } from "../../utils.js";
 import { shellQuote } from "../../shell-escape.js";
-import { bootstrapLine, cleanupTrapLine, paneFileLine } from "../../launch-identity.js";
-import { buildSessionCreateRequest, resolveLoginShell, TERMINAL_FLAVOR } from "./layout.js";
+import { bootstrapLine, cleanupTrapLine, paneFileLine, resolveLoginShell } from "../../launch-identity.js";
+import { writeFakeRex } from "../../fixtures/fake-rex.js";
+import { buildSessionCreateRequest, TERMINAL_FLAVOR } from "./layout.js";
 import type { RexBlockNode, RexLayoutNode, SessionCreateInput } from "./layout.js";
+
+/**
+ * QA-M1: a pane script asks `rex` for its session when REX_SESSION is unset. A spawned pane shell gets a stub `rex`
+ * (exits 1, logs its arguments) first on PATH, so the test never runs the host's Rex CLI against a live server.
+ */
+function stubRexPath(home: string, path = process.env["PATH"] ?? ""): { PATH: string; calls: () => string } {
+  const bin = join(home, "stub-bin");
+  const log = join(home, "rex-calls");
+  mkdirSync(bin, { recursive: true });
+  writeFakeRex(join(bin, "rex"), `require("node:fs").appendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(" ") + "\\n");\nprocess.exit(1);\n`);
+  return { PATH: `${bin}:${path}`, calls: () => (existsSync(log) ? readFileSync(log, "utf8") : "") };
+}
 
 const ID = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f";
 const DIR = "/Users/me/code/chapa";
@@ -278,9 +291,10 @@ describe("buildSessionCreateRequest: blocks", () => {
       const command = "pwd; printf 'first\\n' # inline comment\nprintf 'second\\n'";
       const { request } = traditional({ ...preset("minimal"), sidebarCommand: command }, { targetDir: project });
       const { command: argv, initial_input: input } = blocks(request.initial_windows[0].layout)[1]!.options;
+      const rex = stubRexPath(home);
       const run = () => spawnSync(argv[0]!, [...argv.slice(1, -2), process.platform === "darwin" ? SHELL : "/bin/sh", "-f"], {
         input: "clear() { echo cleared; return 1; }\n" + input + 'echo status=$?\nenv > "$HOME/after-env"\necho ready\n',
-        encoding: "utf8", cwd: home, env: { ...process.env, HOME: home },
+        encoding: "utf8", cwd: home, env: { ...process.env, HOME: home, PATH: rex.PATH },
       });
       const valid = run();
       expect(valid.status).toBe(0);
@@ -291,6 +305,8 @@ describe("buildSessionCreateRequest: blocks", () => {
       expect(missing.stderr).toContain(project);
       expect(missing.stdout).toMatch(/^status=[1-9]\d*\nready\n$/);
       expect(readFileSync(join(home, "after-env"), "utf8")).not.toMatch(/^SUMMON_REX_STARTUP_/m);
+      // The pane script's session lookup reached the stub, not the host's rex.
+      expect(rex.calls()).toMatch(/^--autostart=false .*block inspect/m);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -303,7 +319,7 @@ describe("buildSessionCreateRequest: blocks", () => {
       const { command, initial_input } = blocks(request.initial_windows[0].layout)[0]!.options;
       // A Rex pane stays interactive after a syntax error. Keep host startup files out of the fixture.
       const result = spawnSync(command[0]!, [...command.slice(1, -1), "--noprofile", "--norc", "-i"], {
-        input: initial_input + "env\n", encoding: "utf8", env: { PATH: "/usr/bin:/bin", TERM: "xterm" },
+        input: initial_input + "env\n", encoding: "utf8", env: { PATH: stubRexPath(home, "/usr/bin:/bin").PATH, TERM: "xterm" },
       });
       expect(result.status).toBe(0);
       if (paneCommand === ")") expect(result.stderr).toContain("syntax error");

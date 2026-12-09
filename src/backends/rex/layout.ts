@@ -1,11 +1,10 @@
-import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type { LayoutPlan } from "../../layout.js";
 import type { LayoutNode, PlannedLayout } from "../../tree.js";
 import { formatTitle } from "../../layout.js";
 import { shellQuote } from "../../shell-escape.js";
 import { isBackgroundCommand } from "../../background-command.js";
-import { bootstrapLine, buildEnvVarsList, cleanupTrapLine, paneFileLine } from "../../launch-identity.js";
+import { bootstrapLine, buildEnvVarsList, cleanupTrapLine, isFishShell, paneFileLine, resolveLoginShell } from "../../launch-identity.js";
 
 /**
  * Pure builder of the `session.create` request for a Summon layout (plan D4, P1, P3, P4, P13).
@@ -20,7 +19,6 @@ import { bootstrapLine, buildEnvVarsList, cleanupTrapLine, paneFileLine } from "
  */
 
 export const TERMINAL_FLAVOR = "com.superlogical.terminal.shell";
-const FALLBACK_LOGIN_SHELL = "/bin/zsh";
 
 export interface RexBlockOptions {
   shell: "none";
@@ -77,13 +75,6 @@ export interface SessionCreateBuild {
   ignoredBackground: string[];
   /** The panes of `minimize` that no `pane.<name>.background` key asked for: their command is in the background-command table. */
   autodetected: string[];
-}
-
-/** `$SHELL` when it is an absolute existing path, else `/bin/zsh`. */
-export function resolveLoginShell(env: NodeJS.ProcessEnv = process.env, exists: (path: string) => boolean = existsSync): string {
-  const shell = env["SHELL"];
-  if (shell && shell.startsWith("/") && exists(shell)) return shell;
-  return FALLBACK_LOGIN_SHELL;
 }
 
 // --- Layout model shared by both plan kinds ---
@@ -165,7 +156,7 @@ function blockLabel(title: string): string {
  * the fixed evaluator call. Discard the transport variable before invoking any pane code.
  */
 function blockOptions(input: SessionCreateInput, pane: Leaf, isRoot: boolean, loginShell: string, environment: string[]): RexBlockOptions {
-  const fish = loginShell.endsWith("/fish");
+  const fish = isFishShell(loginShell);
   const receipt = paneFileLine(input.project, input.launchId, pane.name, fish);
   // The UUID is validated when building the receipt. A per-launch key leaves normal
   // user environment values intact, including ones named SUMMON_REX_STARTUP.

@@ -8,13 +8,14 @@ const mockListConfig = vi.fn();
 const mockRemoveConfig = vi.fn();
 const mockSaveCustomLayout = vi.fn();
 const mockSetConfig = vi.fn();
+const mockConfigHasKey = vi.fn((_key: string) => false);
 const mockIsCustomLayout = vi.fn();
 const mockResolveConfig = vi.fn();
 const mockOptsToConfigMap = vi.fn();
 const mockReadTrustedSummonFile = vi.fn((..._args: unknown[]): string | undefined => "panes=3\n");
 const mockValidateFloatFlag = vi.fn();
 const mockValidateIntFlag = vi.fn();
-const mockExitWithUsageHint = vi.fn((message?: string) => {
+const mockExitWithUsageHint = vi.fn((message?: string, _command?: string) => {
   throw new Error(`usage:${message ?? ""}`);
 });
 const mockValidateLayoutNameOrExit = vi.fn();
@@ -50,6 +51,7 @@ vi.mock("../config.js", () => ({
   removeConfig: (...args: unknown[]) => mockRemoveConfig(...args),
   saveCustomLayout: (...args: unknown[]) => mockSaveCustomLayout(...args),
   setConfig: (...args: unknown[]) => mockSetConfig(...args),
+  configHasKey: (key: string) => mockConfigHasKey(key),
   isCustomLayout: (...args: unknown[]) => mockIsCustomLayout(...args),
 }));
 
@@ -61,7 +63,9 @@ vi.mock("../layout.js", () => ({
   EDITOR_SIZE_MAX: 90,
 }));
 
-vi.mock("../config-resolve.js", () => ({
+// The pure value rules (control characters, the env denylist) are the real ones; only the config resolution is mocked.
+vi.mock("../config-resolve.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config-resolve.js")>()),
   resolveConfig: (...args: unknown[]) => mockResolveConfig(...args),
   optsToConfigMap: (...args: unknown[]) => mockOptsToConfigMap(...args),
   readTrustedSummonFile: (...args: unknown[]) => mockReadTrustedSummonFile(...args),
@@ -78,7 +82,7 @@ vi.mock("../utils.js", async (importOriginal) => {
   return {
     ...actual,
     SAFE_COMMAND_RE: /^[A-Za-z0-9._-]+$/,
-    exitWithUsageHint: (message?: string) => mockExitWithUsageHint(message),
+    exitWithUsageHint: (message?: string, command?: string) => mockExitWithUsageHint(message, command),
   };
 });
 
@@ -123,6 +127,11 @@ describe("handleSetCommand", () => {
     await expect(handleSetCommand(makeContext())).rejects.toThrow(
       "usage:Usage: summon set <key> [value]",
     );
+  });
+
+  it("points an unknown key to summon set --help (UX-L1 #729)", async () => {
+    await expect(handleSetCommand(makeContext({ args: ["unknown", "x"] }))).rejects.toThrow("usage:");
+    expect(mockExitWithUsageHint).toHaveBeenLastCalledWith(expect.stringContaining('Unknown config key "unknown"'), "set");
   });
 
   it("rejects unknown keys", async () => {
@@ -239,7 +248,7 @@ describe("handleConfigCommand", () => {
   it("prints effective defaults when config is empty", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
-    await handleConfigCommand();
+    await handleConfigCommand(makeContext({ subcommand: "config" }));
 
     expect(logSpy).toHaveBeenCalledWith("No machine config set. Effective defaults:");
     expect(logSpy).toHaveBeenCalledWith("  panes → 2");
@@ -249,12 +258,13 @@ describe("handleConfigCommand", () => {
   it("prints an editing hint after defaults", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
-    await handleConfigCommand();
+    await handleConfigCommand(makeContext({ subcommand: "config" }));
 
     const calls = logSpy.mock.calls.map((c) => c[0] as string);
     const hintIndex = calls.findIndex((c) => c.includes("Edit:") && c.includes("~/.config/summon/config"));
     expect(hintIndex).toBeGreaterThan(-1);
-    expect(calls[hintIndex]).toMatch(/summon config set <key> <value>/);
+    expect(calls[hintIndex]).toMatch(/summon set <key> <value>/);
+    expect(calls[hintIndex]).not.toContain("summon config set");
   });
 
   it("prints stored config entries including unknown and empty values", async () => {
@@ -266,7 +276,7 @@ describe("handleConfigCommand", () => {
       ["unknown", "mystery"],
     ]));
 
-    await handleConfigCommand();
+    await handleConfigCommand(makeContext({ subcommand: "config" }));
 
     expect(logSpy).toHaveBeenCalledWith("Machine config:");
     expect(logSpy).toHaveBeenCalledWith("  editor → (plain shell)");
@@ -276,22 +286,143 @@ describe("handleConfigCommand", () => {
     expect(logSpy).toHaveBeenCalledWith("    Remove with: summon set unknown");
   });
 
+  // WB D2 follow-up: a value stored before `summon set` refused control characters (2.2.2) is shown escaped.
+  it("shows stored keys and values with control and bidi characters escaped", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockListConfig.mockReturnValue(new Map([
+      ["editor", "vi\u001b]0;PWN\u0007m"],
+      ["env.NAME", "a\u202eb"],
+      ["bad\u001bkey", "x\u009b"],
+    ]));
+
+    await handleConfigCommand(makeContext({ subcommand: "config" }));
+
+    const output = logSpy.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(output).toContain("  editor → vi\\u001b]0;PWN\\u0007m");
+    expect(output).toContain("  env.NAME → a\\u202eb");
+    expect(output).toContain("  bad\\u001bkey → x\\u009b  (unknown key — will be ignored)");
+    expect(output).toContain("    Remove with: summon set bad\\u001bkey");
+    // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
+    expect(output).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/);
+  });
+
   it("prints an editing hint after stored config entries", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     mockListConfig.mockReturnValue(new Map([["panes", "4"]]));
 
-    await handleConfigCommand();
+    await handleConfigCommand(makeContext({ subcommand: "config" }));
 
     const calls = logSpy.mock.calls.map((c) => c[0] as string);
     const hintIndex = calls.findIndex((c) => c.includes("Edit:") && c.includes("~/.config/summon/config"));
     expect(hintIndex).toBeGreaterThan(-1);
-    expect(calls[hintIndex]).toMatch(/summon config set <key> <value>/);
+    expect(calls[hintIndex]).toMatch(/summon set <key> <value>/);
+    expect(calls[hintIndex]).not.toContain("summon config set");
+  });
+});
+
+/** Silence stderr and console.log, and turn process.exit into a thrown `exit:<code>`; returns the captured output. */
+function captureExit() {
+  const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+    throw new Error(`exit:${code}`);
+  }) as never);
+  return { stderr: () => writeSpy.mock.calls.map((c) => String(c[0])).join(""), logSpy };
+}
+
+describe("summon set: values a launch would refuse (WB D2, D3)", () => {
+  it.each([
+    ["editor", "vi\u001bm", "\\u001b"],
+    ["sidebar", "less\nrm -rf x", "\\u000a"],
+    ["on-start", "echo\rhi", "\\u000d"],
+    ["env.PORT", "30\u007f00", "\\u007f"],
+    ["shell", "htop\u009b", "\\u009b"],
+  ])("refuses %s with a control character, stores nothing and echoes nothing raw", async (key, value, escaped) => {
+    const { stderr, logSpy } = captureExit();
+    await expect(handleSetCommand(makeContext({ args: [key, value] }))).rejects.toThrow("exit:1");
+    expect(mockSetConfig).not.toHaveBeenCalled();
+    expect(logSpy).not.toHaveBeenCalled();
+    expect(stderr()).toContain("summon: error:");
+    expect(stderr()).toContain(`contains the control character ${escaped}`);
+    // Each write is one line: apart from its final newline, no control character (LF included) reaches the terminal.
+    const writes = (process.stderr.write as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => String(c[0]).replace(/\n$/, ""));
+    expect(writes.length).toBeGreaterThan(0);
+    // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
+    for (const line of writes) expect(line).not.toMatch(/[\u0000-\u0008\u000a-\u001f\u007f-\u009f]/);
+  });
+
+  it("keeps a tab (the launch-time rule allows it) and stores the value as given", async () => {
+    captureExit();
+    await handleSetCommand(makeContext({ args: ["editor", "vim\t-p"] }));
+    expect(mockSetConfig).toHaveBeenCalledWith("editor", "vim\t-p");
+  });
+
+  it.each(["env.REX_SERVER", "env.SUMMON_TAB_TITLE", "env.DYLD_INSERT_LIBRARIES", "env.NODE_OPTIONS"])(
+    "refuses the denylisted %s with the launch-time reason",
+    async (key) => {
+      const { stderr } = captureExit();
+      await expect(handleSetCommand(makeContext({ args: [key, "x"] }))).rejects.toThrow("exit:1");
+      expect(mockSetConfig).not.toHaveBeenCalled();
+      expect(stderr()).toContain(`env var key "${key.slice(4)}" is denylisted`);
+      expect(stderr()).toContain("every launch ignores it");
+    },
+  );
+
+  it("still removes a denylisted env key that is stored (no value)", async () => {
+    const { logSpy } = captureExit();
+    await handleSetCommand(makeContext({ args: ["env.REX_SERVER"] }));
+    expect(mockRemoveConfig).toHaveBeenCalledWith("env.REX_SERVER");
+    expect(logSpy).toHaveBeenCalledWith("Removed env.REX_SERVER (will use default)");
+  });
+
+  it("allows env keys that only look like denylisted ones (REXX, SUMMON)", async () => {
+    captureExit();
+    await handleSetCommand(makeContext({ args: ["env.REXX", "1"] }));
+    await handleSetCommand(makeContext({ args: ["env.SUMMON", "1"] }));
+    expect(mockSetConfig.mock.calls).toEqual([["env.REXX", "1"], ["env.SUMMON", "1"]]);
+  });
+});
+
+describe("summon config advice works (WB M2)", () => {
+  it("summon set <unknown key> without a value removes the key the config file holds", async () => {
+    const { logSpy } = captureExit();
+    mockConfigHasKey.mockImplementation((key) => key === "bogus-key");
+    await handleSetCommand(makeContext({ args: ["bogus-key"] }));
+    expect(mockRemoveConfig).toHaveBeenCalledWith("bogus-key");
+    expect(logSpy).toHaveBeenCalledWith("Removed bogus-key");
+  });
+
+  it("an unknown key that is not stored, or given a value, is still refused", async () => {
+    captureExit();
+    mockConfigHasKey.mockImplementation((key) => key === "bogus-key");
+    await expect(handleSetCommand(makeContext({ args: ["other-key"] }))).rejects.toThrow('usage:Unknown config key "other-key"');
+    await expect(handleSetCommand(makeContext({ args: ["bogus-key", "1"] }))).rejects.toThrow('usage:Unknown config key "bogus-key"');
+    expect(mockRemoveConfig).not.toHaveBeenCalled();
+    expect(mockSetConfig).not.toHaveBeenCalled();
+  });
+
+  it("summon config with arguments is a usage error pointing to summon set", async () => {
+    captureExit();
+    await expect(handleConfigCommand(makeContext({ subcommand: "config", args: ["set", "editor", "nano"] }))).rejects.toThrow("usage:");
+    expect(mockExitWithUsageHint).toHaveBeenLastCalledWith(expect.stringContaining("summon set <key> <value>"), "set");
+    expect(mockSetConfig).not.toHaveBeenCalled();
   });
 });
 
 describe("handleFreezeCommand", () => {
   it("requires a layout name", async () => {
     await expect(handleFreezeCommand(makeContext({ args: [] }))).rejects.toThrow("usage:");
+  });
+
+  // UX-L1 (#729): the usage line carries the summon: error: prefix and points to freeze --help.
+  it("reports a missing name through the usage hint only", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(handleFreezeCommand(makeContext({ args: [] }))).rejects.toThrow("usage:Usage: summon freeze <name>");
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it("rejects freezing over an existing custom layout", async () => {
@@ -344,6 +475,27 @@ describe("handleFreezeCommand trust (SE-M1)", () => {
 });
 
 describe("handleExportCommand", () => {
+  it("skips denylisted env keys with a warning and keeps the others (WB D3)", async () => {
+    const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    mockListConfig.mockReturnValue(new Map([
+      ["editor", "nvim"],
+      ["env.PORT", "3000"],
+      ["env.REX_SERVER", "http://x"],
+      ["env.SUMMON_TAB_TITLE", "evil"],
+    ]));
+
+    await handleExportCommand(makeContext());
+
+    const output = outSpy.mock.calls.map((c) => String(c[0])).join("");
+    expect(output).toContain("env.PORT=3000");
+    expect(output).not.toContain("REX_SERVER");
+    expect(output).not.toContain("SUMMON_TAB_TITLE");
+    const warnings = errSpy.mock.calls.map((c) => String(c[0])).join("");
+    expect(warnings).toContain('summon: warning: skipped denylisted env var key "REX_SERVER"');
+    expect(warnings).toContain('summon: warning: skipped denylisted env var key "SUMMON_TAB_TITLE"');
+  });
+
   it("prints commented defaults when config is empty", async () => {
     const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 

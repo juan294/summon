@@ -6,7 +6,6 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -17,7 +16,10 @@ import { O_CREAT, O_EXCL, O_NOFOLLOW, O_WRONLY } from "node:constants";
 import { randomUUID } from "node:crypto";
 import { join, resolve, sep } from "node:path";
 import { SESSIONS_DIR } from "./paths.js";
-import { LAYOUT_NAME_RE } from "./config.js";
+import { LAYOUT_NAME_RE, readCappedRegularFile } from "./config.js";
+import { PROJECT_NAME_RE, PROJECT_NAME_RULE } from "./validation.js";
+import { SummonError } from "./trust.js";
+import { escapeControlChars } from "./ui/sanitize.js";
 
 const SESSION_NAME_RE = LAYOUT_NAME_RE;
 const SESSIONS_DIR_RESOLVED = resolve(SESSIONS_DIR) + sep;
@@ -37,26 +39,46 @@ export function sessionPath(name: string): string {
 
 export function listSessions(): string[] {
   if (!existsSync(SESSIONS_DIR)) return [];
-  // BE-M4 #605: filter out orphaned .tmp files and dotfiles so they never appear as phantom entries
+  // BE-M4 #605: orphaned .tmp files and dotfiles never appear as phantom entries. SE-L3 (#741): only valid session names
+  // are listed (that rule excludes both), so a foreign file name is never printed raw and every listed name can be read.
   return readdirSync(SESSIONS_DIR)
-    .filter(f => !f.startsWith(".") && !f.endsWith(".tmp"))
+    .filter(f => isValidSessionName(f))
     .sort();
 }
 
+/**
+ * SE-L3: a session file Summon refuses to read. A SummonError, so the top level prints it as a branded error without the
+ * debug hint, like an untrusted `.summon`; the path is escaped because the sessions directory comes from HOME.
+ */
+function sessionFileRefused(path: string, reason: string): SummonError {
+  return new SummonError(`Session file ${escapeControlChars(path)}${reason}`);
+}
+
+const NOT_REGULAR = " is not a regular file. A session must be a regular file (a symlink to one is fine).";
+const TOO_LARGE = " is larger than 1 MiB.";
+
+/**
+ * SE-L3 (#741): a session file is read like `.summon`, through config.ts readCappedRegularFile. A symlink to a regular
+ * file is followed (a dotfiles checkout, see the user manual). The path is checked first, so a FIFO, device or
+ * directory is refused before it is opened; the open does not block, the opened file is checked again (the path can
+ * be swapped between the two) and at most MAX_CONFIG_FILE_BYTES + 1 bytes are read. Each line must be a project name:
+ * a foreign file is refused by line number, never echoed. Comment and blank lines are skipped. Returns null when there
+ * is no file.
+ */
 export function readSession(name: string): string[] | null {
   const p = sessionPath(name);
-  let content: string;
-  try {
-    content = readFileSync(p, "utf-8");
-  } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw err;
-  }
+  const content = readCappedRegularFile(p, (reason) =>
+    sessionFileRefused(p, reason === "not a regular file" ? NOT_REGULAR : TOO_LARGE));
+  if (content === null) return null;
   const projects: string[] = [];
-  for (const raw of content.replace(/\r\n?/g, "\n").split("\n")) {
+  const lines = content.replace(/\r\n?/g, "\n").split("\n");
+  for (const [index, raw] of lines.entries()) {
     const line = raw.trim();
     if (!line) continue;
     if (line.startsWith("#")) continue;
+    if (!PROJECT_NAME_RE.test(line)) {
+      throw sessionFileRefused(p, `, line ${index + 1}: not a project name. Names must ${PROJECT_NAME_RULE}.`);
+    }
     projects.push(line);
   }
   return projects;

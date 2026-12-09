@@ -6,6 +6,7 @@
 // entirely. Only subcommand/launch paths load the full graph.
 import type { CommandHandler } from "./commands/types.js";
 import type { CLIOverrides } from "./config-resolve.js";
+import type { ParsedValues } from "./cli/parse.js";
 
 const __argv = process.argv.slice(2);
 if (__argv.length === 1 && (__argv[0] === "--version" || __argv[0] === "-v")) {
@@ -19,8 +20,16 @@ const ONCE_ALLOWED_SUBCOMMANDS = new Set(["status"]);
 // FE-L1 (#621): Subcommands that legitimately consume --vim / --fix.
 const VIM_ALLOWED_SUBCOMMANDS = new Set(["keybindings"]);
 const FIX_ALLOWED_SUBCOMMANDS = new Set(["doctor"]);
-// Flags consumed by exactly one subcommand; any other use (including a launch target) gets a warning.
-const SINGLE_OWNER_FLAGS: Array<[flag: "orphans", owner: string]> = [["orphans", "clean"]];
+// Flags consumed only by the listed subcommands; any other use (including a launch target) gets a warning.
+const SINGLE_OWNER_FLAGS: Array<[flag: keyof ParsedValues, owners: readonly string[]]> = [
+  ["orphans", ["clean"]],
+  ["json", ["list", "inspect", "ports"]],
+  // FE-M1 (#715): `summon layout list --names` prints bare names for the completion scripts.
+  ["names", ["layout"]],
+];
+
+// UX-H1 (#714): subcommands that preview a launch with --dry-run (besides a launch target and a session launch).
+const DRY_RUN_SUBCOMMANDS = new Set(["open", "switch"]);
 
 // PE-H2 (#369): Lazy-import registry — handlers are only loaded when the subcommand is used.
 const registry: Record<string, () => Promise<CommandHandler>> = {
@@ -52,6 +61,24 @@ const registry: Record<string, () => Promise<CommandHandler>> = {
 
 function isCommand(name: string): boolean {
   return Object.hasOwn(registry, name);
+}
+
+/**
+ * UX-H1 (#714): only a launch previews. A launch target, `open`/`switch` and a session launch read `--dry-run`;
+ * every other command would ignore it and do the real work. Returns the refusal for those, undefined when allowed.
+ */
+async function dryRunRefusal(subcommand: string | undefined, args: readonly string[]): Promise<string | undefined> {
+  if (subcommand === undefined) return "--dry-run needs a launch target, for example: summon . --dry-run";
+  if (!isCommand(subcommand) || DRY_RUN_SUBCOMMANDS.has(subcommand)) return undefined;
+  let label = subcommand;
+  if (subcommand === "session") {
+    const action = args[0];
+    // Loaded only on this exit path: the entry keeps no static imports.
+    const { SESSION_ACTIONS } = await import("./commands/session.js");
+    if (action === undefined || !SESSION_ACTIONS.has(action)) return undefined;
+    label = `session ${action}`;
+  }
+  return `summon ${label} has no --dry-run; nothing was changed`;
 }
 
 async function main(): Promise<void> {
@@ -101,7 +128,16 @@ async function main(): Promise<void> {
   }
 
   // UX-M2: every flag warning below carries the "summon: warning:" prefix (stderr).
-  const { warn } = await import("./ui/output.js");
+  const { warn, fail } = await import("./ui/output.js");
+
+  // UX-H1 (#714): refuse --dry-run before any handler runs, so a preview flag never performs the real action.
+  if (parsed.values["dry-run"]) {
+    const refusal = await dryRunRefusal(parsed.subcommand, parsed.args);
+    if (refusal) {
+      fail(refusal);
+      process.exit(1);
+    }
+  }
 
   // UX-M8 (#314): Warn if --once is used with a non-launch subcommand that doesn't support it.
   // UX-H3 (#372): Skip warning for subcommands that legitimately consume --once.
@@ -123,10 +159,13 @@ async function main(): Promise<void> {
     }
   }
 
-  for (const [flag, owner] of SINGLE_OWNER_FLAGS) {
+  for (const [flag, owners] of SINGLE_OWNER_FLAGS) {
     if (!parsed.values[flag]) continue;
     const sub = parsed.subcommand;
-    if (sub !== owner) warn(`--${flag} has no effect with the '${sub ?? ""}' command. --${flag} is only valid with 'summon ${owner}'.`);
+    if (sub !== undefined && owners.includes(sub)) continue;
+    const valid = owners.map((owner) => `'summon ${owner}'`).join(", ");
+    const context = sub === undefined ? "without a command" : `with the '${sub}' command`;
+    warn(`--${flag} has no effect ${context}. --${flag} is only valid with ${valid}.`);
   }
 
   // FE-L1 (#621): Warn if --fix is used with a command that doesn't consume it.
@@ -146,13 +185,25 @@ async function main(): Promise<void> {
     }
 
     // Load config dynamically — only needed for launch/subcommand paths (not --version/--help).
-    const { isFirstRun } = await import("./config.js");
+    const { isFirstRun, markFirstRunSkipped } = await import("./config.js");
+    const { isInteractiveTerminal } = await import("./utils.js");
 
     // UX-H3 (#372): First-run wizard fires when no subcommand was supplied OR when targeting a directory.
-    if (isFirstRun() && process.stdin.isTTY) {
+    // UX-L5 (#744): only on a terminal at both ends; a scripted or piped run never starts it.
+    // WB I6/D4: never for a dry run, which saves nothing: it previews with what config, `.summon` and flags give, or
+    // refuses for a missing editor like a non-interactive run.
+    if (!parsed.values["dry-run"] && isFirstRun() && isInteractiveTerminal()) {
       const isDirectoryTarget = parsed.subcommand !== undefined && !isCommand(parsed.subcommand);
       if (parsed.subcommand === undefined || isDirectoryTarget) {
         console.log("Press Ctrl+C at any time to skip setup. Re-run later with: summon setup");
+        // UX-L5 (N3): a skip (Ctrl+C or EOF at any wizard prompt) exits 130 and counts as setup, so the wizard
+        // does not return on every run. A crash exits 1 and writes nothing; a completed wizard has already saved, and
+        // markFirstRunSkipped never touches an existing config file. An exit hook, because the wizard's grid builder
+        // exits 130 itself (its callers in the monitor and `session` treat a thrown cancel differently).
+        process.once("exit", (code) => {
+          if (code !== 130) return;
+          try { markFirstRunSkipped(); } catch { /* best effort: the wizard simply shows again next time */ }
+        });
         const { runSetup } = await import("./setup.js");
         const { detectedSetupBackend } = await import("./commands/setup.js");
         // A directory target launches right after the wizard, and the launch prints the detection notices itself.

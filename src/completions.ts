@@ -1,4 +1,5 @@
-import { VALID_KEYS, CLI_FLAGS, BOOLEAN_KEYS, listCustomLayouts } from "./config.js";
+import { VALID_KEYS, CLI_FLAGS, BOOLEAN_KEYS, LAYOUT_NAME_RE, listCustomLayouts } from "./config.js";
+import { PROJECT_NAME_RE } from "./validation.js";
 import { getPresetNames } from "./layout.js";
 
 // ---------------------------------------------------------------------------
@@ -32,8 +33,9 @@ interface FlagSpec {
 /**
  * Canonical subcommand list.
  * Changing this table automatically updates bash, zsh, and fish.
+ * completions.test.ts checks its names against SUBCOMMAND_NAMES (the dispatch registry), so a new command is never missed.
  */
-const SUBCOMMAND_SPECS: SubcommandSpec[] = [
+export const SUBCOMMAND_SPECS: readonly SubcommandSpec[] = [
   { name: "add",          desc: "Register a project" },
   { name: "remove",       desc: "Remove a project" },
   { name: "list",         desc: "List registered projects" },
@@ -88,7 +90,7 @@ const FLAG_SPECS: FlagSpec[] = [
   { long: "fullscreen",                    desc: "Start in fullscreen mode" },
   { long: "maximize",                      desc: "Start maximized" },
   { long: "float",                         desc: "Float window on top" },
-  { long: "dry-run",           short: "n", desc: "Print the launch script or request" },
+  { long: "dry-run",           short: "n", desc: "Print the launch script or request, or the switch a real run makes" },
   { long: "set",                           desc: "Set native title override", arg: "value" },
   { long: "reset",                         desc: "Clear native title override" },
   { long: "detach-tab",                    desc: "Add opt-in detach-tab navigation binding" },
@@ -98,6 +100,17 @@ const FLAG_SPECS: FlagSpec[] = [
   { long: "once",                          desc: "Print status table once and exit" },
   // --orphans is a subcommand flag (clean), included in CLI_FLAGS like --once
   { long: "orphans",                       desc: "Review earlier launches (clean)" },
+];
+
+/**
+ * Flags that only one subcommand reads (FE-M3 #728). They are not launch flags, so they stay out
+ * of CLI_FLAGS and FLAG_SPECS; bash and fish offer each one only after its own command.
+ * completions.test.ts checks the owners against the ones src/index.ts accepts without a warning.
+ */
+export const COMMAND_FLAG_SPECS: ReadonlyArray<{ command: string; long: string; desc: string }> = [
+  { command: "doctor",      long: "fix", desc: "Apply recommended settings and remove stale locks" },
+  { command: "keybindings", long: "vim", desc: "Use vim-style keys (hjkl)" },
+  { command: "session",     long: "all", desc: "Launch every registered project" },
 ];
 
 // Verify at module load that FLAG_SPECS covers all CLI_FLAGS entries.
@@ -125,6 +138,16 @@ if (process.env["NODE_ENV"] !== "test") {
  * custom layouts, so zsh and bash append its output at completion time (FE-M3).
  */
 const PRESET_NAMES = getPresetNames().join(" ");
+
+/**
+ * FE-M3: bash's `compgen -W` expands every word (a `$(...)` in a name runs), so the bash script keeps only names
+ * Summon itself accepts: layouts and sessions (LAYOUT_NAME_RE), projects (PROJECT_NAME_RE). The patterns are
+ * valid POSIX extended regular expressions. zsh `compadd -a` and fish `(...)` candidates are never re-evaluated; zsh
+ * and fish still apply the same session and project filters, so all three shells offer the same names (those
+ * `summon session list` and `summon list` accept), never a hand-made name with control characters.
+ */
+const BASH_LAYOUT_FILTER = `command grep -E '${LAYOUT_NAME_RE.source}'`;
+const BASH_PROJECT_FILTER = `command grep -E '${PROJECT_NAME_RE.source}'`;
 
 export function generateZshCompletion(): string {
   const configKeys = VALID_KEYS.join(" ");
@@ -185,13 +208,13 @@ ${subcommandLines}
   local sessions_dir="\${HOME}/.config/summon/sessions"
   local -a session_names=()
   if [[ -d "$sessions_dir" ]]; then
-    session_names=(\${(f)"$(ls "$sessions_dir" 2>/dev/null)"})
+    session_names=(\${(f)"$(ls "$sessions_dir" 2>/dev/null | ${BASH_LAYOUT_FILTER})"})
   fi
 
   # Read project names dynamically
   local -a project_names=()
   if [[ -f "$projects_file" ]]; then
-    project_names=(\${(f)"$(cut -d= -f1 "$projects_file")"})
+    project_names=(\${(f)"$(cut -d= -f1 "$projects_file" | ${BASH_PROJECT_FILTER})"})
   fi
 
   _arguments -C \\
@@ -314,6 +337,10 @@ export function generateBashCompletion(): string {
 
   // Build subcommand string from SUBCOMMAND_SPECS
   const subcommandList = SUBCOMMAND_SPECS.map(s => s.name).join(" ");
+  // FE-M3: a command's own flag joins the launch flags when the word starts with a dash.
+  const commandFlagCases = COMMAND_FLAG_SPECS
+    .map(f => `      ${f.command}) command_flags="--${f.long}" ;;`)
+    .join("\n");
 
   return `_summon() {
   local cur prev words cword
@@ -330,18 +357,18 @@ export function generateBashCompletion(): string {
   local subcommands="${subcommandList}"
   local config_keys="${configKeys}"
   local custom_layouts
-  custom_layouts=$(summon layout list --names 2>/dev/null)
+  custom_layouts=$(summon layout list --names 2>/dev/null | ${BASH_LAYOUT_FILTER})
   local layout_presets="${PRESET_NAMES} $custom_layouts"
   local projects_file="\${HOME}/.config/summon/projects"
   local sessions_dir="\${HOME}/.config/summon/sessions"
   local session_names=""
   if [[ -d "$sessions_dir" ]]; then
-    session_names=$(ls "$sessions_dir" 2>/dev/null)
+    session_names=$(ls "$sessions_dir" 2>/dev/null | ${BASH_LAYOUT_FILTER})
   fi
 
   local project_names=""
   if [[ -f "$projects_file" ]]; then
-    project_names=$(cut -d= -f1 "$projects_file")
+    project_names=$(cut -d= -f1 "$projects_file" | ${BASH_PROJECT_FILTER})
   fi
 
   # Complete flags
@@ -368,7 +395,11 @@ export function generateBashCompletion(): string {
   fi
 
   if [[ "$cur" == -* ]]; then
-    COMPREPLY=($(compgen -W "${flagsList}" -- "$cur"))
+    local command_flags=""
+    case "\${words[1]}" in
+${commandFlagCases}
+    esac
+    COMPREPLY=($(compgen -W "${flagsList} $command_flags" -- "$cur"))
     return
   fi
 
@@ -450,8 +481,21 @@ complete -F _summon summon
 }
 
 export function generateFishCompletion(): string {
-  const layoutNames = [PRESET_NAMES, ...listCustomLayouts()].join(" ");
+  // FE-M3: the names are written into the sourced script, so a hand-made file name never reaches it.
+  const customLayouts = listCustomLayouts().filter((name) => LAYOUT_NAME_RE.test(name)).join(" ");
+  const layoutNames = [PRESET_NAMES, customLayouts].filter(Boolean).join(" ");
+  const customLayoutLines = customLayouts
+    ? `complete -c summon -n '__fish_seen_subcommand_from layout' -n '__fish_seen_subcommand_from show delete edit' -n '__fish_is_nth_token 3' -a '${customLayouts}' -d 'Custom layout'
+complete -c summon -n '__fish_seen_subcommand_from freeze' -n '__fish_is_nth_token 2' -a '${customLayouts}' -d 'Custom layout'
+`
+    : "";
   const configKeys = VALID_KEYS.join(" ");
+  // Inside the fish single-quoted `-a` argument, where only `\` and `'` are special, so both are escaped (`\` first).
+  // The filters keep only the names Summon accepts (FE-M3 follow-up), as bash and zsh do. The name patterns hold
+  // neither character (tested), so the nested quoting inside the command substitution needs no more escaping.
+  const fishFilter = (filter: string): string => filter.replaceAll("\\", "\\\\").replaceAll("'", "\\'");
+  const projects = `(cut -d= -f1 ~/.config/summon/projects 2>/dev/null | ${fishFilter(BASH_PROJECT_FILTER)})`;
+  const sessions = `(ls ~/.config/summon/sessions 2>/dev/null | ${fishFilter(BASH_LAYOUT_FILTER)})`;
 
   // Build subcommand completion lines from SUBCOMMAND_SPECS
   const subcommandLines = SUBCOMMAND_SPECS
@@ -469,22 +513,39 @@ export function generateFishCompletion(): string {
     })
     .join("\n");
 
+  const commandFlagLines = COMMAND_FLAG_SPECS
+    .map(f => `complete -c summon -n '__fish_seen_subcommand_from ${f.command}' -l ${f.long} -d '${f.desc}'`)
+    .join("\n");
+
+  // File completion stays off (-f) except on the first word (the launch target) and the
+  // arguments that take a path: add <name> <path>, trust [path] and export [path] (FE-M3).
   return `# summon fish completion
 # Setup: summon completions fish | source
 complete -c summon -f
 ${subcommandLines}
+complete -c summon -n '__fish_use_subcommand' -a '${projects}' -d 'Project'
+complete -c summon -n '__fish_use_subcommand' -a '(__fish_complete_directories)'
 ${globalFlagLines}
+${commandFlagLines}
 complete -c summon -l layout -s l -d 'Layout preset or tree DSL' -a '${layoutNames}'
-complete -c summon -n '__fish_seen_subcommand_from inspect focus title open switch clean' -a '(cut -d= -f1 ~/.config/summon/projects 2>/dev/null)' -d 'Project'
+complete -c summon -n '__fish_seen_subcommand_from inspect focus title open switch clean' -a '${projects}' -d 'Project'
+complete -c summon -n '__fish_seen_subcommand_from remove' -n 'not __fish_seen_subcommand_from session' -a '${projects}' -d 'Project'
+complete -c summon -n '__fish_seen_subcommand_from add' -n '__fish_is_nth_token 3' -n 'not __fish_seen_subcommand_from session' -a '(__fish_complete_directories)'
+complete -c summon -n '__fish_seen_subcommand_from trust' -a '(__fish_complete_directories)'
+complete -c summon -n '__fish_seen_subcommand_from export' -F
 complete -c summon -n '__fish_seen_subcommand_from title' -l set -r -d 'Set title override'
 complete -c summon -n '__fish_seen_subcommand_from title' -l reset -d 'Clear title override'
 complete -c summon -n '__fish_seen_subcommand_from keybindings' -l detach-tab -d 'Include detach-tab binding'
 complete -c summon -n '__fish_seen_subcommand_from keybindings' -n '__fish_is_nth_token 2' -a 'rex' -d 'Rex palette action'
 complete -c summon -n '__fish_seen_subcommand_from status' -l once -d 'Print status table once and exit'
 complete -c summon -n '__fish_seen_subcommand_from clean' -l orphans -d 'Review earlier launches'
+complete -c summon -n '__fish_seen_subcommand_from completions' -n '__fish_is_nth_token 2' -a 'zsh bash fish' -d 'Shell'
+complete -c summon -n '__fish_seen_subcommand_from snapshot' -n '__fish_is_nth_token 2' -a 'save show clear' -d 'Snapshot action'
 complete -c summon -n '__fish_seen_subcommand_from set' -n '__fish_is_nth_token 2' -a '${configKeys}' -d 'Config key'
 complete -c summon -n '__fish_seen_subcommand_from set' -n '__fish_is_nth_token 3' -n '__fish_seen_subcommand_from layout' -a '${layoutNames}' -d 'Layout'
-complete -c summon -n '__fish_seen_subcommand_from session' -n 'not __fish_seen_subcommand_from add remove list show' -a 'add remove list show' -d 'Session action'
-complete -c summon -n '__fish_seen_subcommand_from session' -l all -d 'Launch every registered project'
+complete -c summon -n '__fish_seen_subcommand_from layout' -n '__fish_is_nth_token 2' -a 'create save list show delete edit' -d 'Layout action'
+${customLayoutLines}complete -c summon -n '__fish_seen_subcommand_from session' -n 'not __fish_seen_subcommand_from add remove list show' -a 'add remove list show' -d 'Session action'
+complete -c summon -n '__fish_seen_subcommand_from session' -n '__fish_is_nth_token 2' -a '${sessions}' -d 'Session'
+complete -c summon -n '__fish_seen_subcommand_from session' -n '__fish_seen_subcommand_from show remove' -n '__fish_is_nth_token 3' -a '${sessions}' -d 'Session'
 `;
 }

@@ -4,8 +4,8 @@ import { execSync } from "node:child_process";
 import { planLayout, traditionalPaneNames } from "./layout.js";
 import type { LayoutOptions } from "./layout.js";
 import { listProjects } from "./config.js";
-import { readTrustedSummonFile, resolveConfig } from "./config-resolve.js";
-import type { CLIOverrides, ResolvedConfig } from "./config-resolve.js";
+import { COMMAND_CONFIG_KEYS, readTrustedSummonFile, resolveConfig } from "./config-resolve.js";
+import type { CLIOverrides, CommandConfigKey, ResolvedConfig } from "./config-resolve.js";
 import { publishStatus, readStatusRecord } from "./status-record.js";
 import type { WorkspaceStatus } from "./status-record.js";
 import { newLaunchId } from "./launch-identity.js";
@@ -17,32 +17,79 @@ import { createTerminalBackend } from "./backends/select.js";
 import { markAttention } from "./ui/attention.js";
 import { resolveTreeCommands as resolveTreeCmds, buildTreePlan, collectLeaves, findPaneByName } from "./tree.js";
 import type { PlannedLayout, TreePlanOptions } from "./tree.js";
-import { getErrorMessage, SUMMON_WORKSPACE_ENV, promptUser, isDebug, PromptCancelled } from "./utils.js";
+import { getErrorMessage, SUMMON_WORKSPACE_ENV, promptUser, isDebug, isInteractiveTerminal, PromptCancelled } from "./utils.js";
 import { commandFixHint, ensureCommand } from "./command-install.js";
-import { printDryRun } from "./dry-run.js";
+import { printDryRun, printDryRunRefusal, printDryRunSwitch } from "./dry-run.js";
 import type { DryRunInputs } from "./dry-run.js";
 import { fail, err, note, warn } from "./ui/output.js";
 import { confirmDangerousCommands } from "./launch-guards.js";
 import { PROJECT_NAME_RE, sanitizeProjectName } from "./validation.js";
+import { canonicalDirectory, registeredProjectName } from "./project-directory.js";
 import { isStarshipInstalled, ensurePresetConfig } from "./starship.js";
+import { SummonError } from "./trust.js";
+import { escapeControlChars } from "./ui/sanitize.js";
 // command-spec is a pure utility module with no imports from this file.
 // Dependency direction: launcher -> command-spec (one-way, no circular risk).
 import { commandExecutable, replaceCommandExecutable } from "./command-spec.js";
 
-/** Resolve a human-readable project name from a target directory. */
-export function resolveProjectName(targetDir: string): string {
-  const resolved = resolve(targetDir);
-  const projects = listProjects();
-  for (const [name, projPath] of projects) {
-    if (resolve(projPath) === resolved) return name;
-  }
-  const derived = basename(resolved);
+/**
+ * Resolve a human-readable project name from a target directory. UX-M2: the registered name however the path is typed
+ * (letter case, symlinks); otherwise a valid `recordedName` (UX-M1); otherwise the directory's name as stored on disk.
+ */
+export function resolveProjectName(targetDir: string, recordedName?: string): string {
+  const registered = registeredProjectName(targetDir, listProjects());
+  if (registered !== undefined) return registered;
+  // UX-M1: an unregistered workspace picked by its record keeps the recorded name when it is a valid project name.
+  if (recordedName !== undefined && PROJECT_NAME_RE.test(recordedName)) return recordedName;
+  const derived = basename(canonicalDirectory(targetDir));
   if (PROJECT_NAME_RE.test(derived)) return derived;
   const sanitized = sanitizeProjectName(derived);
   warn(
-    `Project name "${derived}" contains unsupported characters; using "${sanitized}" for tab title and status tracking.`,
+    // WB M1: the directory name is user text; escaped so a control or bidi character cannot drive the terminal.
+    `Project name "${escapeControlChars(derived)}" contains unsupported characters; using "${sanitized}" for tab title and status tracking.`,
   );
   return sanitized;
+}
+
+/**
+ * The commands of a launch by config key, in the order the metacharacter prompt lists them: the pane commands, then
+ * on-start and on-stop, then the tree's panes. Flag values ("true"/"false") and empty commands are left out.
+ */
+function launchCommands(config: Pick<ResolvedConfig, "opts" | "onStart" | "onStop" | "treeLayout">): Array<[string, string]> {
+  const { opts, onStart, onStop, treeLayout } = config;
+  const commands: Array<[string, string]> = [];
+  const maybePush = (key: string, value: string | null | undefined) => {
+    if (!value || value === "true" || value === "false") return;
+    commands.push([key, value]);
+  };
+  const byKey: Record<CommandConfigKey, string | null | undefined> = {
+    editor: opts.editor,
+    sidebar: opts.sidebarCommand,
+    "secondary-editor": opts.secondaryEditor,
+    shell: opts.shell,
+    "on-start": onStart,
+    "on-stop": onStop,
+  };
+  for (const key of COMMAND_CONFIG_KEYS) maybePush(key, byKey[key]);
+  if (treeLayout) {
+    for (const paneName of collectLeaves(treeLayout.tree)) {
+      const inlineCommand = findPaneByName(treeLayout.tree, paneName)?.command;
+      maybePush(`pane.${paneName}`, inlineCommand || treeLayout.panes.get(paneName));
+    }
+  }
+  return commands;
+}
+
+/**
+ * SE-L2, v2.2.2 known issue 4: Rex refuses a launch with a tab in a pane command, or the later switch to that workspace
+ * breaks, so a Rex launch refuses it first. Ghostty accepts the tab, and on-start and on-stop do not run in a Rex pane.
+ * WB I3: a SummonError, like the `.summon` and session refusals: the message says what to change, so no debug hint.
+ */
+function refuseRexPaneTabs(config: ResolvedConfig, backend: BackendId): void {
+  if (backend !== "rex") return;
+  const paneCommands = launchCommands({ ...config, onStart: undefined, onStop: undefined });
+  const key = paneCommands.find(([, command]) => command.includes("\t"))?.[0];
+  if (key !== undefined) throw new SummonError(`Rex does not accept a tab in a pane command (${key}). Replace the tab with spaces.`);
 }
 
 /**
@@ -172,7 +219,8 @@ function resolveLaunchBackend(dryRun: boolean | undefined): LaunchContext {
 /** What a launch did: created a workspace, tried to show a live Rex workspace, or printed a dry run. */
 export type LaunchOutcome = "launched" | "switched" | "unshown" | "dry-run";
 
-export async function launch(targetDir: string, cliOverrides?: CLIOverrides): Promise<LaunchOutcome> {
+/** `projectName`: the recorded name of an unregistered workspace (UX-M1); see resolveProjectName. */
+export async function launch(targetDir: string, cliOverrides?: CLIOverrides, options: { projectName?: string } = {}): Promise<LaunchOutcome> {
   // UX-L3: thrown errors are printed once, by the caller (reportError, `session --all`, the monitor).
   if (!existsSync(targetDir)) throw new Error(`Directory not found: ${targetDir}`);
 
@@ -190,19 +238,31 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides): Pr
   const dryRun = cliOverrides?.dryRun === true;
   const launchContext = resolveLaunchBackend(dryRun);
   for (const notice of launchContext.notices) err(notice);
-  const projectName = resolveProjectName(targetDir);
+  refuseRexPaneTabs(config, launchContext.backend);
+  const projectName = resolveProjectName(targetDir, options.projectName);
   const backend: TerminalBackend = await createTerminalBackend(launchContext, { newWindow: cliOverrides?.["new-window"] === "true" });
-  if (!dryRun) {
-    // A dry run skips this (P2) and runs no backend command. Rex: late adoption and the P2 switch, before the wizard,
-    // the pane probe and on-start, so a switch never reruns them.
-    const decision: LaunchDecision = backend.beforeLaunch?.(projectName, targetDir) ?? { kind: "proceed" };
-    if (decision.kind === "unshown") return "unshown";
-    if (decision.kind === "switched") {
+  // Rex: late adoption and the P2 switch, before the wizard, the pane probe and on-start, so a switch never reruns them.
+  // R2 K2: a dry run takes the same decision read-only (adoption forecast, not run; no show; nothing written) and exits
+  // as the real run would: a switch, or a running workspace no app can show (R2-S2), is previewed with exit 0, a
+  // refusal exits 2, and only a launch goes on to the editor check.
+  const before: LaunchDecision = backend.beforeLaunch?.(projectName, targetDir, { dryRun }) ?? { kind: "proceed" };
+  if (dryRun) {
+    if (before.kind === "refused") {
+      printDryRunRefusal(before.reason);
+      process.exit(2);
+    }
+    if (before.kind !== "proceed") {
+      printDryRunSwitch(projectName, targetDir, backend, before);
+      return "dry-run";
+    }
+  } else {
+    if (before.kind === "unshown") return "unshown";
+    if (before.kind === "switched") {
       backend.afterSuccess?.();
       return "switched";
     }
-    if (decision.kind === "refused") {
-      fail(decision.reason);
+    if (before.kind === "refused") {
+      fail(before.reason);
       process.exit(2);
     }
     await noteOtherBackendStillRunning(projectName, backend.id);
@@ -210,14 +270,18 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides): Pr
 
   // If no editor is configured from any source and this isn't a tree layout
   // (which defines its own pane commands), redirect to the setup wizard.
-  if (!config.opts.editor && !config.treeLayout && !dryRun) {
-    if (process.stdin.isTTY) {
+  if (!config.opts.editor && !config.treeLayout) {
+    // UX-L5 (#744): a terminal at both ends, like the first-run gate; a scripted or piped run gets the error below.
+    // WB I6/D4: a dry run never starts the wizard (it would save settings) and refuses like a non-interactive run,
+    // so it never previews a launch the real run would refuse.
+    if (isInteractiveTerminal() && !dryRun) {
       console.log("No editor configured. Let's set up your workspace.\n");
       const { runSetup } = await import("./setup.js");
       await runSetup({ backend: launchContext.backend });
       // Re-resolve config after setup saved new values. `.summon` is read and checked again (SE-M1):
       // the wizard can wait for minutes, and only bytes that pass the trust check are acted on.
       config = resolveConfig(targetDir, cliOverrides ?? {}, readTrustedSummonFile(targetDir, cliOverrides ?? {}));
+      refuseRexPaneTabs(config, launchContext.backend);
     } else {
       throw new Error("No editor configured. Run `summon setup` interactively or use: summon set editor <command>");
     }
@@ -236,26 +300,7 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides): Pr
   let effectiveOnStop = onStop;
 
   if (!dryRun) {
-    const resolvedCommands: Array<[string, string]> = [];
-    const maybePush = (key: string, value: string | null | undefined) => {
-      if (!value || value === "true" || value === "false") return;
-      resolvedCommands.push([key, value]);
-    };
-
-    maybePush("editor", opts.editor);
-    maybePush("sidebar", opts.sidebarCommand);
-    maybePush("secondary-editor", opts.secondaryEditor);
-    maybePush("shell", opts.shell);
-    maybePush("on-start", onStart);
-    maybePush("on-stop", onStop);
-    if (treeLayout) {
-      for (const paneName of collectLeaves(treeLayout.tree)) {
-        const inlineCommand = findPaneByName(treeLayout.tree, paneName)?.command;
-        maybePush(`pane.${paneName}`, inlineCommand || treeLayout.panes.get(paneName));
-      }
-    }
-
-    const decision = await confirmDangerousCommands(resolvedCommands);
+    const decision = await confirmDangerousCommands(launchCommands({ opts, onStart, onStop, treeLayout }));
     const { skipped } = decision;
 
     // Apply skip decisions: remove skipped panes from layout (UX-S2 #340)

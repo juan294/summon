@@ -11,13 +11,18 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { atomicWrite, confirm, PromptCancelled } from "./utils.js";
+import { atomicWrite, confirm, isInteractiveTerminal, PromptCancelled } from "./utils.js";
 import { TRUST_FILE, CONFIG_DIR } from "./paths.js";
+import { readCappedRegularFile } from "./config.js";
+import type { CappedReadRefusal } from "./config.js";
 import { withFileLock } from "./file-lock.js";
 import { escapeControlChars, unicodeEscape } from "./ui/sanitize.js";
 import { fail } from "./ui/output.js";
 
-/** Error thrown when a .summon file exists but is not trusted. */
+/**
+ * A user-facing refusal whose message is complete (an untrusted or refused `.summon`, a refused session file): it is
+ * printed as one `summon: error:` line, without the debug hint.
+ */
 export class SummonError extends Error {
   constructor(message: string) {
     super(message);
@@ -40,6 +45,28 @@ export class UntrustedSummonError extends SummonError {
 function untrustedMessage(dir: string, changed: boolean): string {
   const what = changed ? "This project's .summon file changed since you trusted it." : "This project has a .summon file.";
   return `${what}\nRun 'summon trust ${dir}' to allow it, or use --no-project-config to skip it.`;
+}
+
+/**
+ * SE-L1: `.summon` is not a regular file of at most 1 MiB, so it is refused without being read. A SummonError: its
+ * message says what is wrong and what a `.summon` must be, so no debug hint follows it. Only UntrustedSummonError
+ * offers the trust prompt or the untrusted skip of `session --all`.
+ */
+export class SummonFileRefusedError extends SummonError {
+  constructor(path: string, readonly reason: CappedReadRefusal) {
+    super(`${escapeControlChars(path)}: ${reason}. A .summon must be a regular file of at most 1 MiB (a symlink to one is fine).`);
+    this.name = "SummonFileRefusedError";
+  }
+}
+
+/**
+ * SE-L1: the one way `.summon` is read: config.ts readCappedRegularFile (path check, non-blocking open, check of the
+ * opened file, read of at most MAX_CONFIG_FILE_BYTES + 1 bytes). Returns null when there is no file (ENOENT). Throws
+ * SummonFileRefusedError for a FIFO, device, socket, directory or larger file; other errors (EACCES) propagate.
+ */
+export function readSummonFile(dir: string): string | null {
+  const path = join(dir, ".summon");
+  return readCappedRegularFile(path, (reason) => new SummonFileRefusedError(path, reason));
 }
 
 /** Mtime-based cache: avoid rehashing on every launch when the file hasn't changed. */
@@ -88,10 +115,8 @@ export function hashContent(content: string): string {
  * Returns the hex digest, or null if the file does not exist.
  */
 export function hashSummonFile(dir: string): string | null {
-  const summonPath = join(dir, ".summon");
-  if (!existsSync(summonPath)) return null;
-  const content = readFileSync(summonPath, "utf-8");
-  return hashContent(content);
+  const content = readSummonFile(dir);
+  return content === null ? null : hashContent(content);
 }
 
 /**
@@ -121,10 +146,9 @@ export function isTrusted(dir: string): boolean {
   const cached = trustCache.get(normalizedDir);
   if (cached !== undefined && cached.mtimeMs === mtimeMs) return cached.trusted;
 
-  const content = readFileSync(summonPath, "utf-8");
-  const hash = hashContent(content);
-  const db = loadTrustDb();
-  const trusted = db[normalizedDir] === hash;
+  const content = readSummonFile(normalizedDir);
+  if (content === null) return true; // vanished after the stat: absent
+  const trusted = isTrustedContent(normalizedDir, content);
   trustCache.set(normalizedDir, { mtimeMs, trusted });
   return trusted;
 }
@@ -146,12 +170,17 @@ function normalizeDir(dir: string): string {
 /** The only trust DB writer: one locked read-modify-write (SE-L5), published atomically (BE-M3), so concurrent grants all persist. */
 function storeTrust(normalizedDir: string, hash: string): void {
   mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
-  withFileLock(TRUST_FILE, () => {
+  withFileLock(TRUST_FILE, "trust", () => {
     const db = loadTrustDb();
     db[normalizedDir] = hash;
     atomicWrite(TRUST_FILE, JSON.stringify(db, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });
   });
   trustCache.delete(normalizedDir);
+}
+
+/** SE-L1: whether exactly these `.summon` bytes are trusted for `dir`, for a read-only caller that parses the same bytes (ports). */
+export function isTrustedContent(dir: string, content: string): boolean {
+  return loadTrustDb()[normalizeDir(dir)] === hashContent(content);
 }
 
 /**
@@ -172,15 +201,14 @@ function storeTrust(normalizedDir: string, hash: string): void {
  * disk and is NOT safe for acting callers.
  */
 export function assertTrustedContent(targetDir: string, content: string): void {
+  if (isTrustedContent(targetDir, content)) return;
   const normalizedDir = normalizeDir(targetDir);
-  const stored = loadTrustDb()[normalizedDir];
-  if (stored === hashContent(content)) return;
-  throw new UntrustedSummonError(normalizedDir, content, stored !== undefined);
+  throw new UntrustedSummonError(normalizedDir, content, loadTrustDb()[normalizedDir] !== undefined);
 }
 
 /**
  * Assert that the .summon file in `targetDir` is trusted.
- * Throws SummonError if a .summon file exists and is not trusted.
+ * Throws UntrustedSummonError (with the bytes checked) if a .summon file exists and is not trusted.
  *
  * Call this early in the launch flow, before any project config values
  * are acted upon.
@@ -194,27 +222,22 @@ export function assertTrustedContent(targetDir: string, content: string): void {
  */
 export function assertTrusted(targetDir: string, opts?: { skip?: boolean }): void {
   if (opts?.skip) return;
-  const normalizedDir = normalizeDir(targetDir);
-  const summonPath = join(targetDir, ".summon");
-  if (!existsSync(summonPath)) return;
-  // If we can't determine the hash (e.g., permission error), skip the check
-  // rather than blocking. A SummonError is only thrown when we can positively
-  // confirm the file is untrusted.
-  let trusted: boolean;
+  // A `.summon` the existence check cannot see (absent, a symlink loop, a directory without search permission) is no
+  // project config. Otherwise one read, then the check of exactly those bytes: an untrusted file's error
+  // (UntrustedSummonError) carries them, so `session --all` skips the project and the trust prompt trusts what was
+  // checked. Errors other than a refusal (EACCES on the file, or a non-OS error) fail closed.
+  if (!existsSync(join(targetDir, ".summon"))) return;
+  let content: string | null;
   try {
-    trusted = isTrusted(targetDir);
+    content = readSummonFile(targetDir);
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return; // file vanished between existsSync and read → nothing to check
-    // All other errors (non-OS errors like TypeError, or OS errors like EACCES) → fail closed
+    if (err instanceof SummonFileRefusedError) throw err; // SE-L1: a FIFO, device or oversized file, said as such
     throw new Error(
-      `Cannot verify trust for this project; run 'summon trust ${normalizedDir}' to re-establish`,
+      `Cannot verify trust for this project; run 'summon trust ${normalizeDir(targetDir)}' to re-establish`,
       { cause: err },
     );
   }
-  if (trusted) return;
-
-  throw new SummonError(untrustedMessage(normalizedDir, loadTrustDb()[normalizedDir] !== undefined));
+  if (content !== null) assertTrustedContent(targetDir, content);
 }
 
 /** How `withTrustPrompt` talks to the user; injectable for tests. */
@@ -226,7 +249,7 @@ export interface TrustPromptIO {
 }
 
 const terminalIO = (): TrustPromptIO => ({
-  interactive: !!process.stdin.isTTY && !!process.stdout.isTTY,
+  interactive: isInteractiveTerminal(),
   confirm,
   write: (text) => { process.stdout.write(text); },
 });

@@ -2,10 +2,10 @@
  * Release-probe harness.
  *
  * Every probe runs the built CLI against a throwaway HOME. This is mandatory,
- * not hygiene: `ensureConfig()` creates the config dir on the first KV read and
- * the persistent cache flushes on process exit, so even nominally read-only
- * commands (`list`, `config`, `ports`, `briefing`) write to disk. A probe
- * running against the real HOME would mutate the maintainer's config.
+ * not hygiene: read-only commands (`list`, `config`, `ports`, `briefing`) no
+ * longer create files (UX-L5), but setting commands, launches, the first-run
+ * wizard and trust write under `~/.config/summon`. A probe running against the
+ * real HOME would mutate the maintainer's config and status records.
  *
  * Fixture ids share the `summon-rel` prefix used by /explore-release charters,
  * so automated and exploratory fixtures live in one namespace with one cleanup

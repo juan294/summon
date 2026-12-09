@@ -11,9 +11,9 @@ import { randomBytes } from "node:crypto";
 export const SAFE_COMMAND_RE = /^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$/;
 
 /**
- * Write `content` to `path` atomically: first write to `${path}.tmp`, then
- * rename (which is atomic on POSIX) to the final path. This prevents a crash
- * mid-write from leaving a truncated or corrupt file.
+ * Write `content` to `path` atomically: first write to a temporary file unique to this
+ * call (`<path>.<pid>.<random hex>.tmp`), then rename it (atomic on POSIX) to the final
+ * path. This prevents a crash mid-write from leaving a truncated or corrupt file.
  *
  * Accepts the same optional options as `writeFileSync` (mode, encoding, etc.).
  */
@@ -119,24 +119,31 @@ export async function promptUser(question: string): Promise<string> {
  * UX-H1 (#598): centralises the error prefix so callers don't embed it inline.
  */
 export function formatUserError(msg: string): string {
-  if (supportsColor()) {
+  // Errors go to stderr, so stderr decides the color (UX-L3 #731).
+  if (supportsColor(process.stderr)) {
     // red ✗ (U+2717) + "summon: error:" prefix in bold-red
     return `\x1b[31m✗ summon: error:\x1b[0m ${msg}`;
   }
   return `summon: error: ${msg}`;
 }
 
+/** The command a "Usage: summon <command> ..." message is about (UX-L1 #729). */
+const USAGE_COMMAND_RE = /^Usage: summon ([a-z][a-z-]*)\b/;
+
 /**
  * Print an error message followed by a usage hint, then exit with code 1.
  * Consolidates the repeated `console.error(msg); console.error("Run 'summon --help'..."); process.exit(1)` pattern.
  * When called without a message, only the usage hint is printed before exiting.
  * The message is emitted via formatUserError so it carries the branded prefix (#598).
+ * The hint names the command's own help (`summon <command> --help`): the command given, or the one a
+ * "Usage: summon <command>" message names; otherwise the global help (UX-L1 #729).
  */
-export function exitWithUsageHint(message?: string): never {
+export function exitWithUsageHint(message?: string, command?: string): never {
   if (message) {
     process.stderr.write(`${formatUserError(message)}\n`);
   }
-  process.stderr.write("Run 'summon --help' for usage information.\n");
+  const helpCommand = command ?? USAGE_COMMAND_RE.exec(message ?? "")?.[1];
+  process.stderr.write(`Run 'summon ${helpCommand ? `${helpCommand} ` : ""}--help' for usage information.\n`);
   process.exit(1);
 }
 
@@ -374,21 +381,40 @@ export function debugLog(...args: unknown[]): void {
 }
 
 /**
- * Lazily check whether the current environment supports ANSI color output.
+ * Lazily check whether output written to `stream` may carry ANSI color.
  * Evaluated at call time so that FORCE_COLOR / NO_COLOR changes after module
- * load are respected (e.g. piped output, testing).
+ * load are respected (e.g. piped output, testing). A stderr writer passes
+ * process.stderr, so `summon x 2> file` gets no escape codes while stdout is a
+ * terminal, and the reverse (UX-L3 #731).
  *
  * Priority:
- *   - NO_COLOR (any value) → false  (https://no-color.org/)
- *   - FORCE_COLOR=1        → true
- *   - FORCE_COLOR=0        → false
- *   - Otherwise: process.stdout.isTTY
+ *   - NO_COLOR (any value)       → false  (https://no-color.org/)
+ *   - FORCE_COLOR=0 or "false"   → false
+ *   - FORCE_COLOR, any other value (1, 2, 3, "true", empty) → true
+ *   - Otherwise: stream.isTTY
  */
-export function supportsColor(): boolean {
+/** Both stdin and stdout are terminals, so a prompt can be shown and answered (the first-run wizard, the trust prompt). */
+export function isInteractiveTerminal(): boolean {
+  return !!process.stdin.isTTY && !!process.stdout.isTTY;
+}
+
+/**
+ * Run a terminal write or mode change that may fail only because the terminal is gone (WB L1, WB M4: after a hangup
+ * it fails with EIO). The failure is dropped: it must never replace the outcome the caller reports.
+ */
+export function unlessTerminalGone(write: () => void): void {
+  try {
+    write();
+  } catch {
+    // the terminal is gone
+  }
+}
+
+export function supportsColor(stream: { isTTY?: boolean } = process.stdout): boolean {
   if (process.env["NO_COLOR"] !== undefined) return false;
-  if (process.env["FORCE_COLOR"] === "1") return true;
-  if (process.env["FORCE_COLOR"] === "0") return false;
-  return !!process.stdout.isTTY;
+  const force = process.env["FORCE_COLOR"];
+  if (force !== undefined) return force !== "0" && force !== "false";
+  return !!stream.isTTY;
 }
 
 /**
@@ -452,7 +478,9 @@ export const IO_CONCURRENCY: number = (() => {
  *   Escape (\x1b)    → throws PromptCancelled
  *   Ctrl+C (\x03)    → throws PromptCancelled
  *
- * Other keys are ignored — waits for the next keypress.
+ * WB T1: a paste or automation can deliver the key and Enter in one read, so y, Y, n or N followed only by CR/LF
+ * ("y\r", "Y\r\n") decides the same as the key, and a read of only CR/LF is Enter. Longer text ("yes", "yy") decides
+ * nothing. Other keys are ignored — waits for the next keypress.
  */
 export async function confirm(question: string): Promise<boolean> {
   process.stdout.write(`${question} [y/N] `);
@@ -471,7 +499,9 @@ export async function confirm(question: string): Promise<boolean> {
     stdin.resume();
     stdin.setEncoding("utf-8");
 
-    const onKey = (key: string) => {
+    const onKey = (chunk: string) => {
+      // One decision key (or none: Enter) followed only by CR/LF reads as that key.
+      const key = /^[yYnN]?[\r\n]+$/.test(chunk) ? chunk[0]! : chunk;
       if (hasRawMode) {
         (stdin as NodeJS.ReadStream).setRawMode(false);
       }

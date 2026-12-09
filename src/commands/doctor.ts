@@ -102,37 +102,37 @@ export async function handleDoctorCommand({
   const detection = resolveBackendForLaunch({ discoverRex: () => rexDiscovery });
   const ghosttyApplicable = !!diagnostics.app || rexDiscovery.path === null;
 
-  // FE-M5: diagnostic output goes to stderr so pipelines (e.g. summon export > .summon)
-  // are not contaminated. Machine-consumable data (exit codes) stay on stdout.
-  console.error("Checking Ghostty configuration...\n");
+  // UX-L3 (#731): the report is doctor's output, so it goes to stdout: `summon doctor > report.txt`
+  // and `summon doctor | pbcopy` capture it, and colors follow stdout. The exit code carries the result.
+  console.log("Checking Ghostty configuration...\n");
   if (!ghosttyApplicable) {
-    console.error("  - not applicable (Rex detected, Ghostty not installed)");
-    console.error();
+    console.log("  - not applicable (Rex detected, Ghostty not installed)");
+    console.log();
   }
   if (ghosttyApplicable) {
   record(!!diagnostics.app && !!diagnostics.version);
   if (!diagnostics.app)
-    console.error(
+    console.log(
       `  ${FAIL}  Ghostty.app not found. Install Ghostty 1.3.1+ (1.4.0 recommended) from https://ghostty.org`,
     );
   else if (!diagnostics.version)
-    console.error(
+    console.log(
       "  UNAVAILABLE  Ghostty version probe failed; retry summon doctor.",
     );
   else {
     const version = diagnostics.version;
-    console.error(
+    console.log(
       `  ${version.recommended ? PASS : "WARN"}  Ghostty ${version.text} — 1.4.0 recommended security baseline`,
     );
     if (!version.recommended)
-      console.error(
+      console.log(
         version.stable
           ? "    Upgrade Ghostty for the recommended security fixes; existing launches remain supported."
           : "    Prerelease: unverified security baseline; use a stable release for security assurance.",
       );
   }
   for (const [name, result] of Object.entries(diagnostics.capabilities)) {
-    console.error(`    ${name}: ${result.state} — ${result.reason}`);
+    console.log(`    ${name}: ${result.state} — ${result.reason}`);
     if (name !== "effectiveConfig") record(result.state !== "unavailable");
   }
 
@@ -157,7 +157,7 @@ export async function handleDoctorCommand({
   ];
   // Read the existing target only. Explicit preferences and includes are never rewritten.
   if (!existsSync(ghosttyConfigPath))
-    console.error(
+    console.log(
       "  - No Ghostty config file found at ~/.config/ghostty/config; effective defaults still apply.",
     );
   let content: string | null = null;
@@ -227,8 +227,8 @@ export async function handleDoctorCommand({
             .join("\n") +
           "\n",
       );
-      console.error(`  Backed up ${ghosttyConfigPath} → ${backup}`);
-      console.error(
+      console.log(`  Backed up ${ghosttyConfigPath} → ${backup}`);
+      console.log(
         `  Added ${eligible.length} setting(s); reload Ghostty configuration.`,
       );
       const refreshed = probeGhostty(diagnostics.app);
@@ -239,7 +239,7 @@ export async function handleDoctorCommand({
         capabilities: refreshed.capabilities,
       };
     } catch {
-      console.error(
+      console.log(
         "  UNAVAILABLE  Could not back up/write configuration; edit and reload it manually, then retry summon doctor.",
       );
     }
@@ -250,19 +250,19 @@ export async function handleDoctorCommand({
     const ok = value !== null && value !== check.deficient;
     record(ok);
     if (ok)
-      console.error(
+      console.log(
         `  ${PASS}  ${check.name} (${check.key}=${value}) is configured`,
       );
     else {
       if (safeOrigin && eligible.includes(check)) autoFixable++;
-      console.error(
+      console.log(
         `  ${value === null ? "UNAVAILABLE" : FAIL}  ${check.name} (${check.key}=${value ?? "unknown"})`,
       );
-      console.error(
+      console.log(
         `    Review effective configuration; edit ${check.key} = ${check.recommended} if desired and reload Ghostty. Retry summon doctor.`,
       );
       if (value !== null && (!safeOrigin || !eligible.includes(check)))
-        console.error(
+        console.log(
           "    Explicit preferences or ambiguous configuration sources are preserved; edit and reload manually.",
         );
     }
@@ -276,41 +276,41 @@ export async function handleDoctorCommand({
     "vt-xt-checksum-report",
   ];
   for (const key of securityKeys)
-    console.error(
+    console.log(
       `    ${key}=${diagnostics.config[key] ?? "UNAVAILABLE"} (advisory; unchanged)`,
     );
   const effectiveAvailable =
     diagnostics.capabilities.effectiveConfig.state === "supported";
   record(effectiveAvailable);
   if (!effectiveAvailable)
-    console.error(
+    console.log(
       "  UNAVAILABLE  Effective configuration is incomplete; fix Ghostty configuration/probe access and retry summon doctor. No speculative fixes.",
     );
-  console.error();
-  console.error("Checking permissions...\n");
+  console.log();
+  console.log("Checking permissions...\n");
 
   const access = probeAccessibility();
   if (access === "unknown") {
     // PE-L3: System Events did not answer in time; that is neither a pass nor a failure.
-    console.error("  INFO  Accessibility permission could not be checked (System Events did not answer); a launch will report it if it is missing");
+    console.log("  INFO  Accessibility permission could not be checked (System Events did not answer); a launch will report it if it is missing");
   } else if (access === "granted") {
     totalChecks++;
     passedChecks++;
-    console.error(`  ${PASS}  Accessibility permission is granted`);
+    console.log(`  ${PASS}  Accessibility permission is granted`);
   } else {
     totalChecks++;
     allGood = false;
     totalIssues++;
-    console.error(`  ${FAIL}  Accessibility permission is required`);
-    console.error(`    ${ACCESSIBILITY_REQUIRED_MSG}`);
-    console.error(`    ${ACCESSIBILITY_SETTINGS_PATH}`);
-    console.error(`    ${ACCESSIBILITY_ENABLE_HINT}`);
-    console.error();
+    console.log(`  ${FAIL}  Accessibility permission is required`);
+    console.log(`    ${ACCESSIBILITY_REQUIRED_MSG}`);
+    console.log(`    ${ACCESSIBILITY_SETTINGS_PATH}`);
+    console.log(`    ${ACCESSIBILITY_ENABLE_HINT}`);
+    console.log();
   }
   } // ghosttyApplicable
 
-  console.error();
-  console.error("Checking Rex...\n");
+  console.log();
+  console.log("Checking Rex...\n");
   printRexChecks({ discovery: rexDiscovery, detection, record, ignoredConfigKeys: () => rexIgnoredConfigKeys(userConfig()), pass: PASS, fail: FAIL });
 
   const commandChecks: Array<{ key: string; cmd: string }> = [];
@@ -320,8 +320,8 @@ export async function handleDoctorCommand({
   if (sidebarCmd) commandChecks.push({ key: "sidebar", cmd: sidebarCmd });
 
   if (commandChecks.length > 0) {
-    console.error();
-    console.error("Checking configured commands...\n");
+    console.log();
+    console.log("Checking configured commands...\n");
 
     for (const { key, cmd } of commandChecks) {
       const binary = commandExecutable(cmd);
@@ -329,27 +329,27 @@ export async function handleDoctorCommand({
       totalChecks++;
       if (found) {
         passedChecks++;
-        console.error(
+        console.log(
           `  ${PASS}  ${key} command "${binary}" found at ${found}`,
         );
       } else {
         allGood = false;
         totalIssues++;
-        console.error(
+        console.log(
           `  ${FAIL}  ${key} command "${binary ?? cmd}" not found in PATH`,
         );
-        console.error(
+        console.log(
           `    Install "${binary ?? cmd}" or change with: summon set ${key} <command>`,
         );
-        console.error();
+        console.log();
       }
     }
   }
 
   // BE-L2, QA-L1: a lock whose owner is gone or unrecognized makes every config and status write
   // time out. Read-only by default; --fix applies the same recovery rule as the lock itself.
-  console.error();
-  console.error("Checking lock files...\n");
+  console.log();
+  console.log("Checking lock files...\n");
   let lockFindings = 0;
   const lockDirs = [CONFIG_DIR, STATUS_DIR].flatMap((dir) => {
     try {
@@ -360,7 +360,7 @@ export async function handleDoctorCommand({
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         lockFindings++;
         record(false);
-        console.error(`  ${FAIL}  Could not inspect lock directory ${escapeControlChars(dir)}: ${escapeControlChars(getErrorMessage(error))}`);
+        console.log(`  ${FAIL}  Could not inspect lock directory ${escapeControlChars(dir)}: ${escapeControlChars(getErrorMessage(error))}`);
       }
       return [];
     }
@@ -376,7 +376,7 @@ export async function handleDoctorCommand({
     } catch (error) {
       lockFindings++;
       record(false);
-      console.error(`  ${FAIL}  Could not ${fixFlag ? "recover" : "inspect"} lock ${shown}: ${escapeControlChars(getErrorMessage(error))}`);
+      console.log(`  ${FAIL}  Could not ${fixFlag ? "recover" : "inspect"} lock ${shown}: ${escapeControlChars(getErrorMessage(error))}`);
       continue;
     }
     if (state.kind === "absent" || state.kind === "live") continue;
@@ -384,51 +384,51 @@ export async function handleDoctorCommand({
     const why = escapeControlChars(describeLock(state));
     if (state.kind === "unrecognized") {
       record(false);
-      console.error(`  ${FAIL}  Unrecognized lock ${shown} (${why})`);
-      console.error("    Make sure no summon process is running, then remove it by hand.");
+      console.log(`  ${FAIL}  Unrecognized lock ${shown} (${why})`);
+      console.log("    Make sure no summon process is running, then remove it by hand.");
       continue;
     }
     record(removed);
     if (removed) {
-      console.error(`  ${PASS}  Removed stale lock ${shown} (${why})`);
+      console.log(`  ${PASS}  Removed stale lock ${shown} (${why})`);
     } else if (fixFlag) {
-      console.error(`  ${FAIL}  Could not remove stale lock ${shown} (${why}); it is not empty. Retry summon doctor --fix.`);
+      console.log(`  ${FAIL}  Could not remove stale lock ${shown} (${why}); it is not empty. Retry summon doctor --fix.`);
     } else {
       autoFixable++;
-      console.error(`  ${FAIL}  Stale lock ${shown} (${why})`);
+      console.log(`  ${FAIL}  Stale lock ${shown} (${why})`);
     }
   }
   if (lockFindings === 0) {
     record(true);
-    console.error(`  ${PASS}  No stale lock files`);
+    console.log(`  ${PASS}  No stale lock files`);
   }
 
-  console.error();
-  console.error("Checking port conflicts...\n");
+  console.log();
+  console.log("Checking port conflicts...\n");
   const ports = await detectAllPorts().catch((error: unknown) => {
     record(false);
-    console.error(`  ${FAIL}  Could not check port conflicts: ${escapeControlChars(getErrorMessage(error))}`);
+    console.log(`  ${FAIL}  Could not check port conflicts: ${escapeControlChars(getErrorMessage(error))}`);
   });
   if (ports) {
     const { conflicts } = ports;
     totalChecks++;
     if (conflicts.size === 0) {
       passedChecks++;
-      console.error(
+      console.log(
         `  ${PASS}  No port conflicts (${ports.projectCount} projects checked)`,
       );
     } else {
       allGood = false;
       for (const [port, projects] of conflicts) {
         totalIssues++;
-        console.error(
+        console.log(
           `  ${FAIL}  Port conflict: port ${port} used by ${projects.join(", ")}`,
         );
       }
     }
 
-    console.error();
-    console.error("Checking live ports...\n");
+    console.log();
+    console.log("Checking live ports...\n");
     const live = livePortsCheck(ports);
     if (live.counted) {
       totalChecks++;
@@ -436,28 +436,28 @@ export async function handleDoctorCommand({
       else allGood = false;
       totalIssues += live.issues;
     }
-    for (const line of live.lines) console.error(`  ${line.level === "PASS" ? PASS : line.level === "FAIL" ? FAIL : "INFO"}  ${line.text}`);
+    for (const line of live.lines) console.log(`  ${line.level === "PASS" ? PASS : line.level === "FAIL" ? FAIL : "INFO"}  ${line.text}`);
   }
 
-  console.error();
+  console.log();
 
   // Pass/fail summary (UX-M4, UX-M9)
   if (totalIssues === 0) {
-    console.error(
+    console.log(
       green(`${sym.ok} ${passedChecks}/${totalChecks} checks passed.`),
     );
   } else {
     const failedChecks = totalChecks - passedChecks;
     const fixablePart =
       autoFixable > 0 ? ` (${autoFixable} auto-fixable with --fix)` : "";
-    console.error(
+    console.log(
       yellow(
         bold(
           `${passedChecks}/${totalChecks} checks passed — ${failedChecks} failed${fixablePart}.`,
         ),
       ),
     );
-    console.error(
+    console.log(
       `  Run 'summon doctor --fix' to apply fixes, or 'summon setup' to reconfigure.`,
     );
   }
@@ -465,25 +465,25 @@ export async function handleDoctorCommand({
   // Verbose diagnostic section (#504 DO-S1)
   // Gives users full diagnostic context without needing SUMMON_DEBUG=1.
   if (verboseFlag) {
-    console.error();
-    console.error(bold("Diagnostic info:"));
-    console.error();
+    console.log();
+    console.log(bold("Diagnostic info:"));
+    console.log();
 
     // Summon version
-    console.error(`  Summon version:  ${__VERSION__}`);
+    console.log(`  Summon version:  ${__VERSION__}`);
 
     // Node.js version
-    console.error(`  Node.js version: ${process.version}`);
+    console.log(`  Node.js version: ${process.version}`);
 
     // Config directory
-    console.error(`  Config dir:      ${CONFIG_DIR}`);
+    console.log(`  Config dir:      ${CONFIG_DIR}`);
 
     // Ghostty paths and accessibility
     const ghosttyFound = GHOSTTY_PATHS.find((p) => existsSync(p));
     if (ghosttyFound) {
-      console.error(`  Ghostty path:    ${ghosttyFound} ${dim("(found)")}`);
+      console.log(`  Ghostty path:    ${ghosttyFound} ${dim("(found)")}`);
     } else {
-      console.error(
+      console.log(
         `  Ghostty path:    ${GHOSTTY_PATHS.join(", ")} ${dim("(not found)")}`,
       );
     }
@@ -505,15 +505,15 @@ export async function handleDoctorCommand({
         // ignore parse errors — count stays 0
       }
     }
-    console.error(`  Trust DB:        ${TRUST_FILE}`);
-    console.error(
+    console.log(`  Trust DB:        ${TRUST_FILE}`);
+    console.log(
       `  Trusted projects: ${trustedCount} project${trustedCount === 1 ? "" : "s"}`,
     );
-    console.error();
+    console.log();
   }
 
   if (!allGood) {
-    console.error("Exit code 2: issues were found. See above for details.");
+    console.log("Exit code 2: issues were found. See above for details.");
     process.exit(2);
   }
 }

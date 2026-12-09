@@ -3,12 +3,14 @@ import type { Socket } from "node:net";
 import { sym } from "./ui/symbols.js";
 import { readMaySpawn, readAllStatuses, rexBinaryPath, readProjectStatus, getGitBranch, statusesMaySpawn } from "./status.js";
 import { isLiveState as isLiveWorkspaceState, unverifiedMessage } from "./status-record.js";
+import type { UnknownCause } from "./status-record.js";
 import type { ProgramState } from "./backends/rex/status.js";
-import type { ResolvedStatus } from "./status.js";
+import type { ReadOptions, ResolvedStatus } from "./status.js";
 import { listProjects } from "./config.js";
 import { bold, dim, green, red, yellow, cyan, invert } from "./ui/ansi.js";
 import { getDisplayWidth, truncate } from "./ui/width.js";
-import { runPool, IO_CONCURRENCY, PromptCancelled } from "./utils.js";
+import { escapeControlChars } from "./ui/sanitize.js";
+import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled, debugLog, isDebug, isInteractiveTerminal, unlessTerminalGone, CANCELLED_EXIT_CODE } from "./utils.js";
 import { createMonitorInputDecoder, type MonitorInput } from "./monitor-input.js";
 import { createMonitorVisibility, type VisibilityEffects } from "./monitor-visibility.js";
 import { selfInvocation } from "./self.js";
@@ -33,6 +35,10 @@ export interface ProjectRow {
   notices?: string[];
   /** Rex only: the root pane's program status (OSC 7501), shown as a glyph before the dot. */
   programStatus?: ProgramState;
+  /** An `unknown` row only: what can settle it, so a refusal gives advice that fits (BE-L1). */
+  cause?: UnknownCause;
+  /** The directory of the record this row was read from (may differ from a registered one); unset for a never-launched row. */
+  recordedDirectory?: string;
 }
 
 /** One column: what the root pane's program reports (`idle` and nothing shows a space). */
@@ -55,6 +61,11 @@ export function isLiveState(state: ProjectState): boolean {
 
 const LONG_RUNNING_MS = 4 * 60 * 60 * 1000; // 4 hours
 const REFRESH_INTERVAL_MS = 3000;
+/**
+ * UX-L6: the polling fallback is no longer named in the footer. This SUMMON_DEBUG line is its one machine-readable
+ * signal (the Ghostty native E2E suite asserts that a real Ghostty never falls back).
+ */
+export const VISIBILITY_FALLBACK_DEBUG = `monitor: visibility reports unavailable; polling every ${REFRESH_INTERVAL_MS / 1000}s`;
 const NAME_WIDTH = 16;
 const STATE_WIDTH = 8;
 const UPTIME_WIDTH = 8;
@@ -67,6 +78,7 @@ function rowPrefix(glyph: string, dot: string, name: string, state: string, upti
 const PREFIX_COLS = rowPrefix(" ", " ", " ".repeat(NAME_WIDTH), " ".repeat(STATE_WIDTH), " ".repeat(UPTIME_WIDTH)).length;
 const FIXED_COLS = ROW_PAD.length + PREFIX_COLS;
 const MIN_COLS = 60; // below this width, show the narrow-terminal guard
+const MIN_ROWS = 5; // header, separator, one row, separator, footer; below this, show the short-terminal guard (FE-L1)
 
 // Terminal control sequences
 const ENTER_ALT_SCREEN = "\x1b[?1049h";
@@ -124,9 +136,9 @@ function displayPadEnd(str: string, targetWidth: number): string {
   return w < targetWidth ? str + " ".repeat(targetWidth - w) : str;
 }
 
-/** The reason a non-active row shows in its detail column (Rex: partial, stopped, unknown), if any. */
+/** The reason a non-active row shows in its detail column (Rex: partial, stopped, unknown), if any; escaped (SE-M1). */
 function rowDetail(row: ProjectRow): string | undefined {
-  return row.state !== "active" && row.state !== "active-long" && row.reason ? row.reason : undefined;
+  return row.state !== "active" && row.state !== "active-long" && row.reason ? escapeControlChars(row.reason) : undefined;
 }
 
 /** `leadingPad: false` drops the pad before the glyph (the picker); the row still fills `width`. */
@@ -134,7 +146,9 @@ export function renderRow(row: ProjectRow, width: number, selected: boolean, { l
   const pad = leadingPad ? (selected ? ">" : ROW_PAD) : "";
   const colorFn = stateColor(row.state);
   const dot = colorFn(stateDot(row.state));
-  const name = displayPadEnd(truncate(row.name, NAME_WIDTH), NAME_WIDTH);
+  // SE-M1: names, directories, branches and reasons come from disk or repositories. Each is escaped before it is
+  // truncated and padded, so the widths measure what the terminal shows.
+  const name = displayPadEnd(truncate(escapeControlChars(row.name), NAME_WIDTH), NAME_WIDTH);
   // UX-H2 (#599): active-long gets "active*" label so it is distinguishable without color
   const stateText = row.state === "active-long" ? "active*" : row.state;
   const stateLabel = colorFn(stateText);
@@ -147,7 +161,7 @@ export function renderRow(row: ProjectRow, width: number, selected: boolean, { l
   // any non-active state with a reason (Rex: partial, stopped, unknown) shows the reason instead.
   const isStopped = row.state === "stopped" || row.state === "unknown";
   const detail = rowDetail(row);
-  const rawBranchText = detail ?? (isStopped ? row.directory : row.gitBranch);
+  const rawBranchText = detail ?? escapeControlChars(isStopped ? row.directory : row.gitBranch);
   const branchText = truncate(rawBranchText, branchWidth);
   const branch = isStopped || detail ? dim(branchText) : branchText;
 
@@ -169,10 +183,9 @@ export function renderHeader(activeCount: number, totalCount: number, width: num
   return left + " ".repeat(padding) + dim(right);
 }
 
-export function renderFooter(width: number, visibilityUnavailable = false): string {
-  const keys = visibilityUnavailable
-    ? "  ↑↓/jk navigate  ⏎ open  ? help  q quit | Visibility unavailable; polling"
-    : "  \u2191\u2193/jk navigate  \u23CE open  r refresh  ? help  q quit";
+/** UX-L6: one footer in every mode; the polling fallback is explained in the `?` help instead. */
+export function renderFooter(width: number): string {
+  const keys = "  \u2191\u2193/jk navigate  \u23CE open  r refresh  ? help  q quit";
   const padded = keys.length < width ? keys + " ".repeat(width - keys.length) : keys.slice(0, width);
   return dim(padded);
 }
@@ -180,23 +193,25 @@ export function renderFooter(width: number, visibilityUnavailable = false): stri
 export interface RenderScreenOptions {
   /** The first row shown (the list scrolls). */
   scrollStart?: number;
-  /** The footer says visibility tracking is off and the monitor polls. */
-  visibilityUnavailable?: boolean;
   /** Said in the header when the rows are stale ("updating…", "last updated 6s ago"). */
   staleNote?: string | undefined;
 }
 
 export function renderScreen(rows: ProjectRow[], selectedIndex: number, width: number, height: number, options: RenderScreenOptions = {}): string {
-  const { scrollStart = 0, visibilityUnavailable = false, staleNote } = options;
+  const { scrollStart = 0, staleNote } = options;
   // UX-L1 (#616): when terminal is too narrow, render a guard message instead of a clamped grid
   if (width < MIN_COLS) {
     return `Terminal too narrow \u2014 widen to \u2265${MIN_COLS} cols`;
+  }
+  // FE-L1: a shorter frame would scroll, and the CURSOR_HOME repaint would draw over itself.
+  if (height < MIN_ROWS) {
+    return `Terminal too short \u2014 enlarge to \u2265${MIN_ROWS} rows`;
   }
 
   const activeCount = rows.filter(r => isLiveState(r.state)).length;
   const header = renderHeader(activeCount, rows.length, width, staleNote);
   const separator = dim("\u2500".repeat(width));
-  const footer = renderFooter(width, visibilityUnavailable);
+  const footer = renderFooter(width);
 
   // Available rows: height minus header, 2 separators, footer
   const availableRows = Math.max(1, height - 4);
@@ -318,9 +333,11 @@ function statusToRow(name: string, directory: string, status: ResolvedStatus): P
     state,
     uptime: status.uptime !== null ? formatUptime(status.uptime) : "\u2014",
     gitBranch,
+    recordedDirectory: status.directory,
     ...(status.reason ? { reason: status.reason } : {}),
     ...(status.notices && status.notices.length > 0 ? { notices: status.notices } : {}),
     ...(status.programStatus ? { programStatus: status.programStatus.state } : {}),
+    ...(state === "unknown" && status.cause ? { cause: status.cause } : {}),
   };
 }
 
@@ -332,11 +349,12 @@ function neverLaunchedRow(name: string, directory: string): ProjectRow {
 /**
  * One project's row from one status read (`summon open <project>`); undefined when it is not registered.
  * A launch with a manifest but no record is `unknown` here as in the full listing (never launched over).
+ * `summon open --dry-run` (UX-M1) passes `{ reconcile: false }`.
  */
-export function loadProjectRow(name: string): ProjectRow | undefined {
+export function loadProjectRow(name: string, ...read: [options?: ReadOptions]): ProjectRow | undefined {
   const directory = listProjects().get(name);
   if (directory === undefined) return undefined;
-  const status = readProjectStatus(name);
+  const status = readProjectStatus(name, ...read);
   return status ? statusToRow(name, directory, status) : neverLaunchedRow(name, directory);
 }
 
@@ -345,8 +363,12 @@ function readMonitorStatuses(): ResolvedStatus[] {
   return readAllStatuses(MONITOR_READ_OPTIONS);
 }
 
-export function loadProjectRows(): ProjectRow[] {
-  return rowsFromStatuses(readMonitorStatuses());
+/**
+ * Every row, read as the monitor reads them (the root pane's program status included). `summon open --dry-run`
+ * (UX-M1) passes `{ reconcile: false }`: the same rows in the same order, read without writing.
+ */
+export function loadProjectRows(options: ReadOptions = {}): ProjectRow[] {
+  return rowsFromStatuses(readAllStatuses({ ...MONITOR_READ_OPTIONS, ...options }));
 }
 
 /** The rows for one status read: every registered project, then the statuses of unregistered ones, live rows first. */
@@ -427,7 +449,7 @@ type RowLoader = (signal: AbortSignal) => ProjectRow[] | Promise<ProjectRow[]>;
  */
 function defaultRowLoader(): RowLoader {
   const self = selfInvocation();
-  if (!self) return loadProjectRows;
+  if (!self) return () => loadProjectRows();
   let inChild = false;
   const decide = (statuses: ResolvedStatus[]): ProjectRow[] => {
     // A status whose read runs a process (Rex): the next read runs in the child.
@@ -466,11 +488,14 @@ export async function printStatusOnce(): Promise<void> {
     // A reason the detail column cuts off is printed in full: it often ends with the command to run (F16).
     const detail = rowDetail(row);
     if (detail && getDisplayWidth(detail) > Math.max(0, width - FIXED_COLS)) console.log(`      ${dim(`reason: ${detail}`)}`);
-    for (const line of row.notices ?? []) console.log(`      ${dim(`note: ${line}`)}`);
+    for (const line of row.notices ?? []) console.log(`      ${dim(`note: ${escapeControlChars(line)}`)}`);
   }
 }
 
 // --- TUI Monitor ---
+
+/** The signals that end the dashboard, each with its exit code (128 + the signal number). */
+const EXIT_SIGNALS: ReadonlyArray<readonly [NodeJS.Signals, number]> = [["SIGINT", CANCELLED_EXIT_CODE], ["SIGTERM", 143], ["SIGHUP", 129]];
 
 /**
  * The first rows, before the first frame. A read that failed on its own (spawn error, failure exit,
@@ -478,19 +503,17 @@ export async function printStatusOnce(): Promise<void> {
  * while it runs stop it before Summon exits.
  */
 async function firstRows(first: Promise<ProjectRow[]>, abort: AbortController): Promise<ProjectRow[]> {
-  const onSignal = (code: number) => () => { abort.abort(); process.exit(code); };
-  const onSigint = onSignal(130);
-  const onSigterm = onSignal(143);
-  process.once("SIGINT", onSigint);
-  process.once("SIGTERM", onSigterm);
+  // SIGHUP is not handled while the first rows load.
+  const handlers = EXIT_SIGNALS.filter(([signal]) => signal !== "SIGHUP")
+    .map(([signal, code]) => [signal, () => { abort.abort(); process.exit(code); }] as const);
+  for (const [signal, handler] of handlers) process.once(signal, handler);
   try {
     return await first;
   } catch (error) {
     if (error instanceof ChildReadError && error.signal) throw error;
     return loadProjectRows();
   } finally {
-    process.off("SIGINT", onSigint);
-    process.off("SIGTERM", onSigterm);
+    for (const [signal, handler] of handlers) process.off(signal, handler);
   }
 }
 
@@ -527,8 +550,8 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     refreshTimer: ReturnType<typeof setInterval> | null;
     visibilityTimer: ReturnType<typeof setTimeout> | null;
     inputTimer: ReturnType<typeof setTimeout> | null;
-    onSigint: () => void;
-    onSigterm: () => void;
+    /** One handler per EXIT_SIGNALS entry, registered with `once` on enter and removed on cleanup. */
+    signalHandlers: ReadonlyArray<readonly [NodeJS.Signals, () => void]>;
   };
   let session: Session;
   const getWidth = () => process.stdout.columns || 80;
@@ -559,14 +582,21 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
           "",
           `  ${dim("Press any key to dismiss...")}`,
         ];
+
+  /** The help screen; UX-L6: the polling fallback is told here, in plain words, not in the footer. */
+  function helpScreen(fallback: boolean): string {
+    const pollNote = fallback ? [`  ${dim(`Auto-refresh: every ${REFRESH_INTERVAL_MS / 1000}s, also while the monitor is hidden`)}`, ""] : [];
+    return [...helpLines.slice(0, -1), ...pollNote, ...helpLines.slice(-1)].join("\n");
+  }
+
   function render(fullClear = false): void {
     if (!current(session) || session.hidden) return;
     const availableRows = Math.max(1, getHeight() - 4);
     if (selectedIndex >= scrollStart + availableRows) scrollStart = selectedIndex - availableRows + 1;
     else if (selectedIndex < scrollStart) scrollStart = selectedIndex;
-    const screen = ui === "help" ? helpLines.join("\n")
+    const screen = ui === "help" ? helpScreen(session.fallback)
       : ui === "error" ? errorLines.join("\n")
-      : renderScreen(rows, selectedIndex, getWidth(), getHeight(), { scrollStart, visibilityUnavailable: session.fallback, staleNote: staleNote() });
+      : renderScreen(rows, selectedIndex, getWidth(), getHeight(), { scrollStart, staleNote: staleNote() });
     if (!fullClear && !session.dirty && screen === prevFrame) return;
     process.stdout.write((fullClear || session.dirty ? CLEAR_SCREEN : CURSOR_HOME) + screen);
     session.dirty = false;
@@ -639,7 +669,14 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     // Schedule before writing: a terminal can respond synchronously in an IO harness.
     for (const wire of effects.writes) process.stdout.write(wire);
     if (effects.refresh) { refresh(); if (ui !== "dashboard") render(); }
-    else if (!wasFallback && s.fallback) render();
+    if (!wasFallback && s.fallback) {
+      if (!effects.refresh) render();
+      if (isDebug()) {
+        debugLog(VISIBILITY_FALLBACK_DEBUG);
+        // The line lands under the frame on the alternate screen: the next frame repaints in full (U3-3 review R1).
+        s.dirty = true;
+      }
+    }
   }
 
   function cleanup(): void {
@@ -652,16 +689,16 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     if (s.visibilityTimer) clearTimeout(s.visibilityTimer);
     if (s.inputTimer) clearTimeout(s.inputTimer);
     s.decoder.reset();
-    for (const wire of s.visibility.dispose().writes) process.stdout.write(wire);
-    process.stdout.write(SHOW_CURSOR + EXIT_ALT_SCREEN);
-    if (process.stdin.isTTY) process.stdin.setRawMode(s.wasRaw);
+    const restore = [...s.visibility.dispose().writes, SHOW_CURSOR + EXIT_ALT_SCREEN];
     process.stdin.off("data", onInput);
     process.stdin.pause();
     process.off("SIGWINCH", onResize);
     process.off("exit", cleanup);
     process.off("uncaughtException", onUncaughtException);
-    process.off("SIGINT", s.onSigint);
-    process.off("SIGTERM", s.onSigterm);
+    for (const [signal, handler] of s.signalHandlers) process.off(signal, handler);
+    // WB M4: after a hangup the terminal is gone and both calls can fail with EIO; the restore never throws.
+    unlessTerminalGone(() => { for (const wire of restore) process.stdout.write(wire); });
+    unlessTerminalGone(() => { if (process.stdin.isTTY) process.stdin.setRawMode(s.wasRaw); });
   }
   function onSignal(owner: Session, exitCode: number): void {
     if (!current(owner)) return;
@@ -704,17 +741,15 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     const owner: Session = {
       generation: ++generation, disposed: false, hidden: false, fallback: false, dirty: true,
       wasRaw: !!process.stdin.isRaw, decoder: createMonitorInputDecoder(),
-      visibility: createMonitorVisibility(!!process.stdin.isTTY && !!process.stdout.isTTY && process.env["SUMMON_NO_VISIBILITY"] !== "1"),
+      visibility: createMonitorVisibility(isInteractiveTerminal() && process.env["SUMMON_NO_VISIBILITY"] !== "1"),
       refreshTimer: null, visibilityTimer: null, inputTimer: null,
-      onSigint: () => onSignal(owner, 130),
-      onSigterm: () => onSignal(owner, 143),
+      signalHandlers: EXIT_SIGNALS.map(([signal, code]) => [signal, () => onSignal(owner, code)] as const),
     };
     session = owner;
     prevFrame = null;
     process.once("exit", cleanup);
     process.once("uncaughtException", onUncaughtException);
-    process.once("SIGINT", owner.onSigint);
-    process.once("SIGTERM", owner.onSigterm);
+    for (const [signal, handler] of owner.signalHandlers) process.once(signal, handler);
     process.on("SIGWINCH", onResize);
     // The decoder is installed before any query is emitted.
     process.stdin.on("data", onInput);
@@ -730,11 +765,11 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     const visible = !session.hidden;
     cleanup();
     // On the normal screen, after leaving the alternate one, so it stays visible during the handoff (FE-L2).
-    if (visible) process.stdout.write(`Opening ${selected.name}...\n`);
+    if (visible) process.stdout.write(`Opening ${escapeControlChars(selected.name)}...\n`);
     const isActive = isLiveState(selected.state);
     try {
       // Plan P10: an unknown workspace is never launched over or focused; the reason is shown.
-      if (selected.state === "unknown") throw new Error(unverifiedMessage(selected.name, selected.reason));
+      if (selected.state === "unknown") throw new Error(unverifiedMessage(selected.name, selected.reason, selected.cause ?? "other"));
       if (isActive) {
         const { focusWorkspace } = await import("./workspace-focus.js");
         const result = focusWorkspace(selected.name, undefined, selected.directory);
@@ -743,7 +778,8 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
         const { launch } = await import("./launcher.js");
         const { withTrustPrompt } = await import("./trust.js");
         // UX-M4: a new or changed `.summon` is shown and offered for trust here, on the normal screen.
-        await withTrustPrompt(() => launch(selected.directory));
+        // UX-M1: an unregistered recorded row launches under its recorded name (a registered directory keeps its own).
+        await withTrustPrompt(() => launch(selected.directory, undefined, { projectName: selected.name }));
       }
       finish();
     } catch (error) {
@@ -756,7 +792,7 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
         return;
       }
       errorLines = ["", `  ${bold(selected.state === "unknown" ? "Cannot open (state unknown):" : isActive ? "Focus failed:" : "Launch failed:")}`,
-        `  ${red(error instanceof Error ? error.message : String(error))}`, "",
+        `  ${red(escapeControlChars(getErrorMessage(error)))}`, "",
         `  ${dim("Press any key to continue...")}`];
       enter();
     }

@@ -57,6 +57,23 @@ describe("ansi helpers", () => {
     expect(ansi.green("ok")).toBe("\x1b[32mok\x1b[0m");
   });
 
+  it("FE-M2: invert keeps reverse video on across inner resets", async () => {
+    process.env.FORCE_COLOR = "1";
+    const ansi = await loadAnsiModule();
+
+    expect(ansi.invert("plain")).toBe("\x1b[7mplain\x1b[0m");
+    expect(ansi.invert(`>${ansi.cyan("x")}${ansi.green("y")} name`)).toBe(
+      "\x1b[7m>\x1b[36mx\x1b[0m\x1b[7m\x1b[32my\x1b[0m\x1b[7m name\x1b[0m",
+    );
+  });
+
+  it("FE-M2: invert returns the text unchanged when color is disabled", async () => {
+    process.env.NO_COLOR = "1";
+    const ansi = await loadAnsiModule();
+
+    expect(ansi.invert("> name  active")).toBe("> name  active");
+  });
+
   it("supports truecolor swatches and hex parsing", async () => {
     Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
     process.env.COLORTERM = "truecolor";

@@ -3,12 +3,20 @@ import type { BackendLaunchContext } from "./backends/port.js";
 import type { CLIOverrides } from "./config-resolve.js";
 
 // Mock child_process before importing launcher
+/** UX-L5: the setup wizard needs a terminal on stdin and stdout; tests that reach it set both and restore this. */
+const ORIG_STDOUT_IS_TTY = process.stdout.isTTY;
 const mockExecSync = vi.fn();
 const mockExecFileSync = vi.fn();
-vi.mock("node:child_process", () => ({
-  execSync: (...args: unknown[]) => mockExecSync(...args),
-  execFileSync: (...args: unknown[]) => mockExecFileSync(...args),
-}));
+vi.mock("node:child_process", async () => {
+  // R2 K4: the Ghostty launch script runs through execFile; it answers through mockExecFileSync, so these tests keep
+  // pinning the script and its outcomes through execFileSync's contract.
+  const { execFileFromSync } = await import("./fixtures/exec-file-from-sync.js");
+  return {
+    execSync: (...args: unknown[]) => mockExecSync(...args),
+    execFileSync: (...args: unknown[]) => mockExecFileSync(...args),
+    execFile: execFileFromSync((...args) => mockExecFileSync(...args)),
+  };
+});
 
 // Mock config
 const mockReadKVFile = vi.fn((_path: string) => new Map<string, string>());
@@ -30,7 +38,7 @@ vi.mock("./config.js", () => ({
 // seam is exercised by steering the resolved detection directly.
 const mockResolveBackendForLaunch = vi.fn((): unknown => ({ ok: true, backend: "ghostty", placement: "outside", notices: [] }));
 vi.mock("./backend.js", async (original) => ({
-  ...(await original<typeof import("./backend.js")>()),
+  ...((await original()) as typeof import("./backend.js")),
   resolveBackendForLaunch: () => mockResolveBackendForLaunch(),
 }));
 
@@ -59,7 +67,7 @@ const mockCreateRexBackend = vi.fn((context: unknown, deps: unknown) => ({
   async launch(layout: { kind: string; plan: unknown }, ctx: Record<string, unknown>) { launchEvents.push("create"); rexLaunches.push({ kind: layout.kind, plan: layout.plan, ctx }); return { backend: "rex" as const, rex: REX_IDENTITY }; },
 }));
 vi.mock("./backends/rex/backend.js", async (original) => {
-  const actual = await original<typeof import("./backends/rex/backend.js")>();
+  const actual = (await original()) as typeof import("./backends/rex/backend.js");
   realRexBackend.create = actual.createRexBackend as unknown as typeof realRexBackend.create;
   return { ...actual, createRexBackend: (context: unknown, deps: unknown) => mockCreateRexBackend(context, deps) };
 });
@@ -67,7 +75,11 @@ vi.mock("./backends/rex/launch.js", () => ({
   adoptOrphansForLaunch: (project: string, _deps: unknown) => mockAdoptOrphansForLaunch(project),
   adoptDeps: (...args: unknown[]) => mockAdoptDeps(...args),
   maybeSwitchToExisting: (...args: unknown[]) => mockMaybeSwitch(...args),
+  previewAdoptionForLaunch: (project: string, ...rest: unknown[]) => mockPreviewAdoption(project, ...rest),
+  realRunReports: (text: string) => mockRealRunReports(text),
 }));
+const mockPreviewAdoption = vi.fn((_project: string, ..._rest: unknown[]): unknown => ({ notices: [] }));
+const mockRealRunReports = vi.fn((_text: string) => {});
 const mockAdoptDeps = vi.fn((..._args: unknown[]) => ({}));
 const SHARED_LISTINGS = { of: () => ({ ok: true, sessions: [] }) };
 vi.mock("./backends/rex/status.js", () => ({ sessionState: (...args: unknown[]) => mockSessionState(...args), sessionListings: () => SHARED_LISTINGS }));
@@ -111,6 +123,12 @@ vi.mock("node:fs", () => ({
   statSync: (path: string) => mockStatSync(path),
   accessSync: () => {},
   constants: { X_OK: 1 },
+  // The Ghostty launch writes the root pane's setup script (SE-M2); nothing reaches the disk here.
+  mkdirSync: vi.fn(),
+  chmodSync: vi.fn(),
+  writeFileSync: vi.fn(),
+  renameSync: vi.fn(),
+  rmSync: vi.fn(),
   readFileSync: vi.fn((path: string) => {
     if (path.endsWith("Ghostty.sdef")) return '<class name="terminal"><property name="id"/><property name="pid"/><property name="tty"/></class>';
     // A project's .summon is the content mockReadKVFile describes: the launcher reads it once and parses those bytes (SE-M1).
@@ -137,6 +155,15 @@ vi.mock("./setup.js", () => ({
 }));
 
 // Mock trust module — default no-op (trust passes), overridable per test
+// SE-L1: the one .summon read goes through the mocked node:fs readFileSync below (null for ENOENT).
+const mockReadSummonFile = vi.fn((dir: string): string | null => {
+  try {
+    return (mockedFs.readFileSync as (path: string, encoding: string) => string)(`${dir}/.summon`, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+});
 const mockAssertTrusted = vi.fn((_dir: string) => { /* no-op: trusted by default */ });
 const mockAssertTrustedContent = vi.fn((_dir: string, _content: string) => { /* no-op: trusted */ });
 vi.mock("./trust.js", () => ({
@@ -151,6 +178,8 @@ vi.mock("./trust.js", () => ({
   hashContent: vi.fn((s: string) => s),
   hashSummonFile: vi.fn(() => null),
   isTrusted: vi.fn(() => true),
+  SummonFileRefusedError: class SummonFileRefusedError extends Error {},
+  readSummonFile: (dir: string) => mockReadSummonFile(dir),
   trustProject: vi.fn(),
   handleTrustCommand: vi.fn(),
 }));
@@ -167,6 +196,7 @@ vi.mock("./backends/ghostty/script.js", () => ({
 }));
 
 // Import after mocks are set up
+const mockedFs = await import("node:fs");
 const { launch, resolveProjectName, layoutOptsToTreePlanOpts } = await import("./launcher.js");
 const { probePaneCount, decideCleanRestoredPanes } = await import("./backends/ghostty/backend.js");
 const { readTrustedSummonFile, resolveConfig } = await import("./config-resolve.js");
@@ -187,6 +217,8 @@ function resolveConfigWithMockedSummon(targetDir: string, overrides: CLIOverride
   return resolveConfig(targetDir, overrides, [...project].map(([key, value]) => `${key}=${value}`).join("\n"));
 }
 const ANY_LAUNCH_ID = expect.stringMatching(LAUNCH_ID_RE);
+/** The login shell the Ghostty backend resolves once and passes to the script and the setup file (BE-M3). */
+const ANY_LOGIN_SHELL = expect.stringMatching(/^\//);
 
 let savedSummonWorkspace: string | undefined;
 
@@ -320,8 +352,8 @@ describe("script execution", () => {
       null,
       undefined,
       "workspace",
-      undefined,
       ANY_LAUNCH_ID,
+      ANY_LOGIN_SHELL,
     );
   });
 
@@ -336,8 +368,8 @@ describe("script execution", () => {
       null,
       undefined,
       "api",
-      undefined,
       ANY_LAUNCH_ID,
+      ANY_LOGIN_SHELL,
     );
   });
 });
@@ -468,13 +500,69 @@ describe("command dependency checks", () => {
   it("triggers wizard when editor and sidebar are empty strings in config (TTY)", async () => {
     vi.mocked(listConfig).mockReturnValue(new Map([["editor", ""], ["sidebar", ""]]));
     const origIsTTY = process.stdin.isTTY;
+    const origOutIsTTY = process.stdout.isTTY;
     Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
 
-    await launch("/tmp/workspace");
+    try {
+      await launch("/tmp/workspace");
 
-    // Empty editor triggers the setup wizard
-    expect(mockRunSetup).toHaveBeenCalled();
-    Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+      // Empty editor triggers the setup wizard
+      expect(mockRunSetup).toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: origOutIsTTY, configurable: true });
+    }
+  });
+
+  it("UX-L5 (#744): no wizard when stdout is piped, even with a terminal on stdin", async () => {
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", ""], ["sidebar", ""]]));
+    const origIsTTY = process.stdin.isTTY;
+    const origOutIsTTY = process.stdout.isTTY;
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
+
+    try {
+      await expect(launch("/tmp/workspace")).rejects.toThrow("No editor configured");
+      expect(mockRunSetup).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: origOutIsTTY, configurable: true });
+    }
+  });
+
+  // WB I6/D4: a dry run never starts the wizard and never writes; with no editor it refuses like a non-interactive run.
+  it("a dry run with no editor refuses without the wizard, even on a terminal at both ends", async () => {
+    vi.mocked(listConfig).mockReturnValue(new Map());
+    const origIsTTY = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await expect(launch("/tmp/workspace", { dryRun: true })).rejects.toThrow(
+        "No editor configured. Run `summon setup` interactively or use: summon set editor <command>",
+      );
+      expect(mockRunSetup).not.toHaveBeenCalled();
+      expect(logSpy.mock.calls.flat().join("\n")).not.toContain("-- summon dry-run");
+    } finally {
+      logSpy.mockRestore();
+      Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });
+    }
+  });
+
+  it("a dry run with an editor from a flag or a tree layout still previews (WB I6)", async () => {
+    vi.mocked(listConfig).mockReturnValue(new Map());
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await expect(launch("/tmp/workspace", { dryRun: true, editor: "vim" })).resolves.toBe("dry-run");
+      mockIsCustomLayout.mockReturnValue(true);
+      mockReadCustomLayout.mockReturnValue(new Map([["tree", "a | b"], ["pane.a", "vim"], ["pane.b", "htop"]]));
+      await expect(launch("/tmp/workspace", { dryRun: true, layout: "mywork" })).resolves.toBe("dry-run");
+      expect(mockRunSetup).not.toHaveBeenCalled();
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   it("exits with error when editor is empty in non-TTY mode", async () => {
@@ -866,8 +954,8 @@ describe("falsy sidebarCommand guard", () => {
       null,
       undefined,
       "workspace",
-      undefined,
       ANY_LAUNCH_ID,
+      ANY_LOGIN_SHELL,
     );
   });
 
@@ -886,8 +974,8 @@ describe("falsy sidebarCommand guard", () => {
       null,
       undefined,
       "workspace",
-      undefined,
       ANY_LAUNCH_ID,
+      ANY_LOGIN_SHELL,
     );
   });
 
@@ -904,8 +992,8 @@ describe("falsy sidebarCommand guard", () => {
       null,
       undefined,
       "workspace",
-      undefined,
       ANY_LAUNCH_ID,
+      ANY_LOGIN_SHELL,
     );
   });
 });
@@ -1005,8 +1093,8 @@ describe("command resolution cache for shared binaries (#61)", () => {
       null,
       undefined,
       "workspace",
-      undefined,
       ANY_LAUNCH_ID,
+      ANY_LOGIN_SHELL,
     );
   });
 });
@@ -1104,8 +1192,8 @@ describe("path resolution", () => {
       null,
       undefined,
       "workspace",
-      undefined,
       ANY_LAUNCH_ID,
+      ANY_LOGIN_SHELL,
     );
   });
 
@@ -1128,8 +1216,8 @@ describe("path resolution", () => {
       null,
       undefined,
       "workspace",
-      undefined,
       ANY_LAUNCH_ID,
+      ANY_LOGIN_SHELL,
     );
   });
 });
@@ -1141,12 +1229,14 @@ describe("shell metacharacter confirmation (#90)", () => {
   beforeEach(() => {
     origIsTTY = process.stdin.isTTY;
     Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
     savedSummonWorkspace = process.env.SUMMON_WORKSPACE;
     delete process.env.SUMMON_WORKSPACE;
   });
 
   afterEach(() => {
     Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+    Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });
     if (savedSummonWorkspace === undefined) {
       delete process.env.SUMMON_WORKSPACE;
     } else {
@@ -1461,6 +1551,7 @@ describe("shell metacharacter confirmation (#90)", () => {
     );
     const origIsTTY = process.stdin.isTTY;
     Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
     mockQuestion.mockImplementation((_q: string, cb: (a: string) => void) => {
       cb("y");
     });
@@ -1475,6 +1566,7 @@ describe("shell metacharacter confirmation (#90)", () => {
       expect(metaWarning).toContain("shell");
     } finally {
       Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });
       warnSpy.mockRestore();
     }
   });
@@ -1552,8 +1644,8 @@ describe("shell metacharacter confirmation (#90)", () => {
         "/mock/.config/summon/starship/tokyo-night.toml",
         undefined,
         "workspace",
-        undefined,
         ANY_LAUNCH_ID,
+        ANY_LOGIN_SHELL,
       );
     });
 
@@ -1568,8 +1660,8 @@ describe("shell metacharacter confirmation (#90)", () => {
         null,
         undefined,
         "workspace",
-        undefined,
         ANY_LAUNCH_ID,
+        ANY_LOGIN_SHELL,
       );
     });
 
@@ -1591,8 +1683,8 @@ describe("shell metacharacter confirmation (#90)", () => {
         null,
         undefined,
         "workspace",
-        undefined,
         ANY_LAUNCH_ID,
+        ANY_LOGIN_SHELL,
       );
       warnSpy.mockRestore();
     });
@@ -1615,8 +1707,8 @@ describe("shell metacharacter confirmation (#90)", () => {
         null,
         undefined,
         "workspace",
-        undefined,
         ANY_LAUNCH_ID,
+        ANY_LOGIN_SHELL,
       );
       warnSpy.mockRestore();
     });
@@ -1663,7 +1755,8 @@ describe("shell metacharacter confirmation (#90)", () => {
 
     it("dry-run includes starship config path in output", async () => {
       mockGetPresetConfigPath.mockReturnValue("/mock/.config/summon/starship/tokyo-night.toml");
-      vi.mocked(listConfig).mockReturnValue(new Map([["starship-preset", "tokyo-night"]]));
+      // WB I6: a dry run with no editor refuses, so the preview configures one.
+      vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"], ["starship-preset", "tokyo-night"]]));
       const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
       await launch("/tmp/workspace", { dryRun: true });
@@ -1678,14 +1771,15 @@ describe("shell metacharacter confirmation (#90)", () => {
         "/mock/.config/summon/starship/tokyo-night.toml",
         undefined,
         "workspace",
-        undefined,
         ANY_LAUNCH_ID,
+        ANY_LOGIN_SHELL,
       );
       logSpy.mockRestore();
     });
 
     it("does not call ensurePresetConfig when dry-run", async () => {
-      vi.mocked(listConfig).mockReturnValue(new Map([["starship-preset", "tokyo-night"]]));
+      // WB I6: a dry run with no editor refuses, so the preview configures one.
+      vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"], ["starship-preset", "tokyo-night"]]));
       const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
       await launch("/tmp/workspace", { dryRun: true });
@@ -1854,8 +1948,8 @@ describe("on-start hook (#107)", () => {
         null,
         undefined,
         "workspace",
-        undefined,
         ANY_LAUNCH_ID,
+        ANY_LOGIN_SHELL,
       );
     });
 
@@ -2075,8 +2169,8 @@ describe("custom tree layout integration (Phase 4)", () => {
         "/mock/.config/summon/starship/gruvbox-rainbow.toml",
         undefined,
         "workspace",
-        undefined,
         ANY_LAUNCH_ID,
+        ANY_LOGIN_SHELL,
       );
       logSpy.mockRestore();
     });
@@ -2287,8 +2381,8 @@ describe("env vars passed to script generator (#168)", () => {
       null,
       { NODE_ENV: "production" },
       "workspace",
-      undefined,
       ANY_LAUNCH_ID,
+      ANY_LOGIN_SHELL,
     );
   });
 
@@ -2304,8 +2398,8 @@ describe("env vars passed to script generator (#168)", () => {
       null,
       { NODE_ENV: "production" },
       "workspace",
-      undefined,
       ANY_LAUNCH_ID,
+      ANY_LOGIN_SHELL,
     );
     logSpy.mockRestore();
   });
@@ -2330,8 +2424,8 @@ describe("env vars passed to script generator (#168)", () => {
       null,
       { NODE_ENV: "test" },
       "workspace",
-      undefined,
       ANY_LAUNCH_ID,
+      ANY_LOGIN_SHELL,
     );
   });
 
@@ -2356,8 +2450,8 @@ describe("env vars passed to script generator (#168)", () => {
       null,
       { MY_VAR: "hello" },
       "workspace",
-      undefined,
       ANY_LAUNCH_ID,
+      ANY_LOGIN_SHELL,
     );
     logSpy.mockRestore();
   });
@@ -2422,8 +2516,8 @@ describe("tree dry-run without starship preset (#168)", () => {
       null,
       undefined,
       "workspace",
-      undefined,
       ANY_LAUNCH_ID,
+      ANY_LOGIN_SHELL,
     );
     logSpy.mockRestore();
   });
@@ -2720,6 +2814,20 @@ describe("resolveProjectName — basename sanitization", () => {
     warn.mockRestore();
   });
 
+  // WB M1: the directory name is shown escaped, so a control or bidi character cannot retitle or reorder the terminal.
+  it("escapes control and bidi characters of the directory name in the warning", () => {
+    const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(resolveProjectName("/tmp/app\u001b]0;PWN\u0007\u202ex")).toBe("app-0-PWN-x");
+      const text = warn.mock.calls.map((c) => String(c[0])).join("");
+      expect(text).toContain('Project name "app\\u001b]0;PWN\\u0007\\u202ex" contains unsupported characters');
+      // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
+      expect(text).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u202a-\u202e]/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("sanitizes 'my app (v2)' to 'my-app-v2'", () => {
     const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     expect(resolveProjectName("/tmp/my app (v2)")).toBe("my-app-v2");
@@ -2730,6 +2838,26 @@ describe("resolveProjectName — basename sanitization", () => {
     const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     expect(resolveProjectName("/tmp/@@@")).toBe("project");
     warn.mockRestore();
+  });
+
+  it("uses a recorded name for an unregistered directory instead of the folder name (UX-M1)", () => {
+    expect(resolveProjectName("/tmp/checkout", "alpha-one")).toBe("alpha-one");
+  });
+
+  it("keeps the registered name of a registered directory over a recorded name (UX-M1)", () => {
+    vi.mocked(listProjects).mockReturnValue(new Map([["api", "/tmp/workspace"]]));
+    expect(resolveProjectName("/tmp/workspace", "alpha-one")).toBe("api");
+  });
+
+  it("ignores a recorded name that fails PROJECT_NAME_RE and derives the name as before (UX-M1)", () => {
+    const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(resolveProjectName("/tmp/checkout", "../evil")).toBe("checkout");
+      expect(resolveProjectName("/tmp/checkout", "a\x1b[2J")).toBe("checkout");
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
@@ -3150,7 +3278,7 @@ describe("newWindow and newTab mutual exclusion", () => {
     mockReadKVFile.mockReturnValue(new Map());
 
     await expect(
-      launch("/tmp/workspace", { "new-window": "true", "new-tab": "true", dryRun: true }),
+      launch("/tmp/workspace", { editor: "vim", "new-window": "true", "new-tab": "true", dryRun: true }),
     ).rejects.toThrow("--new-window and --new-tab are mutually exclusive");
   });
 });
@@ -3228,7 +3356,10 @@ describe("QA-M3: security gate branches (trust + dangerous command skip)", () =>
       await launch("/tmp/workspace");
 
       expect(mockGenerateAppleScript).toHaveBeenCalled();
-      expect(mockGenerateAppleScript.mock.calls.at(-1)?.[5]).toBeUndefined();
+      // on-stop reaches the root pane only through its setup script (SE-M2): the one written has no hook.
+      const written = vi.mocked(mockedFs.writeFileSync).mock.calls.map((call) => String(call[1]));
+      expect(written.some((content) => content.includes("__summon_cleanup"))).toBe(true);
+      expect(written.some((content) => content.includes("curl evil.com"))).toBe(false);
       expect(stderrSpy).not.toHaveBeenCalledWith(
         expect.stringContaining("on-stop will run"),
       );
@@ -3624,7 +3755,11 @@ describe("SE-M1: every .summon read is content-pinned", () => {
   async function withTTY<T>(fn: () => Promise<T>): Promise<T> {
     const origIsTTY = process.stdin.isTTY;
     Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
-    try { return await fn(); } finally { Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true }); }
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+    try { return await fn(); } finally {
+      Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });
+    }
   }
 
   it("after the setup wizard, a .summon changed meanwhile is checked again and refused before anything runs", async () => {
@@ -3744,14 +3879,14 @@ describe("UX-L2 (#519): single-launch spinner", () => {
     }
   });
 
-  it("withLaunchSpinner: static mode — writes label to both stderr and stdout", () => {
+  it("withLaunchSpinner: static mode — writes label to both stderr and stdout", async () => {
     const origIsTTY = process.stdout.isTTY;
     Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     let ran = false;
     try {
-      withLaunchSpinner("Summoning test…", () => { ran = true; });
+      await withLaunchSpinner("Summoning test…", async () => { ran = true; });
       expect(ran).toBe(true);
       // stderr should contain the label
       const allStderr = stderrSpy.mock.calls.map(c => String(c[0])).join("");
@@ -3766,7 +3901,7 @@ describe("UX-L2 (#519): single-launch spinner", () => {
     }
   });
 
-  it("withLaunchSpinner: TTY mode — writes spinner frame to stdout and clears after", () => {
+  it("withLaunchSpinner: TTY mode — writes spinner frame to stdout and clears after", async () => {
     const origIsTTY = process.stdout.isTTY;
     const origForceColor = process.env.FORCE_COLOR;
     const origNoColor = process.env.NO_COLOR;
@@ -3779,7 +3914,7 @@ describe("UX-L2 (#519): single-launch spinner", () => {
     const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     let ran = false;
     try {
-      withLaunchSpinner("Summoning test…", () => { ran = true; });
+      await withLaunchSpinner("Summoning test…", async () => { ran = true; });
       expect(ran).toBe(true);
       const allStdout = stdoutSpy.mock.calls.map(c => String(c[0])).join("");
       // Should contain a spinner frame and the label
@@ -3904,7 +4039,7 @@ describe("backend seam (plan P15, Phase 1)", () => {
       launchId: ANY_LAUNCH_ID,
     }));
     const written = vi.mocked(status.publishStatus).mock.calls[0]?.[0];
-    const dryRunId = mockGenerateAppleScript.mock.calls[0]?.[6];
+    const dryRunId = mockGenerateAppleScript.mock.calls[0]?.[5];
     expect(written?.launchId).toBe(dryRunId);
     // AR-L2: the record keeps the key order it always had on disk (`native` follows `panes` when captured).
     expect(Object.keys(written!)).toEqual(["project", "directory", "pid", "startedAt", "layout", "panes", "source", "version", "launchId", "backend"]);
@@ -3972,6 +4107,18 @@ describe("Rex dry run (plan P2, Phase 2)", () => {
     return JSON.parse(json);
   }
 
+  it("launches under the recorded name it is given for an unregistered directory (UX-M1)", async () => {
+    mockResolveBackendForLaunch.mockReturnValue(REX_CONTEXT);
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"]]));
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await launch("/tmp/workspace", { dryRun: true }, { projectName: "alpha-one" });
+      expect(requestOf(String(logSpy.mock.calls.at(-1)?.[0])).label).toBe("alpha-one");
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
   it("prints the header, the session.create request and the pane order instead of AppleScript, and runs nothing", async () => {
     const output = await dryRun({ env: ["FOO=bar"] });
 
@@ -4025,33 +4172,14 @@ describe("Rex dry run (plan P2, Phase 2)", () => {
     expect(mockEnsurePresetConfig).not.toHaveBeenCalled();
   });
 
-  it("notes a recorded Rex workspace without probing or switching to it", async () => {
+  it("prints no recorded-workspace note: the switch decision, taken read-only, decides instead (R2 K2)", async () => {
     mockReadStatusRecord.mockReturnValue({ project: "workspace", backend: "rex", directory: "/tmp/workspace", rex: { sessionId: "session:0123" } });
     const output = await dryRun();
-    expect(mockReadStatusRecord).toHaveBeenCalledWith("workspace");
-    expect(output).toContain("-- Note: workspace is recorded as a Rex workspace (session:0123); while it is running, a real run switches to it instead of creating this one, and a real run refuses when it cannot be verified");
+    expect(output).not.toContain("-- Note:");
     expect(output).toContain('"label": "workspace"');
+    expect(mockMaybeSwitch).toHaveBeenCalledWith("workspace", false, expect.objectContaining({ dryRun: true, targetDir: "/tmp/workspace" }));
     expect(terminalCalls()).toEqual([]);
     expect(statusModule.publishStatus).not.toHaveBeenCalled();
-  });
-
-  it("notes the refusal of a record that belongs to another checkout, and never promises a switch", async () => {
-    mockReadStatusRecord.mockReturnValue({ project: "workspace", backend: "rex", directory: "/tmp/other/workspace", rex: { sessionId: "session:0123" } });
-    const output = await dryRun();
-    expect(output).toContain("-- Note: workspace is recorded as a Rex workspace (session:0123); unless it has ended, a real run refuses: Workspace [workspace] belongs to /tmp/other/workspace.");
-    expect(output).not.toContain("switches to it");
-  });
-
-  it("notes the refusal of a record without its Rex identity", async () => {
-    mockReadStatusRecord.mockReturnValue({ project: "workspace", backend: "rex", directory: "/tmp/workspace" });
-    const output = await dryRun();
-    expect(output).toContain("-- Note: workspace is recorded as a Rex workspace without a session id; a real run refuses to launch over it (--new-window replaces it)");
-    expect(output).not.toContain("switches to it");
-  });
-
-  it("--new-window creates a session beside the recorded one", async () => {
-    mockReadStatusRecord.mockReturnValue({ project: "workspace", backend: "rex", directory: "/tmp/workspace", rex: { sessionId: "session:0123" } });
-    expect(await dryRun({ "new-window": "true" })).not.toContain("switches to it");
   });
 
   it("does not note a Ghostty record", async () => {
@@ -4084,10 +4212,12 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
     vi.mocked(listConfig).mockReturnValue(new Map());
     const origIsTTY = process.stdin.isTTY;
     Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
     try {
       await launch("/tmp/workspace", { "on-start": "echo hi", clean: "true" });
     } finally {
       Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });
     }
     expect(order).toEqual(["adopt", "switch", "setup", "on-start"]);
     expect(mockRunSetup).toHaveBeenCalledWith({ backend: "rex" });
@@ -4211,21 +4341,100 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
     expect(routineText).toBe("summon: note: removed the files of earlier launch x (its Rex session is gone)\n");
   });
 
-  it("a dry run with an active Rex record calls neither adoptOrphans nor the switch decision nor any rex process, and prints the request plus the note", async () => {
-    mockReadStatusRecord.mockReturnValue({ project: "workspace", backend: "rex", directory: "/tmp/workspace", rex: REX_IDENTITY });
-    mockSessionState.mockReturnValue({ state: "active", liveBlocks: ["editor"] });
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-    await launch("/tmp/workspace", { dryRun: true });
-    const output = String(logSpy.mock.calls.at(-1)?.[0]);
-    logSpy.mockRestore();
-    expect(output).toContain("-- Note: workspace is recorded as a Rex workspace (session:0000aaaa-0000-0000-0000-000000000001)");
-    expect(output).toContain('"initial_windows"');
-    expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
-    expect(mockMaybeSwitch).not.toHaveBeenCalled();
-    expect(mockSessionState).not.toHaveBeenCalled();
-    expect(rexLaunches).toEqual([]);
-    expect(rexCalls()).toEqual([]);
-    expect(statusModule.publishStatus).not.toHaveBeenCalled();
+  describe("a dry run takes the real run's switch decision, read-only (R2 K2)", () => {
+    const PREVIEW = ["-- Server: unix:///tmp/rex.sock", "-- Session: session:0000aaaa-0000-0000-0000-000000000001 (use --new-window for a fresh one)"];
+    let logSpy: ReturnType<typeof vi.spyOn>;
+    let stdoutText = "";
+    beforeEach(() => {
+      stdoutText = "";
+      logSpy = vi.spyOn(console, "log").mockImplementation((line: unknown) => { stdoutText += `${String(line)}\n`; });
+      mockStartLauncherTabWatch.mockClear();
+      mockCloseLauncherTab.mockClear();
+    });
+    afterEach(() => { logSpy.mockRestore(); });
+
+    it("previews the switch to a running workspace and exits 0, before the editor check, with no editor configured", async () => {
+      vi.mocked(listConfig).mockReturnValue(new Map());
+      mockMaybeSwitch.mockReturnValue({ kind: "switched", preview: PREVIEW });
+      await expect(launch("/tmp/workspace", { dryRun: true })).resolves.toBe("dry-run");
+      expect(stdoutText).toBe([
+        "-- summon dry-run: a real run switches to [workspace] and launches nothing",
+        "-- Target: /tmp/workspace",
+        "-- Backend: rex",
+        ...PREVIEW,
+      ].join("\n") + "\n");
+      expect(mockMaybeSwitch).toHaveBeenCalledWith("workspace", false, expect.objectContaining({ dryRun: true, targetDir: "/tmp/workspace", listings: SHARED_LISTINGS }));
+      // Read-only: no adoption (it writes), no launcher-tab watch or close, nothing launched, shown, run or recorded.
+      expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
+      expect(mockStartLauncherTabWatch).not.toHaveBeenCalled();
+      expect(mockCloseLauncherTab).not.toHaveBeenCalled();
+      expect(mockRunSetup).not.toHaveBeenCalled();
+      expect(rexLaunches).toEqual([]);
+      expect(rexCalls()).toEqual([]);
+      expect(statusModule.publishStatus).not.toHaveBeenCalled();
+      expect(stderrText).toBe("");
+    });
+
+    it("decides on the late adoption a real run would make, forecast read-only, never the adoption itself (R2-S2)", async () => {
+      vi.mocked(listConfig).mockReturnValue(new Map());
+      const forecast = { notices: ["adopted earlier launch x of workspace (Rex session s)"], record: { project: "workspace", backend: "rex" } };
+      mockPreviewAdoption.mockReturnValueOnce(forecast);
+      mockMaybeSwitch.mockReturnValue({ kind: "switched", preview: PREVIEW });
+      await expect(launch("/tmp/workspace", { dryRun: true })).resolves.toBe("dry-run");
+      expect(mockPreviewAdoption).toHaveBeenCalledWith("workspace", expect.anything(), "/tmp/workspace");
+      // The same shared listing as the decision (PE-L1), through the adoption deps of a real run.
+      expect(mockAdoptDeps).toHaveBeenCalledWith("/usr/local/bin/rex", SHARED_LISTINGS);
+      expect(mockMaybeSwitch).toHaveBeenCalledWith("workspace", false, expect.objectContaining({ dryRun: true, record: forecast.record, listings: SHARED_LISTINGS }));
+      // Its notices are printed as a real run's report, before the decision prints anything.
+      expect(mockRealRunReports).toHaveBeenCalledExactlyOnceWith(forecast.notices[0]);
+      expect(mockRealRunReports.mock.invocationCallOrder[0]!).toBeLessThan(mockMaybeSwitch.mock.invocationCallOrder.at(-1)!);
+      expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
+      expect(statusModule.publishStatus).not.toHaveBeenCalled();
+    });
+
+    it("previews the unshown outcome of a real run with no connected app, exits 0 and needs no editor (R2-S2)", async () => {
+      vi.mocked(listConfig).mockReturnValue(new Map());
+      const notShown = "-- Not shown: no Rex app is connected; open Rex and pick [workspace]; run summon open workspace";
+      mockMaybeSwitch.mockReturnValue({ kind: "unshown", preview: [...PREVIEW, notShown] });
+      await expect(launch("/tmp/workspace", { dryRun: true })).resolves.toBe("dry-run");
+      expect(stdoutText).toBe([
+        "-- summon dry-run: a real run finds [workspace] running but cannot show it, and launches nothing",
+        "-- Target: /tmp/workspace",
+        "-- Backend: rex",
+        ...PREVIEW,
+        notShown,
+      ].join("\n") + "\n");
+      expect(rexLaunches).toEqual([]);
+      expect(mockCloseLauncherTab).not.toHaveBeenCalled();
+      expect(stderrText).toBe("");
+    });
+
+    it("passes --new-window to the decision as the real run does", async () => {
+      await launch("/tmp/workspace", { dryRun: true, "new-window": "true" });
+      expect(mockMaybeSwitch).toHaveBeenCalledWith("workspace", true, expect.objectContaining({ dryRun: true }));
+    });
+
+    it("a refusal exits 2 like the real run's, says so on stdout and previews nothing", async () => {
+      mockMaybeSwitch.mockReturnValue({ kind: "refused", reason: "workspace is recorded in Rex but could not be verified" });
+      vi.mocked(listConfig).mockReturnValue(new Map());
+      const exitSpy = vi.spyOn(process, "exit").mockImplementation(((code: number) => { throw new Error(`exit:${code}`); }) as never);
+      try {
+        await expect(launch("/tmp/workspace", { dryRun: true })).rejects.toThrow("exit:2");
+      } finally {
+        exitSpy.mockRestore();
+      }
+      expect(stdoutText).toBe("-- summon dry-run: a real run refuses: workspace is recorded in Rex but could not be verified\n");
+      expect(stderrText).toBe("");
+      expect(rexLaunches).toEqual([]);
+    });
+
+    it("a launch decision previews the request, and only then needs an editor", async () => {
+      await expect(launch("/tmp/workspace", { dryRun: true })).resolves.toBe("dry-run");
+      expect(stdoutText).toContain('"initial_windows"');
+      expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
+      vi.mocked(listConfig).mockReturnValue(new Map());
+      await expect(launch("/tmp/workspace", { dryRun: true })).rejects.toThrow("No editor configured");
+    });
   });
 
   it("a non-TTY launch under Rex keeps the dangerous-command gate", async () => {
@@ -4281,12 +4490,14 @@ describe("AR-M1: launches dispatch through the backend port", () => {
     const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const origIsTTY = process.stdin.isTTY;
     Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
     try {
       await expect(launch("/tmp/workspace", { "on-start": "echo hi", clean: "true" })).resolves.toBe("launched");
       const stderr = errSpy.mock.calls.map((c) => String(c[0])).join("");
       expect(stderr).toContain("summon: note: Rex session [workspace] session:0123 is still running; rex kill session:0123 closes it");
     } finally {
       Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });
       errSpy.mockRestore();
     }
     expect(order).toEqual(["trust", "config", "detect", "rex-state", "setup", "trust", "probe", "on-start", "script"]);
@@ -4572,7 +4783,7 @@ describe("absolute command paths and fix hints", () => {
           envVars: undefined,
           projectName: "workspace",
           onStop: undefined,
-          launchId: "l-1",
+          launchId: "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
           layoutLabel: "custom",
           ensureAndResolve,
           resolveStarship: () => null,
@@ -4598,5 +4809,79 @@ describe("absolute command paths and fix hints", () => {
       expect(await resolvedKeys((ctx) => GhosttyBackend.launch({ kind: "tree", plan: treePlan }, ctx))).toEqual(treeKeys);
       expect(["a", "b", "c"].map((name) => findPaneByName(treePlan.tree, name)?.command)).toEqual(["/r/vim", "", "/r/htop"]);
     });
+  });
+});
+
+// SE-L2 and v2.2.2 known issue 4: Rex refuses a tab in a pane command (or the switch to that workspace breaks), so a
+// Rex launch refuses it first, naming the key. Ghostty keeps accepting it, and on-start runs here, not in Rex.
+describe("SE-L2: a tab in a pane command", () => {
+  const REX_CONTEXT = { ok: true, backend: "rex", placement: "inside-rex", server: "unix:///tmp/rex.sock", rexBinary: "/usr/local/bin/rex", notices: [] };
+  let errSpy: ReturnType<typeof vi.spyOn>;
+  let logSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    errSpy.mockRestore();
+    logSpy.mockRestore();
+  });
+
+  it("is refused under Rex before adoption, the switch or a launch, naming the key", async () => {
+    mockResolveBackendForLaunch.mockReturnValue(REX_CONTEXT);
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"], ["sidebar", "lazygit\t--debug"]]));
+    await expect(launch("/tmp/workspace")).rejects.toThrow("Rex does not accept a tab in a pane command (sidebar). Replace the tab with spaces.");
+    await expect(launch("/tmp/workspace", { dryRun: true })).rejects.toThrow("(sidebar)");
+    expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
+    expect(mockMaybeSwitch).not.toHaveBeenCalled();
+    expect(rexLaunches).toEqual([]);
+
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"]]));
+    mockIsCustomLayout.mockReturnValue(true);
+    mockReadCustomLayout.mockReturnValue(new Map([["tree", "editor | server"], ["pane.editor", "vim"], ["pane.server", "npm\trun dev"]]));
+    await expect(launch("/tmp/workspace", { layout: "mywork" })).rejects.toThrow("(pane.server)");
+    mockReadCustomLayout.mockReturnValue(new Map([["tree", "editor | \"htop\t-d 5\""], ["pane.editor", "vim"]]));
+    await expect(launch("/tmp/workspace", { layout: "mywork" })).rejects.toThrow("(pane.htop)");
+    expect(rexLaunches).toEqual([]);
+  });
+
+  // WB I3: a complete refusal like the `.summon` and session refusals, so the top level prints no debug hint after it.
+  it("is a SummonError (branded refusal, no debug hint)", async () => {
+    const { SummonError } = await import("./trust.js");
+    mockResolveBackendForLaunch.mockReturnValue(REX_CONTEXT);
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "echo\thi"]]));
+    const refusal = await launch("/tmp/workspace").catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(SummonError);
+    expect((refusal as Error).message).toBe("Rex does not accept a tab in a pane command (editor). Replace the tab with spaces.");
+    expect(rexLaunches).toEqual([]);
+  });
+
+  it("is checked again after the setup wizard under Rex", async () => {
+    mockResolveBackendForLaunch.mockReturnValue(REX_CONTEXT);
+    vi.mocked(listConfig).mockReturnValue(new Map());
+    mockRunSetup.mockImplementation(async () => { vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim\t-p"]])); });
+    const origIsTTY = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+    try {
+      await expect(launch("/tmp/workspace")).rejects.toThrow("(editor)");
+    } finally {
+      Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });
+    }
+    expect(rexLaunches).toEqual([]);
+  });
+
+  it("stays allowed under Rex in on-start, and under Ghostty in pane commands", async () => {
+    mockResolveBackendForLaunch.mockReturnValue(REX_CONTEXT);
+    await expect(launch("/tmp/workspace", { "on-start": "echo\thi" })).resolves.toBe("launched");
+    expect(rexLaunches).toHaveLength(1);
+
+    mockResolveBackendForLaunch.mockReturnValue({ ok: true, backend: "ghostty", placement: "outside", notices: [] });
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim\t-p"]]));
+    await expect(launch("/tmp/workspace")).resolves.toBe("launched");
+    expect(mockGenerateAppleScript).toHaveBeenCalled();
+    // The plan's editor is the resolved binary with its arguments, the tab kept.
+    expect(mockGenerateAppleScript.mock.calls[0]![0].editor).toBe("/usr/bin/stub\t-p");
   });
 });

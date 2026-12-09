@@ -40,15 +40,22 @@ vi.mock("node:fs", async (original) => {
         : actual.readFileSync(...args),
   };
 });
-vi.mock("node:child_process", async (original) => ({
-  ...(await original<typeof import("node:child_process")>()),
-  execFileSync: fixture.exec,
-}));
-// AR-M3: the real reader runs; the spy only records how each command reads.
+vi.mock("node:child_process", async (original) => {
+  // R2 K4: the Ghostty launch script runs through execFile; it answers through fixture.exec, so a launch here never
+  // reaches the real osascript.
+  const { execFileFromSync } = await import("../fixtures/exec-file-from-sync.js");
+  return {
+    ...((await original()) as typeof import("node:child_process")),
+    execFileSync: fixture.exec,
+    execFile: execFileFromSync((...args) => fixture.exec(...args)),
+  };
+});
+// AR-M3: the real reader runs; the spy only records how each command reads (W3-S C: the command reads the record file
+// once and resolves that record, so the spy records the project and any read options).
 const readStatusSpy = vi.hoisted(() => ({ calls: [] as unknown[][] }));
 vi.mock("../status.js", async (original) => {
   const actual = await original<typeof import("../status.js")>();
-  return { ...actual, readStatus: (...args: Parameters<typeof actual.readStatus>) => { readStatusSpy.calls.push(args); return actual.readStatus(...args); } };
+  return { ...actual, resolveRecordStatus: (...args: Parameters<typeof actual.resolveRecordStatus>) => { readStatusSpy.calls.push([args[0], ...args.slice(2)]); return actual.resolveRecordStatus(...args); } };
 });
 // The Rex binary is pinned; every rex call goes through fixture.exec like osascript does.
 vi.mock("../backends/rex/cli.js", async (original) => ({
@@ -57,6 +64,7 @@ vi.mock("../backends/rex/cli.js", async (original) => ({
 }));
 fixture.home = mkdtempSync(join(tmpdir(), "summon-workspace-test-"));
 const { writeStatus } = await import("../status-record.js");
+const { writeLaunchManifest } = await import("../launch-identity.js");
 const { readStatus } = await import("../status.js");
 const { focusWorkspace } = await import("../workspace-focus.js");
 const { launch } = await import("../launcher.js");
@@ -100,7 +108,9 @@ afterAll(() => rmSync(fixture.home, { recursive: true, force: true }));
 describe("workspace commands with real status fixtures", () => {
   it("P2-missing-identity makes legacy focus unavailable without native calls", () => {
     seed(false);
-    expect(focusWorkspace("demo")).toMatchObject({ kind: "unavailable" });
+    // AR-M2: a legacy record (no `backend` field) still goes to Ghostty and keeps its Ghostty wording.
+    expect(focusWorkspace("demo")).toMatchObject({ kind: "unavailable", reason: expect.stringContaining("Exact native identity is unavailable. Select in Ghostty") });
+    expect(focusWorkspace("demo")).not.toMatchObject({ reason: expect.stringContaining("never launched") });
     expect(fixture.exec).not.toHaveBeenCalled();
   });
   it("P2-identical-cwd-title selects stored root UUID; unknown selector lists valid names", () => {
@@ -200,6 +210,149 @@ describe("workspace commands with real status fixtures", () => {
       expect(fixture.exec).not.toHaveBeenCalled();
     } finally {
       rmSync(join(configDir, "projects"), { force: true });
+      stderr.mockRestore();
+      out.mockRestore();
+      exit.mockRestore();
+    }
+  });
+  // AR-M2: no record at all is one backend-neutral message before any backend is chosen; a Rex user never sees Ghostty advice.
+  it("focus, inspect and title without any record print one backend-neutral never-launched message and exit 2", async () => {
+    vi.stubEnv("TERM_PROGRAM", "rex");
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`exit:${code}`);
+    }) as never);
+    const message = "[ghost] was never launched: Summon has no workspace record for it.";
+    try {
+      for (const run of [
+        () => handleFocusCommand(context(["ghost"])),
+        () => handleInspectCommand(context(["ghost"])),
+        () => handleTitleCommand(context(["ghost"])),
+        () => handleTitleCommand(context(["ghost", "editor"], { set: "x" })),
+      ]) {
+        stderr.mockClear();
+        out.mockClear();
+        await expect(run()).rejects.toThrow("exit:2");
+        const text = stderr.mock.calls.map((c) => String(c[0])).join("");
+        expect(text).toContain(message);
+        expect(text).not.toMatch(/Ghostty|native identity|Rex app/);
+        expect(out).not.toHaveBeenCalled();
+      }
+      // --json keeps inspect's no-record shape; only the reason is neutral.
+      out.mockClear();
+      await expect(handleInspectCommand(context(["ghost"], { json: true }))).rejects.toThrow("exit:2");
+      expect(JSON.parse(String(out.mock.calls[0]![0]))).toEqual({ project: "ghost", state: "stopped", availability: "unavailable", reason: message, panes: [] });
+      expect(focusWorkspace("ghost")).toEqual({ kind: "unavailable", code: "missing", reason: message });
+      expect(fixture.exec).not.toHaveBeenCalled();
+    } finally {
+      stderr.mockRestore();
+      out.mockRestore();
+      exit.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+  // AR-M2 review D2: a launch whose answer was lost left a manifest but no record; it was launched, just not verified.
+  it("without a record but with an unverified launch, focus, inspect and title point to status and clean --orphans", async () => {
+    writeLaunchManifest({ version: 1, launchId: "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", project: "ghost", directory: "/tmp/ghost", layout: "minimal", panes: ["editor"], paneOrder: ["editor"], blockLabels: { editor: "editor" }, backend: "rex", server: "unix:///tmp/rex.sock", startedAt: "2026-10-29T08:00:00.000Z" });
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`exit:${code}`);
+    }) as never);
+    const message = "[ghost] has no workspace record; an earlier launch is unverified. summon status lists it; summon clean ghost --orphans reviews it.";
+    try {
+      for (const run of [
+        () => handleFocusCommand(context(["ghost"])),
+        () => handleInspectCommand(context(["ghost"])),
+        () => handleTitleCommand(context(["ghost"])),
+      ]) {
+        stderr.mockClear();
+        await expect(run()).rejects.toThrow("exit:2");
+        const text = stderr.mock.calls.map((c) => String(c[0])).join("");
+        expect(text).toContain(message);
+        expect(text).not.toContain("never launched");
+      }
+      out.mockClear();
+      await expect(handleInspectCommand(context(["ghost"], { json: true }))).rejects.toThrow("exit:2");
+      expect(JSON.parse(String(out.mock.calls[0]![0]))).toMatchObject({ project: "ghost", state: "stopped", availability: "unavailable", reason: message, panes: [] });
+      expect(fixture.exec).not.toHaveBeenCalled();
+    } finally {
+      stderr.mockRestore();
+      out.mockRestore();
+      exit.mockRestore();
+    }
+  });
+  // BE-L1 follow-up: a record file that exists but does not parse is not "never launched"; the fix is the replace hint.
+  it("with an unreadable record, focus, inspect and title name the record and its fix, suggest nothing and exit 2", async () => {
+    const configDir = join(fixture.home, ".config", "summon");
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, "projects"), "chapa=/tmp/chapa\n");
+    mkdirSync(STATUS_DIR, { recursive: true });
+    // The JSON parses, the shape check refuses it (no number pid), and its directory still gives the hint.
+    writeFileSync(join(STATUS_DIR, "chpaa.json"), JSON.stringify({ ...base, project: "chpaa", directory: "/tmp/chpaa", pid: "x" }));
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`exit:${code}`);
+    }) as never);
+    const message = "[chpaa] could not be verified: record unreadable; run summon '/tmp/chpaa' to replace it.";
+    try {
+      for (const run of [
+        () => handleFocusCommand(context(["chpaa"])),
+        () => handleInspectCommand(context(["chpaa"])),
+        () => handleTitleCommand(context(["chpaa"])),
+        () => handleTitleCommand(context(["chpaa", "editor"], { set: "x" })),
+      ]) {
+        stderr.mockClear();
+        out.mockClear();
+        await expect(run()).rejects.toThrow("exit:2");
+        const text = stderr.mock.calls.map((c) => String(c[0])).join("");
+        expect(text).toBe(`summon: error: ${message}\n`);
+        expect(out).not.toHaveBeenCalled();
+      }
+      // --json: the state a status read gives the row (`unknown`), with the same reason; still valid JSON.
+      out.mockClear();
+      stderr.mockClear();
+      await expect(handleInspectCommand(context(["chpaa"], { json: true }))).rejects.toThrow("exit:2");
+      expect(JSON.parse(String(out.mock.calls[0]![0]))).toEqual({ project: "chpaa", state: "unknown", availability: "unavailable", reason: message, panes: [] });
+      expect(stderr).not.toHaveBeenCalled();
+      expect(focusWorkspace("chpaa")).toEqual({ kind: "unavailable", code: "unavailable", reason: message });
+      // A file that is not JSON has no directory: the hint names the project.
+      writeFileSync(join(STATUS_DIR, "chpaa.json"), "{");
+      expect(focusWorkspace("chpaa")).toMatchObject({ reason: "[chpaa] could not be verified: record unreadable; launch chpaa again to replace it." });
+      expect(fixture.exec).not.toHaveBeenCalled();
+    } finally {
+      rmSync(join(configDir, "projects"), { force: true });
+      stderr.mockRestore();
+      out.mockRestore();
+      exit.mockRestore();
+    }
+  });
+  // W3-S C: focus, inspect and title read the record file once, so a record from a newer Summon warns once, not twice.
+  it("with a record from a newer Summon, focus, inspect and title warn once and give the unreadable reason", async () => {
+    mkdirSync(STATUS_DIR, { recursive: true });
+    const file = join(STATUS_DIR, "future.json");
+    writeFileSync(file, JSON.stringify({ ...base, project: "future", directory: "/tmp/future", version: 2 }));
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const out = vi.spyOn(console, "log").mockImplementation(() => {});
+    const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`exit:${code}`);
+    }) as never);
+    try {
+      for (const run of [
+        () => handleFocusCommand(context(["future"])),
+        () => handleInspectCommand(context(["future"])),
+        () => handleTitleCommand(context(["future"])),
+      ]) {
+        stderr.mockClear();
+        await expect(run()).rejects.toThrow("exit:2");
+        expect(stderr.mock.calls.map((c) => String(c[0])).join("")).toBe(
+          `summon: warning: ${file} was written by a newer summon; upgrade to read it\n` +
+          "summon: error: [future] could not be verified: record unreadable; run summon '/tmp/future' to replace it.\n",
+        );
+      }
+    } finally {
       stderr.mockRestore();
       out.mockRestore();
       exit.mockRestore();

@@ -61,7 +61,7 @@ const target = join(home, ".config/ghostty/config");
 const scalarConfig =
   "shell-integration = detect\nnotify-on-command-finish = unfocused\nscrollback-compression = true\nlink-osc8 = true\nclipboard-read = ask\nclipboard-write = allow\nvt-window-resize-allowed = false\nvt-xt-checksum-report = false\n";
 let effective = scalarConfig;
-let errors: ReturnType<typeof vi.spyOn>;
+let reportSpy: ReturnType<typeof vi.spyOn>;
 const context = (values = {}) => ({
   parsed: { values: {}, positionals: [], args: [] },
   values,
@@ -69,7 +69,7 @@ const context = (values = {}) => ({
   args: [],
   overrides: {},
 });
-const output = () => errors.mock.calls.flat().join("\n");
+const output = () => reportSpy.mock.calls.flat().join("\n");
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.stubEnv("XDG_CONFIG_HOME", join(home, ".config"));
@@ -107,7 +107,7 @@ beforeEach(() => {
       ? scalarConfig
       : effective;
   });
-  errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  reportSpy = vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(process, "exit").mockImplementation(((code: number) => {
     throw new Error(`exit:${code}`);
   }) as never);
@@ -133,7 +133,7 @@ describe("doctor effective diagnostics", () => {
   it("reports a timed-out accessibility probe as INFO, counted neither as a pass nor as a failure (PE-L3)", async () => {
     await handleDoctorCommand(context());
     const [, passed, total] = /(\d+)\/(\d+) checks passed\./.exec(output()) ?? [];
-    errors.mockClear();
+    reportSpy.mockClear();
     const answer = exec.getMockImplementation()!;
     exec.mockImplementation((binary: string, args: string[]) => {
       if (binary === "osascript" && String(args[1]).includes("System Events"))
@@ -302,7 +302,7 @@ describe("doctor effective diagnostics", () => {
       expect(readFileSync(target, "utf-8")).toContain("Added by summon");
     },
   );
-  it("reports configured executables and verbose trust/system details, with stderr only", async () => {
+  it("reports configured executables and verbose trust/system details, on stdout only", async () => {
     writeFileSync(
       join(home, ".config/summon/config"),
       "editor=nvim --flag\nsidebar=lazygit\n",
@@ -311,14 +311,14 @@ describe("doctor effective diagnostics", () => {
       join(home, ".config/summon/trust.json"),
       JSON.stringify({ one: "sha" }),
     );
-    const stdout = vi.spyOn(console, "log").mockImplementation(() => {});
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
     await handleDoctorCommand(context({ verbose: true }));
     expect(output()).toContain('editor command "nvim" found');
     expect(output()).toContain("Summon version:");
     expect(output()).toContain("Node.js version:");
     expect(output()).toContain("Ghostty path:");
     expect(output()).toContain("1 project");
-    expect(stdout).not.toHaveBeenCalled();
+    expect(stderr).not.toHaveBeenCalled();
   });
 });
 
@@ -379,13 +379,37 @@ describe("doctor Rex section (plan P15, Phase 3)", () => {
     expect(output()).toContain("app client client:a (Stu\\u001b[2Kdio) connected");
   });
 
+  // UX-L3 (#731): the report goes to stdout so `summon doctor > report.txt` and `| pbcopy` capture it;
+  // the exit code still carries the result.
+  it("writes the whole report, Rex section and exit-2 line included, on stdout and nothing on stderr", async () => {
+    mockDiscoverRex.mockReturnValue({ path: REX, searched: ["PATH"] });
+    exec.mockImplementation(rexAnswers(false));
+    vi.stubEnv("TERM_PROGRAM", "rex");
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    const stderrWrite = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      await expect(handleDoctorCommand(context({ verbose: true }))).rejects.toThrow("exit:2");
+      const stdout = output();
+      expect(stdout).toContain("Checking Ghostty configuration...");
+      expect(stdout).toContain("Checking Rex...");
+      expect(stdout).toContain("FAIL  Rex server not reachable");
+      expect(stdout).toContain("Summon version:");
+      expect(stdout).toContain("Exit code 2: issues were found.");
+      expect(stderr).not.toHaveBeenCalled();
+      expect(stderrWrite).not.toHaveBeenCalled();
+    } finally {
+      stderr.mockRestore();
+      stderrWrite.mockRestore();
+    }
+  });
+
   it("an unreachable server is informational under Ghostty and a failure when Rex is this shell's backend", async () => {
     mockDiscoverRex.mockReturnValue({ path: REX, searched: ["PATH"] });
     exec.mockImplementation(rexAnswers(false));
     await handleDoctorCommand(context());
     expect(output()).toContain("INFO  Rex server not reachable");
 
-    errors.mockClear();
+    reportSpy.mockClear();
     vi.stubEnv("TERM_PROGRAM", "rex");
     await expect(handleDoctorCommand(context())).rejects.toThrow("exit:2");
     expect(output()).toContain("FAIL  Rex server not reachable");
@@ -397,7 +421,7 @@ describe("doctor Rex section (plan P15, Phase 3)", () => {
     exec.mockImplementation(rexAnswers(true));
     writeFileSync(join(home, ".config/summon/config"), "editor=nvim\nmaximize=true\nbogus=1\n");
     resetConfigCache();
-    const warns = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warns = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
       await handleDoctorCommand(context());
       expect(warns.mock.calls.flat().filter((line) => String(line).includes("unknown config key: bogus"))).toHaveLength(1);
@@ -417,14 +441,14 @@ describe("doctor Rex section (plan P15, Phase 3)", () => {
     const lines = output().split("\n").filter((line: string) => line.includes("Rex ignores"));
     expect(lines).toEqual(["  INFO  Rex ignores these Ghostty settings from your config: maximize, font-size, new-window"]);
 
-    errors.mockClear();
+    reportSpy.mockClear();
     writeFileSync(join(home, ".config/summon/config"), "editor=nvim\nfloat=false\n");
     resetConfigCache();
     await handleDoctorCommand(context());
     expect(output()).not.toContain("Rex ignores");
 
     // Without Rex there is nothing to say.
-    errors.mockClear();
+    reportSpy.mockClear();
     mockDiscoverRex.mockReturnValue({ path: null, searched: ["PATH"] });
     writeFileSync(join(home, ".config/summon/config"), "editor=nvim\nmaximize=true\n");
     resetConfigCache();
@@ -527,7 +551,7 @@ describe("doctor lock files (BE-L2, QA-L1)", () => {
     expect(existsSync(slow)).toBe(true);
     rmSync(slow, { recursive: true });
     const hung = lock(join(summonDir(), "status/q.launch.lock"), [{ name: `${process.pid}-${uuid}.owner`, ageMs: 400_000 }]);
-    errors.mockClear();
+    reportSpy.mockClear();
     await expect(handleDoctorCommand(context())).rejects.toThrow("exit:2");
     expect(output()).toContain(`Stale lock ${hung} (owner token is 400 s old)`);
     rmSync(hung, { recursive: true });
@@ -550,7 +574,7 @@ describe("doctor lock files (BE-L2, QA-L1)", () => {
     expect(report).toContain("(3 auto-fixable with --fix)");
     for (const path of [dead, expired, released, unknown, live]) expect(existsSync(path)).toBe(true);
 
-    errors.mockClear();
+    reportSpy.mockClear();
     await expect(handleDoctorCommand(context({ fix: true }))).rejects.toThrow("exit:2");
     expect(output()).toContain(`Removed stale lock ${dead}`);
     expect(output()).toContain(`Removed stale lock ${expired}`);
@@ -560,7 +584,7 @@ describe("doctor lock files (BE-L2, QA-L1)", () => {
     expect(existsSync(live)).toBe(true);
 
     rmSync(unknown, { recursive: true });
-    errors.mockClear();
+    reportSpy.mockClear();
     await handleDoctorCommand(context());
     expect(output()).toContain("No stale lock files");
   });
@@ -618,13 +642,13 @@ describe("doctor live ports (plan 2026-11-19-rex-live-ports)", () => {
     const counts = (line: string) => line.match(/(\d+)\/(\d+) checks passed/)!.slice(1).map(Number);
     await handleDoctorCommand(context());
     const [basePassed, baseTotal] = counts(summary());
-    errors.mockClear();
+    reportSpy.mockClear();
     try {
       portsReport.value = report({ live: [live(3000)], liveWorkspaces: 1, readWorkspaces: 1 });
       await handleDoctorCommand(context()).catch(() => {});
       expect(output()).toContain("No running workspace holds a port another project claims (1 live port read)");
       expect(counts(summary())).toEqual([basePassed! + 1, baseTotal! + 1]);
-      errors.mockClear();
+      reportSpy.mockClear();
       portsReport.value = report({ live: [live(3000)], held: [{ port: 3000, holder: "api", pane: "server", process: "node", claimants: [{ project: "web", source: "package.json" }] }], liveWorkspaces: 1, readWorkspaces: 1 });
       await handleDoctorCommand(context()).catch(() => {});
       expect(output()).toContain("Port 3000 is held by api/server (node); web (package.json) claims it");
@@ -634,6 +658,18 @@ describe("doctor live ports (plan 2026-11-19-rex-live-ports)", () => {
     } finally {
       portsReport.value = null;
     }
+  });
+
+  it("names a project whose .summon is refused and still checks the others (WB I7)", async () => {
+    const refused = join(home, "proj-refused");
+    mkdirSync(join(refused, ".summon"), { recursive: true });
+    writeFileSync(join(home, ".config/summon/projects"), `proj-refused=${refused}\n`);
+    resetConfigCache();
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    await handleDoctorCommand(context());
+    const notes = stderr.mock.calls.map((call) => String(call[0])).filter((text) => text.startsWith("summon: note:"));
+    expect(notes).toEqual(["summon: note: proj-refused: .summon not read (not a regular file); its port claims are skipped\n"]);
+    expect(output()).toMatch(/No port conflicts \(1 projects checked\)/);
   });
 
   it("the doctor run prints the live-ports section after the port conflicts and keeps the check count", async () => {

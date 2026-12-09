@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 
 /**
  * Plan D8 / Phase 1 acceptance: `summon . --dry-run` differs from develop (f5f7901) only by
- * the two new header lines and the two typed lines (bootstrap, trap). The fixture was captured
+ * the two new header lines and the root pane's typed setup (SE-M2: one sourced setup line instead of the typed
+ * exports, bootstrap and trap), whose content the dry run shows after the script as comment lines (WB L5). The fixture was captured
  * from the develop build with the same arguments and a fresh HOME.
  */
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -30,23 +31,52 @@ afterAll(() => {
   rmSync(tempRoot, { recursive: true, force: true });
 });
 
-interface Normalized { lines: string[]; replaced: { bootstrap: number; trap: number }; headers: string[] }
+interface Normalized { lines: string[]; collapsed: number; headers: string[]; setupPreview: string[] }
+
+/**
+ * SE-M2: a tracked root pane used to get typed exports, the bootstrap and the trap; it now gets one line that sources
+ * its setup script (pinned in script.test.ts and launch-identity.test.ts). A run of those typed lines, each an
+ * `input text` plus its Enter, becomes one <ROOT SETUP> line; a run of exports alone (untracked) stays as it is.
+ */
+function collapseRootSetup(lines: string[]): { lines: string[]; collapsed: number } {
+  const SETUP = /^\s*input text "(export |mkdir -p \\"\$HOME\/\.config\/summon\/status|__summon_cleanup\(\)| \[ -r ')/; // R2 K3: the setup line loads the file only when readable
+  const PART = /^\s*input text "( \[ -r '|mkdir -p \\"\$HOME\/\.config\/summon\/status|__summon_cleanup\(\))/;
+  const out: string[] = [];
+  let collapsed = 0;
+  for (let i = 0; i < lines.length;) {
+    let j = i;
+    while (j + 1 < lines.length && SETUP.test(lines[j]!) && /^\s*send key "enter" to /.test(lines[j + 1]!)) j += 2;
+    const run = lines.slice(i, j);
+    if (run.some((line) => PART.test(line))) {
+      out.push("<ROOT SETUP>");
+      collapsed++;
+      i = j;
+    } else {
+      out.push(lines[i]!);
+      i++;
+    }
+  }
+  return { lines: out, collapsed };
+}
 
 function normalize(text: string, target: string): Normalized {
-  const replaced = { bootstrap: 0, trap: 0 };
   const headers: string[] = [];
   const lines: string[] = [];
-  for (const raw of text.replaceAll(target, FIXTURE_TARGET).split("\n")) {
+  const all = text.replaceAll(target, FIXTURE_TARGET).trimEnd().split("\n");
+  // WB L5: the setup file's content is the last block of the output, after the script (content pinned in
+  // backends/ghostty/backend.test.ts). Everything from its label on is set aside; everything before it is compared.
+  const label = all.findIndex((line) => line.startsWith("-- Root pane setup file: "));
+  const setupPreview = label < 0 ? [] : all.slice(label);
+  for (const raw of label < 0 ? all : all.slice(0, label)) {
     if (raw.startsWith("-- Backend: ") || raw.startsWith("-- Launch: ")) { headers.push(raw); continue; }
-    if (raw.includes('input text "mkdir -p \\"$HOME/.config/summon/status')) { replaced.bootstrap++; lines.push("<BOOTSTRAP>"); continue; }
-    if (raw.includes("__summon_cleanup()")) { replaced.trap++; lines.push("<TRAP>"); continue; }
     lines.push(raw);
   }
-  return { lines, replaced, headers };
+  const { lines: collapsedLines, collapsed } = collapseRootSetup(lines);
+  return { lines: collapsedLines, collapsed, headers, setupPreview };
 }
 
 describe("dry-run parity with develop (plan D8)", () => {
-  it("differs only by the backend/launch header lines and the two typed lines", () => {
+  it("differs only by the backend/launch header lines and the root pane setup", () => {
     const target = join(tempRoot, "summon-dryrun-fixture");
     const result = spawnSync("node", [cli, target, "--dry-run", "--editor", "nvim", "--sidebar", "lazygit"], {
       encoding: "utf-8",
@@ -59,11 +89,19 @@ describe("dry-run parity with develop (plan D8)", () => {
     const pinned = normalize(readFileSync(FIXTURE, "utf-8"), FIXTURE_TARGET);
 
     expect(pinned.headers).toEqual([]);
-    expect(pinned.replaced).toEqual({ bootstrap: 1, trap: 1 });
-    expect(current.replaced).toEqual({ bootstrap: 1, trap: 1 });
+    expect(pinned.collapsed).toBe(1);
+    expect(current.collapsed).toBe(1);
     expect(current.headers).toHaveLength(2);
     expect(current.headers[0]).toBe("-- Backend: ghostty");
     expect(current.headers[1]?.slice("-- Launch: ".length)).toMatch(LAUNCH_ID_RE);
+    expect(pinned.setupPreview).toEqual([]);
+    expect(current.setupPreview[0]).toMatch(/^-- Root pane setup file: /);
+    // The preview follows the script's last line and holds only setup lines, each one comment line.
+    expect(current.lines.at(-1)).toBe("end tell");
+    expect(current.setupPreview.length).toBeGreaterThan(1);
+    expect(current.setupPreview.slice(1).every((line) => line.startsWith("--   "))).toBe(true);
+    expect(current.setupPreview).toContain("--   export SUMMON_WORKSPACE='1'");
+    expect(current.setupPreview.some((line) => line.includes("__summon_cleanup()"))).toBe(true);
     expect(current.lines).toEqual(pinned.lines);
   });
 });
@@ -84,7 +122,8 @@ describe("Ghostty ignores pane.<name>.background (plan D12)", () => {
       timeout: 30_000,
     });
     expect(result.status, result.stderr).toBe(0);
-    return result.stdout.replaceAll(LAUNCH_ID, "<LAUNCH>");
+    // The root pane's setup line names a file under this run's own HOME (SE-M2).
+    return result.stdout.replaceAll(LAUNCH_ID, "<LAUNCH>").replaceAll(home, "<HOME>");
   }
 
   it("prints the same Ghostty script with the key as without it", () => {

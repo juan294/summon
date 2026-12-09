@@ -6,9 +6,9 @@ CLI tool that launches configurable multi-pane terminal workspaces in Ghostty (A
 
 ## Stack
 
-TypeScript 6 · Node >= 22.12 · pnpm@10.29.2 · tsup · Vitest 4 · ESLint · zero runtime deps · macOS only
+TypeScript 6 · Node >= 22.12 · pnpm@10.29.2 · tsup · Vitest 5 · ESLint · zero runtime deps · macOS only
 
-Contributors need Node >=22.12. DevDeps use current stable majors (TS 6, Vitest 4, Vite 8) — ensure your toolchain is up to date before contributing.
+Users need Node >=22.12; develop on the `.nvmrc` line (24), see CONTRIBUTING.md. DevDeps use current stable majors (TS 6, Vitest 5, Vite 8) — ensure your toolchain is up to date before contributing.
 
 ## Build & Run
 
@@ -29,7 +29,7 @@ pnpm test:lua         # Lua tests of the Rex palette action (needs a Lua 5.1 int
 ```
 src/
   index.ts              CLI entry point — dispatch registry; every module loaded through dynamic import()
-  config.ts             Config file read/write (~/.config/summon/); re-exports path constants; in-process mtime cache
+  config.ts             Config file read/write (~/.config/summon/); re-exports path constants; in-process mtime cache; readCappedRegularFile (bounded non-blocking read shared by .summon and session files)
   layout.ts             Layout calculation and presets, formatTitle pane label (pure)
   tree.ts               Tree DSL parser, layout node model, plan builder (pure function)
   launcher.ts           Orchestrator launch(): trust and config, resolve backend (P15 seam), the backend's beforeLaunch, wizard, on-start, dispatch to a backend, publish status
@@ -39,7 +39,7 @@ src/
   workspace-focus.ts    focusWorkspace: focus a recorded workspace through its record backend, without the launch path
   backend.ts            LaunchContext, resolveBackendForLaunch, callerRexSession; re-exports BackendId and isBackendId
   backend-detect.ts     Pure backend detection table over an env snapshot plus injected probe results; BackendId, isBackendId
-  launch-identity.ts    Per-launch ids and artifacts: newLaunchId, launchArtifactPaths, bootstrap/trap shell fragments, launch manifests
+  launch-identity.ts    Per-launch ids and artifacts: newLaunchId, launchArtifactPaths, bootstrap/trap shell fragments, launch manifests; Ghostty root setup file (writeRootSetup, ghosttyRootSetup, rootSetupLine); resolveLoginShell
   self.ts               How this process was started (node binary, resolved script), registered by index.ts so the cleanup trap runs the same Summon
   file-lock.ts          withFileLock/withFileLockAsync: cross-process lock (directory rename, dead-owner recovery) for config, status records and the Rex launch lock
   launch-guards.ts      Pre-launch safety checks (ensureGhostty, ensureAccessibility, confirmDangerousCommands); shared by the launcher and the Ghostty backend
@@ -57,16 +57,17 @@ src/
   starship.ts           Starship detection, preset listing, TOML config caching
   keybindings.ts        Ghostty key table config generator (pure function)
   completions.ts        Shell completion script generator (bash, zsh, fish)
-  sessions.ts           Named session save/restore — persist and replay workspace configs (SESSIONS_DIR)
+  sessions.ts           Named session save/restore — one project name per line, read bounded through readCappedRegularFile (SESSIONS_DIR)
   paths.ts              Canonical path constants (CONFIG_DIR, STATUS_DIR, SNAPSHOTS_DIR, LAYOUTS_DIR, SESSIONS_DIR, TRUST_FILE)
   shell-escape.ts       AppleScript/shell escape primitives (escapeAppleScript, shellQuote, shellDoubleQuote)
   command-spec.ts       Command string analysis (analyzeCommand, commandHasShellMeta, commandExecutable)
   background-command.ts The Rex background-pane command table: isBackgroundCommand (dev servers, watchers, log followers; pure)
   errors.ts             Named error classes (TabOpenError — recoverable new-tab failure for session --all)
   edit-distance.ts      editDistance: optimal string alignment distance shared by the layout builder and the "Did you mean" hint (pure)
-  trust.ts              .summon file trust management — SHA-256 allowlist (assertTrusted, trustProject, isTrusted)
-  utils.ts              Shared utilities (SAFE_COMMAND_RE, CONTROL_CHARS_RE, GHOSTTY_PATHS, resolveCommand, promptUser, getErrorMessage, isDebug, debugLog, gitSafeEnv, confirm, supportsColor)
+  trust.ts              .summon file trust management — SHA-256 allowlist (assertTrusted, trustProject, isTrusted); readSummonFile, the one bounded .summon read
+  utils.ts              Shared utilities (SAFE_COMMAND_RE, CONTROL_CHARS_RE, GHOSTTY_PATHS, resolveCommand, promptUser, getErrorMessage, isDebug, debugLog, gitSafeEnv, confirm, supportsColor, isInteractiveTerminal)
   validation.ts         Input validation helpers (parseIntInRange, parsePositiveFloat, validateProjectNameOrExit)
+  project-directory.ts  Directory identity: sameProjectDirectory, canonicalDirectory, registeredProjectName, workspaceDirectoryConflict, recordedDirectoryConflict (letter case, symlinks)
   globals.d.ts          Build-time constants (__VERSION__)
   backends/
     port.ts             The two backend ports, types only: TerminalBackend (launch side), WorkspaceBackend (record side), and the shared result types (FocusResult, NativeFailure, TitleOperation, TitleScope, TitleResult)
@@ -94,6 +95,8 @@ src/
       reconcile.ts      The writing steps of a reconciling read: adoptOnce, refreshUnverifiedPanes, reconcileStoppedLaunch, endRexLaunch
       workspace.ts      RexWorkspace record port: focus, inspect, title, stillRunningNotice, close (clean, P17) and the --orphans review
       launcher-tab.ts   D1: close the launcher tab after a launch or switch made inside Rex
+      ports.ts          Live ports read for a Rex workspace (summon ports, doctor)
+      ports-reply.ts    Ports reply parser, summarizePortReplies: the one rule summon ports and inspect share (pure)
       doctor.ts         The Rex section of summon doctor (CLI, version, server, app clients)
       backend.ts        createRexBackend: the Rex TerminalBackend (beforeLaunch, exclusiveLaunch launch lock BE-L1, P8 notices, launch, dry run, D1 hooks)
       action-snippet.ts printRexAction: `summon keybindings rex`, the embedded integrations/rex/summon-workspace.lua
@@ -115,6 +118,7 @@ src/
     trust.ts            handleTrustCommand — .summon file trust subcommand handler
     workspace.ts        handleFocusCommand, handleInspectCommand, handleTitleCommand — per-backend workspace commands
     types.ts            CommandHandler and CommandContext interfaces
+    subcommand-names.ts SUBCOMMAND_NAMES: the dispatch registry's names for code that must not load index.ts (pure)
   ui/
     ansi.ts             ANSI color/style helpers extracted from setup.ts (bold, dim, green, yellow, cyan, etc.)
     attention.ts        D1 stderr watch (watchForAttention, markAttention, needsAttention)
@@ -135,6 +139,9 @@ src/
     cli-builds.setup.ts Vitest globalSetup: bundles each CLI flavor once per run into private temp dirs
     cli-builds.ts       cliBuild(flavor): the entry of a bundled CLI flavor (unsplit, production)
     registry-names.ts   The dispatch registry's subcommand names, read from src/index.ts
+    hermetic-env.ts     isHostSessionKey: the inherited REX_* and SUMMON_* variables the test setup deletes, E2E and release switches kept (QA-M1)
+    hermetic-env.setup.ts Vitest setupFiles entry: deletes them before each test file, so pnpm test never reaches a live Rex server
+    blocked-fifo-writer.ts blockedFifoWriter: a FIFO with a writer blocked on it, for SE-L1 "refused without being opened" tests
   release/
     helpers.ts          Release-probe harness: the built CLI against a throwaway HOME
   *.test.ts             Co-located unit tests

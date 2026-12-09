@@ -507,6 +507,12 @@ export function detectTools(
  */
 export const WIZARD_BACK = Symbol("WIZARD_BACK");
 
+/** UX-M3: `0`, `b` or `back` in any letter case goes back, on every wizard step. */
+function isWizardBackInput(answer: string): boolean {
+  const lower = answer.toLowerCase();
+  return lower === "0" || lower === "b" || lower === "back";
+}
+
 // ---------------------------------------------------------------------------
 // Interactive input helpers
 // ---------------------------------------------------------------------------
@@ -515,7 +521,7 @@ export const WIZARD_BACK = Symbol("WIZARD_BACK");
  * Show numbered options and prompt for selection.
  * Re-prompts on invalid input. Returns 0-based index.
  * Empty input selects defaultIdx.
- * Returns WIZARD_BACK if the user enters 'b' or 'back'.
+ * Returns WIZARD_BACK if the user enters '0', 'b' or 'back' (any letter case).
  */
 /**
  * Count the number of physical terminal rows a printed line occupies.
@@ -591,7 +597,7 @@ export async function numberedSelect(
 
     const trimmed = await promptUser(promptText);
 
-    if (trimmed === "0" || trimmed === "b" || trimmed === "back") {
+    if (isWizardBackInput(trimmed)) {
       return WIZARD_BACK;
     }
 
@@ -870,7 +876,7 @@ export async function selectToolFromCatalog(
       return available[0]!.cmd;
     }
     // #483 UX-M1: back navigation support in tool selection steps
-    if (trimmed === "b" || trimmed === "back" || trimmed === "0") {
+    if (isWizardBackInput(trimmed)) {
       return WIZARD_BACK;
     }
     if (trimmed === "c") {

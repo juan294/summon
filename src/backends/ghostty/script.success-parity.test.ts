@@ -11,7 +11,8 @@ import type { LayoutNode } from "../../tree.js";
  * BE-M2 / SE-L1 success-path guard: every Ghostty script mode, as generated at develop 890db69
  * (src/fixtures/dry-run-ghostty-modes-890db69.txt), must come out unchanged except for two
  * deliberate edits:
- *   - the cleanup trap line (SE-L1 quoting), compared as <TRAP> here and pinned in launch-identity.test.ts;
+ *   - the root pane's typed setup (SE-L1 quoting of the trap, then SE-M2: one sourced setup line instead of the typed
+ *     exports, bootstrap and trap), compared as <ROOT SETUP> here and pinned in script.test.ts and launch-identity.test.ts;
  *   - in --new-window and --new-tab modes only, the BE-M2 rollback mark: the lines that record the
  *     created window or tab id and the outer try that reports it on failure. Default mode (reused
  *     window) gets no rollback lines at all.
@@ -37,13 +38,13 @@ function tree(newWindow: boolean, newTab: boolean) {
 }
 
 const CASES: Array<{ name: string; mode: "default" | "newWindow" | "newTab"; script: () => string }> = [
-  { name: "traditional default", mode: "default", script: () => generateAppleScript(planLayout(), TARGET, null, undefined, "myapp", "echo bye", LAUNCH_ID) },
+  { name: "traditional default", mode: "default", script: () => generateAppleScript(planLayout(), TARGET, null, undefined, "myapp", LAUNCH_ID) },
   { name: "traditional default full untracked", mode: "default", script: () => generateAppleScript(planLayout(getPreset("full")), TARGET) },
-  { name: "traditional default clean-restored", mode: "default", script: () => generateAppleScript(planLayout({ cleanRestoredPanes: true }), TARGET, "/tmp/star.toml", { FOO: "bar" }, "myapp", undefined, LAUNCH_ID) },
-  { name: "traditional new-window", mode: "newWindow", script: () => generateAppleScript(planLayout({ newWindow: true, fullscreen: true }), TARGET, null, undefined, "myapp", "echo bye", LAUNCH_ID) },
-  { name: "traditional new-tab", mode: "newTab", script: () => generateAppleScript(planLayout({ ...getPreset("full"), newTab: true }), TARGET, null, undefined, "myapp", undefined, LAUNCH_ID) },
-  { name: "tree default", mode: "default", script: () => generateTreeAppleScript(tree(false, false), TARGET, null, undefined, "myapp", "echo bye", LAUNCH_ID) },
-  { name: "tree new-window", mode: "newWindow", script: () => generateTreeAppleScript(tree(true, false), TARGET, null, undefined, "myapp", undefined, LAUNCH_ID) },
+  { name: "traditional default clean-restored", mode: "default", script: () => generateAppleScript(planLayout({ cleanRestoredPanes: true }), TARGET, "/tmp/star.toml", { FOO: "bar" }, "myapp", LAUNCH_ID) },
+  { name: "traditional new-window", mode: "newWindow", script: () => generateAppleScript(planLayout({ newWindow: true, fullscreen: true }), TARGET, null, undefined, "myapp", LAUNCH_ID) },
+  { name: "traditional new-tab", mode: "newTab", script: () => generateAppleScript(planLayout({ ...getPreset("full"), newTab: true }), TARGET, null, undefined, "myapp", LAUNCH_ID) },
+  { name: "tree default", mode: "default", script: () => generateTreeAppleScript(tree(false, false), TARGET, null, undefined, "myapp", LAUNCH_ID) },
+  { name: "tree new-window", mode: "newWindow", script: () => generateTreeAppleScript(tree(true, false), TARGET, null, undefined, "myapp", LAUNCH_ID) },
   { name: "tree new-tab", mode: "newTab", script: () => generateTreeAppleScript(tree(false, true), TARGET) },
 ];
 
@@ -79,8 +80,30 @@ function pinned(): Map<string, string> {
   return map;
 }
 
-function normalizeTrap(lines: string[]): string[] {
-  return lines.map((line) => (line.includes("__summon_cleanup()") ? "<TRAP>" : line));
+/**
+ * SE-M2: a tracked root pane used to get typed exports, the bootstrap and the trap; it now gets one line that sources
+ * its setup script (pinned in script.test.ts and launch-identity.test.ts). A run of those typed lines, each an
+ * `input text` plus its Enter, becomes one <ROOT SETUP> line; a run of exports alone (untracked) stays as it is.
+ */
+function collapseRootSetup(lines: string[]): { lines: string[]; collapsed: number } {
+  const SETUP = /^\s*input text "(export |mkdir -p \\"\$HOME\/\.config\/summon\/status|__summon_cleanup\(\)| \[ -r ')/; // R2 K3: the setup line loads the file only when readable
+  const PART = /^\s*input text "( \[ -r '|mkdir -p \\"\$HOME\/\.config\/summon\/status|__summon_cleanup\(\))/;
+  const out: string[] = [];
+  let collapsed = 0;
+  for (let i = 0; i < lines.length;) {
+    let j = i;
+    while (j + 1 < lines.length && SETUP.test(lines[j]!) && /^\s*send key "enter" to /.test(lines[j + 1]!)) j += 2;
+    const run = lines.slice(i, j);
+    if (run.some((line) => PART.test(line))) {
+      out.push("<ROOT SETUP>");
+      collapsed++;
+      i = j;
+    } else {
+      out.push(lines[i]!);
+      i++;
+    }
+  }
+  return { lines: out, collapsed };
 }
 
 /** Remove one exact contiguous run of lines; fails the test when it is absent. */
@@ -98,7 +121,7 @@ describe("Ghostty success-path script parity with develop 890db69 (BE-M2, SE-L1)
     expect([...fixture.keys()]).toEqual(CASES.map((c) => c.name));
   });
 
-  it.each(CASES)("$name: unchanged apart from the trap line and the rollback mark", ({ name, mode, script }) => {
+  it.each(CASES)("$name: unchanged apart from the root pane setup and the rollback mark", ({ name, mode, script }) => {
     let lines = script().split("\n");
     if (mode === "default") {
       expect(lines.join("\n")).not.toContain("summonRollback");
@@ -108,6 +131,9 @@ describe("Ghostty success-path script parity with develop 890db69 (BE-M2, SE-L1)
       expect(lines.slice(-4, -1)).toEqual(ROLLBACK_HANDLER_LINES);
       lines = [...lines.slice(0, -4), ...lines.slice(-1)];
     }
-    expect(normalizeTrap(lines)).toEqual(normalizeTrap(fixture.get(name)!.split("\n")));
+    const current = collapseRootSetup(lines);
+    const pinnedLines = collapseRootSetup(fixture.get(name)!.split("\n"));
+    expect(current.collapsed).toBe(pinnedLines.collapsed);
+    expect(current.lines).toEqual(pinnedLines.lines);
   });
 });

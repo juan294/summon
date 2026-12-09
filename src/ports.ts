@@ -1,14 +1,15 @@
 import { existsSync, readFileSync, statSync, promises as fsPromises } from "node:fs";
 import { join } from "node:path";
-import { readKVFile, listProjects } from "./config.js";
+import { MAX_CONFIG_FILE_BYTES, readKVFromString, listProjects } from "./config.js";
 import { readAllStatuses } from "./status.js";
 import type { ResolvedStatus } from "./status.js";
 import { isLiveState } from "./status-record.js";
 import type { WorkspaceState } from "./status-record.js";
-import { isTrusted } from "./trust.js";
+import { isTrustedContent, readSummonFile, SummonFileRefusedError } from "./trust.js";
 import { getErrorMessage, runPool, IO_CONCURRENCY } from "./utils.js";
 import type { LivePort, LivePortsResult, LivePortsStatus } from "./backends/port.js";
 import { escapeControlChars } from "./ui/sanitize.js";
+import { note } from "./ui/output.js";
 
 export interface PortAssignment {
   port: number;
@@ -61,6 +62,13 @@ function fixedPort(raw: string | undefined): number | undefined {
   return port >= 1 && port <= 65535 ? port : undefined;
 }
 
+/** Why a project's `.summon` was not read, in the refusal's own words (display-safe). */
+function summonSkipReason(error: unknown): string {
+  if (error instanceof SummonFileRefusedError) return error.reason;
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "EACCES" || code === "EPERM" ? "permission denied" : escapeControlChars(getErrorMessage(error));
+}
+
 export async function detectProjectPorts(
   projectName: string,
   projectDir: string,
@@ -69,10 +77,18 @@ export async function detectProjectPorts(
   const assignments: PortAssignment[] = [];
   const seenPorts = new Set<number>();
 
-  // 1. Read .summon env vars (only if the project directory is trusted)
-  const summonFile = join(projectDir, ".summon");
-  if (existsSync(summonFile) && isTrusted(projectDir)) {
-    const config = readKVFile(summonFile);
+  // 1. Read .summon env vars, only if trusted. SE-L1: read once, bounded; the bytes checked are the bytes parsed. A file
+  // that cannot be read or is refused (a FIFO, device or oversized file) gives no ports, and the other projects report.
+  // WB I7: one note says so, for `summon ports` and `summon doctor` alike.
+  let summon: string | null;
+  try {
+    summon = readSummonFile(projectDir);
+  } catch (error) {
+    summon = null;
+    note(`${escapeControlChars(projectName)}: .summon not read (${summonSkipReason(error)}); its port claims are skipped`);
+  }
+  if (summon !== null && isTrustedContent(projectDir, summon)) {
+    const config = readKVFromString(summon);
     for (const envKey of PORT_ENV_KEYS) {
       const port = fixedPort(config.get(`env.${envKey}`));
       if (port !== undefined && !seenPorts.has(port)) {
@@ -88,7 +104,7 @@ export async function detectProjectPorts(
     try {
       // BE-H2 (#591): skip files larger than 1MB to prevent DoS via oversized package.json
       const pkgStat = statSync(pkgPath);
-      if (pkgStat.size <= 1_048_576) {
+      if (pkgStat.size <= MAX_CONFIG_FILE_BYTES) {
         const pkg = JSON.parse(readFileSync(pkgPath, "utf-8")) as {
           scripts?: Record<string, string>;
         };

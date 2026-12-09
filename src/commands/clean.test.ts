@@ -132,6 +132,23 @@ describe("summon clean <project> (plan P17)", () => {
     }
   });
 
+  // U3-F follow-up: an unreadable record is not "no workspace record": the refusal names the fix, as focus does.
+  it("refuses an unreadable record with the replace hint, suggests nothing, probes nothing and keeps the file (exit 2)", async () => {
+    const configDir = join(tmpdir(), `summon-clean-config-${process.pid}`);
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, "projects"), "chapa=/tmp/chapa\n");
+    const raw = JSON.stringify({ ...record(), project: "chpaa", directory: "/tmp/chpaa", pid: "x" });
+    writeFileSync(join(TEST_STATUS_DIR, "chpaa.json"), raw);
+    try {
+      await expect(handleCleanCommand(context(["chpaa"]))).rejects.toThrow("exit:2");
+      expect(errs).toEqual(["summon: error: [chpaa] could not be verified: record unreadable; run summon '/tmp/chpaa' to replace it.\n"]);
+      expect(rex.calls).toEqual([]);
+      expect(readFileSync(join(TEST_STATUS_DIR, "chpaa.json"), "utf-8")).toBe(raw);
+    } finally {
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
+
   it.each([["layers: string", "malformed"], ["layers: [[]]", [[]]]])("a malformed session view (%s) is unverifiable: no kill, exit 2, record untouched", async (_label, layers) => {
     writeStatus(record());
     const malformed = { session_id: SESSION, revision: 1, windows: [{ window_id: WINDOW, layers }] };
@@ -267,6 +284,24 @@ describe("summon clean --orphans <project>", () => {
     expect(existsSync(paths(GEN2).manifest)).toBe(true);
     expect(existsSync(paths(GEN3).pane("editor").file)).toBe(true);
     expect(rex.calls.some((c) => c.op === "kill")).toBe(false);
+  });
+
+  it("prints a launch without a confirmed session as in progress, with no rm command, while the launch lock is held (WB L2)", async () => {
+    const { withFileLockAsync } = await import("../file-lock.js");
+    const { launchLockFile, LAUNCH_LOCK_STALE_MS } = await import("../status-record.js");
+    writeStatus(record());
+    writeLaunchManifest(manifest(GEN2));
+    writeLaunchManifest(manifest(GEN3, { startedAt: "2026-10-29T08:30:00.000Z" }));
+    writePane(GEN3, SESSION2, "half");
+    server({ [SESSION]: [BLOCK] });
+    await withFileLockAsync(launchLockFile("chapa"), () => handleCleanCommand(context(["chapa"], { orphans: true })), { timeoutMs: 1000, staleMs: LAUNCH_LOCK_STALE_MS, timeoutMessage: "lock" });
+    expect(stdout()).toContain(`launch ${GEN2} of [chapa] (started 2026-10-29T08:00:00.000Z, server ${SERVER}): a launch of [chapa] is in progress; left in place.`);
+    expect(stdout()).toContain(`launch ${GEN3} of [chapa] (started 2026-10-29T08:30:00.000Z, server ${SERVER}): a launch of [chapa] is in progress; left in place.`);
+    expect(stdout()).not.toContain("never confirmed");
+    expect(stdout()).not.toContain("rm -f");
+    expect(stderr()).not.toContain("in progress");
+    expect(existsSync(paths(GEN2).manifest)).toBe(true);
+    expect(existsSync(paths(GEN3).pane("editor").file)).toBe(true);
   });
 
   it("closes an empty orphan session and removes its files; leaves one with blocks and prints the kill command", async () => {
@@ -411,6 +446,22 @@ describe("summon clean --orphans <project>", () => {
     expect(existsSync(paths(GEN2).manifest)).toBe(true);
     // Neither form probed the server: a manifest without one is never a candidate, and a legacy record stops the review.
     expect(rex.calls.filter((c) => c.op === "ls").length).toBe(0);
+  });
+
+  // BE-L1 follow-up: with a record file that does not parse, the current launch is unknown; a review could name the
+  // workspace the record belongs to as an earlier launch. It stops with the fix, as a legacy record does.
+  it("an unreadable current record stops the review with the replace hint and probes nothing", async () => {
+    const raw = JSON.stringify({ ...record(), pid: "x" });
+    writeFileSync(join(TEST_STATUS_DIR, "chapa.json"), raw);
+    writeLaunchManifest(manifest(GEN2));
+    writePane(GEN2, SESSION2);
+    server({ [SESSION2]: [BLOCK] });
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stderr()).toBe("summon: note: chapa record unreadable; run summon '/tmp/chapa' to replace it, then review its launches\n");
+    expect(stdout()).toBe("");
+    expect(rex.calls).toEqual([]);
+    expect(existsSync(paths(GEN2).manifest)).toBe(true);
+    expect(readFileSync(join(TEST_STATUS_DIR, "chapa.json"), "utf-8")).toBe(raw);
   });
 
   it("says so when there is nothing to review", async () => {

@@ -13,11 +13,32 @@ vi.mock("./utils.js", async () => {
 
 const fsStore = new Map<string, string>();
 const mockMkdirSync = vi.fn();
-const mockChmodSync = vi.fn();
+const mockWriteFileSync = vi.fn((path: string, content: string, _options?: unknown) => fsStore.set(path, content));
+const mockRenameSync = vi.fn((from: string, to: string) => {
+  fsStore.set(to, fsStore.get(from)!);
+  fsStore.delete(from);
+});
+const enoent = (path: string) => Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
+/** Open descriptors: the index is the fd, the entry the path it was opened on. */
+const openFiles: string[] = [];
+const contentOf = (fd: number) => Buffer.from(fsStore.get(openFiles[fd]!) ?? "");
 vi.mock("node:fs", () => ({
-  existsSync: (path: string) => fsStore.has(path),
+  constants: { O_RDONLY: 0, O_NONBLOCK: 0x4, O_NOCTTY: 0x20000 },
   mkdirSync: (...args: unknown[]) => mockMkdirSync(...args),
-  chmodSync: (...args: unknown[]) => mockChmodSync(...args),
+  writeFileSync: (path: string, content: string, options: unknown) => mockWriteFileSync(path, content, options),
+  renameSync: (from: string, to: string) => mockRenameSync(from, to),
+  unlinkSync: (path: string) => fsStore.delete(path),
+  openSync: (path: string) => {
+    if (!fsStore.has(path)) throw enoent(path);
+    return openFiles.push(path) - 1;
+  },
+  statSync: (path: string) => {
+    if (!fsStore.has(path)) throw enoent(path);
+    return { isFile: () => true, size: Buffer.byteLength(fsStore.get(path)!) };
+  },
+  fstatSync: (fd: number) => ({ isFile: () => true, size: contentOf(fd).length }),
+  readSync: (fd: number, buffer: Buffer, offset: number, length: number, position: number) => contentOf(fd).copy(buffer, offset, position, position + length),
+  closeSync: () => {},
 }));
 
 import {
@@ -32,6 +53,7 @@ import {
 beforeEach(() => {
   vi.clearAllMocks();
   fsStore.clear();
+  openFiles.length = 0;
   resetStarshipCache();
   mockResolveCommand.mockReturnValue(null);
 });
@@ -58,7 +80,8 @@ describe("listStarshipPresets", () => {
     expect(mockExecFileSync).toHaveBeenCalledWith(
       "/usr/local/bin/starship",
       ["preset", "--list"],
-      { encoding: "utf-8" },
+      // BE-L2 (#740): bounded like every other non-interactive spawn (5 s, then SIGKILL).
+      { encoding: "utf-8", timeout: 5000, killSignal: "SIGKILL" },
     );
   });
 
@@ -111,7 +134,7 @@ describe("ensurePresetConfig", () => {
   it("returns cached path when TOML already exists", () => {
     mockResolveCommand.mockReturnValue("/usr/local/bin/starship");
     const expectedPath = getPresetConfigPath("tokyo-night");
-    fsStore.set(expectedPath, "# cached toml");
+    fsStore.set(expectedPath, "# cached toml\n");
     const result = ensurePresetConfig("tokyo-night");
     expect(result).toBe(expectedPath);
     expect(mockExecFileSync).not.toHaveBeenCalled();
@@ -120,30 +143,32 @@ describe("ensurePresetConfig", () => {
   it("generates TOML via starship CLI when cache miss", () => {
     mockResolveCommand.mockReturnValue("/usr/local/bin/starship");
     const expectedPath = getPresetConfigPath("pastel-powerline");
-    mockExecFileSync.mockImplementation(
-      (_cmd: string, args: string[]) => {
-        if (args.includes("-o")) fsStore.set(expectedPath, "# generated toml");
-        return "";
-      },
-    );
+    mockExecFileSync.mockReturnValue("# generated toml\n");
     const result = ensurePresetConfig("pastel-powerline");
     expect(result).toBe(expectedPath);
     expect(mockExecFileSync).toHaveBeenCalledWith(
       "/usr/local/bin/starship",
-      ["preset", "pastel-powerline", "-o", expectedPath],
-      { encoding: "utf-8" },
+      ["preset", "pastel-powerline"],
+      // BE-L2 (#740): the launch path waits on this call, under Rex inside the launch lock.
+      { encoding: "utf-8", timeout: 5000, killSignal: "SIGKILL" },
+    );
+    expect(fsStore.get(expectedPath)).toBe("# generated toml\n");
+  });
+
+  it("names the timeout when starship does not answer in time (BE-L2, #740)", () => {
+    mockResolveCommand.mockReturnValue("/usr/local/bin/starship");
+    mockExecFileSync.mockImplementation(() => {
+      // The shape Node gives a killed execFileSync: code ETIMEDOUT, message "spawnSync <bin> ETIMEDOUT".
+      throw Object.assign(new Error("spawnSync /usr/local/bin/starship ETIMEDOUT"), { code: "ETIMEDOUT" });
+    });
+    expect(() => ensurePresetConfig("slow-preset")).toThrow(
+      'Failed to generate Starship preset "slow-preset": starship did not answer within 5 s',
     );
   });
 
   it("creates STARSHIP_DIR with mode 0o700 if missing", () => {
     mockResolveCommand.mockReturnValue("/usr/local/bin/starship");
-    const expectedPath = getPresetConfigPath("jetpack");
-    mockExecFileSync.mockImplementation(
-      (_cmd: string, args: string[]) => {
-        if (args.includes("-o")) fsStore.set(expectedPath, "# toml");
-        return "";
-      },
-    );
+    mockExecFileSync.mockReturnValue("# toml\n");
     ensurePresetConfig("jetpack");
     expect(mockMkdirSync).toHaveBeenCalledWith(
       expect.stringContaining("starship"),
@@ -161,25 +186,56 @@ describe("ensurePresetConfig", () => {
     );
   });
 
-  it("throws if file not created after CLI call", () => {
+  it("writes no preset file when generation times out, so no later launch reuses a partial one", () => {
+    mockResolveCommand.mockReturnValue("/usr/local/bin/starship");
+    const expectedPath = getPresetConfigPath("half-written");
+    mockExecFileSync.mockImplementation(() => {
+      // starship printed part of the preset, then was killed
+      throw Object.assign(new Error("spawnSync /usr/local/bin/starship ETIMEDOUT"), { code: "ETIMEDOUT", stdout: "# trunc" });
+    });
+    expect(() => ensurePresetConfig("half-written")).toThrow(/did not answer within 5 s/);
+    expect(mockWriteFileSync).not.toHaveBeenCalled();
+    expect([...fsStore.keys()]).toEqual([]);
+    // The next launch generates it.
+    mockExecFileSync.mockReturnValue("# full toml\n");
+    expect(ensurePresetConfig("half-written")).toBe(expectedPath);
+    expect(fsStore.get(expectedPath)).toBe("# full toml\n");
+  });
+
+  it("writes no preset file when starship fails after printing part of it", () => {
+    mockResolveCommand.mockReturnValue("/usr/local/bin/starship");
+    const expectedPath = getPresetConfigPath("broken");
+    mockExecFileSync.mockImplementation(() => {
+      throw Object.assign(new Error("starship error"), { status: 1, stdout: "# partial" });
+    });
+    expect(() => ensurePresetConfig("broken")).toThrow(/Failed to generate Starship preset "broken"/);
+    expect(fsStore.has(expectedPath)).toBe(false);
+    expect([...fsStore.keys()]).toEqual([]);
+  });
+
+  it("throws when starship exits 0 without output", () => {
     mockResolveCommand.mockReturnValue("/usr/local/bin/starship");
     mockExecFileSync.mockReturnValue("");
     expect(() => ensurePresetConfig("ghost-preset")).toThrow(
       /did not produce a config file/,
     );
+    expect([...fsStore.keys()]).toEqual([]);
   });
 
   it("sets 0o600 permissions on generated TOML file", () => {
     mockResolveCommand.mockReturnValue("/usr/local/bin/starship");
     const expectedPath = getPresetConfigPath("tokyo-night");
-    mockExecFileSync.mockImplementation(
-      (_cmd: string, args: string[]) => {
-        if (args.includes("-o")) fsStore.set(expectedPath, "# generated toml");
-        return "";
-      },
-    );
+    mockExecFileSync.mockReturnValue("# generated toml\n");
     ensurePresetConfig("tokyo-night");
-    expect(mockChmodSync).toHaveBeenCalledWith(expectedPath, 0o600);
+    // Written mode 600 to a temporary file, then renamed: the preset is never readable by others at its final path.
+    const [tempPath, content, options] = mockWriteFileSync.mock.calls[0]!;
+    expect(tempPath).not.toBe(expectedPath);
+    expect(tempPath.startsWith(`${expectedPath}.${process.pid}.`)).toBe(true);
+    expect(content).toBe("# generated toml\n");
+    expect(options).toEqual({ mode: 0o600 });
+    expect(mockRenameSync).toHaveBeenCalledWith(tempPath, expectedPath);
+    expect(mockWriteFileSync.mock.invocationCallOrder[0]).toBeLessThan(mockRenameSync.mock.invocationCallOrder[0]!);
+    expect(fsStore.get(expectedPath)).toBe("# generated toml\n");
   });
 
   it("throws for unsafe preset name (defense-in-depth)", () => {

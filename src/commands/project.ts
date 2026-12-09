@@ -1,14 +1,14 @@
 import { existsSync } from "node:fs";
 import {
   addProject,
-  getProject,
   removeProject,
   listProjects,
 } from "../config.js";
 import { withTrustPrompt } from "../trust.js";
 import { promptUser, exitWithUsageHint, PromptCancelled, CANCELLED_EXIT_CODE } from "../utils.js";
-import { fail, note, warn } from "../ui/output.js";
+import { fail, warn } from "../ui/output.js";
 import { unverifiedMessage } from "../status-record.js";
+import { recordedDirectoryConflict } from "../project-directory.js";
 import { parseMenuNumber, projectArgOrExit } from "../validation.js";
 import type { ProjectRow } from "../monitor.js";
 import { validateProjectNameOrExit } from "../validation.js";
@@ -18,6 +18,7 @@ import { expandHome, printProjectSuggestions } from "../cli/resolve-target.js";
 import type { CommandContext } from "./types.js";
 import { escapeControlChars } from "../ui/sanitize.js";
 import { sym } from "../ui/symbols.js";
+import { SUBCOMMAND_NAMES } from "./subcommand-names.js";
 
 /** Compute column widths from actual data lengths (UX-H6). */
 function computeColumnWidths(rows: { name: string }[]): { nameWidth: number } {
@@ -31,17 +32,23 @@ export async function handleAddCommand({ args }: CommandContext): Promise<void> 
     exitWithUsageHint("Usage: summon add <name> <path>");
   }
   validateProjectNameOrExit(name);
+  // UX-L4: dispatch tries subcommands first, so `summon <name>` would run the command. Registering is still allowed.
+  if (SUBCOMMAND_NAMES.has(name)) {
+    warn(`'${name}' is also a summon command, so 'summon ${name}' runs the command; launch this project with 'summon open ${name}'.`);
+  }
   const resolved = expandHome(path);
   const pathExists = existsSync(resolved);
+  // WB M1: the directory is printed with its controls and bidi overrides escaped; the registry keeps it as given.
+  const shown = escapeControlChars(resolved);
   if (!pathExists) {
-    warn(`path does not exist: ${resolved}`);
+    warn(`path does not exist: ${shown}`);
   }
   addProject(name, resolved);
   // UX-M1 (#395): distinguish between clean registration and registration with a warning
   if (pathExists) {
-    console.log(`${sym.ok} Registered: ${name} → ${resolved}`);
+    console.log(`${sym.ok} Registered: ${name} → ${shown}`);
   } else {
-    console.log(`${sym.warn} Registered with warning: ${name} → ${resolved} (path does not exist)`);
+    console.log(`${sym.warn} Registered with warning: ${name} → ${shown} (path does not exist)`);
   }
 }
 
@@ -80,7 +87,8 @@ export async function handleListCommand({ values }: Pick<CommandContext, "values
 
   console.log("Registered projects:");
   for (const [name, path] of projects) {
-    console.log(`  ${name} → ${path}`);
+    // WB M1: the registry is a hand-editable file; names and directories print escaped.
+    console.log(`  ${escapeControlChars(name)} → ${escapeControlChars(path)}`);
   }
 }
 
@@ -108,73 +116,86 @@ async function watchSwitch(project: string): Promise<() => void> {
 /**
  * Focus a live workspace, launch a stopped one, refuse an unknown one: the picker and `open <project>` agree.
  * A launch offers to trust a new or changed `.summon` on a terminal, as a direct launch does (UX-M4).
+ * UX-M1: a dry run takes the same decision and says what a real run would do; only a launch is previewed.
  */
 async function openRow(row: ProjectRow, overrides: CommandContext["overrides"]): Promise<void> {
   const { isLiveState } = await import("../monitor.js");
+  const dryRun = overrides.dryRun === true;
+  const name = escapeControlChars(row.name);
   // Plan P10: an unknown workspace is never launched over or focused.
-  if (row.state === "unknown") {
-    fail(unverifiedMessage(row.name, row.reason));
-    process.exit(2);
-  }
+  if (row.state === "unknown") refuse(escapeControlChars(unverifiedMessage(row.name, row.reason, row.cause ?? "other")), dryRun);
   if (isLiveState(row.state)) {
+    // A running workspace is focused whatever the launch flags say (--new-window included).
+    if (dryRun) {
+      // As focusWorkspace does first: a record from another checkout of the name is refused (v2.2.0 F2, review D1). It
+      // checks the record a real run focuses: after late adoption, the adopted one (R2 K1). The row's own read (without
+      // writing) already resolved that record, so its directory is carried on the row, not read a second time.
+      const recorded = row.recordedDirectory;
+      const conflict = recorded === undefined ? undefined : recordedDirectoryConflict(row.name, recorded, row.directory);
+      if (conflict) refuse(conflict, true);
+      console.log(`${DRY_RUN} a real run switches to [${name}]${row.reason ? ` (${escapeControlChars(row.reason)})` : ""} and launches nothing`);
+      return;
+    }
     // Loaded here so `list`, `add` and `remove` never load the status reader or the record backends (PE-L2).
     const { focusWorkspace } = await import("../workspace-focus.js");
     const armClose = await watchSwitch(row.name);
     const result = focusWorkspace(row.name, undefined, row.directory);
-    if (result.kind !== "focused") { fail(result.reason); process.exit(2); }
-    console.log(`Switched to [${row.name}]`);
+    if (result.kind !== "focused") { fail(escapeControlChars(result.reason)); process.exit(2); }
+    console.log(`Switched to [${name}]`);
     armClose();
     return;
   }
-  await launchProject(row.directory, overrides);
+  // UX-M1: an unregistered recorded row launches under its recorded name (a registered directory keeps its own).
+  await launchProject(row.directory, overrides, row.name);
 }
 
-async function launchProject(directory: string, overrides: CommandContext["overrides"]): Promise<void> {
+/** The prefix of what a dry run of `summon open` says instead of focusing or refusing. */
+const DRY_RUN = "-- summon dry-run:";
+
+/** A refusal (`message` already escaped): the real run's error, or a dry run's prediction of it; both exit 2. */
+function refuse(message: string, dryRun: boolean): never {
+  if (dryRun) console.log(`${DRY_RUN} a real run refuses: ${message}`);
+  else fail(message);
+  process.exit(2);
+}
+
+async function launchProject(directory: string, overrides: CommandContext["overrides"], projectName: string): Promise<void> {
   // AR-M2: only a launch loads the launcher; `list`, `add`, `remove` and a focus do not.
   const { launch } = await import("../launcher.js");
-  await withTrustPrompt(() => launch(directory, overrides));
+  await withTrustPrompt(() => launch(directory, overrides, { projectName }));
 }
 
+/**
+ * UX-M1, WB I1: the status read of a dry run. It reads liveness as `summon open` does (Rex is asked, read-only: `ls`,
+ * `session.view`) and reconciles nothing, so it writes nothing: no adoption, no pane refresh, no end of a launch. Late
+ * adoption is decided all the same and applied in memory (R2 K1), so a launch whose answer was lost shows the row a
+ * real read gives after adopting it. A project with manifests but no record gives one `unknown` row per launch, as a
+ * real read does when late adoption finds nothing.
+ */
+const PREVIEW_READ = { reconcile: false } as const;
+
 export async function handleOpenCommand({ args, overrides }: CommandContext): Promise<void> {
+  // UX-M1, WB I1: a dry run reads the same rows as a real run, Rex included, but reconciles nothing, so it writes nothing.
+  const dryRun = overrides.dryRun === true;
   if (args.length > 0) {
     const target = projectArgOrExit(args, 1, "Usage: summon open [project]");
-    if (overrides.dryRun) {
-      const directory = getProject(target);
-      if (directory !== undefined) return launchProject(directory, overrides);
-    } else {
-      const { loadProjectRow } = await import("../monitor.js");
-      const row = loadProjectRow(target);
-      if (row) return openRow(row, overrides);
-    }
+    const { loadProjectRow } = await import("../monitor.js");
+    const row = dryRun ? loadProjectRow(target, PREVIEW_READ) : loadProjectRow(target);
+    if (row) return openRow(row, overrides);
     fail(`"${target}" is not a registered project. See available: summon list`);
     printProjectSuggestions(target);
     process.exit(1);
   }
 
-  if (overrides.dryRun) {
-    // Listing live rows reconciles records. A preview selects its directory entirely from disk.
-    const { recordedProjectDirectories } = await import("../status.js");
-    const projects = listProjects();
-    const choices = [...projects, ...recordedProjectDirectories().filter(([name]) => !projects.has(name))];
-    if (choices.length === 0) noProjects();
-    console.log("  summon — select a project to preview");
-    console.log("  (registration order; 'summon open' lists running workspaces first, so its numbers can differ)\n");
-    for (const [i, [name, directory]] of choices.entries()) console.log(`  ${i + 1}  ${escapeControlChars(name)} → ${escapeControlChars(directory)}`);
-    const [name, directory] = choices[await pickProjectIndex(choices.length)]!;
-    // A preview cannot know whether it runs, and a launch from its directory uses the name that directory resolves to.
-    if (!projects.has(name)) note(`[${escapeControlChars(name)}] is recorded but not registered: a real run switches to it while it is running, refuses when it cannot be verified, and otherwise launches from ${escapeControlChars(directory)} as previewed.`);
-    return launchProject(directory, overrides);
-  }
-
   const { loadProjectRows, renderRow, isLiveState } = await import("../monitor.js");
 
-  const rows = loadProjectRows();
+  const rows = dryRun ? loadProjectRows(PREVIEW_READ) : loadProjectRows();
   if (rows.length === 0) noProjects();
 
   const activeCount = rows.filter((row) => isLiveState(row.state)).length;
   const { nameWidth } = computeColumnWidths(rows);
   const colPad = " ".repeat(Math.max(0, nameWidth - "name".length));
-  console.log(`  summon — select a project${colPad}  ${activeCount} active / ${rows.length} total\n`);
+  console.log(`  summon — select a project${dryRun ? " to preview" : ""}${colPad}  ${activeCount} active / ${rows.length} total\n`);
   const width = process.stdout.columns || 80;
   const numWidth = String(rows.length).length;
   const prefixWidth = 2 + numWidth + 2; // "  N  "

@@ -55,7 +55,7 @@ function parseArgs(argv) {
  * @param {any} report parsed vitest --reporter=json output
  * @returns {Array<Record<string, any>>}
  */
-export function groupIntoProbes(report) {
+function groupIntoProbes(report) {
   /** @type {Map<string, {statuses: string[], start: number, end: number, failures: string[]}>} */
   const byProbe = new Map();
 
@@ -184,7 +184,7 @@ function main() {
   return 0;
 }
 
-// Only run when invoked directly, so tests can import groupIntoProbes.
+// Only run when invoked directly.
 if (process.argv[1] && process.argv[1].endsWith("build-manifest.mjs")) {
   process.exit(main());
 }

@@ -26,7 +26,7 @@ vi.mock("node:os", async (original) => ({
 }));
 vi.mock("node:child_process", () => child);
 home = fs.mkdtempSync(join(tmpdir(), "summon-monitor-lifecycle-"));
-const { runMonitor, resetGitBranchCache } = await import("./monitor.js");
+const { runMonitor, resetGitBranchCache, VISIBILITY_FALLBACK_DEBUG } = await import("./monitor.js");
 const { resetConfigCache } = await import("./config.js");
 const { resetGitOutputCache } = await import("./utils.js");
 // Match execFile's stdlib custom promisify result, not the generic first callback value.
@@ -132,6 +132,16 @@ function negotiate(mode = 2, visibility = 1) {
   send(`\x1b[?2033;${mode}$y\x1b[?999;${visibility}n`);
 }
 const frames = () => writes.filter((value) => value.includes("\x1b[H"));
+/** UX-L6: the polling fallback keeps the normal footer, with `r refresh` and no protocol wording. */
+function expectPlainFooter() {
+  const last = frames().at(-1) ?? "";
+  expect(last).toContain("r refresh");
+  expect(writes.join("")).not.toContain("Visibility unavailable");
+  expect(writes.join("")).not.toContain("polling");
+}
+
+/** The signals the dashboard handles (WB M4: SIGHUP too). */
+const EXIT_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 describe("real monitor visibility lifecycle", () => {
   it.each([
@@ -139,11 +149,14 @@ describe("real monitor visibility lifecycle", () => {
     ["SIGINT", 130, 2],
     ["SIGTERM", 143, 1],
     ["SIGTERM", 143, 2],
+    // WB M4: a hangup restores the terminal like the other signals and exits 128 + 1.
+    ["SIGHUP", 129, 1],
+    ["SIGHUP", 129, 2],
   ] as const)(
     "%s restores terminal state once and exits %s from original visibility mode %s",
     async (signal, exitCode, mode) => {
       const originalListeners = process.listeners(signal);
-      const originalSignalCounts = ["SIGINT", "SIGTERM"].map(
+      const originalSignalCounts = EXIT_SIGNALS.map(
         (name) => process.listenerCount(name),
       );
       const exit = vi.spyOn(process, "exit").mockImplementation((() => {
@@ -168,7 +181,7 @@ describe("real monitor visibility lifecycle", () => {
       expect(process.stdin.setRawMode).toHaveBeenLastCalledWith(false);
       expect(vi.getTimerCount()).toBe(0);
       expect(process.listeners(signal)).toEqual(originalListeners);
-      ["SIGINT", "SIGTERM"].forEach((name, index) => {
+      EXIT_SIGNALS.forEach((name, index) => {
         expect(process.listenerCount(name)).toBe(originalSignalCounts[index]);
       });
 
@@ -180,9 +193,30 @@ describe("real monitor visibility lifecycle", () => {
     },
   );
 
+  it("SIGHUP on a hung-up terminal still exits 129: a failing write or raw-mode reset never throws (WB M4)", () => {
+    const originalListeners = process.listeners("SIGHUP");
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => {
+      throw new Error("intercepted signal exit");
+    }) as never);
+    start();
+    negotiate(2);
+    const handler = process.listeners("SIGHUP").find((listener) => !originalListeners.includes(listener));
+    expect(handler).toBeDefined();
+    const eio = () => { throw Object.assign(new Error("write EIO"), { code: "EIO" }); };
+    vi.mocked(process.stdout.write).mockImplementation(eio);
+    vi.mocked(process.stdin.setRawMode).mockImplementation(eio);
+
+    // The only throw is the intercepted exit: the restore swallowed the EIO errors.
+    expect(() => handler!("SIGHUP")).toThrow("intercepted signal exit");
+    pending = undefined;
+    expect(exit).toHaveBeenCalledExactlyOnceWith(129);
+    expect(process.stdin.setRawMode).toHaveBeenLastCalledWith(false);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(process.listeners("SIGHUP")).toEqual(originalListeners);
+  });
+
   it("failed focus reentry keeps one signal handler per signal and normal quit removes them", async () => {
-    const signals = ["SIGINT", "SIGTERM"] as const;
-    const originalCounts = signals.map((signal) => process.listenerCount(signal));
+    const originalCounts = EXIT_SIGNALS.map((signal) => process.listenerCount(signal));
     const originalHandlers = process.listeners("SIGINT");
     const exit = vi.spyOn(process, "exit").mockImplementation((() => {
       throw new Error("unexpected stale signal exit");
@@ -196,7 +230,7 @@ describe("real monitor visibility lifecycle", () => {
     await vi.dynamicImportSettled();
     await settle();
     expect(writes.join("")).toContain("Focus failed");
-    signals.forEach((signal, index) => {
+    EXIT_SIGNALS.forEach((signal, index) => {
       expect(process.listenerCount(signal)).toBe(originalCounts[index]! + 1);
     });
     oldHandler!("SIGINT");
@@ -205,7 +239,7 @@ describe("real monitor visibility lifecycle", () => {
     send(" ");
     send("q");
     await pending;
-    signals.forEach((signal, index) => {
+    EXIT_SIGNALS.forEach((signal, index) => {
       expect(process.listenerCount(signal)).toBe(originalCounts[index]);
     });
   });
@@ -277,7 +311,7 @@ describe("real monitor visibility lifecycle", () => {
     send("\x1b[?999;2n");
     await vi.advanceTimersByTimeAsync(30_500);
     expect(writes).toContain("\x1b[?2033l");
-    expect(writes.join("")).toContain("Visibility unavailable");
+    expectPlainFooter();
     readSpy.mockClear();
     await vi.advanceTimersByTimeAsync(3000);
     expect(readSpy).toHaveBeenCalled();
@@ -428,10 +462,66 @@ describe("real monitor visibility lifecycle", () => {
     send(" ");
     expect(frames().at(-1)).toContain("summon status");
   });
+  it("UX-L6: the polling fallback is explained in the ? help, not in the footer", async () => {
+    start();
+    send("?");
+    expect(frames().at(-1)).not.toContain("Auto-refresh: every 3s, also while the monitor is hidden");
+    send(" ");
+    await vi.advanceTimersByTimeAsync(500);
+    expectPlainFooter();
+    send("?");
+    expect(frames().at(-1)).toContain("Key bindings");
+    expect(frames().at(-1)).toContain("Auto-refresh: every 3s, also while the monitor is hidden");
+  });
+  // B1: the Ghostty native E2E child detects a fallback by this exact SUMMON_DEBUG text on stderr (src/e2e/ghostty-native.test.ts).
+  describe("fallback debug signal", () => {
+    let stderr: string[];
+    beforeEach(() => {
+      stderr = [];
+      vi.spyOn(process.stderr, "write").mockImplementation((data) => { stderr.push(String(data)); return true; });
+    });
+    const signals = () => stderr.filter((text) => text.includes(VISIBILITY_FALLBACK_DEBUG)).length;
+    it.each([
+      ["no reply to the mode query", async () => { await vi.advanceTimersByTimeAsync(500); }],
+      ["mode not supported", async () => { send("\x1b[?2033;0$y"); await settle(); }],
+      ["no visibility report after enable", async () => { send("\x1b[?2033;2$y"); await vi.advanceTimersByTimeAsync(500); }],
+      ["watchdog unanswered while hidden", async () => { negotiate(2, 2); await vi.advanceTimersByTimeAsync(30_500); }],
+    ])("is written once on fallback (%s)", async (_case, drive) => {
+      vi.stubEnv("SUMMON_DEBUG", "1");
+      start();
+      await drive();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(signals()).toBe(1);
+    });
+    it("is not written when negotiation succeeds", async () => {
+      vi.stubEnv("SUMMON_DEBUG", "1");
+      start();
+      negotiate();
+      await vi.advanceTimersByTimeAsync(3500);
+      expect(signals()).toBe(0);
+    });
+    // U3-3 review R1: the line lands on the alternate screen under the frame, so the next frame repaints in full.
+    it.each([["1", true], ["", false]])("SUMMON_DEBUG=%j: the next refresh repaints in full: %s", async (debug, cleared) => {
+      vi.stubEnv("SUMMON_DEBUG", debug);
+      start();
+      send("\x1b[?2033;0$y");
+      await settle();
+      expect(signals()).toBe(debug ? 1 : 0);
+      const mark = writes.length;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(writes.slice(mark).join("").includes("\x1b[H\x1b[2J")).toBe(cleared);
+    });
+    it("is not written without SUMMON_DEBUG (nothing on the user's stderr)", async () => {
+      vi.stubEnv("SUMMON_DEBUG", "");
+      start();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(signals()).toBe(0);
+    });
+  });
   it("negotiation timeout falls back, ignores late reports and retains polling", async () => {
     start();
     await vi.advanceTimersByTimeAsync(500);
-    expect(writes.join("")).toContain("Visibility unavailable");
+    expectPlainFooter();
     send("\x1b[?999;2n");
     readSpy.mockClear();
     await vi.advanceTimersByTimeAsync(3000);

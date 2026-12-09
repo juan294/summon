@@ -9,7 +9,8 @@ import { createRexCli, resolveBlockSession } from "./cli.js";
 import { SESSION_GONE, focusRex, inspectRex, sessionListings, sessionState, titleRex, viewBlockIds, viewSession } from "./status.js";
 import type { SessionListings, SessionView } from "./status.js";
 import type { RexIdentity } from "./types.js";
-import { adoptDeps, adoptOrphans, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, withRecoveryCommand } from "./launch.js";
+import { adoptDeps, adoptOrphans, earlierSessionFate, launchLockOnce, leftForLock, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, withRecoveryCommand } from "./launch.js";
+import type { LaunchLockHold } from "./launch.js";
 import { endRexLaunch } from "./reconcile.js";
 import { requireRexBinary, rexBinaryPath, rexCommandGate } from "./read.js";
 import type { RexCommandGate } from "./read.js";
@@ -26,21 +27,21 @@ const LIMITATION = "Rex has no conditional destroy: anything added to it after t
 
 /** The pre-flight for a Rex status (the record port is chosen from a Rex record, so a status is always present). */
 function gateOf(project: string, status: ResolvedStatus | null): RexCommandGate {
-  if (!status) return { ok: false, failure: { kind: "unavailable", code: "missing", reason: unverifiedMessage(project, "nothing is recorded") } };
+  if (!status) return { ok: false, failure: { kind: "unavailable", code: "missing", reason: unverifiedMessage(project, "nothing is recorded", "rex") } };
   return rexCommandGate(project, status);
 }
 
 /** `summon inspect` for a Rex record: block ids instead of terminal ids; the tty is never available. */
-function inspectRexWorkspace(project: string, status: ResolvedStatus | null, json: boolean): void {
-  const gate = gateOf(project, status);
+function inspectRexWorkspace(project: string, status: ResolvedStatus, json: boolean): void {
+  const gate = rexCommandGate(project, status);
   const inspected = gate.ok
-    ? inspectRex(gate.cli, gate.identity, status?.panes ?? [], project, gate.liveBlocks)
+    ? inspectRex(gate.cli, gate.identity, status.panes, project, gate.liveBlocks)
     : { availability: "unavailable" as const, reason: gate.failure.reason, panes: [] };
   const available = inspected.availability === "available";
   const reason = inspected.reason;
   const result = {
     project,
-    state: status?.state ?? "unknown",
+    state: status.state,
     backend: "rex",
     availability: available ? "available" : "unavailable",
     ...(reason ? { reason } : {}),
@@ -97,7 +98,7 @@ function closeRex(project: string, record: Parameters<WorkspaceBackend["close"]>
   const cli = createRexCli(requireRexBinary(), identity.server);
   const state = sessionState(cli, identity, project);
   if (state.state === "unknown") {
-    fail(unverifiedMessage(project, state.reason));
+    fail(unverifiedMessage(project, state.reason, "rex"));
     process.exit(2);
   }
   if (state.reason === SESSION_GONE) {
@@ -110,7 +111,7 @@ function closeRex(project: string, record: Parameters<WorkspaceBackend["close"]>
   // names the live panes for a refusal or confirms the session is still empty (P17: small window, not zero).
   const recheck = viewSession(cli, identity.sessionId);
   if (!recheck.ok) {
-    fail(unverifiedMessage(project, recheck.reason));
+    fail(unverifiedMessage(project, recheck.reason, "rex"));
     process.exit(2);
   }
   const names = liveNames(identity, recheck.view);
@@ -131,7 +132,7 @@ function closeRex(project: string, record: Parameters<WorkspaceBackend["close"]>
 }
 
 /** `--orphans`: what to say and do about one launch that is not the current record's (one `ls` per server). */
-function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | null, binary: string, listings: SessionListings): string {
+function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | null, binary: string, listings: SessionListings, lock: () => LaunchLockHold): string {
   const id = manifest.launchId;
   const paths = launchArtifactPaths(project, id);
   const rootName = manifest.paneOrder[0];
@@ -140,7 +141,12 @@ function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | n
   const root = rootName === undefined ? "malformed" : readPaneFile(paths.pane(rootName).file, lookup);
   const where = `launch ${id} of [${project}] (started ${manifest.startedAt}, server ${manifest.server ?? "none"})`;
   if (root === "unresolved") return `${where}: the session owning the root block could not be verified; left in place.`;
-  if (root === "absent" || root === "malformed" || root === "block-gone" || readPaneMapping(manifest, root, lookup).malformed.length > 0) {
+  const unconfirmed = typeof root === "string" || readPaneMapping(manifest, root, lookup).malformed.length > 0;
+  // WB L2: a launch of the project holds its lock and may be this one: never offer to remove its files meanwhile (nor
+  // while the lock cannot be read, R2 K5).
+  const hold = unconfirmed ? lock() : undefined;
+  if (hold && hold.kind !== "free") return `${where}: ${leftForLock(`[${project}]`, hold)}.`;
+  if (unconfirmed) {
     const files = launchArtifactFiles(project, id, manifest.paneOrder);
     const present = launchFileList(files).filter((file) => existsSync(file));
     const reason = root === "absent" ? "never confirmed its session"
@@ -148,8 +154,9 @@ function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | n
     return withRecoveryCommand(`${where}: ${reason}; left in place as evidence.`, `rm -f ${present.map((file) => shellQuote(file)).join(" ")}`);
   }
   if (!manifest.server || !cli) return `${where}: manifest names no server; left in place.`;
-  const listed = listings.of(cli);
-  if (!listed.ok) return `${where}: server unreachable (${listed.reason}); left in place.`;
+  // BE-M1: never decide "gone" from a listing taken before this launch's pane file was read, nor while a launch is in progress.
+  const fate = earlierSessionFate(project, listings, cli, root.sessionId, lock);
+  if (fate.kind === "unlisted") return `${where}: server unreachable (${fate.reason}); left in place.`;
   /** The line for a removal; `tail` (the P17 limitation) comes before a recovery command, which is always last. */
   const removed = (done: string, tail = ""): string => {
     const removal = removeOrphanLaunch(project, gen, manifest);
@@ -159,10 +166,11 @@ function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | n
     if (removal.failures.length > 0) return `${where}: ${done}; a file could not be removed (${removal.failures[0]}); the manifest is kept, run summon clean --orphans again.${tail}`;
     return `${where}: ${done}; files removed.${tail}`;
   };
-  if (!listed.sessions.some((s) => s.sessionId === root.sessionId)) return removed("its Rex session is gone");
-  const viewed = viewSession(cli, root.sessionId);
-  if (!viewed.ok) return viewed.kind === "not-found" ? removed("its Rex session is gone") : `${where}: session could not be read (${viewed.reason}); left in place.`;
-  const blocks = viewBlockIds(viewed.view).size;
+  // A launch in progress may own the session (BE-M1): its files stay until the lock is released, expires or its owner dies.
+  if (fate.kind === "in-progress") return `${where}: ${leftForLock(`[${project}]`, fate.hold)}.`;
+  if (fate.kind === "gone") return removed("its Rex session is gone");
+  if (fate.kind === "unreadable") return `${where}: session could not be read (${fate.reason}); left in place.`;
+  const blocks = viewBlockIds(fate.view).size;
   if (blocks > 0) return `${where}: Rex session ${root.sessionId} still has ${blocks} block${blocks === 1 ? "" : "s"}; close it yourself with: rex -S ${shellQuote(manifest.server)} kill ${root.sessionId}`;
   const killed = cli.call("kill", ["kill", root.sessionId], { timeoutMs: 10_000 });
   if (!killed.ok) return `${where}: could not close its empty Rex session ${root.sessionId} (${killed.reason}); left in place.`;
@@ -189,9 +197,9 @@ export const RexWorkspace: WorkspaceBackend = {
   },
 
   title(project, status, scope, operation, pane) {
-    const gate = gateOf(project, status);
+    const gate = rexCommandGate(project, status);
     if (!gate.ok) return gate.failure;
-    return titleRex(gate.cli, gate.identity, status?.panes ?? [], project, scope, operation, pane);
+    return titleRex(gate.cli, gate.identity, status.panes, project, scope, operation, pane);
   },
 
   /** A Ghostty launch over a live Rex session of the same project replaces the record; the session stays (plan §6). */
@@ -217,11 +225,13 @@ export const RexWorkspace: WorkspaceBackend = {
   reviewLaunches(project, current) {
     const binary = requireRexBinary();
     const listings = sessionListings();
+    // WB L2 / BE-M1: the project's launch lock is read at most once for the whole review.
+    const lock = launchLockOnce(project);
     let reviewed = 0;
     for (const manifest of listLaunchManifests(project)) {
       if (manifest.launchId === current) continue;
       reviewed += 1;
-      out(reviewOrphan(project, manifest, current, binary, listings));
+      out(reviewOrphan(project, manifest, current, binary, listings, lock));
     }
     return reviewed;
   },

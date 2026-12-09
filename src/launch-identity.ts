@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { STATUS_DIR } from "./paths.js";
 import { atomicWrite, debugLog, confinedPath, CONTROL_CHARS_RE, SUMMON_WORKSPACE_ENV } from "./utils.js";
@@ -10,6 +10,8 @@ export { clearSelfInvocation, registerSelfInvocation } from "./self.js";
 import { isBackendId } from "./backend-detect.js";
 import type { BackendId } from "./backend-detect.js";
 import { PANE_NAME_RE } from "./tree.js";
+import { ENV_KEY_RE } from "./validation.js";
+import { escapeControlChars } from "./ui/sanitize.js";
 
 /**
  * Per-launch identity and artifacts (plan P12, P13).
@@ -50,6 +52,8 @@ export interface LaunchArtifactPaths {
   pid: string;
   /** Holds the launch id; written by the bootstrap, removed by the trap. */
   active: string;
+  /** Ghostty root-pane setup script: exports, bootstrap and trap; written 0600 by the launch, removed by its first line (SE-M2). */
+  setup: string;
   /** Per-pane `<session ID>\n<REX_BLOCK>\n` file and its atomic-publication temp name. */
   pane(name: string): { file: string; tmp: string };
 }
@@ -67,6 +71,7 @@ export function launchArtifactPaths(project: string, launchId: string): LaunchAr
     manifest: join(dir, `${launchId}.json`),
     pid: join(dir, `${launchId}.pid`),
     active: join(dir, `${launchId}.active`),
+    setup: join(dir, `${launchId}.setup`),
     pane(name: string) {
       const file = confinedPath(dir, `${launchId}.pane.${name}`, "pane");
       return { file, tmp: `${file}.tmp` };
@@ -76,7 +81,7 @@ export function launchArtifactPaths(project: string, launchId: string): LaunchAr
 
 /** The files a launch generation may own, grouped by what they prove (see `removeLaunchFileSet`). */
 export interface LaunchFileSet {
-  /** The liveness sidecars (pid, active marker). */
+  /** The liveness sidecars (pid, active marker) and the Ghostty setup script. */
   liveness: string[];
   /** Rex pane files and their temp names, except the root pane's file. */
   panes: string[];
@@ -86,12 +91,15 @@ export interface LaunchFileSet {
   token?: string;
 }
 
-/** Every file a launch generation may own: the liveness sidecars, and (Rex) the pane files, the manifest and the token. */
+/**
+ * Every file a launch generation may own: the liveness sidecars and the Ghostty root pane's setup script (it holds no proof
+ * and goes whenever the sidecars go), and (Rex) the pane files, the manifest and the token.
+ */
 export function launchArtifactFiles(project: string, launchId: string, paneOrder: readonly string[]): LaunchFileSet {
   const paths = launchArtifactPaths(project, launchId);
   const [rootName] = paneOrder;
   return {
-    liveness: [paths.pid, paths.active],
+    liveness: [paths.pid, paths.active, paths.setup],
     panes: paneOrder.flatMap((name, i) => (i === 0 ? [paths.pane(name).tmp] : [paths.pane(name).file, paths.pane(name).tmp])),
     manifest: paths.manifest,
     token: rootName === undefined ? undefined : paths.pane(rootName).file,
@@ -133,12 +141,29 @@ export function buildEnvVarsList(
  */
 export function typedPath(path: string): string {
   if (CONTROL_CHARS_RE.test(path)) {
-    throw new Error(`Path contains a control character and cannot be typed into a terminal safely: ${JSON.stringify(path)}`);
+    // JSON.stringify escapes C0 controls but not C1 or bidi characters; escape those too for display.
+    throw new Error(`Path contains a control character and cannot be typed into a terminal safely: ${escapeControlChars(JSON.stringify(path))}`);
   }
   return path;
 }
 
-// --- Shell fragments (typed into the root pane; `$HOME` resolves inside the shell) ---
+// --- Login shell (both backends) ---
+
+const FALLBACK_LOGIN_SHELL = "/bin/zsh";
+
+/** `$SHELL` when it is an absolute existing path, else `/bin/zsh`. */
+export function resolveLoginShell(env: NodeJS.ProcessEnv = process.env, exists: (path: string) => boolean = existsSync): string {
+  const shell = env["SHELL"];
+  if (shell && shell.startsWith("/") && exists(shell)) return shell;
+  return FALLBACK_LOGIN_SHELL;
+}
+
+/** Whether the shell fragments for a login shell use the fish form (both backends use this one rule). */
+export function isFishShell(loginShell: string): boolean {
+  return loginShell.endsWith("/fish");
+}
+
+// --- Shell fragments (Ghostty sources them from the root pane's setup file, Rex evals them from an environment value; `$HOME` resolves inside the shell) ---
 //
 // Every interpolating line in this section is checked by src/shell-escape.lint.test.ts
 // (shell-fragment region rule): user text goes through shellDoubleQuote or shellQuote, pane names are
@@ -216,7 +241,7 @@ export function paneFileLine(project: string, launchId: string, paneName: string
 
 export interface CleanupTrapOptions {
   fish?: boolean;
-  /** Trusted shell fragment from validated config; inlined, never quoted. */
+  /** Trusted shell fragment from validated config; run in the pane's own shell through `eval` of one single-quoted argument. */
   onStop?: string;
   targetDir?: string;
   layout?: string;
@@ -228,11 +253,21 @@ export interface CleanupTrapOptions {
  * record and the legacy `<project>.active`/`.pid` paths are never named here (P12).
  *
  * SE-L1: the trap runs inside the root pane with the project directory as cwd and the pane's
- * login environment. That shell is interactive, so history expansion is on: the paths in this
- * line are single-quoted, and paths with control characters are refused (typedPath). `onStop`
- * comes from a trusted `.summon` file (trust gate) and has passed confirmDangerousCommands; it is inlined as a shell fragment so pipes and redirects work, and
- * its output goes to the cleanup log, never to the terminal. escapeAppleScript is applied by
- * the AppleScript emitter at the outer boundary.
+ * login environment. The paths in this line are single-quoted, and paths with control characters
+ * are refused (typedPath). `onStop` comes from a trusted `.summon` file (trust gate) and has passed
+ * confirmDangerousCommands. It runs
+ * in the pane's own shell, so the user's functions and aliases stay available, through `eval` of one
+ * single-quoted argument: the whole hook (pipes, `;`, redirects) is one command for the guard and
+ * the log redirect. Nothing types this line into an interactive shell (Ghostty sources it from a
+ * file, Rex evals it from an environment value), so history expansion never applies; the quoting
+ * also keeps `!` literal where a test types it. Its output goes to the cleanup log, never to the terminal.
+ *
+ * BE-M2: on a hangup the bash/zsh trap runs twice in the same shell (HUP, then EXIT). The second run
+ * repairs a first run cut short, so the removal and the snapshot stay repeatable, but on-stop runs
+ * only in the first: that run sets the shell variable `__summon_onstop` before it starts the hook.
+ * The guard lives in the shell, so nothing outside it (a status read that removes this launch's
+ * files between the two runs) can re-arm it. A hook killed mid-run is not run again. The fish
+ * function erases itself, so it runs once anyway.
  *
  * The trap runs after `rex kill` or a window close, when the pane's pty is already hung up. Node
  * aborts at startup when a standard descriptor is such a pty (PlatformInit saves the tty modes of
@@ -258,7 +293,9 @@ export function cleanupTrapLine(project: string, launchId: string, options: Clea
   if (options.onStop) {
     parts.push(`: >> ${shellLogFile(project)}`);
     parts.push(`chmod 600 ${shellLogFile(project)}`);
-    parts.push(`${options.onStop} </dev/null >> ${shellLogFile(project)} 2>&1`); // lint-allow-escape: onStop is a trusted command fragment from validated config (SE-L1 above)
+    const hook = `eval ${shellQuote(options.onStop, options.fish)} </dev/null >> ${shellLogFile(project)} 2>&1`;
+    // BE-M2: bash/zsh run the trap twice; the guard, set before the hook starts, lets only the first run start it.
+    parts.push(options.fish ? hook : `[ -n "\${__summon_onstop-}" ] || { __summon_onstop=1; ${hook}; }`); // lint-allow-escape: hook is the checked line above; the rest is fixed text
   }
 
   if (options.targetDir) {
@@ -276,6 +313,70 @@ export function cleanupTrapLine(project: string, launchId: string, options: Clea
     return `function __summon_cleanup --on-event fish_exit --on-signal HUP; functions -e __summon_cleanup; ${parts.join("; ")}; end`; // lint-allow-escape: same checked cleanup commands in fish function syntax
   }
   return `__summon_cleanup() { ${parts.join("; ")}; }; trap '__summon_cleanup' EXIT HUP`; // lint-allow-escape: composition of the individually checked parts above
+}
+
+/** One `KEY=VALUE` pair of buildEnvVarsList as an export line; the key is an identifier (ENV_KEY_RE), the value single-quoted. */
+export function exportLine(envVar: string, fish = false): string {
+  const eqIdx = envVar.indexOf("=");
+  const key = envVar.slice(0, eqIdx);
+  // The message names the key only: the value may be a secret.
+  if (eqIdx < 0 || !ENV_KEY_RE.test(key)) throw new Error("Invalid environment variable: " + JSON.stringify(eqIdx < 0 ? "(no =)" : key));
+  const value = envVar.slice(eqIdx + 1);
+  return fish ? `set -gx ${key} ${shellQuote(value, true)}` : `export ${key}=${shellQuote(value)}`;
+}
+
+/**
+ * The Ghostty root pane's setup script for a launch: the workspace environment, the bootstrap and the cleanup trap, in
+ * the login shell's form (BE-M3). SE-M2: the root pane is an existing shell, so its workspace setup is sourced from this
+ * per-launch script instead of typed: the environment values never reach the shell's history, and the long bootstrap
+ * and trap lines never cross a terminal's input queue. Its first line removes the file (the shell has it open), so it
+ * lasts only until the root pane starts reading it.
+ */
+export function ghosttyRootSetup(input: {
+  projectName: string;
+  launchId: string;
+  targetDir: string;
+  onStop: string | undefined;
+  envVars: Record<string, string> | undefined;
+  starshipConfigPath: string | null;
+  /** The launch's layout label (the record's `layout`); the trap's snapshot records it (WB L4). */
+  layoutLabel: string;
+  loginShell?: string;
+}): string {
+  const { projectName: project, launchId } = input;
+  const fish = isFishShell(input.loginShell ?? resolveLoginShell());
+  return [
+    `rm -f ${shellQuote(typedPath(launchArtifactPaths(project, launchId).setup), fish)}`,
+    ...buildEnvVarsList(input.starshipConfigPath, input.envVars, project).map((envVar) => exportLine(envVar, fish)),
+    bootstrapLine(project, launchId, fish),
+    cleanupTrapLine(project, launchId, { onStop: input.onStop, targetDir: input.targetDir, layout: input.layoutLabel, fish }),
+    "",
+  ].join("\n");
+}
+
+/**
+ * The one fixed line typed into the Ghostty root pane to run its setup script; the leading space keeps it out of
+ * history where the shell ignores such lines. R2 K3: it loads the file only when it is readable, so a pane abandoned
+ * by an interrupted launch (which removed the file) prints nothing instead of a "no such file" error.
+ */
+export function rootSetupLine(project: string, launchId: string, fish = false): string {
+  const path = typedPath(launchArtifactPaths(project, launchId).setup);
+  return fish
+    ? ` test -r ${shellQuote(path, true)}; and source ${shellQuote(path, true)}`
+    : ` [ -r ${shellQuote(path)} ] && . ${shellQuote(path)}`;
+}
+
+/** Write the root pane's setup script, readable by its owner only, in the launch directory (mode 700). */
+export function writeRootSetup(project: string, launchId: string, content: string): void {
+  const paths = launchArtifactPaths(project, launchId);
+  mkdirSync(paths.dir, { recursive: true, mode: 0o700 });
+  chmodSync(paths.dir, 0o700);
+  atomicWrite(paths.setup, content, { mode: 0o600 });
+}
+
+/** Remove a setup script the root pane never ran (failed launch); a missing file is fine. */
+export function removeRootSetup(project: string, launchId: string): void {
+  rmSync(launchArtifactPaths(project, launchId).setup, { force: true });
 }
 
 // --- Launch manifest (Rex only; written before session.create, P13) ---
@@ -386,6 +487,14 @@ export function readLaunchManifest(project: string, launchId: string): LaunchMan
   return readManifestFile(launchArtifactPaths(project, launchId).manifest, launchId);
 }
 
+/** The launch ids in launch-directory file names (launchesDir) that end in `suffix`, such as `.json` or `.pid`, in the given order. */
+export function launchIdsOf(names: readonly string[], suffix: string): string[] {
+  return names.flatMap((name) => {
+    const launchId = name.endsWith(suffix) ? name.slice(0, -suffix.length) : "";
+    return isLaunchId(launchId) ? [launchId] : [];
+  });
+}
+
 /** Every valid manifest of a project, oldest first. */
 export function listLaunchManifests(project: string): LaunchManifest[] {
   const dir = launchesDir(project);
@@ -396,10 +505,8 @@ export function listLaunchManifests(project: string): LaunchManifest[] {
     return [];
   }
   const manifests: LaunchManifest[] = [];
-  for (const name of names) {
-    const match = /^(.+)\.json$/.exec(name);
-    if (!match || !isLaunchId(match[1])) continue;
-    const manifest = readManifestFile(join(dir, name), match[1]);
+  for (const launchId of launchIdsOf(names, ".json")) {
+    const manifest = readManifestFile(join(dir, `${launchId}.json`), launchId);
     if (manifest) manifests.push(manifest);
   }
   return manifests.sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));

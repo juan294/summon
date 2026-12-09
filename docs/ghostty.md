@@ -14,6 +14,10 @@ Summon also runs workspaces in Rex (beta). The backend is detected from the term
 
 Capabilities come from the installed scripting dictionary, action list and terminal replies. A version number alone does not establish support or permission. New explicit commands return 0 on success, 1 for invalid usage/input, and 2 for an unavailable target or capability.
 
+## Login shells
+
+Summon types into the first pane of a Ghostty workspace, because that pane is a shell that already runs. It types one line that loads a private per-launch setup file (the workspace environment, the liveness files and the cleanup trap) and then the `cd` and the pane's command. The syntax follows your login shell, chosen by the same rule as under Rex: `$SHELL` when it is an existing absolute path, else zsh. A shell whose path ends in `/fish` gets the fish form; every other shell gets the bash and zsh form. If Ghostty's `command` setting starts a different shell than `$SHELL`, set `SHELL` to match. The fish form is checked as generated text only; it has not yet been run in a real fish session under Ghostty. The setup file removes itself when the shell reads it. If the pane closes before that, `summon clean` or `summon clean --orphans` removes the file once it is older than ten minutes, also for the current launch. The typed line loads the file only when the file can be read: ` [ -r '<path>' ] && . '<path>'` in bash and zsh, ` test -r '<path>'; and source '<path>'` in fish. A launch interrupted while its script runs (Ctrl+C, SIGINT, SIGTERM or SIGHUP, sent to the process group or only to the `summon` process, for example SIGHUP when the terminal that runs `summon` closes) stops the script at once (osascript gets SIGTERM, then SIGKILL after 0.5 s), removes the file and then ends by that signal; it closes nothing it opened. If the script had already typed the line into a root pane in another window or tab (for example one that `--new-window` opened), that abandoned pane prints no error, because the file is gone, and runs without the workspace variables and the cleanup trap; close it by hand. A signal that arrives after the script finished successfully does not stop the launch: the workspace is recorded, the file stays for the root shell, and then Summon ends by that signal. `--dry-run` shows the content of the file after the script as comment lines, under `-- Root pane setup file: a real launch writes these lines to <path> (mode 600), the root pane sources it and its first line removes it; a dry run writes nothing.`, with control characters escaped.
+
 ## Diagnose effective configuration
 
 ```bash
@@ -65,6 +69,20 @@ Titles accept ordinary Unicode and emoji up to 256 codepoints. Empty `--set`, co
 
 A mutation is confirmed by reading the resulting override. If the outcome is unknown after a timeout, read the title before retrying; Summon does not automatically repeat the mutation. Unsupported properties and missing targets exit 2 without a guessed selection.
 
+## Clear restored panes
+
+When Ghostty restores a multi-pane tab from a previous session, a launch from that tab builds the new layout inside the first pane. To close the other panes first, enable clean for one launch or for every launch:
+
+```bash
+summon <project> --clean     # this launch
+summon set clean true        # every launch
+summon <project> --no-clean  # skip it once when enabled in config
+```
+
+Clean is off by default. When enabled, Summon counts the panes in the front window's selected tab, prints `Clearing <n> stale panes from previous session...` and closes every pane except the first. It does nothing inside a running Summon workspace (`SUMMON_WORKSPACE` is set), with `--new-window`, or when the tab has one pane. A dry run skips the pane count and shows the close step only for an explicit `--clean`. Rex ignores clean.
+
+A program in a closed pane, such as LazyGit or vim, receives SIGHUP. Save your work before launching with clean from a restored tab.
+
 ## Optional detach binding
 
 ```bash
@@ -84,7 +102,7 @@ After installing the snippet and its activation binding in your Ghostty config, 
 
 The interactive monitor negotiates terminal visibility reports. A reported hidden state pauses regular status reads, PID/Git work and frames while input remains responsive. A visible report refreshes the current state immediately. Unknown visibility is treated as visible.
 
-If reporting is unsupported or replies are lost, the monitor returns to normal three-second polling and displays a fallback notice. A bounded watchdog also recovers from a lost visible report. Help/error overlays are not dismissed by protocol replies, and leaving the monitor restores the visibility mode it changed.
+If reporting is unsupported or replies are lost, the monitor returns to normal three-second polling. The footer does not change; the `?` help adds a line saying that the monitor refreshes every 3 seconds, also while it is hidden, and `SUMMON_DEBUG=1` logs the fallback to stderr. A bounded watchdog also recovers from a lost visible report. Help/error overlays are not dismissed by protocol replies, and leaving the monitor restores the visibility mode it changed.
 
 To use ordinary polling explicitly:
 
@@ -100,12 +118,11 @@ Validation distinguishes deterministic behavior from native observations. A 30-s
 
 Ghostty 1.4 adds `ghostty +ssh`. Summon passes this explicit pane command through its existing command handling; it does not replace ordinary `ssh` commands automatically. `dev-host` below is an example SSH alias, not a host contacted during validation.
 
-For a local editor, plain sidebar and remote shell pane, put this in the project's `.summon`:
+For a local editor and a remote shell pane, put this in the project's `.summon` (an empty `sidebar=` counts as unset, so the machine config or the default `lazygit` applies; pass `--sidebar ""` for a plain-shell sidebar on one launch):
 
 ```ini
 layout=cli
 editor=vi
-sidebar=
 shell=ghostty +ssh -- dev-host
 ```
 

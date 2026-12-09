@@ -26,10 +26,23 @@ vi.mock("node:fs", () => ({
   }),
 }));
 
-vi.mock("./trust.js", () => ({
-  assertTrusted: vi.fn(),
-  assertTrustedContent: vi.fn(),
-}));
+// SE-L1: readSummonFile serves the mocked readFileSync content (null for ENOENT); trust.file.test.ts reads real files.
+vi.mock("./trust.js", async () => {
+  const fs = await import("node:fs");
+  return {
+    assertTrusted: vi.fn(),
+    assertTrustedContent: vi.fn(),
+    SummonFileRefusedError: class SummonFileRefusedError extends Error {},
+    readSummonFile: (dir: string) => {
+      try {
+        return fs.readFileSync(`${dir}/.summon`, "utf-8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      }
+    },
+  };
+});
 
 const { resolveConfig, optsToConfigMap, readTrustedSummonFile } = await import("./config-resolve.js");
 const { listConfig, listProjects } = await import("./config.js");
@@ -406,6 +419,37 @@ describe("env var collection (#108)", () => {
     expect(result.envVars).not.toHaveProperty(envKey);
     // UX-M2: the one warning prefix; the text after it is unchanged.
     expect(warnSpy).toHaveBeenCalledWith(`summon: warning: ignoring denylisted env var key "${envKey}" from .summon file.\n`);
+    warnSpy.mockRestore();
+  });
+});
+
+// SE-L4 (#742): REX_* and SUMMON_* are the launch's own receipt and nesting inputs (REX_SESSION, REX_BLOCK, REX_SERVER
+// read by the P13 receipt; SUMMON_WORKSPACE, SUMMON_TAB_TITLE, SUMMON_LAUNCH_ID set by Summon). A configured value would
+// replace the one Rex or Summon gives the pane, so every source drops them with the existing denylist warning.
+describe("reserved REX_* and SUMMON_* env keys (SE-L4)", () => {
+  const RESERVED = ["REX_SESSION", "REX_BLOCK", "REX_SERVER", "SUMMON_WORKSPACE", "SUMMON_TAB_TITLE", "SUMMON_LAUNCH_ID"];
+
+  it.each(RESERVED)("drops %s from machine config, .summon and --env with the denylist warning", (envKey) => {
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"], [`env.${envKey}`, "machine"]]));
+    mockReadKVFile.mockReturnValue(new Map([[`env.${envKey}`, "project"]]));
+    const warnSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    const result = resolveConfigWithMockedSummon("/tmp/workspace", { env: [`${envKey}=cli`] });
+    expect(result.envVars).not.toHaveProperty(envKey);
+    expect(warnSpy).toHaveBeenCalledWith(`summon: warning: ignoring denylisted env var key "${envKey}" from machine config.\n`);
+    expect(warnSpy).toHaveBeenCalledWith(`summon: warning: ignoring denylisted env var key "${envKey}" from .summon file.\n`);
+    expect(warnSpy).toHaveBeenCalledWith(`summon: warning: ignoring denylisted env var key "${envKey}" from --env flag.\n`);
+    warnSpy.mockRestore();
+  });
+
+  it("keeps keys that only share a prefix without the underscore, and the allowed search paths", () => {
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"], ["env.REXX", "a"]]));
+    mockReadKVFile.mockReturnValue(new Map([["env.SUMMONER", "b"], ["env.ZDOTDIR", "/z"]]));
+    const warnSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    const result = resolveConfigWithMockedSummon("/tmp/workspace", { env: ["HOME=/h", "MY_REX_SERVER=c"] });
+    expect(result.envVars).toEqual({ REXX: "a", SUMMONER: "b", ZDOTDIR: "/z", HOME: "/h", MY_REX_SERVER: "c" });
+    expect(warnSpy).not.toHaveBeenCalled();
     warnSpy.mockRestore();
   });
 });
@@ -1028,5 +1072,46 @@ describe("pane.<name>.background resolution", () => {
 
   it("has no warnings field when every value is valid", () => {
     expect(resolveConfigWithMockedSummon("/tmp/workspace", {}).paneBackgroundWarnings).toBeUndefined();
+  });
+});
+
+// SE-L2: a control character in a command or env value would act as an editing key in a pane, or rewrite the display
+// of the prompt that gates it. Config resolution refuses it, naming the key and where it came from.
+describe("control characters in commands and env values (SE-L2)", () => {
+  it("refuses a control character in a .summon command, naming the key and the source", () => {
+    mockReadKVFile.mockReturnValue(new Map([["editor", "vim\u001b[2K"]]));
+    expect(() => resolveConfigWithMockedSummon("/tmp/workspace", {})).toThrow(
+      "editor from .summon contains the control character \\u001b. Commands and env values must be printable text (a tab is allowed).",
+    );
+  });
+
+  it("refuses a control character in a machine config env value and in a custom layout pane command", () => {
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"], ["env.TOKEN", "a\u0007b"]]));
+    expect(() => resolveConfigWithMockedSummon("/tmp/workspace", {})).toThrow(/^env\.TOKEN from machine config contains the control character \\u0007\./);
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"]]));
+    mockIsCustomLayout.mockReturnValue(true);
+    mockReadCustomLayout.mockReturnValue(new Map([["tree", "editor | server"], ["pane.editor", "vim"], ["pane.server", "npm run dev\u009b31m"]]));
+    expect(() => resolveConfigWithMockedSummon("/tmp/workspace", { layout: "mywork" })).toThrow(/^pane\.server from custom layout "mywork" contains the control character \\u009b\./);
+    mockReadCustomLayout.mockReturnValue(new Map([["tree", "editor | \"htop\u0015\""], ["pane.editor", "vim"]]));
+    expect(() => resolveConfigWithMockedSummon("/tmp/workspace", { layout: "mywork" })).toThrow(/^tree from custom layout "mywork" contains the control character \\u0015\./);
+  });
+
+  it("refuses a control character in a CLI command or --env value", () => {
+    expect(() => resolveConfigWithMockedSummon("/tmp/workspace", { sidebar: "lazygit\u0003" })).toThrow(/^sidebar from the --sidebar flag contains the control character \\u0003\./);
+    expect(() => resolveConfigWithMockedSummon("/tmp/workspace", { env: ["A=ok", "B=x\ny"] })).toThrow(/^env\.B from the --env flag contains the control character \\u000a\./);
+  });
+
+  it("keeps a tab in commands and env values, the gated newline in a command, and printable text", () => {
+    mockReadKVFile.mockReturnValue(new Map([["editor", "vim\t-p"], ["env.SEP", "a\tb"], ["shell", "echo café ✓"]]));
+    const resolved = resolveConfigWithMockedSummon("/tmp/workspace", { "on-start": "make\nmake test" });
+    expect(resolved.opts.editor).toBe("vim\t-p");
+    expect(resolved.envVars.SEP).toBe("a\tb");
+    expect(resolved.opts.shell).toBe("echo café ✓");
+    expect(resolved.onStart).toBe("make\nmake test");
+  });
+
+  it("checks only command and env keys", () => {
+    mockReadKVFile.mockReturnValue(new Map([["starship-preset", "x\u0001"], ["pane.editor.cwd", "src"]]));
+    expect(() => resolveConfigWithMockedSummon("/tmp/workspace", {})).not.toThrow();
   });
 });

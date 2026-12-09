@@ -12,14 +12,37 @@ const mockStatSync = vi.fn();
 
 const mockRenameSync = vi.fn();
 
+// SE-L1: trust.ts reads .summon through a descriptor (readSummonFile). The fake descriptor serves what mockReadFileSync
+// returns for the path, after the same existence check; trust.file.test.ts covers the real descriptor reads.
+const openFiles = new Map<number, { data: Buffer; position: number }>();
+let nextFd = 100;
+function fakeOpen(path: string): number {
+  if (!mockExistsSync(path)) throw Object.assign(new Error(`ENOENT: no such file, open '${path}'`), { code: "ENOENT" });
+  const content = mockReadFileSync(path, "utf-8") as string | undefined;
+  openFiles.set(nextFd, { data: Buffer.from(content ?? ""), position: 0 });
+  return nextFd++;
+}
+function fakeRead(fd: number, buffer: Buffer, offset: number, length: number): number {
+  const file = openFiles.get(fd)!;
+  const copied = file.data.copy(buffer, offset, file.position, Math.min(file.data.length, file.position + length));
+  file.position += copied;
+  return copied;
+}
+
 vi.mock("node:fs", () => ({
+  constants: { O_RDONLY: 0, O_NONBLOCK: 0x4, O_NOCTTY: 0x20000 },
+  openSync: (path: string) => fakeOpen(path),
+  fstatSync: (fd: number) => ({ isFile: () => true, size: openFiles.get(fd)!.data.length }),
+  readSync: (fd: number, buffer: Buffer, offset: number, length: number) => fakeRead(fd, buffer, offset, length),
+  closeSync: (fd: number) => { openFiles.delete(fd); },
   existsSync: (path: string) => mockExistsSync(path),
   readFileSync: (path: string, encoding: string) => mockReadFileSync(path, encoding),
   writeFileSync: (path: string, data: string, opts: string | object) => mockWriteFileSync(path, data, opts),
   renameSync: (src: string, dest: string) => mockRenameSync(src, dest),
   mkdirSync: (path: string, opts: unknown) => mockMkdirSync(path, opts),
   realpathSync: (path: string) => mockRealpathSync(path),
-  statSync: (path: string) => mockStatSync(path),
+  // readSummonFile stats the path before it opens it (SE-L1): a mocked stat is a regular file unless it says otherwise.
+  statSync: (path: string) => ({ isFile: () => true, ...(mockStatSync(path) as object) }),
 }));
 
 // Mock node:os
@@ -30,8 +53,9 @@ vi.mock("node:os", () => ({
 // SE-L5: a pass-through lock that records when the trust DB transaction starts and ends.
 const lockEvents = vi.hoisted(() => [] as string[]);
 vi.mock("./file-lock.js", () => ({
-  withFileLock: <T>(file: string, action: () => T): T => {
-    lockEvents.push(`lock ${file}`);
+  withFileLock: <T>(file: string, label: string, action: () => T): T => {
+    // W3-S G: the caller names its lock for the timeout message.
+    lockEvents.push(`lock ${file}`, `label ${label}`);
     try { return action(); } finally { lockEvents.push(`unlock ${file}`); }
   },
 }));
@@ -306,6 +330,17 @@ describe("assertTrusted", () => {
     expect(() => assertTrusted("/some/dir")).toThrow(/--no-project-config/);
   });
 
+  // U3-F follow-up: the file that appears after readTrustedSummonFile found none reaches this check. It throws the
+  // class the trust prompt and `session --all` key on, with exactly the bytes it checked, so trusting it trusts those.
+  it("throws UntrustedSummonError carrying the checked bytes, so session --all skips it and the prompt can trust it", () => {
+    mockExistsSync.mockImplementation((p: string) => p.endsWith(".summon"));
+    mockReadFileSync.mockReturnValue("editor = vim\n");
+    let caught: unknown;
+    try { assertTrusted("/some/dir"); } catch (error) { caught = error; }
+    expect(caught).toBeInstanceOf(UntrustedSummonError);
+    expect(caught).toMatchObject({ dir: "/some/dir", content: "editor = vim\n", changed: false });
+  });
+
   it("does not throw when .summon exists and is trusted", () => {
     const content = "editor = vim\n";
     const hash = sha256(content);
@@ -317,6 +352,35 @@ describe("assertTrusted", () => {
     });
 
     expect(() => assertTrusted("/some/dir")).not.toThrow();
+  });
+});
+
+// W3-S B: assertTrusted reads .summon once and checks those bytes, so the bytes it reports are the bytes it checked and
+// no second read can see a different file.
+describe("assertTrusted reads .summon once", () => {
+  const summonReads = () => mockReadFileSync.mock.calls.filter((call) => String(call[0]).endsWith(".summon")).length;
+
+  it("passes a .summon whose content is trusted, after one read", () => {
+    const content = "editor = vim\n";
+    mockExistsSync.mockReturnValue(true);
+    mockReadFileSync.mockImplementation((p: string) => (p.endsWith(".summon") ? content : JSON.stringify({ "/some/dir": sha256(content) })));
+    expect(() => assertTrusted("/some/dir")).not.toThrow();
+    expect(summonReads()).toBe(1);
+  });
+
+  it("refuses an untrusted .summon after one read, carrying exactly the bytes it read", () => {
+    const reads = ["editor = vim\n", "editor = trusted-later\n"];
+    mockExistsSync.mockImplementation((p: string) => p.endsWith(".summon") || p === TRUST_FILE);
+    mockReadFileSync.mockImplementation((p: string) => {
+      if (p.endsWith(".summon")) return reads.shift();
+      // Only the second version is trusted: a second read would pass the check with bytes nobody reported.
+      return JSON.stringify({ "/some/dir": sha256("editor = trusted-later\n") });
+    });
+    let caught: unknown;
+    try { assertTrusted("/some/dir"); } catch (error) { caught = error; }
+    expect(caught).toBeInstanceOf(UntrustedSummonError);
+    expect(caught).toMatchObject({ content: "editor = vim\n", changed: true });
+    expect(summonReads()).toBe(1);
   });
 });
 
@@ -1050,7 +1114,7 @@ describe("SE-L5: a trust grant is one locked read-modify-write of trust.json", (
     }
     const start = lockEvents.indexOf(`lock ${TRUST_FILE}`);
     expect(start).toBeGreaterThanOrEqual(0);
-    expect(lockEvents.slice(start)).toEqual([`lock ${TRUST_FILE}`, "read db", `publish ${TRUST_FILE}`, `unlock ${TRUST_FILE}`]);
+    expect(lockEvents.slice(start)).toEqual([`lock ${TRUST_FILE}`, "label trust", "read db", `publish ${TRUST_FILE}`, `unlock ${TRUST_FILE}`]);
     expect(writtenTrustDbAfterLock()).toEqual({ ...other, "/proj": sha256("editor = vim\n") });
   });
 

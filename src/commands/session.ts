@@ -9,19 +9,28 @@ import {
   deleteSession,
   isValidSessionName,
 } from "../sessions.js";
-import { SummonError } from "../trust.js";
+import { SummonFileRefusedError, UntrustedSummonError } from "../trust.js";
 import { TabOpenError } from "../errors.js";
 import { exitCodeFor, exitWithUsageHint, getErrorMessage, supportsColor, PromptCancelled } from "../utils.js";
 import { sym } from "../ui/symbols.js";
-import { fail, err } from "../ui/output.js";
+import { fail, err, warn } from "../ui/output.js";
 import { printProjectSuggestions } from "../cli/resolve-target.js";
 import type { CommandContext } from "./types.js";
 
-const RESERVED = new Set(["add", "remove", "list", "show", "all"]);
+/** The `summon session` actions that manage session files instead of launching (no --dry-run, UX-H1). */
+export const SESSION_ACTIONS: ReadonlySet<string> = new Set(["add", "remove", "list", "show"]);
+const RESERVED = new Set([...SESSION_ACTIONS, "all"]);
 
 /** Pause between per-project launches in a multi-project session, to reduce
  *  cross-process keystroke contention when Ghostty is creating tabs rapidly. */
 const INTER_LAUNCH_DELAY_MS = 200;
+
+/** Why a project of a session run is skipped, in the summary's order: its warning line and its summary label. */
+const SKIP_REASONS = {
+  untrusted: { warning: "untrusted .summon file", summary: "untrusted" },
+  refused: { warning: "refused .summon file", summary: "refused .summon" },
+} as const;
+type SkipReason = keyof typeof SKIP_REASONS;
 
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
 
@@ -131,7 +140,7 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
   // Every project that succeeded (launched, switched to, or printed as a dry run), in order: under Rex the first is shown again at the end.
   const launched: string[] = [];
   const counts = { launched: 0, switched: 0, unshown: 0, "dry-run": 0 };
-  const skippedUntrusted: string[] = [];
+  const skipped: Record<SkipReason, string[]> = { untrusted: [], refused: [] };
   const failedTab: string[] = [];
   // Treat first-launch placement the same regardless of whether earlier
   // projects were skipped: the first *successful* launch opens the window,
@@ -164,17 +173,22 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
         openedFirst = true;
       }
     } catch (caught) {
-      // Trust failures are recoverable: warn, tell user how to fix, continue.
-      if (caught instanceof SummonError) {
-        console.warn(`[${i + 1}/${total}] Skipped ${proj} — untrusted .summon file.`);
-        console.warn(`  Run 'summon trust ${dir}' to allow it, then re-run.`);
-        skippedUntrusted.push(proj);
+      // Trust failures are recoverable: warn, tell user how to fix, continue. SE-L1: a .summon that is not a regular
+      // file or is larger than 1 MiB is refused unread; skip it the same way. Any other SummonError is a launch failure.
+      const skip = caught instanceof UntrustedSummonError
+        ? { reason: "untrusted" as const, detail: `  Run 'summon trust ${dir}' to allow it, then re-run.` }
+        : caught instanceof SummonFileRefusedError ? { reason: "refused" as const, detail: `  ${caught.message}` } : undefined;
+      if (skip) {
+        // UX-L1 (#729): unmarked warnings, so the Rex launcher-tab watch (D1) keeps the tab open to read them.
+        warn(`[${i + 1}/${total}] Skipped ${proj} — ${SKIP_REASONS[skip.reason].warning}.`);
+        err(skip.detail);
+        skipped[skip.reason].push(proj);
         continue;
       }
       // Tab-open failures are recoverable: the existing window is intact,
       // warn and continue so remaining projects still get their tabs.
       if (caught instanceof TabOpenError) {
-        console.warn(`[${i + 1}/${total}] ${proj}: tab failed to open — continuing.`);
+        warn(`[${i + 1}/${total}] ${proj}: tab failed to open — continuing.`);
         failedTab.push(proj);
         continue;
       }
@@ -190,7 +204,7 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
     }
   }
 
-  // A dry run never switches (P2): the per-project dry runs printed their requests and nothing was launched.
+  // A dry run never switches (P2): each project printed its request or a switch preview (R2 K2); nothing was launched or shown.
   if (backend?.showAgain && launched.length > 1 && !ctx.overrides.dryRun) backend.showAgain(launched[0]!);
 
   const parts: string[] = [];
@@ -201,8 +215,9 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
   if (failedTab.length > 0) {
     parts.push(`${failedTab.length} failed (tab did not open): ${failedTab.join(", ")}`);
   }
-  if (skippedUntrusted.length > 0) {
-    parts.push(`${skippedUntrusted.length} skipped (untrusted): ${skippedUntrusted.join(", ")}`);
+  for (const reason of Object.keys(SKIP_REASONS) as SkipReason[]) {
+    const names = skipped[reason];
+    if (names.length > 0) parts.push(`${names.length} skipped (${SKIP_REASONS[reason].summary}): ${names.join(", ")}`);
   }
   console.log(`${sym.ok} Session complete: ${parts.join(", ")}.`);
 }

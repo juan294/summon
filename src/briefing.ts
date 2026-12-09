@@ -4,6 +4,7 @@ import type { ResolvedStatus } from "./status.js";
 import { isLiveState } from "./status-record.js";
 import type { WorkspaceState } from "./status-record.js";
 import { bold, dim, green, yellow, cyan } from "./ui/ansi.js";
+import { escapeControlChars } from "./ui/sanitize.js";
 import { sym } from "./ui/symbols.js";
 import { gitOutput, runPool, IO_CONCURRENCY } from "./utils.js";
 
@@ -75,11 +76,16 @@ async function gitLines(directory: string, args: string[]): Promise<string[] | n
   }
 }
 
+/**
+ * SE-M1: the fields are split on NUL, which git cannot store in an author or subject, and the subject comes last, so
+ * any text in it stays in it. The subject is kept raw: agent detection reads it, and display escapes it.
+ */
 async function gitLog(directory: string): Promise<CommitSummary[] | null> {
-  const lines = await gitLines(directory, ["log", "--format=%H|%s|%an", "--since=yesterday 00:00"]);
+  const lines = await gitLines(directory, ["log", "--format=%H%x00%an%x00%s", "--since=yesterday 00:00"]);
   if (!lines) return null;
   return lines.map(line => {
-    const [hash = "", subject = "", author = ""] = line.split("|");
+    const [hash = "", author = "", ...rest] = line.split("\0");
+    const subject = rest.join("\0");
     return { hash, subject, author, isAgent: isAgentCommit(author, subject) };
   });
 }
@@ -180,19 +186,21 @@ export async function collectBriefingData(): Promise<{ projects: ProjectBriefing
 
 // --- Formatting (pure functions) ---
 
+/** SE-M1: names, branches, subjects and reasons come from disk or from repositories; each is escaped as it is shown. */
 export function formatProjectBriefing(project: ProjectBriefing): string {
   const lines: string[] = [];
+  const name = escapeControlChars(project.name);
   // UX-M2 (#601): use canonical sym glyphs so dots are consistent with ports/monitor outputs.
   const dot = project.state === "active" ? green(sym.dotFilled) : project.state === "partial" ? yellow(sym.dotFilled) : dim(sym.dotEmpty);
   const stateLabel = project.state === "active" ? green("active")
     : project.state === "partial" ? yellow("partial")
-      : project.state === "unknown" ? dim(`unverified${project.reason ? ` (${project.reason})` : ""}`)
+      : project.state === "unknown" ? dim(`unverified${project.reason ? ` (${escapeControlChars(project.reason)})` : ""}`)
         : dim(project.state);
 
-  lines.push(`  ${dot} ${bold(project.name)}${" ".repeat(Math.max(1, 40 - project.name.length))}${stateLabel}`);
+  lines.push(`  ${dot} ${bold(name)}${" ".repeat(Math.max(1, 40 - name.length))}${stateLabel}`);
 
   if (project.gitBranch) {
-    lines.push(`  \u251C\u2500 Branch: ${cyan(project.gitBranch)}`);
+    lines.push(`  \u251C\u2500 Branch: ${cyan(escapeControlChars(project.gitBranch))}`);
   }
 
   if (project.overnightCommits === null) {
@@ -203,7 +211,7 @@ export function formatProjectBriefing(project: ProjectBriefing): string {
     const shown = project.overnightCommits.slice(0, 5);
     for (const c of shown) {
       const tag = c.isAgent ? dim(" (agent)") : dim(" (you)");
-      lines.push(`  \u2502   \u2022 ${c.subject}${tag}`);
+      lines.push(`  \u2502   \u2022 ${escapeControlChars(c.subject)}${tag}`);
     }
     if (count > 5) lines.push(`  \u2502   ${dim(`+ ${count - 5} more`)}`);
   } else {
@@ -260,7 +268,7 @@ export function formatBriefingSummary(summary: BriefingSummary): string {
     lines.push(`  ${green(sym.ok)} All projects clean`);
   }
   if (summary.recommendation) {
-    lines.push(`\n  Start with: ${bold(summary.recommendation)}`);
+    lines.push(`\n  Start with: ${bold(escapeControlChars(summary.recommendation))}`);
   }
   return lines.join("\n");
 }

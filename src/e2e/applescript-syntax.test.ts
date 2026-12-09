@@ -60,7 +60,7 @@ function ghosttyDictionaryAccessible(): boolean {
  */
 type Mode = "off" | "opportunistic" | "required";
 
-export function resolveMode(env: NodeJS.ProcessEnv): Mode {
+function resolveMode(env: NodeJS.ProcessEnv): Mode {
   if (env["SUMMON_E2E_REQUIRED"]) return "required";
   if (env["SUMMON_E2E"]) return "opportunistic";
   return "off";
@@ -73,7 +73,7 @@ export function resolveMode(env: NodeJS.ProcessEnv): Mode {
  * have Ghostty — otherwise the one branch that matters most could only be
  * exercised by uninstalling it.
  */
-export function decideE2E(mode: Mode, dictionaryAvailable: boolean): "run" | "skip" | "fail" {
+function decideE2E(mode: Mode, dictionaryAvailable: boolean): "run" | "skip" | "fail" {
   if (mode === "off") return "skip";
   if (dictionaryAvailable) return "run";
   return mode === "required" ? "fail" : "skip";
@@ -92,7 +92,7 @@ const syntaxRequirements: Record<SyntaxVariant, (keyof NativeCapabilities)[]> = 
   "title-reset": ["nativeIdentity", "titleOverride"],
 };
 
-export function selectSyntaxVariants(capabilities: NativeCapabilities, mode: Mode): {
+function selectSyntaxVariants(capabilities: NativeCapabilities, mode: Mode): {
   compile: SyntaxVariant[];
   omitted: { name: SyntaxVariant; reason: string }[];
 } {

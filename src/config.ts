@@ -1,10 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, readdirSync, unlinkSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { isPresetName } from "./layout.js";
 import { CONFIG_DIR, LAYOUTS_DIR } from "./paths.js";
-import { PROJECT_NAME_RE as STRICT_PROJECT_NAME_RE } from "./validation.js";
+import { PROJECT_NAME_RE as STRICT_PROJECT_NAME_RE, PROJECT_NAME_RULE } from "./validation.js";
 import { atomicWrite } from "./utils.js";
 import { withFileLock } from "./file-lock.js";
+import { warn } from "./ui/output.js";
+import { escapeControlChars } from "./ui/sanitize.js";
 
 // Re-export path constants for backward compatibility
 export { CONFIG_DIR, LAYOUTS_DIR, STATUS_DIR, SNAPSHOTS_DIR } from "./paths.js";
@@ -14,14 +16,14 @@ const CONFIG_FILE = join(CONFIG_DIR, "config");
 
 let configEnsured = false;
 
+/**
+ * Create the config directory before a write. UX-L5 (#744): no file is created here. A read of a missing file
+ * is an empty map, and a file appears only when a change is written, so the config file's absence keeps
+ * meaning "never set up" (isFirstRun) whatever command a new user runs first.
+ */
 function ensureConfig(): void {
   if (configEnsured) return;
   mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
-  for (const file of [PROJECTS_FILE, CONFIG_FILE]) {
-    try { writeFileSync(file, "", { mode: 0o600, flag: "wx" }); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-  }
   configEnsured = true;
 }
 
@@ -33,11 +35,25 @@ export function resetConfigCache(): void {
 }
 
 /**
- * Check if this is a first-run scenario (config file does not exist yet).
- * Does NOT call ensureConfig() — must not create the file as a side effect.
+ * Check if this is a first-run scenario: no setting was ever saved, so the config file does not exist yet.
+ * Reads and `summon add` do not create it (UX-L5); a saved setting (the wizard, `summon set`) does.
+ * An emptied config file still counts as set up, so a deliberately empty config never brings the wizard back.
  */
 export function isFirstRun(): boolean {
   return !existsSync(CONFIG_FILE);
+}
+
+/**
+ * UX-L5 (N3): an explicit skip of the first-run wizard counts as setup. Creates the config file empty, with the
+ * same directory and file modes as a normal write; an existing file is never touched.
+ */
+export function markFirstRunSkipped(): void {
+  ensureConfig();
+  try {
+    writeFileSync(CONFIG_FILE, "", { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
 }
 
 // --- Memoization cache keyed by file path ---
@@ -79,7 +95,8 @@ export function readKVFromString(content: string): Map<string, string> {
       const trimmedLine = line.trim();
       if (trimmedLine.length > 0) {
         if (warnCount < MAX_MALFORMED_WARNINGS) {
-          process.stderr.write("summon: warning: ignored malformed config line: " + trimmedLine + "\n");
+          // SE-L2 (#727): config text is shown with its control characters escaped.
+          warn(`ignored malformed config line: ${escapeControlChars(trimmedLine)}`);
           warnCount++;
         } else {
           skippedCount++;
@@ -92,7 +109,7 @@ export function readKVFromString(content: string): Map<string, string> {
     map.set(key, value);
   }
   if (skippedCount > 0) {
-    process.stderr.write("summon: warning: " + skippedCount + " additional malformed config line(s) suppressed\n");
+    warn(`${skippedCount} additional malformed config line(s) suppressed`);
   }
   return map;
 }
@@ -130,7 +147,58 @@ function parseCommentsFromString(content: string): Array<{ line: string; beforeK
   return comments;
 }
 
-const MAX_CONFIG_FILE_BYTES = 1_048_576; // 1 MiB
+/** The largest config file Summon reads (1 MiB); `.summon` (trust.ts) and a project's package.json (ports.ts) share it. */
+export const MAX_CONFIG_FILE_BYTES = 1_048_576;
+
+/** Why readCappedRegularFile refused a file; each caller words its own refusal. */
+export type CappedReadRefusal = "not a regular file" | "larger than 1 MiB";
+
+function checkCappedRegularFile(stat: { isFile(): boolean; size: number }, refuse: (reason: CappedReadRefusal) => Error): void {
+  if (!stat.isFile()) throw refuse("not a regular file");
+  if (stat.size > MAX_CONFIG_FILE_BYTES) throw refuse("larger than 1 MiB");
+}
+
+/**
+ * SE-L1, SE-L3: the bounded read of a user-supplied file (`.summon`, a session file). It checks the path first (a
+ * symlink to a regular file is followed, for dotfile managers), so a FIFO, device or socket is refused without being
+ * opened: opening some devices has side effects. It then opens without blocking, checks the opened file again (the
+ * path can be swapped between the two checks) and reads at most MAX_CONFIG_FILE_BYTES + 1 bytes from that descriptor,
+ * so a file swapped or grown meanwhile cannot hang or exhaust Summon. Returns null when there is no file (ENOENT).
+ * Throws `refuse(reason)` for a FIFO, device, socket, directory or larger file; other errors (EACCES) propagate.
+ */
+export function readCappedRegularFile(path: string, refuse: (reason: CappedReadRefusal) => Error): string | null {
+  let fd: number;
+  try {
+    checkCappedRegularFile(statSync(path), refuse);
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return null;
+    // A socket cannot be opened at all.
+    if (code === "EOPNOTSUPP" || code === "ENXIO") throw refuse("not a regular file");
+    throw error;
+  }
+  try {
+    const stat = fstatSync(fd);
+    checkCappedRegularFile(stat, refuse);
+    let buffer = Buffer.alloc(stat.size + 1);
+    let length = 0;
+    for (;;) {
+      if (length === buffer.length) {
+        if (length > MAX_CONFIG_FILE_BYTES) throw refuse("larger than 1 MiB");
+        const grown = Buffer.alloc(Math.min(buffer.length * 2, MAX_CONFIG_FILE_BYTES + 1));
+        buffer.copy(grown);
+        buffer = grown;
+      }
+      const read = readSync(fd, buffer, length, buffer.length - length, null);
+      if (read === 0) break;
+      length += read;
+    }
+    return buffer.toString("utf-8", 0, length);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 export function readKVFile(path: string): Map<string, string> {
   let content: string;
@@ -174,11 +242,6 @@ function readKVCached(file: string): Map<string, string> {
   const data = readKVFile(file);
   fileCache.set(file, { mtime, data });
   return data;
-}
-
-function readKV(file: string): Map<string, string> {
-  ensureConfig();
-  return readKVCached(file);
 }
 
 function formatKVLines(map: Map<string, string>): string {
@@ -244,7 +307,7 @@ function writeKV(file: string, map: Map<string, string>): void {
 /** Read authoritative bytes and comments only after acquiring the per-file lock. */
 function mutateKV<T>(file: string, mutate: (map: Map<string, string>) => { result: T; changed: boolean }): T {
   ensureConfig();
-  return withFileLock(file, () => {
+  return withFileLock(file, "config", () => {
     const map = readKVFile(file);
     const { result, changed } = mutate(map);
     if (changed) writeKV(file, map);
@@ -256,7 +319,7 @@ function mutateKV<T>(file: string, mutate: (map: Map<string, string>) => { resul
 
 export function addProject(name: string, path: string): void {
   if (!STRICT_PROJECT_NAME_RE.test(name)) {
-    throw new Error(`Invalid project name: "${name}". Names must start with a letter, digit, or underscore, contain only letters, digits, and "_.-", and be 1-64 chars.`);
+    throw new Error(`Invalid project name: "${name}". Names must ${PROJECT_NAME_RULE}.`);
   }
   const resolvedPath = resolve(path);
   mutateKV(PROJECTS_FILE, (projects) => {
@@ -273,11 +336,11 @@ export function removeProject(name: string): boolean {
 }
 
 export function getProject(name: string): string | undefined {
-  return readKV(PROJECTS_FILE).get(name);
+  return readKVCached(PROJECTS_FILE).get(name);
 }
 
 export function listProjects(): Map<string, string> {
-  return readKV(PROJECTS_FILE);
+  return readKVCached(PROJECTS_FILE);
 }
 
 // --- Machine config ---
@@ -292,6 +355,11 @@ export function setConfig(key: string, value: string): void {
   });
 }
 
+/** WB M2: whether the config file holds `key`, read without the unknown-key warning listConfig prints. */
+export function configHasKey(key: string): boolean {
+  return readKVCached(CONFIG_FILE).has(key);
+}
+
 export function removeConfig(key: string): boolean {
   return mutateKV(CONFIG_FILE, (config) => {
     const existed = config.delete(key);
@@ -300,11 +368,11 @@ export function removeConfig(key: string): boolean {
 }
 
 export function listConfig(): Map<string, string> {
-  const config = readKV(CONFIG_FILE);
+  const config = readKVCached(CONFIG_FILE);
   for (const key of config.keys()) {
     // env.<KEY> entries are valid (see handleSetCommand) — don't flag them.
     if (!KNOWN_CONFIG_KEYS.has(key) && !key.startsWith("env.")) {
-      console.warn(`summon: unknown config key: ${key}`);
+      warn(`unknown config key: ${escapeControlChars(key)}`);
     }
   }
   return config;

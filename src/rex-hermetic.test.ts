@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -113,7 +113,7 @@ else if (cmd === "block" && sub === "ls") {
 }
 else if (cmd === "block" && sub === "call" && rest[rest.length - 1] === "ports") {
   const target = rest[rest.indexOf("-b") + 1];
-  if (state.noPorts) { process.stderr.write("Error: block " + target.slice(-6) + " has no method \"ports\"; methods: process, title\n"); process.exit(1); }
+  if (state.noPorts || (state.noPortsBlocks || []).includes(target)) { process.stderr.write("Error: block " + target.slice(-6) + " has no method \"ports\"; methods: process, title\n"); process.exit(1); }
   // A slow server: the read must end at Summon's own deadline, not wait for this one.
   if (state.portsDelayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, state.portsDelayMs);
   print((state.ports || {})[target] || { status: "ok", ports: [], processes: [] });
@@ -131,6 +131,7 @@ interface FakeState {
   /** A Rex build without session.set_layer_state (preview.24). */ noLayerState?: boolean;
   /** `block call ports` answers by block id (live ports, plan 2026-11-19-rex-live-ports). */ ports?: Record<string, unknown>;
   /** A server older than API 16: no ports method. */ noPorts?: boolean;
+  /** Blocks that answer "has no method" on a server that has it (v2.2.2 known issue 8). */ noPortsBlocks?: string[];
   /** Every ports call waits this long. */ portsDelayMs?: number;
 }
 
@@ -214,7 +215,7 @@ beforeEach(() => {
 });
 
 describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", () => {
-  it("open and switch dry runs preview named and picker targets without inspecting or changing Rex", () => {
+  it("open and switch dry runs predict the switch to a running named or picker target, reading Rex without changing it (UX-M1, WB I1)", () => {
     const fixture = mkdtempSync(join(root, "preview-"));
     const dir = join(fixture, "preview");
     mkdirSync(dir);
@@ -235,18 +236,23 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
       const args = command === "picker" ? ["open"] : [command, "preview"];
       const result = run([...args, "--dry-run", "--layout", "minimal"], "1\n");
       expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toContain("-- Backend: rex");
-      expect(result.stdout).toContain('"initial_windows":');
-      expect(result.stdout).toContain(dir);
-      expect(readFileSync(calls, "utf8")).toBe("");
+      // A real open switches to the running workspace (UX-M1): the dry run says so and previews no new session.
+      expect(result.stdout).toContain("-- summon dry-run: a real run switches to [preview]");
+      expect(result.stdout).not.toContain('"initial_windows":');
+      // WB I1: the dry run reads liveness as a real open does, read-only: listings, views and (picker) program status.
+      const ops = readFileSync(calls, "utf8").split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { argv: string[] }).argv.slice(7).join(" "));
+      expect(ops.length).toBeGreaterThan(0);
+      for (const op of ops) expect(op).toMatch(/^(ls --json|api call session\.view -|block call -s \S+ -b \S+ program_status)$/);
       expect(readFileSync(file, "utf8")).toBe(original);
     }
   });
 
   it("the fake answers in the shapes Summon's own parsers read", () => {
     const cli = createRexCli(rex, SERVER);
-    const prior = process.env;
-    process.env = { ...prior, FAKE_REX_STATE: stateFile, FAKE_REX_LOG: logFile, REX_SESSION: LAUNCHER.session_id };
+    // Set the variables in place: from Node 24.23 a child spawned without `env` no longer sees a replaced process.env.
+    vi.stubEnv("FAKE_REX_STATE", stateFile);
+    vi.stubEnv("FAKE_REX_LOG", logFile);
+    vi.stubEnv("REX_SESSION", LAUNCHER.session_id);
     try {
       expect(whoamiOf(cli)).toEqual({ answers: true, hostId: "host-fake", sessionId: LAUNCHER.session_id });
       expect(listSessions(cli)).toEqual({ ok: true, sessions: [{ sessionId: LAUNCHER.session_id, label: "zsh" }] });
@@ -256,7 +262,7 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
       const clients = listAppClients(cli);
       expect(clients.ok && clients.clients.map((c) => c.clientId)).toEqual(["client:app-1"]);
     } finally {
-      process.env = prior;
+      vi.unstubAllEnvs();
     }
   });
 
@@ -485,8 +491,8 @@ describe("live ports through the built CLI and a fake rex (plan 2026-11-19-rex-l
 
     // doctor: the held conflict is a FAIL and the run exits 2, whatever else it checks.
     const doctor = cli("doctor");
-    expect(doctor.status, doctor.stderr).toBe(2);
-    expect(doctor.stderr.split("\n").find((line) => line.includes("Port 3000 is held by theta/editor (node); web (package.json) claims it"))).toMatch(/FAIL/);
+    expect(doctor.status, doctor.stdout).toBe(2);
+    expect(doctor.stdout.split("\n").find((line) => line.includes("Port 3000 is held by theta/editor (node); web (package.json) claims it"))).toMatch(/FAIL/);
   });
 
   it("a server without the method: static table, the API 16 note, exit 0 and no ports call", () => {
@@ -499,6 +505,23 @@ describe("live ports through the built CLI and a fake rex (plan 2026-11-19-rex-l
     const inspected = cli("inspect", "theta");
     expect(inspected.status).toBe(0);
     expect(inspected.stdout).toContain("live ports: this Rex server has no live ports (needs API 16 or later)");
+  });
+
+  // AR-M1 (v2.2.2 known issue 8): one pane without the method is a per-pane note in ports and inspect alike.
+  it("one pane without the method: ports and inspect both read the other panes and name the pane that does not support live ports (WB I4)", () => {
+    const { blocks } = record("theta").rex as unknown as { blocks: Array<{ blockId: string }> };
+    const other = blocks.find((b) => b.blockId !== rootBlock)!.blockId;
+    writeState({ ...readState(), noPorts: false, noPortsBlocks: [rootBlock], ports: { [other]: PORTS_REPLY } });
+    const run = cli("ports", "--json");
+    expect(run.status, run.stderr).toBe(0);
+    const json = JSON.parse(run.stdout) as { live: Array<{ project: string; port: number }>; notes: Array<{ project: string; status: string; reason: string }> };
+    expect(json.live.filter((l) => l.project === "theta").map((l) => l.port)).toEqual([3000, 52206]);
+    expect(json.notes).toContainEqual(expect.objectContaining({ project: "theta", status: "partial", reason: "pane editor does not support live ports" }));
+    const inspected = cli("inspect", "theta");
+    expect(inspected.status, inspected.stderr).toBe(0);
+    expect(inspected.stdout).toContain("live ports: pane editor does not support live ports");
+    expect(inspected.stdout).not.toContain("this Rex server has no live ports");
+    expect(inspected.stdout).toContain("    ports: 3000 127.0.0.1 (node), 52206 127.0.0.1 (claude)");
   });
 
   it("a server that does not answer in time: the command ends at its deadline with a note and exit 0", { timeout: 30_000 }, () => {

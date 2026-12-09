@@ -360,15 +360,21 @@ describe("rex cli e2e", () => {
     expect(readRecord(one)!.launchId).toBe(launchId);
     expect(ownSessions(one)).toBe(1);
 
-    // C7 dry run: the request, the note, no mutation (revision and focused block unchanged; the app's
-    // selection is not readable through the API and stays a visual check, guide M1.3).
+    // C7 dry run: the switch a real run makes, previewed (R2 K2); with --new-window the request. No mutation
+    // (revision and focused block unchanged; the app's selection is not readable through the API and stays a
+    // visual check, guide M1.3).
     const before = viewSession(cli, sessionId);
     const focusBefore = focusedBlock(sessionId);
-    const dry = summon([one, "--dry-run"]);
+    const preview = summon([one, "--dry-run"]);
+    expect(preview.status, preview.out).toBe(0);
+    contains(preview.stdout, `-- summon dry-run: a real run switches to [${one}] and launches nothing`);
+    contains(preview.stdout, "-- Backend: rex");
+    contains(preview.stdout, `-- Session: ${sessionId} (use --new-window for a fresh one)`);
+    expect(preview.stdout).not.toContain('"initial_windows"');
+    const dry = summon([one, "--new-window", "--dry-run"]);
     expect(dry.status, dry.out).toBe(0);
     contains(dry.stdout, "-- Backend: rex");
     contains(dry.stdout, '"initial_windows"');
-    contains(dry.stdout, `-- Note: ${one} is recorded as a Rex workspace (${sessionId})`);
     const after = viewSession(cli, sessionId);
     expect(after.ok && before.ok && after.view.revision).toBe(before.ok ? before.view.revision : -1);
     expect(focusedBlock(sessionId)).toBe(focusBefore);
@@ -629,14 +635,14 @@ describe("rex cli e2e", () => {
 
   it("C17: doctor reports the Rex section from a Rex shell", { timeout: 60_000 }, (ctx) => {
     if (!harness.gate(ctx)) return;
-    // The doctor report is written to stderr; its exit code reflects unrelated checks (ports, commands).
+    // The doctor report is written to stdout; its exit code reflects unrelated checks (ports, commands).
     // The app client line needs a labelled app (the prerequisite check only needs a connected one).
     const doctor = summon(["doctor"]);
-    contains(doctor.out, "Checking Rex...");
-    contains(doctor.out, `Rex CLI found at ${binary}`);
-    contains(doctor.out, `Rex server reachable at ${server}`);
-    expect(doctor.out).toMatch(/app client client:\S+ .* connected/);
-    contains(doctor.out, "this shell launches in rex");
+    contains(doctor.stdout, "Checking Rex...");
+    contains(doctor.stdout, `Rex CLI found at ${binary}`);
+    contains(doctor.stdout, `Rex server reachable at ${server}`);
+    expect(doctor.stdout).toMatch(/app client client:\S+ .* connected/);
+    contains(doctor.stdout, "this shell launches in rex");
   });
 
   it("C18: the detection table through --dry-run", { timeout: 120_000 }, (ctx) => {
@@ -748,7 +754,8 @@ describe("rex cli e2e", () => {
     expect(summon([five, "--dry-run"]).status).toBe(0);
     expect(existsSync(cacheFile)).toBe(false);
     expect(summon(["set", "editor", "sleep 301"]).status).toBe(0);
-    const dry = summon([name("one"), "--dry-run"]);
+    // "one" is running (C16): --new-window previews the request instead of the switch (R2 K2).
+    const dry = summon([name("one"), "--new-window", "--dry-run"]);
     expect(dry.status, dry.out).toBe(0);
     contains(dry.stdout, "editor · sleep 301");
     expect(dry.stdout).not.toContain("editor · sleep 300");
@@ -846,11 +853,11 @@ describe("rex cli e2e", () => {
     expect(inspected.panes.find((p) => p.name === "server")!.ports!.map((p) => p.port)).toContain(port);
     expect(record.rex!.blocks.some((b) => b.name === "server")).toBe(true);
 
-    // A held conflict is a failed check, so doctor exits 2 whatever its other checks find; the report is on stderr.
+    // A held conflict is a failed check, so doctor exits 2 whatever its other checks find; the report is on stdout.
     const doctor = summon(["doctor"]);
     expect(doctor.status, doctor.out).toBe(2);
-    const heldFail = doctor.stderr.split("\n").find((line) => line.includes(`Port ${port} is held by ${holder}/server (${row.process}); ${claimant} (package.json) claims it`));
-    expect(heldFail, doctor.stderr).toMatch(/FAIL/);
+    const heldFail = doctor.stdout.split("\n").find((line) => line.includes(`Port ${port} is held by ${holder}/server (${row.process}); ${claimant} (package.json) claims it`));
+    expect(heldFail, doctor.stdout).toMatch(/FAIL/);
   });
 
   it("C19: summon open <project> focuses a live workspace, launches a stopped or never-launched one, refuses an unknown one and names a mistyped project", { timeout: 180_000 }, async (ctx) => {

@@ -63,8 +63,11 @@ export type BackendLaunchResult =
   | { backend: "ghostty"; native?: NativeMetadata }
   | { backend: "rex"; rex?: RexIdentity };
 
-/** What a backend decides before a launch creates anything: go on, show the running workspace instead (P2), or refuse (exit 2). */
-export type LaunchDecision = { kind: "proceed" } | { kind: "switched" } | { kind: "unshown" } | { kind: "refused"; reason: string };
+/**
+ * What a backend decides before a launch creates anything: go on, show the running workspace instead (P2), or refuse (exit 2).
+ * A dry run's switch carries `preview`, the header lines naming what a real run would show (R2 K2).
+ */
+export type LaunchDecision = { kind: "proceed" } | { kind: "switched"; preview?: string[] } | { kind: "unshown"; preview?: string[] } | { kind: "refused"; reason: string };
 
 /** The launch options a backend may adjust or comment on, after the nested-workspace check. */
 export interface LaunchOptionsInput {
@@ -88,8 +91,11 @@ export interface TerminalBackend {
   readonly splitsCallerWindow: boolean;
   /** `summon session`: each project after the first opens as a new tab of the first one's window (Ghostty). */
   readonly opensSessionTabs: boolean;
-  /** Real launches only, after detection and before the wizard, the pane probe and on-start: may switch or refuse (Rex P13, P2). */
-  beforeLaunch?(project: string, targetDir: string): LaunchDecision;
+  /**
+   * After detection and before the wizard, the pane probe and on-start: may switch or refuse (Rex P13, P2). A dry run
+   * (R2 K2) takes the same decision read-only: no writing backend command, no file written, no late adoption.
+   */
+  beforeLaunch?(project: string, targetDir: string, options?: { dryRun?: boolean }): LaunchDecision;
   /** After the nested-workspace check: adjust or comment on the launch options. */
   applyLaunchOptions(input: LaunchOptionsInput): void;
   /**
@@ -126,7 +132,12 @@ export interface RecordReader {
   /** The record's state (P10). `notices` are carried from an earlier step of the same read. */
   resolve(project: string, record: WorkspaceStatus, read: StatusRead, notices?: string[]): ResolvedStatus;
   /** Launches with a manifest but no record (P13): one adoption attempt when the read reconciles; `attempted` is false when it could not run. */
-  adoptUnrecorded?(project: string, read: StatusRead): { attempted: boolean; notices: string[] };
+  adoptUnrecorded?(project: string, read: StatusRead): {
+    attempted: boolean;
+    notices: string[];
+    /** A read that does not reconcile: the record late adoption would publish, held in memory only (R2 K1). */
+    record?: WorkspaceStatus;
+  };
 }
 
 /** One TCP port a program in a workspace pane listens on (Rex `ports`, API revision 16 and later). */
@@ -174,10 +185,10 @@ export interface WorkspaceBackend {
   readonly id: BackendId;
   /** Focus a recorded workspace or one of its panes; `status` is null when nothing is recorded. */
   focus(project: string, status: ResolvedStatus | null, pane?: string): FocusResult;
-  /** `summon inspect`: print the workspace (JSON or text) and exit 2 when it is unavailable. */
-  inspect(project: string, status: ResolvedStatus | null, json: boolean): void;
-  /** `summon title`: read, set or reset a tab or pane title. */
-  title(project: string, status: ResolvedStatus | null, scope: TitleScope, operation: TitleOperation, pane?: string): TitleResult;
+  /** `summon inspect`: print the workspace (JSON or text) and exit 2 when it is unavailable; the command handles no record first. */
+  inspect(project: string, status: ResolvedStatus, json: boolean): void;
+  /** `summon title`: read, set or reset a tab or pane title; the command handles no record first. */
+  title(project: string, status: ResolvedStatus, scope: TitleScope, operation: TitleOperation, pane?: string): TitleResult;
   /** A launch on another backend replaces this record: the line to print when this workspace keeps running (plan §6). */
   stillRunningNotice?(project: string, record: WorkspaceStatus): string | undefined;
   /** Live ports of a running (`active` or `partial`) workspace; a backend without a native source has none (Ghostty). */

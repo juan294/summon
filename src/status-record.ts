@@ -1,6 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
-import { STATUS_DIR } from "./paths.js";
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import { CONFIG_DIR, STATUS_DIR } from "./paths.js";
 import { debugLog, atomicWrite, confinedPath } from "./utils.js";
+import { escapeControlChars, isDisplaySafe } from "./ui/sanitize.js";
+import { shellQuote } from "./shell-escape.js";
 import { withFileLock } from "./file-lock.js";
 import { isLaunchId, isPaneNameList, launchArtifactPaths } from "./launch-identity.js";
 import type { LaunchFileSet } from "./launch-identity.js";
@@ -84,9 +87,91 @@ export function rexIdentityMissing(project: string): string {
   return `the record has no Rex identity; run summon ${project} --new-window to relaunch`;
 }
 
-/** The one wording every consumer prints for an `unknown` workspace (plan P10). */
-export function unverifiedMessage(project: string, reason: string | undefined): string {
-  return `[${project}] could not be verified: ${reason ?? "no liveness information"}. Open the Rex app and retry, or run summon doctor.`;
+/** An absolute, display-safe directory a fix can name; undefined otherwise. */
+function usableDirectory(directory: string | undefined): string | undefined {
+  return isDisplaySafe(directory) && directory.startsWith("/") ? directory : undefined;
+}
+
+/**
+ * The registry's entries as config.ts `readKVFromString` reads them (CRLF normalized, `#` lines skipped after
+ * trimStart, split on the first `=`, key and value trimmed, the last duplicate wins), without its warnings. Exported
+ * for the parity test only: a status read must not load config.ts (the monitor child reads every 3 s).
+ */
+export function parseRegistry(content: string): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const line of content.trim().replace(/\r\n?/g, "\n").split("\n")) {
+    if (line.trimStart().startsWith("#")) continue;
+    const idx = line.indexOf("=");
+    if (idx !== -1) map.set(line.slice(0, idx).trim(), line.slice(idx + 1).trim());
+  }
+  return map;
+}
+
+/**
+ * WB M3: the registry's entries; undefined when it is missing or cannot be read (never warns or throws). As config.ts
+ * reads it: a regular file of at most 1 MiB. SE-L1, as config.ts readCappedRegularFile: the path is checked first (a
+ * symlink is followed), so a FIFO or device is refused without being opened; the descriptor, opened without blocking,
+ * is checked again (the path can change between the two) and read.
+ */
+function readRegistry(): Map<string, string> | undefined {
+  // config.ts PROJECTS_FILE and MAX_CONFIG_FILE_BYTES are the source of this path and cap (not imported: see parseRegistry).
+  const file = join(CONFIG_DIR, "projects");
+  const usable = (stat: { isFile(): boolean; size: number }) => stat.isFile() && stat.size <= 1_048_576;
+  let fd: number | undefined;
+  try {
+    if (!usable(statSync(file))) return undefined;
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
+    const stat = fstatSync(fd);
+    if (!usable(stat)) return undefined;
+    const buffer = Buffer.alloc(stat.size);
+    let length = 0;
+    while (length < buffer.length) {
+      const read = readSync(fd, buffer, length, buffer.length - length, null);
+      if (read === 0) break;
+      length += read;
+    }
+    return parseRegistry(buffer.toString("utf-8", 0, length));
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) try { closeSync(fd); } catch { /* nothing to report */ }
+  }
+}
+
+/** WB M3: a project's registered directory, from at most one registry read per returned function (one status read). */
+export function registryLookup(): (project: string) => string | undefined {
+  let registry: Map<string, string> | undefined | null = null;
+  return (project) => {
+    if (registry === null) registry = readRegistry();
+    return registry?.get(project);
+  };
+}
+
+/**
+ * BE-L1: the reason given for a project whose record file exists but does not parse (invalid JSON, a failed shape
+ * check, a newer schema). A launch replaces it ("replace"); no other write treats it as absent. With the recorded
+ * directory the fix is `summon <directory>`, which works whether or not the project is registered (a registered
+ * directory launches under its registered name). A recorded directory that is not an absolute, display-safe path is
+ * left out; the registered one takes its place when it is usable (WB M3), else the fix names the project.
+ */
+export function recordUnreadable(project: string, directory?: string, registered: (project: string) => string | undefined = registryLookup()): string {
+  const fix = usableDirectory(directory) ?? usableDirectory(registered(project));
+  return fix !== undefined
+    ? `record unreadable; run summon ${shellQuote(fix)} to replace it`
+    : `record unreadable; launch ${project} again to replace it`;
+}
+
+/**
+ * What can settle an `unknown` workspace (BE-L1): Rex (its server or app), a launch that replaces an unreadable record
+ * (the reason names that launch), or neither.
+ */
+export type UnknownCause = "rex" | "record-unreadable" | "other";
+
+/** The one wording every consumer prints for an `unknown` workspace (plan P10); the advice fits the cause. */
+export function unverifiedMessage(project: string, reason: string | undefined, cause: UnknownCause): string {
+  const what = `[${project}] could not be verified: ${reason ?? "no liveness information"}.`;
+  if (cause === "record-unreadable") return what;
+  return cause === "rex" ? `${what} Open the Rex app and retry, or run summon doctor.` : `${what} Run summon doctor.`;
 }
 
 /** Rex: recorded panes whose block is not known yet (the pane file had not appeared when last looked). */
@@ -105,9 +190,12 @@ export function liveUptime(state: WorkspaceState, startedAt: string): number | n
   return isLiveState(state) && !Number.isNaN(started) ? Date.now() - started : null;
 }
 
-/** A row whose liveness could not be read: `unknown`, with the reason and any notices carried so far. */
-export function unknownRow(record: StatusRow, reason: string, notices: string[] = []): ResolvedStatus {
-  return { ...record, state: "unknown", uptime: null, reason, ...(notices.length > 0 ? { notices } : {}) };
+/**
+ * A row whose liveness could not be read: `unknown`, with the reason, what can settle it (BE-L1: the backend's own,
+ * unless the caller names another, such as an unreadable record) and any notices carried so far.
+ */
+export function unknownRow(record: StatusRow, reason: string, notices: string[] = [], cause: UnknownCause = record.backend === "rex" ? "rex" : "other"): ResolvedStatus {
+  return { ...record, state: "unknown", uptime: null, reason, cause, ...(notices.length > 0 ? { notices } : {}) };
 }
 
 /** Who may write the shared record (plan §3 "Status write protocol"). */
@@ -173,22 +261,57 @@ function pidFilePath(projectName: string): string {
 
 // --- Write ---
 
-/** Read the record as JSON only: no liveness, no probes, no side effects. */
-export function readStatusRecord(projectName: string): WorkspaceStatus | null {
+/**
+ * BE-L1: the record file as a reader finds it: a parsed record, no file, or a file that does not parse
+ * (`modifiedAt` is its modification time, for ordering, the epoch when it cannot be read either; `directory` is the
+ * raw `directory` string of a JSON object, unvalidated, for the fix hint only).
+ */
+export type RecordFile =
+  | { kind: "record"; record: WorkspaceStatus }
+  | { kind: "absent" }
+  | { kind: "unreadable"; modifiedAt: string; directory?: string };
+
+/** Read the record file as JSON only: no liveness, no probes, no side effects. */
+export function readRecordFile(projectName: string): RecordFile {
   const filePath = statusFilePath(projectName);
+  const unreadable = (data?: unknown): RecordFile => {
+    let modifiedAt = new Date(0).toISOString();
+    try { modifiedAt = statSync(filePath).mtime.toISOString(); } catch { /* keep the epoch */ }
+    const directory = typeof data === "object" && data !== null ? (data as Record<string, unknown>)["directory"] : undefined;
+    return { kind: "unreadable", modifiedAt, ...(typeof directory === "string" ? { directory } : {}) };
+  };
   let raw: string;
   try {
     raw = readFileSync(filePath, "utf-8");
-  } catch {
-    return null;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "absent" } : unreadable();
   }
   let data: unknown;
   try {
     data = JSON.parse(raw);
   } catch {
-    return null;
+    return unreadable();
   }
-  return parseWorkspaceStatus(data);
+  const record = parseWorkspaceStatus(data, filePath);
+  return record ? { kind: "record", record } : unreadable(data);
+}
+
+/** The record of a record file as `readRecordFile` gives it, or null when there is none or it does not parse. */
+export function recordOf(file: RecordFile): WorkspaceStatus | null {
+  return file.kind === "record" ? file.record : null;
+}
+
+/** The parsed record, or null when there is none or it does not parse (`readRecordFile` tells the two apart). */
+export function readStatusRecord(projectName: string): WorkspaceStatus | null {
+  return recordOf(readRecordFile(projectName));
+}
+
+/**
+ * BE-L1: what a command that needs the record (`focus`, `inspect`, `title`, `clean`) says when the record file exists
+ * but does not parse: the `unknown` row a status read lists, with its fix. Undefined when the file parses or is absent.
+ */
+export function unreadableRecordMessage(project: string, file: RecordFile): string | undefined {
+  return file.kind === "unreadable" ? unverifiedMessage(project, recordUnreadable(project, file.directory), "record-unreadable") : undefined;
 }
 
 /**
@@ -218,7 +341,7 @@ export function withOwnedRecord(
   mkdirSync(STATUS_DIR, { recursive: true, mode: 0o700 });
   statusTestHooks.beforeLock?.();
   try {
-    return withFileLock(file, () => {
+    return withFileLock(file, "status record", () => {
       const exists = existsSync(file);
       const current = exists ? readStatusRecord(projectName) : null;
       if (expectation !== "replace") {
@@ -389,8 +512,9 @@ export function ghosttyLiveness(projectName: string, status: WorkspaceStatus): "
 /**
  * Validates the raw JSON parsed from a status file. Returns a typed WorkspaceStatus
  * if all required fields have the correct types, or null if the shape is invalid.
+ * `file` is the record's path; every warning names it (BE-L3), escaped.
  */
-export function parseWorkspaceStatus(raw: unknown): WorkspaceStatus | null {
+export function parseWorkspaceStatus(raw: unknown, file = "status record"): WorkspaceStatus | null {
   if (typeof raw !== "object" || raw === null) return null;
 
   const d = raw as Record<string, unknown>;
@@ -398,8 +522,7 @@ export function parseWorkspaceStatus(raw: unknown): WorkspaceStatus | null {
   // BE-M2 #491: gracefully handle future schema versions — warn and return null
   // BE-M5 #606: emit an unconditional stderr warning so users know to upgrade
   if (typeof d["version"] === "number" && d["version"] > 1) {
-    const file = typeof d["project"] === "string" ? `${d["project"]}.json` : "status file";
-    process.stderr.write(`summon: warning: ${file} was written by a newer summon; upgrade to read it\n`);
+    process.stderr.write(`summon: warning: ${escapeControlChars(file)} was written by a newer summon; upgrade to read it\n`);
     debugLog(`parseWorkspaceStatus: unrecognised future schema version ${d["version"]}; returning null`);
     return null;
   }
@@ -416,7 +539,8 @@ export function parseWorkspaceStatus(raw: unknown): WorkspaceStatus | null {
   // Otherwise the record keeps empty panes rather than being rejected.
   const validPanes = isPaneNameList(d["panes"]) ? d["panes"] : [];
 
-  const warn = (message: string) => process.stderr.write(`summon: warning: ${message}\n`);
+  // The path is escaped only when a warning is printed (BE-L3).
+  const warn = (message: string) => process.stderr.write(`summon: warning: ${escapeControlChars(file)}: ${message}\n`);
 
   let launchId: string | undefined;
   if (d["launchId"] !== undefined) {

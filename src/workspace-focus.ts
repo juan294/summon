@@ -3,17 +3,38 @@
  * it without loading the launch path. Never launches. The record's own backend focuses it (AR-M1): Ghostty through
  * the exact native identity, Rex through the shared pre-flight (plan P10) and the caller's app (P7).
  */
-import { sameProjectDirectory, workspaceDirectoryConflict } from "./project-directory.js";
-import { readStatus } from "./status.js";
+import { recordedDirectoryConflict } from "./project-directory.js";
+import { resolveRecordStatus } from "./status.js";
 import { workspaceBackendFor } from "./backends/workspace.js";
 import type { FocusResult } from "./backends/port.js";
 import { PROJECT_NAME_RE } from "./validation.js";
+import { listLaunchManifests } from "./launch-identity.js";
+import { readRecordFile, unreadableRecordMessage } from "./status-record.js";
+import type { WorkspaceStatus } from "./status-record.js";
+
+/**
+ * AR-M2: what `focus`, `inspect` and `title` say when nothing is recorded at all, before any backend is chosen (a
+ * record without a `backend` field is a legacy Ghostty record and still goes to Ghostty). A launch manifest without a
+ * record is a launch whose answer was lost: it was launched, only not verified, and `summon status` lists it.
+ */
+export function noRecordMessage(project: string): string {
+  if (listLaunchManifests(project).length > 0) return `[${project}] has no workspace record; an earlier launch is unverified. summon status lists it; summon clean ${project} --orphans reviews it.`;
+  return `[${project}] was never launched: Summon has no workspace record for it.`;
+}
+
+/** Focus a record the caller already read; a different selected directory is refused before the backend runs. */
+export function focusRecorded(projectName: string, record: WorkspaceStatus, paneName?: string, directory?: string): FocusResult {
+  const status = resolveRecordStatus(projectName, record);
+  const conflict = directory ? recordedDirectoryConflict(projectName, status.directory, directory) : undefined;
+  if (conflict) return { kind: "unavailable", code: "unavailable", reason: conflict };
+  return workspaceBackendFor(status.backend).focus(projectName, status, paneName);
+}
 
 /** Focus only a recorded exact identity. Legacy/stale records never launch implicitly. */
 export function focusWorkspace(projectName: string, paneName?: string, directory?: string): FocusResult {
-  const status = PROJECT_NAME_RE.test(projectName) ? readStatus(projectName) : null;
-  if (directory && status && !sameProjectDirectory(status.directory, directory)) {
-    return { kind: "unavailable", code: "unavailable", reason: workspaceDirectoryConflict(projectName, status.directory, directory) };
-  }
-  return workspaceBackendFor(status?.backend).focus(projectName, status, paneName);
+  if (!PROJECT_NAME_RE.test(projectName)) return workspaceBackendFor(undefined).focus(projectName, null, paneName);
+  const file = readRecordFile(projectName);
+  if (file.kind === "record") return focusRecorded(projectName, file.record, paneName, directory);
+  const unreadable = unreadableRecordMessage(projectName, file);
+  return unreadable ? { kind: "unavailable", code: "unavailable", reason: unreadable } : { kind: "unavailable", code: "missing", reason: noRecordMessage(projectName) };
 }

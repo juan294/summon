@@ -288,6 +288,35 @@ describe("renderRow", () => {
     expect(result).toContain("/Users/dev/project");
   });
 
+  describe("escapes control and bidi characters before truncating (SE-M1)", () => {
+    // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
+    const CONTROL = /[\x07\u202e]|\x1b(?!\[[0-9;]*m)/;
+    it.each([
+      ["a stopped row's directory", makeRow({ state: "stopped", directory: "/tmp/\x1b]0;pwned\x07dir" }), "/tmp/\\u001b]0;pwned\\u0007dir"],
+      ["a live row's branch", makeRow({ state: "active", gitBranch: "main\u202Eevil" }), "main\\u202eevil"],
+      ["a row's name", makeRow({ name: "a\x1b[2Jb" }), "a\\u001b[2Jb"],
+      ["a row's reason", makeRow({ state: "unknown", reason: "gone\x1b[1A" }), "gone\\u001b[1A"],
+    ])("%s", (_what, row, shown) => {
+      vi.stubEnv("NO_COLOR", "1");
+      const result = renderRow(row, 120, false);
+      expect(result).not.toMatch(CONTROL);
+      expect(result).toContain(shown);
+    });
+
+    it("measures the escaped text, so a row never overflows its width", () => {
+      vi.stubEnv("NO_COLOR", "1");
+      const result = renderRow(makeRow({ state: "stopped", directory: `/tmp/${"\x1b".repeat(40)}` }), 80, false);
+      expect(getDisplayWidth(result)).toBeLessThanOrEqual(80);
+      expect(result).toContain("\\u001b");
+      expect(result).not.toMatch(CONTROL);
+    });
+
+    it("shows other unicode unchanged", () => {
+      vi.stubEnv("NO_COLOR", "1");
+      expect(renderRow(makeRow({ state: "stopped", directory: "/tmp/caf\u00e9-\u65e5\u672c" }), 80, false)).toContain("/tmp/caf\u00e9-\u65e5\u672c");
+    });
+  });
+
   it("active workspace shows git branch, not directory (#429)", () => {
     const row = makeRow({ state: "active", directory: "/tmp/myapp", gitBranch: "feature/login" });
     const result = renderRow(row, 80, false);
@@ -315,6 +344,70 @@ describe("renderRow", () => {
     vi.stubEnv("FORCE_COLOR", "1");
     try {
       expect(renderRow(makeRow(), 80, true)).toContain("\x1b[7m");
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  /** The visible characters of `s` that render without reverse video, tracking SGR 7 on and SGR 0 off. */
+  function charsOutsideReverse(s: string): string {
+    let reverse = false;
+    let outside = "";
+    // eslint-disable-next-line no-control-regex
+    for (const part of s.split(/(\x1b\[[0-9;]*m)/)) {
+      // eslint-disable-next-line no-control-regex
+      const sgr = /^\x1b\[([0-9;]*)m$/.exec(part);
+      if (sgr) {
+        for (const code of sgr[1]!.split(";")) {
+          if (code === "7") reverse = true;
+          else if (code === "0" || code === "" || code === "27") reverse = false;
+        }
+      } else if (!reverse) {
+        outside += part;
+      }
+    }
+    return outside;
+  }
+
+  it("FE-M2: the selected row is one reverse-video bar across colored glyphs, state and detail", () => {
+    vi.stubEnv("NO_COLOR", undefined);
+    vi.stubEnv("FORCE_COLOR", "1");
+    try {
+      const rows = [
+        makeRow({ programStatus: "working" }),
+        makeRow({ state: "stopped", programStatus: "error" }),
+        makeRow({ state: "partial", reason: "root pane closed", programStatus: "blocked" }),
+        makeRow({ state: "active-long", programStatus: "done" }),
+      ];
+      for (const row of rows) {
+        const selected = renderRow(row, 80, true);
+        expect(charsOutsideReverse(selected)).toBe("");
+        // The bar covers the same columns as the plain row; colors stay inside it.
+        expect(visibleText(selected)).toBe(visibleText(renderRow(row, 80, false)).replace(/^ /, ">"));
+        expect(getDisplayWidth(visibleText(selected))).toBe(getDisplayWidth(visibleText(renderRow(row, 80, false))));
+      }
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("FE-M2: unselected and picker rows keep their exact escape sequences", () => {
+    vi.stubEnv("NO_COLOR", undefined);
+    vi.stubEnv("FORCE_COLOR", "1");
+    try {
+      expect(renderRow(makeRow({ programStatus: "working" }), 80, false)).toBe(
+        " \x1b[36m\u22EF\x1b[0m\x1b[32m\u25CF\x1b[0m myapp             \x1b[32mactive\x1b[0m    2h 15m    feat/auth",
+      );
+      expect(renderRow(makeRow({ programStatus: "working" }), 79, false, { leadingPad: false })).toBe(
+        "\x1b[36m\u22EF\x1b[0m\x1b[32m\u25CF\x1b[0m myapp             \x1b[32mactive\x1b[0m    2h 15m    feat/auth",
+      );
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("FE-M2: with NO_COLOR the selected row is the plain row with the > marker, no SGR", () => {
+    vi.stubEnv("NO_COLOR", "1");
+    vi.stubEnv("FORCE_COLOR", undefined);
+    try {
+      const row = makeRow({ state: "partial", reason: "root pane closed", programStatus: "blocked" });
+      const selected = renderRow(row, 80, true);
+      expect(selected).not.toContain("\x1b");
+      expect(selected).toBe(`>${renderRow(row, 80, false).slice(1)}`);
     } finally { vi.unstubAllEnvs(); }
   });
 
@@ -470,12 +563,10 @@ describe("renderScreen", () => {
     expect(screen).toContain("summon status");
   });
 
-  it("names the polling fallback in the footer and the staleness in the header, only when asked", () => {
+  it("names the staleness in the header, only when asked", () => {
     const plain = renderScreen([makeRow()], 0, 120, 10);
-    expect(plain).not.toContain("Visibility unavailable");
     expect(plain).not.toContain("updating");
-    const screen = renderScreen([makeRow()], 0, 120, 10, { visibilityUnavailable: true, staleNote: "updating\u2026" });
-    expect(screen).toContain("Visibility unavailable; polling");
+    const screen = renderScreen([makeRow()], 0, 120, 10, { staleNote: "updating\u2026" });
     expect(screen).toContain("updating\u2026");
   });
 });
@@ -860,6 +951,25 @@ describe("printStatusOnce", () => {
     expect(lines.some((l) => l.includes("reason: Rex session no longer exists"))).toBe(false);
   });
 
+  it("escapes control characters in a full reason and in notices (SE-M1)", async () => {
+    const columns = process.stdout.columns;
+    Object.defineProperty(process.stdout, "columns", { value: 80, configurable: true });
+    listProjects.mockReturnValue([["rc", "/tmp/rc"]]);
+    readAllStatuses.mockReturnValue([
+      makeResolvedStatus({ project: "rc", directory: "/tmp/rc", state: "stopped", uptime: null, reason: `${"x".repeat(80)}\x1b]0;t\x07`, notices: ["adopted \x1b[2J"] }),
+    ]);
+    try {
+      await printStatusOnce();
+    } finally {
+      Object.defineProperty(process.stdout, "columns", { value: columns, configurable: true });
+    }
+    const output = vi.mocked(console.log).mock.calls.map((c) => String(c[0])).join("\n");
+    // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
+    expect(output).not.toMatch(/[\x07]|\x1b(?!\[[0-9;]*m)/);
+    expect(output).toContain("\\u001b]0;t\\u0007");
+    expect(output).toContain("note: adopted \\u001b[2J");
+  });
+
   it("prints each row for multiple projects", async () => {
     listProjects.mockReturnValue([
       ["alpha", "/tmp/alpha"],
@@ -1040,7 +1150,8 @@ describe("runMonitor", () => {
     expect(hasFullClearOnResize).toBe(true);
   });
 
-  it("scrollStart persists and scrolls down when selectedIndex moves beyond viewport", async () => {
+  // FE-L1: the same navigation in application cursor mode, where the terminal sends SS3 arrows (ESC O B).
+  it.each([["CSI", "\x1b[B"], ["SS3", "\x1bOB"]])("scrollStart persists and scrolls down when selectedIndex moves beyond viewport (%s arrows)", async (_mode, down) => {
     // 8 rows, height 8 = 4 chrome + 4 visible
     const names = ["a", "b", "c", "d", "e", "f", "g", "h"];
     listProjects.mockReturnValue(names.map((n) => [n, `/tmp/${n}`]));
@@ -1056,10 +1167,10 @@ describe("runMonitor", () => {
 
     // Navigate down past the visible viewport (4 visible rows, indices 0-3)
     // pressing down 4 times moves selectedIndex to 4, which is beyond viewport
-    process.stdin.emit("data", Buffer.from("\x1b[B")); // index 1
-    process.stdin.emit("data", Buffer.from("\x1b[B")); // index 2
-    process.stdin.emit("data", Buffer.from("\x1b[B")); // index 3
-    process.stdin.emit("data", Buffer.from("\x1b[B")); // index 4 -- beyond viewport
+    process.stdin.emit("data", Buffer.from(down)); // index 1
+    process.stdin.emit("data", Buffer.from(down)); // index 2
+    process.stdin.emit("data", Buffer.from(down)); // index 3
+    process.stdin.emit("data", Buffer.from(down)); // index 4 -- beyond viewport
     process.stdin.emit("data", Buffer.from("q"));
     await monitorPromise;
 
@@ -1127,7 +1238,21 @@ describe("runMonitor", () => {
 
     const allWrites = tty.writeSpy.mock.calls.map((c: unknown[]) => String(c[0])).join("");
     expect(allWrites).toContain("Opening myapp...");
-    expect(mockLaunch).toHaveBeenCalledWith("/tmp/myapp");
+    expect(mockLaunch).toHaveBeenCalledWith("/tmp/myapp", undefined, { projectName: "myapp" });
+  });
+
+  it("launches an unregistered recorded workspace under its recorded name on Enter (UX-M1)", async () => {
+    listProjects.mockReturnValue([]);
+    readAllStatuses.mockReturnValue([
+      makeResolvedStatus({ project: "alpha-one", directory: "/src/one/alpha", state: "stopped", uptime: null }),
+    ]);
+
+    const monitorPromise = runMonitor();
+    process.stdin.emit("data", Buffer.from("\r"));
+    await monitorPromise;
+    await vi.dynamicImportSettled();
+
+    expect(mockLaunch).toHaveBeenCalledWith("/src/one/alpha", undefined, { projectName: "alpha-one" });
   });
 
   it("FE-L2: prints the launch feedback line AFTER leaving the alternate screen on Enter", async () => {
@@ -1492,6 +1617,24 @@ describe("UX-L1 (#616): narrow terminal renders single-line guard message", () =
     expect(screen).toContain("summon status");
     expect(screen).not.toContain("Terminal too narrow");
   });
+
+  it("FE-L1: below 5 rows renders a one-line guard instead of a frame that scrolls over itself", () => {
+    for (const height of [1, 2, 4]) {
+      const screen = renderScreen([makeRow()], 0, 80, height);
+      expect(screen.split("\n")).toHaveLength(1);
+      expect(screen).toContain("Terminal too short");
+      expect(screen).toContain("5");
+      expect(screen).not.toContain("summon status");
+    }
+  });
+
+  it("FE-L1: at exactly 5 rows the full frame fits the height", () => {
+    const screen = renderScreen([makeRow(), makeRow({ name: "api" })], 0, 80, 5);
+    const lines = screen.split("\n");
+    expect(lines).toHaveLength(5);
+    expect(screen).toContain("summon status");
+    expect(screen).not.toContain("Terminal too short");
+  });
 });
 
 describe("four-state rows (plan P10, Phase 4)", () => {
@@ -1579,7 +1722,7 @@ describe("handoff on the four states (plan P10, Phase 4)", () => {
     await vi.dynamicImportSettled();
     expect(mockWithTrustPrompt).toHaveBeenCalledTimes(1);
     expect(screenLeftBeforePrompt).toBe(true);
-    expect(mockLaunch).toHaveBeenCalledWith("/tmp/myapp");
+    expect(mockLaunch).toHaveBeenCalledWith("/tmp/myapp", undefined, { projectName: "myapp" });
 
     mockWithTrustPrompt.mockClear();
     readAllStatuses.mockReturnValue([makeResolvedStatus({ project: "myapp", state: "active", uptime: 60_000 })]);
@@ -1639,6 +1782,30 @@ describe("handoff on the four states (plan P10, Phase 4)", () => {
     process.stdin.emit("data", Buffer.from("q"));
     await monitorPromise;
   });
+
+  // BE-L1 follow-up: the advice after the reason fits the cause; only a Rex row is settled in Rex.
+  // W3-S D: the reader sets `cause` when it builds an unknown row (status.ts, rex/read.ts); these rows carry it as built.
+  it.each([
+    ["an unreadable record (the reason names the fix)", { reason: "record unreadable; run summon '/tmp/myapp' to replace it", cause: "record-unreadable" as const }, "[myapp] could not be verified: record unreadable; run summon '/tmp/myapp' to replace it."],
+    ["a Rex launch beside an unreadable record", { backend: "rex" as const, reason: "unverified launch; record unreadable; run summon '/tmp/myapp' to replace it", cause: "record-unreadable" as const }, "[myapp] could not be verified: unverified launch; record unreadable; run summon '/tmp/myapp' to replace it."],
+    ["a Ghostty row", { backend: "ghostty" as const, reason: "unverified launch", cause: "other" as const }, "[myapp] could not be verified: unverified launch. Run summon doctor."],
+    ["a Rex row", { backend: "rex" as const, reason: "server unreachable", cause: "rex" as const }, "[myapp] could not be verified: server unreachable. Open the Rex app and retry, or run summon doctor."],
+  ])("Enter on an unknown row of %s gives advice that fits it", async (_label, fields, message) => {
+    listProjects.mockReturnValue([["myapp", "/tmp/myapp"]]);
+    readAllStatuses.mockReturnValue([makeResolvedStatus({ project: "myapp", state: "unknown", uptime: null, ...fields })]);
+    const monitorPromise = runMonitor();
+    process.stdin.emit("data", Buffer.from("\r"));
+    await new Promise((r) => setTimeout(r, 20));
+    const writes = writeSpy.mock.calls.map((c: unknown[]) => String(c[0])).join("");
+    expect(writes).toContain(message);
+    // Rex advice only for a Rex row.
+    expect(writes.includes("Rex app")).toBe(message.includes("Rex app"));
+    expect(mockLaunch).not.toHaveBeenCalled();
+    expect(mockFocusWorkspace).not.toHaveBeenCalled();
+    process.stdin.emit("data", Buffer.from(" "));
+    process.stdin.emit("data", Buffer.from("q"));
+    await monitorPromise;
+  });
 });
 
 describe("program status glyph (Rex, Phase 5)", () => {
@@ -1678,6 +1845,15 @@ describe("loadProjectRow (summon open <project>)", () => {
     expect(loadProjectRow("web")).toMatchObject({ name: "web", directory: "/tmp/web", state: "stopped" });
     expect(loadProjectRow("nope")).toBeUndefined();
     expect(readAllStatuses).not.toHaveBeenCalled();
+  });
+
+  it("carries the read record's own directory, so a dry run checks it without a second read (R2 K1)", async () => {
+    const { loadProjectRow } = await import("./monitor.js");
+    listProjects.mockReturnValue(new Map([["api", "/tmp/api"]]));
+    readProjectStatus.mockReturnValue(makeResolvedStatus({ project: "api", directory: "/tmp/other/api", state: "active", uptime: 60_000 }));
+    expect(loadProjectRow("api", { reconcile: false })).toMatchObject({ name: "api", directory: "/tmp/api", recordedDirectory: "/tmp/other/api" });
+    readProjectStatus.mockReturnValue(null);
+    expect(loadProjectRow("api")).not.toHaveProperty("recordedDirectory");
   });
 });
 
@@ -1926,7 +2102,7 @@ describe("PE-H1: a slow status read never blocks the monitor", () => {
     process.stdin.emit("data", Buffer.from("\r"));
     await monitorPromise;
     await vi.dynamicImportSettled();
-    expect(mockLaunch).toHaveBeenCalledWith("/tmp/alpha");
+    expect(mockLaunch).toHaveBeenCalledWith("/tmp/alpha", undefined, { projectName: "alpha" });
     expect(abortedAtLaunch).toBe(true);
   });
 

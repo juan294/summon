@@ -11,6 +11,7 @@
 import { isGhosttyInstalled, isAccessibilityError, checkAccessibility, promptUser, ACCESSIBILITY_SETTINGS_PATH, ACCESSIBILITY_ENABLE_HINT, ACCESSIBILITY_REQUIRED_MSG, CANCELLED_EXIT_CODE } from "./utils.js";
 import { commandHasShellMeta } from "./command-spec.js";
 import { fail, err, warn } from "./ui/output.js";
+import { escapeControlChars } from "./ui/sanitize.js";
 
 // Re-export for callers that previously imported these from utils via launcher
 export { isAccessibilityError };
@@ -90,13 +91,13 @@ export async function confirmDangerousCommands(
     process.exit(2);
   }
 
-  const lines = dangerous.map(([key, value]) => `  ${key} = ${value}`).join("\n");
-  warn(`config contains commands with shell metacharacters:\n${lines}`);
+  // SE-L2: shown escaped, so the text being approved cannot move the cursor, clear lines or hide characters.
+  const shown = ([key, value]: [string, string]): string => `  ${escapeControlChars(key)} = ${escapeControlChars(value)}`;
+  warn(`config contains commands with shell metacharacters:\n${dangerous.map(shown).join("\n")}`);
 
-  for (const [key, value] of dangerous) {
-    const answer = await promptLower(
-      `  ${key} = ${value}\nContinue? [y/N/s(kip pane)] `,
-    );
+  // WB D5: the warning above lists each command; each question names its key only, so no entry is printed twice.
+  for (const [key] of dangerous) {
+    const answer = await promptLower(`Continue with ${escapeControlChars(key)}? [y/N/s(kip pane)] `);
     if (answer === "s" || answer === "skip") {
       skipped.add(key);
     } else if (answer === "y" || answer === "yes") {

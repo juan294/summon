@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import type { PlannedLayout } from "../../tree.js";
 import { findPaneByName } from "../../tree.js";
 import { generateAppleScript, generateTreeAppleScript } from "./script.js";
@@ -11,47 +11,54 @@ import { pickConfigValue } from "../../config-resolve.js";
 import type { CLIOverrides } from "../../config-resolve.js";
 import { commandExecutable } from "../../command-spec.js";
 import { COMMAND_FAILURE_REASONS, checkCommand } from "../../command-install.js";
-import { getErrorMessage, ACCESSIBILITY_SETTINGS_PATH, QUICK_PROCESS_LIMITS, SUMMON_WORKSPACE_ENV } from "../../utils.js";
+import { getErrorMessage, ACCESSIBILITY_SETTINGS_PATH, QUICK_PROCESS_LIMITS, SUMMON_WORKSPACE_ENV, unlessTerminalGone } from "../../utils.js";
 import { escapeAppleScript } from "../../shell-escape.js";
 import { isStaticLaunchSpinner, transientLine } from "../../ui/progress.js";
 import { fail, err, warn } from "../../ui/output.js";
 import { TabOpenError } from "../../errors.js";
+import { ghosttyRootSetup, launchArtifactPaths, removeRootSetup, resolveLoginShell, writeRootSetup } from "../../launch-identity.js";
+import { escapeControlChars } from "../../ui/sanitize.js";
 
 function asResult(native: NativeMetadata | undefined): BackendLaunchResult {
   return native ? { backend: "ghostty", native } : { backend: "ghostty" };
 }
 
-/** The AppleScript for a planned layout (a real launch and the dry run generate it the same way). */
-function scriptFor(layout: PlannedLayout, ctx: BackendLaunchContext, starshipConfigPath: string | null): string {
-  return layout.kind === "tree"
-    ? generateTreeAppleScript(layout.plan, ctx.targetDir, starshipConfigPath, ctx.envVars, ctx.projectName, ctx.onStop, ctx.launchId)
-    : generateAppleScript(layout.plan, ctx.targetDir, starshipConfigPath, ctx.envVars, ctx.projectName, ctx.onStop, ctx.launchId);
+/**
+ * The AppleScript for a planned layout and the root pane's setup file: a real launch and the dry run prepare both here,
+ * so the preview cannot drift from the launch. BE-M3: one login shell decides both the typed lines and the file's syntax.
+ */
+function prepareLaunch(layout: PlannedLayout, ctx: BackendLaunchContext, starshipConfigPath: string | null): { script: string; setup: string } {
+  const loginShell = resolveLoginShell();
+  const script = layout.kind === "tree"
+    ? generateTreeAppleScript(layout.plan, ctx.targetDir, starshipConfigPath, ctx.envVars, ctx.projectName, ctx.launchId, loginShell)
+    : generateAppleScript(layout.plan, ctx.targetDir, starshipConfigPath, ctx.envVars, ctx.projectName, ctx.launchId, loginShell);
+  return { script, setup: ghosttyRootSetup({ ...ctx, starshipConfigPath, loginShell }) };
 }
 
 // --- Spinner helpers (UX-L2 #519; the line itself and isStaticLaunchSpinner are in ui/progress.ts) ---
 
 /**
- * Run `fn` (a synchronous block) with a brief spinner on stdout.
+ * Run `fn` with a brief spinner on stdout that stays until `fn` settles (R2 K4).
  * In static mode (non-TTY or NO_COLOR), writes a single labelled line to stdout then runs fn.
- * In TTY mode, writes an initial spinner frame, runs fn (which may block), then clears.
+ * In TTY mode, writes an initial spinner frame, runs fn, then clears.
  * The label is also written to stderr so pipeline consumers still get progress feedback.
  */
-export function withLaunchSpinner(label: string, fn: () => void): void {
+export async function withLaunchSpinner(label: string, fn: () => Promise<void>): Promise<void> {
   // FE-M5/UX-M6: keep stderr progress so pipelines are not polluted
   process.stderr.write(`${label}\n`);
   if (isStaticLaunchSpinner()) {
     // Static mode: one labelled line to stdout (matches session.ts spinner convention)
     process.stdout.write(`${label}\n`);
-    fn();
-    return;
+    return fn();
   }
   // Initial spinner frame on stdout for an interactive TTY, cleared afterwards
   const line = transientLine();
   line.show(label);
   try {
-    fn();
+    await fn();
   } finally {
-    line.clear();
+    // WB L1: on a hung-up terminal this write can fail; it must never replace the launch outcome (an interrupt included).
+    unlessTerminalGone(() => line.clear());
   }
 }
 
@@ -113,19 +120,173 @@ end tell`;
   }
 }
 
-function executeScript(script: string, inventory: PaneDescriptor[], targetLabel?: string): NativeMetadata | undefined {
+/** The signals that interrupt a launch (WB L1): Ctrl+C, a kill, and a closed terminal. */
+type InterruptSignal = "SIGINT" | "SIGTERM" | "SIGHUP";
+const INTERRUPT_SIGNALS: readonly InterruptSignal[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+
+function isInterruptSignal(value: unknown): value is InterruptSignal {
+  return INTERRUPT_SIGNALS.includes(value as InterruptSignal);
+}
+
+/** A terminal write error while the signals are held (EIO after a hangup) must not end the process before the signal does. */
+function ignoreWriteError(): void {
+  // the held signal, or the launch outcome, decides how the process ends
+}
+
+/** The launch script ended because the user interrupted it (WB L1). */
+class LaunchInterrupted extends Error {
+  constructor(readonly signal: InterruptSignal, cause: unknown) {
+    super(`Launch interrupted (${signal}).`, { cause });
+  }
+}
+
+/** Launches whose hold is not released yet. They share one set of listeners: launches can overlap, because a hold is
+ * released two check phases after its run. */
+let interruptHolds = 0;
+/** Bumped by a raise, so a hold taken before it never releases a later one. */
+let holdGeneration = 0;
+
+/** Launch scripts that run now: a held signal stops them instead of ending the process at once (R2 K4). */
+const runningScripts = new Set<(signal: InterruptSignal) => void>();
+
+function onHeldSignal(signal: NodeJS.Signals): void {
+  if (runningScripts.size === 0) {
+    raiseHeld(signal as InterruptSignal);
+    return;
+  }
+  for (const stop of runningScripts) stop(signal as InterruptSignal);
+}
+
+function removeHeldListeners(): void {
+  for (const signal of INTERRUPT_SIGNALS) process.removeListener(signal, onHeldSignal);
+  process.stdout.removeListener("error", ignoreWriteError);
+  process.stderr.removeListener("error", ignoreWriteError);
+}
+
+// With its listeners gone, the signal has its default action again: the process ends with its usual status.
+function raiseHeld(signal: InterruptSignal): void {
+  if (interruptHolds > 0) removeHeldListeners();
+  interruptHolds = 0;
+  holdGeneration++;
+  process.kill(process.pid, signal);
+}
+
+/**
+ * WB L1: hold SIGINT, SIGTERM and SIGHUP while the launch script runs. Without a listener Node dies at once and nothing
+ * removes the setup file. R2 K4: the script runs asynchronously, so a held signal is handled during the run, whether it
+ * reached the whole process group (Ctrl+C, a terminal hangup) or Summon alone (a kill of its pid): the run stops
+ * osascript (runLaunchScript), the launch removes the file and then `raise`s the signal again.
+ *
+ * After the run, until `settle` releases the hold, a signal ends the process at once (the file is left: the script ran,
+ * the shell reads it). libuv delivers a signal in a poll phase, and stopping its listener first drops it. The run ends in
+ * a poll phase (osascript's exit), and the check phase that follows comes before the next poll phase, so `settle`
+ * releases after two check phases: a signal that arrived as the run ended is still delivered before its listener goes.
+ *
+ * While the signals are held, a write error on stdout or stderr (EIO on a hung-up terminal, reported asynchronously) is
+ * ignored, so it cannot end the process with an uncaught error before the held signal ends it.
+ */
+function holdInterrupts(): { raise(signal: InterruptSignal): void; settle(): void } {
+  if (interruptHolds === 0) {
+    for (const signal of INTERRUPT_SIGNALS) process.on(signal, onHeldSignal);
+    process.stdout.on("error", ignoreWriteError);
+    process.stderr.on("error", ignoreWriteError);
+  }
+  interruptHolds++;
+  const generation = holdGeneration;
+  let held = true;
+  const release = (): void => {
+    // A raise already removed the listeners and reset the count.
+    if (!held || generation !== holdGeneration) return;
+    held = false;
+    interruptHolds--;
+    if (interruptHolds === 0) removeHeldListeners();
+  };
+  return { raise: raiseHeld, settle: () => { setImmediate(() => setImmediate(release)); } };
+}
+
+/** The launch script's bound (BE-M12): past it, execFile ends osascript with SIGTERM and the launch fails. */
+const LAUNCH_SCRIPT_TIMEOUT_MS = 30_000;
+/** How long a stopped osascript gets after SIGTERM before SIGKILL (R2 K4). */
+const SCRIPT_STOP_GRACE_MS = 500;
+
+/**
+ * Run the launch script through osascript without blocking the event loop (R2 K4), so a held signal is handled during the
+ * run: osascript gets SIGTERM, then SIGKILL after a short grace, and the run rejects with LaunchInterrupted once osascript
+ * has exited. Other outcomes keep execFileSync's contract: a run past its bound rejects with code `ETIMEDOUT`, a failure
+ * with execFile's error ("Command failed: osascript" and the script's stderr), and osascript's stderr is passed through to
+ * the terminal as execFileSync did.
+ *
+ * Success is decided by osascript's exit, not by its pipes closing: a signal that arrives after osascript exited 0 leaves
+ * the run to succeed (the setup file stays, the caller records the workspace) and then ends the process, one check phase
+ * after the run resolved.
+ */
+function runLaunchScript(script: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let interrupted: InterruptSignal | undefined;
+    let afterSuccess: InterruptSignal | undefined;
+    let forceKill: NodeJS.Timeout | undefined;
+    let done = false;
+    const finish = (outcome: () => void): void => {
+      if (done) return;
+      done = true;
+      runningScripts.delete(stop);
+      clearTimeout(forceKill);
+      outcome();
+    };
+    const finishInterrupted = (): void => finish(() => reject(new LaunchInterrupted(interrupted!, undefined)));
+    const child = execFile("osascript", [], { encoding: "utf-8", timeout: LAUNCH_SCRIPT_TIMEOUT_MS }, (error, stdout, stderr) => {
+      if (interrupted) {
+        finishInterrupted();
+        return;
+      }
+      finish(() => {
+        if (afterSuccess) {
+          const signal = afterSuccess;
+          setImmediate(() => raiseHeld(signal));
+        }
+        if (stderr) unlessTerminalGone(() => process.stderr.write(stderr));
+        if (!error) {
+          resolve(stdout);
+          return;
+        }
+        // `killed`: execFile ended osascript itself, which it does at the bound or past maxBuffer (an interrupt returned above).
+        const timedOut = error.killed === true && error.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+        reject(timedOut ? Object.assign(error, { code: "ETIMEDOUT" }) : error);
+      });
+    });
+    const stop = (signal: InterruptSignal): void => {
+      if (interrupted || afterSuccess) return;
+      if (child.exitCode === 0) {
+        afterSuccess = signal;
+        return;
+      }
+      interrupted = signal;
+      child.once("exit", finishInterrupted);
+      child.kill("SIGTERM");
+      forceKill = setTimeout(() => child.kill("SIGKILL"), SCRIPT_STOP_GRACE_MS);
+    };
+    runningScripts.add(stop);
+    child.stdin?.on("error", () => { /* osascript exited before it read the script */ });
+    child.stdin?.end(script);
+  });
+}
+
+async function executeScript(script: string, inventory: PaneDescriptor[], targetLabel?: string): Promise<NativeMetadata | undefined> {
   let output = "";
   const label = `Summoning ${targetLabel ?? "workspace"}…`;
-  withLaunchSpinner(label, () => {
+  await withLaunchSpinner(label, async () => {
     try {
-      output = execFileSync("osascript", [], { input: script, encoding: "utf-8", timeout: 30_000 });
-      process.stderr.write("✓ Workspace ready.\n");
+      output = await runLaunchScript(script);
     } catch (caught) {
+      if (caught instanceof LaunchInterrupted) throw caught;
       const code = (caught as NodeJS.ErrnoException).code;
       if (code === "ETIMEDOUT") {
         err("Ghostty did not respond within 30 seconds. Is Ghostty running?");
         throw new Error("Ghostty did not respond within 30 seconds. Is Ghostty running?", { cause: caught });
       }
+      // WB L1: Ctrl+C (or a signal to the process group) ended osascript; this is the user's interrupt, not a failure.
+      const signal = (caught as { signal?: unknown }).signal;
+      if (isInterruptSignal(signal)) throw new LaunchInterrupted(signal, caught);
 
       const { message, created } = parseRollbackMark(getErrorMessage(caught));
       fail(`failed to execute workspace script: ${message}`);
@@ -164,6 +325,9 @@ function executeScript(script: string, inventory: PaneDescriptor[], targetLabel?
       }
       throw new Error(`Failed to execute workspace script: ${message}`, { cause: caught });
     }
+    // The script ran: a failed write (a hung-up terminal) must not turn a ready workspace into a failure (WB L1); the
+    // root shell still reads its setup file.
+    unlessTerminalGone(() => process.stderr.write("✓ Workspace ready.\n"));
   });
   // Parsing is deliberately outside launch rollback: an already-ready workspace stays open.
   const native = parseNativeCapture(typeof output === "string" ? output : "", inventory);
@@ -244,8 +408,9 @@ export function probePaneCount(): number | null {
 
 /**
  * Decide whether to auto-clean restored panes from the front window's selected tab.
- * Only cleans panes when the front tab title contains a summon project marker `[<projectName>]`.
- * This prevents destroying non-summon panes.
+ * Runs only when clean is enabled (--clean or clean=true), outside a summon workspace,
+ * without --new-window, and when the tab has more than one pane. It does not check the
+ * tab's title, so every pane but the first is closed.
  * When all trigger conditions are met, sets opts.cleanRestoredPanes=true and prints a notice.
  */
 export function decideCleanRestoredPanes(
@@ -302,6 +467,17 @@ function dryRunCommandNotes(layout: PlannedLayout): string[] {
 }
 
 /**
+ * WB L5: the root pane sources a per-launch setup file (SE-M2), so the AppleScript alone no longer shows the exports, the
+ * bootstrap, the trap or the on-stop hook. The dry run shows the file's content, labelled, as AppleScript comments (so the
+ * output stays one script), with control characters escaped so each line stays one comment. Nothing is written.
+ */
+function setupPreview(ctx: BackendLaunchContext, setup: string): string {
+  const path = launchArtifactPaths(ctx.projectName, ctx.launchId).setup;
+  const label = `-- Root pane setup file: a real launch writes these lines to ${path} (mode 600), the root pane sources it and its first line removes it; a dry run writes nothing.`;
+  return [label, ...setup.trimEnd().split("\n").map((line) => `--   ${line}`)].map(escapeControlChars).join("\n");
+}
+
+/**
  * Ghostty adapter over the existing AppleScript launch path. Behavior is unchanged from the
  * pre-backend launcher: guards, command resolution, script generation and execution run in
  * the same order with the same messages (plan §3 seam, D8).
@@ -320,13 +496,26 @@ export const GhosttyBackend: TerminalBackend = {
     ensureAccessibility();
     await resolveCommands(layout, ctx);
 
-    const script = scriptFor(layout, ctx, ctx.resolveStarship());
+    const { script, setup } = prepareLaunch(layout, ctx, ctx.resolveStarship());
     const inventory = layout.kind === "tree" ? treeInventory(layout.plan) : traditionalInventory(layout.plan);
-    return asResult(executeScript(script, inventory, ctx.projectName));
+    // SE-M2: the root pane sources this file (the script types only its path); the file removes itself when read.
+    writeRootSetup(ctx.projectName, ctx.launchId, setup);
+    const interrupts = holdInterrupts();
+    try {
+      return asResult(await executeScript(script, inventory, ctx.projectName));
+    } catch (error) {
+      // A failed or interrupted script: the root pane never sources the file (WB L1 for the interrupt).
+      removeRootSetup(ctx.projectName, ctx.launchId);
+      if (error instanceof LaunchInterrupted) interrupts.raise(error.signal);
+      throw error;
+    } finally {
+      interrupts.settle();
+    }
   },
 
-  /** The AppleScript a real launch would run, and one note per command it would not resolve. */
+  /** The AppleScript a real launch would run, the root pane's setup file it would write, and one note per command it would not resolve. */
   dryRun(layout: PlannedLayout, ctx: BackendLaunchContext, starshipConfigPath: string | null) {
-    return { body: scriptFor(layout, ctx, starshipConfigPath), notes: dryRunCommandNotes(layout) };
+    const { script, setup } = prepareLaunch(layout, ctx, starshipConfigPath);
+    return { body: `${script}\n${setupPreview(ctx, setup)}`, notes: dryRunCommandNotes(layout) };
   },
 };
