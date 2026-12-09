@@ -37,7 +37,7 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
       - name: Verify and repair failed CI
-        uses: juan294/sutura@ddab42eadc92801f97c4745ed10f7e467b9843c8 # v0.5.1
+        uses: juan294/sutura@1622be09c1a8f91d6a6d525997115fa3affcbcdb # v0.5.3
         with:
           github-token: ${{ steps.sutura-app-token.outputs.token }}
           run-id: ${{ github.event.workflow_run.id }}
