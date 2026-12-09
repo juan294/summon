@@ -59,6 +59,14 @@ export class SummonFileRefusedError extends SummonError {
   }
 }
 
+/** A launch value contains a character that cannot be sent safely to a pane. */
+export class UnprintableValueError extends SummonError {
+  constructor(key: string, source: string, control: string) {
+    super(`${escapeControlChars(key)} from ${source} contains the control character ${unicodeEscape(control)}. Commands and env values must be printable text (a tab is allowed).`);
+    this.name = "UnprintableValueError";
+  }
+}
+
 /**
  * SE-L1: the one way `.summon` is read: config.ts readCappedRegularFile (path check, non-blocking open, check of the
  * opened file, read of at most MAX_CONFIG_FILE_BYTES + 1 bytes). Returns null when there is no file (ENOENT). Throws

@@ -682,6 +682,12 @@ describe("supportsColor", () => {
     expect(supportsColor()).toBe(false);
   });
 
+  it("an empty NO_COLOR allows forced color on a pipe", () => {
+    process.env["FORCE_COLOR"] = "1";
+    process.env["NO_COLOR"] = "";
+    expect(supportsColor({ isTTY: false })).toBe(true);
+  });
+
   it("NO_COLOR takes precedence over FORCE_COLOR", () => {
     process.env["FORCE_COLOR"] = "1";
     process.env["NO_COLOR"] = "1";

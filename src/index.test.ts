@@ -1650,10 +1650,10 @@ describe("CLI integration", () => {
       expect(result.stderr).toContain("summon set --help");
     });
 
-    it("unsupported shell shows usage hint", () => {
-      const result = run("completions", "ksh");
+    it("unsupported shell points to completions help", () => {
+      const result = run("completions", "tcsh");
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("summon --help");
+      expect(result.stderr).toBe("summon: error: Unsupported shell: tcsh\nSupported shells: zsh, bash, fish\nRun 'summon completions --help' for usage information.\n");
     });
 
     it("completions missing shell shows usage hint", () => {
@@ -2144,6 +2144,27 @@ describe("CLI integration", () => {
       }
     }
 
+    it.each([
+      { args: [".", "--env", "FOO=a\u001b[2Jb"], context: "env.FOO from the --env flag", projectFile: false },
+      { args: ["."], context: "editor from .summon", projectFile: true },
+      { args: ["session", "work"], context: "launching web: editor from .summon", projectFile: true },
+    ])("reports just the control-character refusal for $context", ({ args, context, projectFile }) => {
+      inFreshHome((cli, _configFile, home) => {
+        if (projectFile) {
+          writeFileSync(join(home, ".summon"), "editor=vi\u001b[2Jm\n");
+          expect(cli("trust", ".").status).toBe(0);
+        }
+        if (args[0] === "session") {
+          expect(cli("add", "web", home).status).toBe(0);
+          expect(cli("session", "add", "work", "web").status).toBe(0);
+        }
+        const result = cli(...args);
+        expect(result.status).toBe(1);
+        expect(result.stderr).toBe(`summon: error: ${context} contains the control character \\u001b. Commands and env values must be printable text (a tab is allowed).\n`);
+        expect(readdirSync(home, { recursive: true, encoding: "utf8" }).filter((name) => name.endsWith(".setup"))).toEqual([]);
+      });
+    });
+
     it("D2: refuses a control character, keeps the file, and never echoes it raw", () => {
       inFreshHome((cli, configFile) => {
         expect(cli("set", "editor", "vim").status).toBe(0);
@@ -2153,6 +2174,65 @@ describe("CLI integration", () => {
         // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
         expect(`${refused.stdout}${refused.stderr}`).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
         expect(readFileSync(configFile, "utf-8")).toBe("editor=vim\n");
+      });
+    });
+
+    it("exports printable settings to stdout and a trusted project file that can launch", () => {
+      inFreshHome((cli, configFile, home) => {
+        mkdirSync(dirname(configFile), { recursive: true });
+        writeFileSync(configFile, "sidebar=lazy\u001b]0;TITLE\u0007git\neditor=vi\u202em\nenv.WORDS=one\ttwo\nsid\u001bebar=vim\n");
+        const exported = cli("export");
+        expect(exported.status, exported.stderr).toBe(0);
+        expect(exported.stdout).toContain("env.WORDS=one\ttwo\n");
+        expect(exported.stdout).not.toContain("sidebar=");
+        expect(exported.stdout).not.toContain("editor=");
+        expect(exported.stderr.trimEnd().split("\n")).toHaveLength(3);
+        expect(exported.stderr).toContain("unknown config key: sid\\u001bebar");
+        expect(exported.stderr).toContain("summon set sidebar <value>");
+        expect(exported.stderr).toContain("summon set editor <value>");
+        for (const raw of ["\u001b", "\u0007", "\u202e"]) {
+          expect(exported.stdout + exported.stderr).not.toContain(raw);
+        }
+
+        const projectFile = join(home, ".summon");
+        const written = cli("export", projectFile);
+        expect(written.status, written.stderr).toBe(0);
+        const settings = readFileSync(projectFile, "utf8").split("\n").filter((line) => line && !line.startsWith("#"));
+        expect(settings).toEqual(["env.WORDS=one\ttwo"]);
+        expect(statSync(projectFile).mode & 0o777).toBe(0o600);
+        // Import on a clean machine: the original unsafe machine config would itself refuse the launch.
+        writeFileSync(configFile, "editor=vim\n");
+        expect(cli("trust", home).status).toBe(0);
+        const launched = cli(home, "--dry-run");
+        expect(launched.status, launched.stderr).toBe(0);
+        expect(launched.stdout).toContain("-- summon dry-run");
+      });
+    });
+
+    it("identifies a stored denylisted env key and removes it with the displayed command", () => {
+      inFreshHome((cli, configFile) => {
+        mkdirSync(dirname(configFile), { recursive: true });
+        writeFileSync(configFile, "env.REX_SERVER=/tmp/sock\nenv.PORT=3000\n");
+        const listed = cli("config");
+        expect(listed.status, listed.stderr).toBe(0);
+        expect(listed.stdout).toContain("  env.REX_SERVER → /tmp/sock  (denylisted — every launch ignores it)\n    Remove with: summon set env.REX_SERVER\n");
+        expect(cli("set", "env.REX_SERVER").status).toBe(0);
+        expect(readFileSync(configFile, "utf8")).toBe("env.PORT=3000\n");
+      });
+    });
+
+    it("points to the config file for malformed env names that summon set cannot edit", () => {
+      inFreshHome((cli, configFile) => {
+        mkdirSync(dirname(configFile), { recursive: true });
+        writeFileSync(configFile, "env.REX_OLD-NAME=ignored\nenv.BAD-NAME=a\u0007b\n");
+        const listing = cli("config");
+        expect(listing.status).toBe(0);
+        expect(listing.stdout).toContain("(denylisted — every launch ignores it)\n    Remove the entry from ~/.config/summon/config.");
+        const exported = cli("export");
+        expect(exported.status).toBe(0);
+        expect(exported.stderr).toContain("skipped env.BAD-NAME");
+        expect(exported.stderr).toContain("Remove the entry from ~/.config/summon/config.");
+        expect(exported.stderr).not.toContain("summon set env.BAD-NAME");
       });
     });
 

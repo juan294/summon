@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `summon export` skips settings that would write unsafe control characters to the terminal or the exported file, including bidirectional overrides and isolates. It warns for each skipped key and keeps tabs in values.
+- A launch that refuses a control character in a command or environment value now prints the reason and exits 1 without suggesting `SUMMON_DEBUG=1`.
+- The manual explains when setup opens after you skip the first-run wizard with Ctrl+C. An interactive launch that needs an editor still offers setup until you configure one.
+- An empty `NO_COLOR` now allows `FORCE_COLOR` and the output stream to determine color. A non-empty `NO_COLOR` still disables color.
+- An unsupported shell for `summon completions` points to that command’s help. A missing flag value names the flag, and missing values and unknown flags point to the subcommand’s help when one was given first.
+- `summon config` marks stored denylisted environment keys, explains that every launch ignores them, and shows how to remove them.
+
 ## [2.3.0] - 2026-12-09
 
 ### Changed

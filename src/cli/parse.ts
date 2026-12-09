@@ -5,6 +5,7 @@ import { validateIntFlag, validateFloatFlag } from "../validation.js";
 import { getErrorMessage, exitWithUsageHint } from "../utils.js";
 import { fail, err } from "../ui/output.js";
 import { validateLayoutOrExit } from "../commands/layout-support.js";
+import { SUBCOMMAND_NAMES } from "../commands/subcommand-names.js";
 
 export type ParsedValues = {
   help?: boolean;
@@ -108,11 +109,14 @@ function safeParse(args: string[]): { values: ParsedValues; positionals: string[
     };
   } catch (caught) {
     const msg = getErrorMessage(caught);
-    // UX-M3 (#396), UX-L1 (#729): an unknown long or short flag gets Summon's wording, not Node's
-    // text, and exitWithUsageHint adds the one help hint.
+    const command = SUBCOMMAND_NAMES.has(args[0] ?? "") ? args[0] : undefined;
     const unknownMatch = msg.match(/Unknown option\s+'?(--[A-Za-z0-9-]+|-[A-Za-z0-9])/);
     if (unknownMatch?.[1]) {
-      exitWithUsageHint(`Unknown flag '${unknownMatch[1]}'.`);
+      exitWithUsageHint(`Unknown flag '${unknownMatch[1]}'.`, command);
+    }
+    const missingValue = msg.match(/^Option '(?:-[A-Za-z0-9], )?(--[A-Za-z0-9-]+) <value>' argument missing$/);
+    if (missingValue?.[1]) {
+      exitWithUsageHint(`Flag '${missingValue[1]}' needs a value.`, command);
     }
     fail(msg);
     if (msg.includes("ambiguous")) {

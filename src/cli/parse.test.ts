@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mockValidateIntFlag = vi.fn();
 const mockValidateFloatFlag = vi.fn();
 const mockValidateLayoutOrExit = vi.fn();
-const mockExitWithUsageHint = vi.fn((message?: string) => {
+const mockExitWithUsageHint = vi.fn((message?: string, _command?: string) => {
   throw new Error(`usage:${message ?? ""}`);
 });
 
@@ -23,7 +23,7 @@ vi.mock("../utils.js", async (importOriginal) => {
   return {
     ...actual,
     getErrorMessage: (error: unknown) => error instanceof Error ? error.message : String(error),
-    exitWithUsageHint: (message?: string) => mockExitWithUsageHint(message),
+    exitWithUsageHint: mockExitWithUsageHint,
   };
 });
 
@@ -332,7 +332,7 @@ describe("unknown flag error message (UX-M3 #396)", () => {
 
     expect(() => parseCli(["--bogus-flag"])).toThrow("usage:");
     // UX-L1 (#729): the message goes through exitWithUsageHint, which adds the one help hint.
-    expect(mockExitWithUsageHint).toHaveBeenLastCalledWith("Unknown flag '--bogus-flag'.");
+    expect(mockExitWithUsageHint).toHaveBeenLastCalledWith("Unknown flag '--bogus-flag'.", undefined);
     expect(writeSpy).not.toHaveBeenCalled();
     writeSpy.mockRestore();
   });
@@ -662,7 +662,7 @@ describe("layout list --names (FE-M1)", () => {
 describe("unknown flag wording (UX-L1 #729)", () => {
   async function stderrFor(argv: string[]): Promise<string> {
     const actual = await vi.importActual<typeof import("../utils.js")>("../utils.js");
-    mockExitWithUsageHint.mockImplementationOnce((message?: string) => actual.exitWithUsageHint(message));
+    mockExitWithUsageHint.mockImplementationOnce(actual.exitWithUsageHint);
     vi.stubEnv("NO_COLOR", "1");
     const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => { throw new Error("exit"); }) as never);
     const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
@@ -684,6 +684,24 @@ describe("unknown flag wording (UX-L1 #729)", () => {
   it("prints the help hint once for an unknown long flag", async () => {
     expect(await stderrFor(["--bogus-flag"])).toBe(
       "summon: error: Unknown flag '--bogus-flag'.\nRun 'summon --help' for usage information.\n",
+    );
+  });
+
+  it.each([
+    [["open", "--layout"], "--layout", "summon open --help"],
+    [["open", "-l"], "--layout", "summon open --help"],
+    [["open", "--editor-size"], "--editor-size", "summon open --help"],
+    [["--layout"], "--layout", "summon --help"],
+    [["my-project", "--layout"], "--layout", "summon --help"],
+  ] as const)("names the missing value and relevant help for %j", async (argv, flag, help) => {
+    expect(await stderrFor([...argv])).toBe(
+      `summon: error: Flag '${flag}' needs a value.\nRun '${help}' for usage information.\n`,
+    );
+  });
+
+  it("points an unknown subcommand flag to that subcommand's help", async () => {
+    expect(await stderrFor(["open", "--bogus"])).toBe(
+      "summon: error: Unknown flag '--bogus'.\nRun 'summon open --help' for usage information.\n",
     );
   });
 });

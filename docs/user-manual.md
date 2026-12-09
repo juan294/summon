@@ -54,7 +54,7 @@ summon --version
 
 ## First Launch — Setup Wizard
 
-The first time you run `summon` or `summon <path>` in a terminal (when no config file exists at `~/.config/summon/config`), an interactive setup wizard launches automatically. Other commands, such as `summon list` or `summon add`, do not use it up: the config file is created only when a setting is saved (by the wizard or by `summon set`) or when you press Ctrl+C at one of the wizard's prompts, so a wizard skipped that way does not come back. Ctrl+C pressed between prompts, while Summon is still loading, ends Summon before the skip is recorded, and the wizard shows again on the next run. Run `summon setup` to start it again. A scripted or piped run never starts the wizard:
+The first time you run `summon` or `summon <path>` in a terminal (when no config file exists at `~/.config/summon/config`), an interactive setup wizard launches automatically. Other commands, such as `summon list` or `summon add`, do not use it up: the config file is created only when a setting is saved (by the wizard or by `summon set`) or when you press Ctrl+C at one of the wizard's prompts, so the first-run wizard stays skipped. If a later interactive launch needs an editor and none is configured, Summon shows “No editor configured” and opens setup to choose one. You can also set one with `summon set editor <command>`. Ctrl+C pressed between prompts, while Summon is still loading, ends Summon before the skip is recorded, and the wizard shows again on the next run. Run `summon setup` to start it again. A scripted or piped run never starts the wizard:
 
 ```bash
 cd ~/code/myapp
@@ -1046,8 +1046,8 @@ All files use `key=value` format, one entry per line.
 | Variable | Description |
 |---|---|
 | `SHELL` | Your login shell. Under Rex, each pane starts this shell. Under Ghostty, panes run in the shell Ghostty starts, and `SHELL` only decides whether the lines Summon types into the first pane, and the setup file they load, use the fish form (a path ending in `/fish`) or the bash and zsh form. It must be an absolute path to an existing file (e.g., `/bin/zsh`); otherwise Summon uses `/bin/zsh`. |
-| `NO_COLOR` | When set, disables all ANSI colors. Follows the [NO_COLOR](https://no-color.org) standard. |
-| `FORCE_COLOR` | Any value except `0` or `false` turns ANSI colors on, and `0` or `false` turns them off, whether or not the output is a terminal. Without it, stdout and stderr each get color only when that stream is a terminal. `NO_COLOR` wins over it. |
+| `NO_COLOR` | When set to a non-empty value, disables all ANSI colors. Follows the [NO_COLOR](https://no-color.org) standard. |
+| `FORCE_COLOR` | Any value except `0` or `false` turns ANSI colors on, and `0` or `false` turns them off, whether or not the output is a terminal. Without it, stdout and stderr each get color only when that stream is a terminal. A non-empty `NO_COLOR` wins over it. |
 | `COLORTERM` | When set to `truecolor` or `24bit`, the setup wizard shows colored palette swatches for Starship presets. |
 | `STARSHIP_CONFIG` | Set automatically by summon when `starship-preset` is configured. Points each workspace to a cached preset TOML file. Do not set manually. |
 | `SUMMON_WORKSPACE` | Set to `1` in all panes inside a summon workspace. Used to detect nested launches — if you run `summon` inside an existing workspace, you'll see a warning prompt suggesting `--new-window` instead. There is no warning when the backend is Rex, because a Rex launch creates its own session. |
