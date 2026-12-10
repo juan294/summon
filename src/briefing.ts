@@ -1,11 +1,12 @@
 import { listProjects } from "./config.js";
 import { readAllStatuses, getGitBranch } from "./status.js";
 import type { ResolvedStatus } from "./status.js";
-import { isLiveState } from "./status-record.js";
+import { isRunningState } from "./status-record.js";
 import type { WorkspaceState } from "./status-record.js";
 import { bold, dim, green, yellow, cyan } from "./ui/ansi.js";
 import { escapeControlChars } from "./ui/sanitize.js";
 import { sym } from "./ui/symbols.js";
+import { stateColor, styledDot } from "./ui/state-style.js";
 import { gitOutput, runPool, IO_CONCURRENCY } from "./utils.js";
 
 // --- Types ---
@@ -163,7 +164,7 @@ export async function collectBriefingData(): Promise<{ projects: ProjectBriefing
     } satisfies ProjectBriefing;
   });
 
-  const activeCount = projects.filter(p => isLiveState(p.state)).length;
+  const activeCount = projects.filter(p => isRunningState(p.state)).length;
   const unverifiedCount = projects.filter(p => p.state === "unknown").length;
   const totalOvernightCommits = projects.reduce((sum, p) => sum + (p.overnightCommits?.length ?? 0), 0);
   const allClean = projects.length > 0 && projects.every(
@@ -191,11 +192,11 @@ export function formatProjectBriefing(project: ProjectBriefing): string {
   const lines: string[] = [];
   const name = escapeControlChars(project.name);
   // UX-M2 (#601): use canonical sym glyphs so dots are consistent with ports/monitor outputs.
-  const dot = project.state === "active" ? green(sym.dotFilled) : project.state === "partial" ? yellow(sym.dotFilled) : dim(sym.dotEmpty);
-  const stateLabel = project.state === "active" ? green("active")
-    : project.state === "partial" ? yellow("partial")
-      : project.state === "unknown" ? dim(`unverified${project.reason ? ` (${escapeControlChars(project.reason)})` : ""}`)
-        : dim(project.state);
+  const dot = styledDot(project.state);
+  // D6: a restored session is not running its commands; the hint says how to restart them.
+  const stateLabel = project.state === "restored" ? `${yellow("restored")}${project.reason ? dim(` (${escapeControlChars(project.reason)})`) : ""}`
+    : project.state === "unknown" ? dim(`unverified${project.reason ? ` (${escapeControlChars(project.reason)})` : ""}`)
+      : stateColor(project.state)(project.state);
 
   lines.push(`  ${dot} ${bold(name)}${" ".repeat(Math.max(1, 40 - name.length))}${stateLabel}`);
 

@@ -3,6 +3,7 @@ import type { RexCli } from "./cli.js";
 import { classifyRexFailure } from "./errors.js";
 import { appUnavailable, pickAppClient, selectInApp } from "./app.js";
 import { asRecord } from "./types.js";
+import { launchRestored } from "../../status-record.js";
 import { isDisplaySafe } from "../../ui/sanitize.js";
 import type { RexFailure, RexIdentity, RexResult } from "./types.js";
 // The workspace commands print one way for both backends (the port's result types).
@@ -36,7 +37,8 @@ export interface SessionView {
   windows: SessionWindowView[];
 }
 
-export type RexWorkspaceState = "active" | "partial" | "stopped" | "unknown";
+/** `restored` (D6): the root block is present but its launch's markers are gone, so Rex brought the session back after a server restart with fresh shells. */
+export type RexWorkspaceState = "active" | "partial" | "restored" | "stopped" | "unknown";
 
 /** The `stopped` reason that confirms the session is gone on the record's server. */
 export const SESSION_GONE = "Rex session no longer exists";
@@ -209,6 +211,30 @@ export function sessionListings(list: (cli: RexCli) => SessionListing = listSess
       byServer.delete(server);
     },
   };
+}
+
+/** The reason and hint of a `restored` workspace (D6). */
+export function RESTORED_REASON(project: string): string {
+  return `restored by Rex after a server restart; run summon ${project} to restart its commands`;
+}
+
+/**
+ * D6 (plan R1): the P10 state of a recorded launch. A Rex server restart can restore the session with the same ids but
+ * fresh login shells: the root block is present (`active` by the table), yet the launch's markers are gone (the cleanup
+ * trap removed them at the stop and no bootstrap ran since) while the root pane's receipt remains (`launchRestored`).
+ * A launch still starting has no receipt and stays `active`. A record with no launch id or no named root pane keeps the table.
+ */
+export function recordedSessionState(
+  cli: RexCli,
+  record: { rex: RexIdentity; launchId?: string | undefined },
+  project: string,
+  listed?: SessionListing,
+  restored: (project: string, launchId: string, rootPane: string) => boolean = launchRestored,
+): RexSessionState {
+  const base = sessionState(cli, record.rex, project, listed);
+  const root = record.rex.blocks.find((block) => block.blockId === record.rex.rootBlockId)?.name;
+  if (base.state !== "active" || !record.launchId || !root || !restored(project, record.launchId, root)) return base;
+  return { state: "restored", reason: RESTORED_REASON(project), liveBlocks: base.liveBlocks };
 }
 
 /**

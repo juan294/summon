@@ -38,8 +38,9 @@ const mockCollectSnapshot = vi.fn();
 const mockWriteSnapshotFile = vi.fn();
 const mockWithOwnedRecord = vi.fn();
 
-vi.mock("../status-record.js", () => ({
-  isLiveState: (state: string) => state === "active" || state === "partial",
+vi.mock("../status-record.js", async (original) => ({
+  // The real rule (D6 added `restored`), so this mock cannot drift from it.
+  isLiveState: (await original<typeof import("../status-record.js")>()).isLiveState,
   withOwnedRecord: (...args: unknown[]) => mockWithOwnedRecord(...args),
 }));
 

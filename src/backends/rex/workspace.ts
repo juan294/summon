@@ -6,7 +6,7 @@
 import { callerRexSession } from "../../backend.js";
 import { existsSync } from "node:fs";
 import { createRexCli, resolveBlockSession } from "./cli.js";
-import { SESSION_GONE, focusRex, inspectRex, sessionListings, sessionState, titleRex, viewBlockIds, viewSession } from "./status.js";
+import { SESSION_GONE, focusRex, inspectRex, recordedSessionState, sessionListings, titleRex, viewBlockIds, viewSession } from "./status.js";
 import type { SessionListings, SessionView } from "./status.js";
 import type { RexIdentity } from "./types.js";
 import { adoptDeps, adoptOrphans, earlierSessionFate, launchLockOnce, leftForLock, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, withRecoveryCommand } from "./launch.js";
@@ -38,7 +38,8 @@ function inspectRexWorkspace(project: string, status: ResolvedStatus, json: bool
     ? inspectRex(gate.cli, gate.identity, status.panes, project, gate.liveBlocks)
     : { availability: "unavailable" as const, reason: gate.failure.reason, panes: [] };
   const available = inspected.availability === "available";
-  const reason = inspected.reason;
+  // D6: a restored workspace is inspectable; its hint says its commands are not running.
+  const reason = inspected.reason ?? (status.state === "restored" ? status.reason : undefined);
   const result = {
     project,
     state: status.state,
@@ -76,11 +77,11 @@ function liveNames(identity: RexIdentity, view: SessionView): { recorded: string
   return { recorded, unrecorded: present.size - recorded.length };
 }
 
-function refuseLive(project: string, sessionId: string, names: { recorded: string[]; unrecorded: number }): never {
+function refuseLive(project: string, sessionId: string, names: { recorded: string[]; unrecorded: number }, hint?: string): never {
   const parts: string[] = [];
   if (names.recorded.length > 0) parts.push(names.recorded.join(", "));
   if (names.unrecorded > 0) parts.push(`${names.unrecorded} unrecorded block${names.unrecorded === 1 ? "" : "s"}`);
-  fail(`[${project}] still has live panes (${parts.join("; ")}); not cleaned. Close them or run rex kill ${sessionId} yourself.`);
+  fail(`[${project}] still has live panes (${parts.join("; ")}); not cleaned. Close them or run rex kill ${sessionId} yourself.${hint ? ` It was ${hint}.` : ""}`);
   process.exit(2);
 }
 
@@ -96,7 +97,7 @@ function closeRex(project: string, record: Parameters<WorkspaceBackend["close"]>
   }
   const identity = record.rex;
   const cli = createRexCli(requireRexBinary(), identity.server);
-  const state = sessionState(cli, identity, project);
+  const state = recordedSessionState(cli, { rex: identity, launchId: record.launchId }, project);
   if (state.state === "unknown") {
     fail(unverifiedMessage(project, state.reason, "rex"));
     process.exit(2);
@@ -115,7 +116,7 @@ function closeRex(project: string, record: Parameters<WorkspaceBackend["close"]>
     process.exit(2);
   }
   const names = liveNames(identity, recheck.view);
-  if (names.recorded.length > 0 || names.unrecorded > 0) refuseLive(project, identity.sessionId, names);
+  if (names.recorded.length > 0 || names.unrecorded > 0) refuseLive(project, identity.sessionId, names, state.state === "restored" ? state.reason : undefined);
   if (!state.reason?.startsWith("empty Rex session")) {
     // The probe saw panes that closed before the recheck: not cleaned on this run; the next run sees an empty session.
     fail(`[${project}] was not empty when checked (${state.reason ?? state.state}); run summon clean ${project} again.`);
@@ -213,9 +214,11 @@ export const RexWorkspace: WorkspaceBackend = {
     if (!record.rex) return undefined;
     const binary = rexBinaryPath();
     if (!binary) return undefined;
-    const state = sessionState(createRexCli(binary, record.rex.server), record.rex, project);
+    const state = recordedSessionState(createRexCli(binary, record.rex.server), { rex: record.rex, launchId: record.launchId }, project);
     if (!isLiveState(state.state)) return undefined;
-    return `Rex session [${project}] ${record.rex.sessionId} is still running; rex kill ${record.rex.sessionId} closes it`;
+    // D6: a restored session is still open, but its commands are not running.
+    const what = state.state === "restored" ? "is still open (restored by Rex after a server restart)" : "is still running";
+    return `Rex session [${project}] ${record.rex.sessionId} ${what}; rex kill ${record.rex.sessionId} closes it`;
   },
 
   close: closeRex,

@@ -1,11 +1,11 @@
 /**
- * The Rex half of a status read (AR-M1, moved from status.ts): a Rex record's state through `sessionState` (never a
+ * The Rex half of a status read (AR-M1, moved from status.ts): a Rex record's state through `recordedSessionState` (never a
  * sidecar), late adoption and the other reconciling steps when the read asks for them, and the shared pre-flight of
  * the Rex workspace commands. The generic reader (status.ts) reaches it through the record port.
  */
 import { createRexCli, discoverRex } from "./cli.js";
 import type { RexCli } from "./cli.js";
-import { NO_LIVE_PANES, programStatusOf, sessionListings, sessionState } from "./status.js";
+import { NO_LIVE_PANES, programStatusOf, recordedSessionState, sessionListings } from "./status.js";
 import type { SessionListings } from "./status.js";
 import type { RexIdentity } from "./types.js";
 import { adoptOnce, reconcileStoppedLaunch, refreshUnverifiedPanes } from "./reconcile.js";
@@ -113,7 +113,8 @@ function resolveRexGeneration(projectName: string, record: WorkspaceStatus, bina
   const identity = current.rex;
   if (!identity) return { kind: "resolved", status: unknownRow(current, rexIdentityMissing(projectName), notices) };
   const cli = createRexCli(binary, identity.server);
-  const probed = sessionState(cli, identity, projectName, state.listings.of(cli));
+  // D6: a session Rex restored after a server restart reads `restored` (its launch markers are gone).
+  const probed = recordedSessionState(cli, { rex: identity, launchId: current.launchId }, projectName, state.listings.of(cli));
   // Blocks remain and a recorded pane is unverified: one of them may be ours, so the launch is not ended here (P13 next-read recovery).
   const unverified = probed.reason === NO_LIVE_PANES ? unverifiedPanes(current) : 0;
   const reason = unverified > 0 ? `${probed.reason}; ${unverified} pane${unverified === 1 ? "" : "s"} unverified` : probed.reason;

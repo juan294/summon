@@ -64,7 +64,7 @@ vi.mock("../backends/rex/cli.js", async (original) => ({
 }));
 fixture.home = mkdtempSync(join(tmpdir(), "summon-workspace-test-"));
 const { writeStatus } = await import("../status-record.js");
-const { writeLaunchManifest } = await import("../launch-identity.js");
+const { launchArtifactPaths, writeLaunchManifest } = await import("../launch-identity.js");
 const { readStatus } = await import("../status.js");
 const { focusWorkspace } = await import("../workspace-focus.js");
 const { launch } = await import("../launcher.js");
@@ -565,8 +565,16 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     { name: "sidebar", blockId: block(5), label: "sidebar · lazygit" },
   ];
   const rex = { server: "unix:///tmp/rex.sock", hostId: "host-1", sessionId: SESSION, windowId: WINDOW, rootBlockId: block(1), blocks: BLOCKS };
-  function seedRex(blocks = BLOCKS) {
-    writeStatus({ ...base, panes: PANES, launchId: "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", backend: "rex", rex: { ...rex, blocks } });
+  function seedRex(blocks = BLOCKS, { running = true } = {}) {
+    const launchId = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f";
+    writeStatus({ ...base, panes: PANES, launchId, backend: "rex", rex: { ...rex, blocks } });
+    // The root pane's receipt, and the running launch's markers (D6 reads the receipt without them as restored).
+    const paths = launchArtifactPaths(base.project, launchId);
+    mkdirSync(paths.dir, { recursive: true });
+    writeFileSync(paths.pane("editor").file, `${SESSION}\n${block(1)}\n`);
+    if (!running) return;
+    writeFileSync(paths.pid, `${process.pid}\n`);
+    writeFileSync(paths.active, `${launchId}\n`);
   }
   type RexAnswers = { present?: boolean; live?: string[]; unreachable?: boolean; windowLabel?: string; program?: Array<Record<string, unknown>>; ports?: (blockId: string) => unknown };
   function rexExec(answers: RexAnswers = {}) {
@@ -636,6 +644,15 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     await expect(handleFocusCommand(context(["demo"]))).rejects.toThrow("exit:2");
     expect(errSpy.mock.calls.map((c) => String(c[0])).join("")).toContain("could not be verified");
     errSpy.mockRestore();
+  });
+
+  it("D6: inspect --json reports a restored workspace with its hint, available, exit 0", async () => {
+    seedRex(BLOCKS, { running: false });
+    rexExec();
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    await handleInspectCommand(context(["demo"], { json: true }));
+    const result = JSON.parse(String(logSpy.mock.calls[0]![0]));
+    expect(result).toMatchObject({ project: "demo", state: "restored", backend: "rex", availability: "available", reason: "restored by Rex after a server restart; run summon demo to restart its commands" });
   });
 
   it("inspect prints block ids, pids and titles with the tty UNAVAILABLE and exit 0 when every recorded block is present", async () => {

@@ -90,7 +90,7 @@ src/
       app.ts            App client listing and choice (P7), selectInApp, waitForAppClient, openRexApp
       launch.ts         createWorkspace (manifest first, token wait, adoption), adoptOrphans (P13), showWorkspace, maybeSwitchToExisting (P2)
       minimize.ts       The background-pane pass: minimizePanes (float_block, set_layer_state; view as truth, bounded, never fails a launch), floatBounds; re-exported by launch.ts
-      status.ts         sessionState (four-state table P10), focusRex, inspectRex, titleRex, program status (OSC 7501)
+      status.ts         sessionState (four-state table P10), recordedSessionState (restored, D6), focusRex, inspectRex, titleRex, program status (OSC 7501)
       read.ts           The Rex half of a status read: resolveRexStatus, adoptUnrecordedRex, rex binary memo, rexCommandGate
       reconcile.ts      The writing steps of a reconciling read: adoptOnce, refreshUnverifiedPanes, reconcileStoppedLaunch, endRexLaunch
       workspace.ts      RexWorkspace record port: focus, inspect, title, stillRunningNotice, close (clean, P17) and the --orphans review

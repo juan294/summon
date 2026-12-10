@@ -164,6 +164,15 @@ const opsOf = (calls: string[][]) => calls.map((argv) => {
 const launcherAlive = () => readState().sessions.some((s) => s.session_id === LAUNCHER.session_id);
 const record = (project: string) => JSON.parse(readFileSync(join(statusDir, `${project}.json`), "utf8")) as { launchId: string; backend: string; rex: { sessionId: string; rootBlockId: string } };
 
+/** The markers a running launch's bootstrap writes (the fake runs no shell): this test process stands in for the root shell. */
+function markRunning(project: string): void {
+  const { launchId } = record(project);
+  const launches = join(statusDir, `${project}.launches`);
+  mkdirSync(launches, { recursive: true });
+  writeFileSync(join(launches, `${launchId}.pid`), `${process.pid}\n`);
+  writeFileSync(join(launches, `${launchId}.active`), `${launchId}\n`);
+}
+
 function writeBackgroundLayout(sandbox: string): void {
   const layouts = join(sandbox, ".config", "summon", "layouts");
   mkdirSync(layouts, { recursive: true });
@@ -579,6 +588,42 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
   });
 });
 
+describe("a session Rex restored after a server restart (D6, plan R1)", () => {
+  it("status --once reads active while the launch starts, restored with the hint once the root receipt remains without markers, active again with live markers; a Ghostty record is untouched", () => {
+    mkdirSync(projectDir("iota"), { recursive: true });
+    const launched = summon("iota");
+    expect(launched.status, launched.stderr).toBe(0);
+    const ghostty = join(statusDir, "kappa.json");
+    const ghosttyBytes = JSON.stringify({ project: "kappa", directory: projectDir("iota"), pid: 1, startedAt: "2026-12-01T10:00:00.000Z", layout: "minimal", panes: ["editor"], source: "summon", version: 1, backend: "ghostty", launchId: "00000000-0000-4000-8000-0000000000aa" });
+    writeFileSync(ghostty, ghosttyBytes);
+    const status = () => spawnSync(process.execPath, [cliBuild("production"), "status", "--once"], { cwd: home, env: env(), encoding: "utf8", input: "", timeout: 30_000 });
+
+    // The record is published on the create answer, before the root shell runs the bootstrap: still starting, active.
+    const starting = status();
+    expect(starting.status, starting.stderr).toBe(0);
+    expect(starting.stdout.split("\n").find((line) => line.includes("iota"))).toContain("active");
+    expect(starting.stdout).not.toContain("run summon iota to restart its commands");
+
+    // A Rex restart: the root pane's receipt remains, the trap removed the markers, the session came back.
+    const { launchId, rex: identity } = JSON.parse(readFileSync(join(statusDir, "iota.json"), "utf8")) as { launchId: string; rex: { sessionId: string; rootBlockId: string; blocks: Array<{ name: string; blockId: string }> } };
+    const rootPane = identity.blocks.find((b) => b.blockId === identity.rootBlockId)!.name;
+    writeFileSync(join(statusDir, "iota.launches", `${launchId}.pane.${rootPane}`), `${identity.sessionId}\n${identity.rootBlockId}\n`);
+    const restored = status();
+    expect(restored.status, restored.stderr).toBe(0);
+    const iota = restored.stdout.split("\n").find((line) => line.includes("iota"))!;
+    expect(iota).toContain("restored");
+    expect(restored.stdout).toContain("restored by Rex after a server restart; run summon iota to restart its commands");
+    expect(restored.stdout.split("\n").find((line) => line.includes("kappa"))).not.toContain("restored");
+
+    markRunning("iota");
+    const running = status();
+    expect(running.status, running.stderr).toBe(0);
+    expect(running.stdout.split("\n").find((line) => line.includes("iota"))).toContain("active");
+    expect(running.stdout).not.toContain("run summon iota to restart its commands");
+    expect(readFileSync(ghostty, "utf8")).toBe(ghosttyBytes);
+  });
+});
+
 describe("Rex background panes through the built CLI and the fake rex (plan Phase 1)", () => {
   it("floats and minimizes the pane between the create and the app selection, then says so", async () => {
     writeBackgroundLayout(home);
@@ -665,6 +710,7 @@ describe("live ports through the built CLI and a fake rex (plan 2026-11-19-rex-l
     const launched = summon("theta");
     expect(launched.status, launched.stderr).toBe(0);
     rootBlock = record("theta").rex.rootBlockId;
+    markRunning("theta");
     expect(cli("add", "web", projectDir("web")).status).toBe(0);
     writeState({ ...readState(), ports: { [rootBlock]: PORTS_REPLY } });
 

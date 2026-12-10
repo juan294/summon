@@ -26,7 +26,9 @@ vi.mock("./backends/rex/status.js", async (original) => {
   listSessions: (...args: unknown[]) => rexMocks.listSessions(...args),
   // The read's per-server cache lists through the mocked `listSessions`, so its calls are counted.
   sessionListings: () => actual.sessionListings((cli) => rexMocks.listSessions(cli) as ReturnType<typeof actual.listSessions>),
-  sessionState: (...args: unknown[]) => rexMocks.sessionState(...args),
+  // The readers probe through recordedSessionState; these tests drive the P10 table through the `sessionState` mock
+  // (the D6 restored rule has its own tests in backends/rex/status.test.ts and rex-hermetic.test.ts).
+  recordedSessionState: (cli: unknown, record: { rex: unknown }, project: unknown, listed: unknown) => rexMocks.sessionState(cli, record.rex, project, listed),
   programStatusOf: (...args: unknown[]) => rexMocks.programStatusOf(...args),
   };
 });
@@ -59,7 +61,7 @@ vi.mock("./snapshot.js", async (original) => ({
 }));
 
 const { compareStatuses, readMaySpawn, statusesMaySpawn, readStatus, readAllStatuses, readProjectStatus, getGitBranch, resetRexBinaryMemo } = await import("./status.js");
-const { writeStatus, publishStatus, parseWorkspaceStatus, readStatusRecord, withOwnedRecord, statusTestHooks, removeLaunchFileSet } = await import("./status-record.js");
+const { writeStatus, publishStatus, parseWorkspaceStatus, readStatusRecord, withOwnedRecord, statusTestHooks, removeLaunchFileSet, launchRestored } = await import("./status-record.js");
 const { NO_LIVE_PANES } = await import("./backends/rex/status.js");
 const { launchArtifactFiles } = await import("./launch-identity.js");
 const { writeLaunchManifest } = await import("./launch-identity.js");
@@ -424,16 +426,41 @@ describe("readAllStatuses", () => {
     expect(results.map((status) => status.project)).toEqual(["newer", "older"]);
   });
 
-  it("exports its order: active, partial, then the rest, each newest first (the open --dry-run picker reuses it)", () => {
+  it("D6 launchRestored: true only when the root pane's receipt exists and the launch markers are not alive", () => {
+    const id = "22222222-2222-4222-8222-222222222222";
+    const receipt = () => writeFileSync(join(launchDir("myapp"), `${id}.pane.editor`), "session\nblock\n");
+    mkdirSync(launchDir("myapp"), { recursive: true });
+    // Startup window: the record is published, the shell has not run the bootstrap yet (no markers, no receipt).
+    expect(launchRestored("myapp", id, "editor")).toBe(false);
+    // The bootstrap wrote the pid but not yet the marker: still starting, no receipt.
+    writeFileSync(join(launchDir("myapp"), `${id}.pid`), `${process.pid}\n`);
+    expect(launchRestored("myapp", id, "editor")).toBe(false);
+    rmSync(join(launchDir("myapp"), `${id}.pid`));
+    receipt();
+    // Restored: the trap removed the markers at the stop; the receipt is still there.
+    expect(launchRestored("myapp", id, "editor")).toBe(true);
+    // A dead pid with the receipt: restored too.
+    writeLaunchFiles("myapp", id, 999_999_999);
+    expect(launchRestored("myapp", id, "editor")).toBe(true);
+    // Running: live pid and marker.
+    writeLaunchFiles("myapp", id);
+    expect(launchRestored("myapp", id, "editor")).toBe(false);
+    // Another pane's receipt does not count.
+    rmSync(join(launchDir("myapp"), `${id}.pid`));
+    expect(launchRestored("myapp", id, "sidebar")).toBe(false);
+  });
+
+  it("exports its order: active, restored, partial, then the rest, each newest first (the open --dry-run picker reuses it)", () => {
     const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
     const rows = [
       { id: "unknown-new", state: "unknown" as const, startedAt: at(1) },
       { id: "stopped-old", state: "stopped" as const, startedAt: at(30) },
       { id: "partial", state: "partial" as const, startedAt: at(5) },
+      { id: "restored", state: "restored" as const, startedAt: at(40) },
       { id: "active-old", state: "active" as const, startedAt: at(20) },
       { id: "active-new", state: "active" as const, startedAt: at(2) },
     ];
-    expect(rows.sort(compareStatuses).map((row) => row.id)).toEqual(["active-new", "active-old", "partial", "unknown-new", "stopped-old"]);
+    expect(rows.sort(compareStatuses).map((row) => row.id)).toEqual(["active-new", "active-old", "restored", "partial", "unknown-new", "stopped-old"]);
   });
 
   // PE-M1 #607: repeated calls with unchanged dir mtime return same results
@@ -768,7 +795,7 @@ describe("per-launch liveness (plan P12)", () => {
     expect(readStatus("myapp", RECONCILE)!.state).toBe("stopped");
   });
 
-  describe("Rex records resolve through sessionState (plan P10, Phase 4)", () => {
+  describe("Rex records resolve through the P10 state table (plan P10, Phase 4)", () => {
     const rexRecord = (project = "myapp", extra: StatusFixture = {}) => makeStatus({ project, launchId: GEN_A, backend: "rex", rex: rexIdentity(), panes: ["editor"], startedAt: new Date(Date.now() - 60_000).toISOString(), ...extra });
     beforeEach(() => {
       rexMocks.listSessions.mockReset().mockReturnValue({ ok: true, sessions: [] });

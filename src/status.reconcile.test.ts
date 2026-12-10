@@ -243,6 +243,9 @@ describe("late adoption of a launch with a background pane through a status read
   function lostLaunch(): void {
     mkdirSync(orphanPaths.dir, { recursive: true });
     writeLaunchManifest({ version: 1, launchId: GEN, project: ORPHAN, directory: repoDir, layout: "custom", panes: ["editor", "server"], paneOrder: ["editor", "server"], blockLabels: { editor: "editor", server: "server" }, backend: "rex", server: SERVER, startedAt: STARTED, minimize: ["server"] });
+    // The bootstrap's launch markers (a running launch; D6 reads a launch without them as restored).
+    writeFileSync(orphanPaths.pid, `${process.pid}\n`);
+    writeFileSync(orphanPaths.active, `${GEN}\n`);
     writeFileSync(orphanPaths.pane("editor").file, `${SESSION}\n${EDITOR}\n`);
     writeFileSync(orphanPaths.pane("server").file, `${SESSION}\n${SHELL}\n`);
     const blocks = [EDITOR, SHELL].map((block_id) => ({ block_id, host_id: "host-1" }));

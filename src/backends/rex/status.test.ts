@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { listSessions, viewSession, sessionState, parseSessionView, parseBlockLayers, blockLayers } from "./status.js";
+import { listSessions, viewSession, sessionState, recordedSessionState, RESTORED_REASON, parseSessionView, parseBlockLayers, blockLayers } from "./status.js";
 import type { RexCli } from "./cli.js";
 import type { RexIdentity, RexResult } from "./types.js";
 
@@ -142,6 +142,34 @@ describe("sessionState (plan P10 table)", () => {
 });
 
 // --- Phase 4: focus / inspect / title adapters ---
+
+describe("recordedSessionState: a session Rex restored after a server restart (D6, plan R1)", () => {
+  const LAUNCH = "11111111-1111-4111-8111-111111111111";
+  const ls = () => ({ ok: true as const, op: "ls" as const, stdout: "", json: { sessions: [{ session_id: IDENTITY.sessionId, label: "chapa" }] } });
+  const liveView = () => ({ ok: true as const, op: "session-view" as const, stdout: "", json: view([IDENTITY.rootBlockId, "block:0000aaaa-0000-0000-0000-000000000012"]) });
+  const cli = () => fakeCli({ ls, "session-view": liveView });
+
+  it("reads restored when the launch says so, passing the root pane's name, with the hint", () => {
+    const asked: string[] = [];
+    const state = recordedSessionState(cli(), { rex: IDENTITY, launchId: LAUNCH }, "chapa", undefined, (project, launchId, root) => { asked.push(`${project} ${launchId} ${root}`); return true; });
+    expect(state).toEqual({ state: "restored", reason: RESTORED_REASON("chapa"), liveBlocks: ["editor", "shell"] });
+    expect(state.reason).toBe("restored by Rex after a server restart; run summon chapa to restart its commands");
+    expect(asked).toEqual([`chapa ${LAUNCH} editor`]);
+  });
+
+  it("stays active while the launch runs or is still starting", () => {
+    expect(recordedSessionState(cli(), { rex: IDENTITY, launchId: LAUNCH }, "chapa", undefined, () => false)).toEqual({ state: "active", liveBlocks: ["editor", "shell"] });
+  });
+
+  it("keeps the P10 state for a record with no launch id or no named root pane, and never asks for a state other than active", () => {
+    const never = (): boolean => { throw new Error("launch files read"); };
+    expect(recordedSessionState(cli(), { rex: IDENTITY }, "chapa", undefined, never)).toEqual({ state: "active", liveBlocks: ["editor", "shell"] });
+    const unnamedRoot = { ...IDENTITY, blocks: IDENTITY.blocks.filter((b) => b.blockId !== IDENTITY.rootBlockId) };
+    expect(recordedSessionState(cli(), { rex: unnamedRoot, launchId: LAUNCH }, "chapa", undefined, never)).toMatchObject({ state: "active" });
+    const gone = fakeCli({ ls: () => ({ ok: true, op: "ls", stdout: "", json: { sessions: [] } }) });
+    expect(recordedSessionState(gone, { rex: IDENTITY, launchId: LAUNCH }, "chapa", undefined, never)).toMatchObject({ state: "stopped" });
+  });
+});
 
 describe("focusRex", async () => {
   const { focusRex } = await import("./status.js");

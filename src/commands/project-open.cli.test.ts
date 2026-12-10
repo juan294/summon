@@ -105,6 +105,11 @@ function manifest(status: string, project: string, launchId: string, directory: 
     version: 1, launchId, project, directory, layout: "minimal", panes: ["editor"], paneOrder: ["editor"],
     blockLabels: { editor: "editor" }, backend, ...(backend === "rex" ? { server: REX_IDENTITY.server } : {}), startedAt,
   }));
+  // A Rex launch's bootstrap writes its markers before its pane files (D6 reads a launch without them as restored).
+  if (backend === "rex") {
+    writeFileSync(join(dir, `${launchId}.pid`), `${process.pid}\n`);
+    writeFileSync(join(dir, `${launchId}.active`), `${launchId}\n`);
+  }
 }
 
 /** The numbered picker rows: number, dot, name, state. */
@@ -253,6 +258,10 @@ describe("summon open --dry-run lists the rows summon open lists (review D2, D4)
     register([["one", join(root, "one")], ["two", join(root, "two")], ["three", join(root, "three")]]);
     const startedAt = new Date(Date.now() - 60_000).toISOString();
     writeFileSync(join(status, "one.json"), record("one", join(root, "one"), startedAt, { backend: "rex", rex: REX_IDENTITY, launchId: "00000000-0000-4000-8000-0000000000c1" }));
+    // Row one still runs: its bootstrap's markers name a live process (this test's); D6 reads it restored without them.
+    mkdirSync(join(status, "one.launches"));
+    writeFileSync(join(status, "one.launches", "00000000-0000-4000-8000-0000000000c1.pid"), `${process.pid}\n`);
+    writeFileSync(join(status, "one.launches", "00000000-0000-4000-8000-0000000000c1.active"), "00000000-0000-4000-8000-0000000000c1\n");
     writeFileSync(join(status, "two.json"), record("two", join(root, "two"), startedAt, { backend: "rex", rex: REX_IDENTITY_2, launchId: "00000000-0000-4000-8000-0000000000c2" }));
   };
 

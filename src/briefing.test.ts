@@ -887,5 +887,18 @@ describe("four-state rows (plan P10, Phase 4)", () => {
     expect(formatProjectBriefing(byName.get("half")!)).toContain("partial");
     expect(formatBriefingSummary(summary)).toContain("1 unverified");
   });
+
+  it("D6: lists a restored workspace with its hint, not as active", async () => {
+    listProjects.mockReturnValue([["back", "/tmp/back"]]);
+    readAllStatuses.mockReturnValue([{ project: "back", state: "restored", uptime: null, reason: "restored by Rex after a server restart; run summon back to restart its commands" }]);
+    getGitBranch.mockReturnValue("develop");
+    execFileSync.mockReturnValue("");
+    const { projects, summary } = await collectBriefingData();
+    expect(summary.activeCount).toBe(0);
+    const text = formatProjectBriefing(projects[0]!);
+    expect(text).toContain("\u25D0");
+    expect(text).toContain("restored (restored by Rex after a server restart; run summon back to restart its commands)");
+    expect(text).not.toContain("active");
+  });
 });
 

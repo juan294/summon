@@ -68,12 +68,17 @@ vi.mock("../utils.js", async (importOriginal) => {
 });
 
 const mockLoadProjectRow = vi.fn();
-vi.mock("../monitor.js", () => ({
-  loadProjectRows: (...args: unknown[]) => mockLoadProjectRows(...args),
-  loadProjectRow: (...args: unknown[]) => mockLoadProjectRow(...args),
-  renderRow: (...args: unknown[]) => mockRenderRow(...args),
-  isLiveState: (state: string) => state === "active" || state === "active-long" || state === "partial",
-}));
+vi.mock("../monitor.js", async (original) => {
+  // The real state rules (D6 added `restored`), so this mock cannot drift from them.
+  const { isLiveState, isRunningState } = await original<typeof import("../monitor.js")>();
+  return {
+    loadProjectRows: (...args: unknown[]) => mockLoadProjectRows(...args),
+    loadProjectRow: (...args: unknown[]) => mockLoadProjectRow(...args),
+    renderRow: (...args: unknown[]) => mockRenderRow(...args),
+    isLiveState,
+    isRunningState,
+  };
+});
 
 const {
   handleAddCommand,

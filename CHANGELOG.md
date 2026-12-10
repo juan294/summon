@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- After a Rex server restart brings a workspace session back with fresh shells, `summon status`, the monitor, the `summon open` picker, the briefing and `summon inspect` now show it as `restored`, with the hint `run summon <project> to restart its commands`, instead of `active`, and no longer count it as active. `summon ports` reads no live ports for it and says why, and `summon clean` refuses it as a live session.
+
 ### Fixed
 
 - With an unreadable Rex launch lock, a real launch now refuses before any prompt and before the `on-start` hook runs. `summon doctor` shows the same fix as the launch, and for a config or status directory it cannot list it asks only for a permissions fix.

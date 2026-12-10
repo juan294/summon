@@ -14,7 +14,7 @@ import { createRexCli, resolveBlockSession, whoamiOf } from "./cli.js";
 import type { RexCli } from "./cli.js";
 import { appUnavailable, pickAppClient, pollUntil, realClock, selectInApp, waitForAppClient } from "./app.js";
 import type { AppClientChoice, PollOptions } from "./app.js";
-import { NO_LIVE_PANES, listSessions, sessionListings, sessionState, viewSession } from "./status.js";
+import { NO_LIVE_PANES, listSessions, recordedSessionState, sessionListings, viewSession } from "./status.js";
 import type { SessionListing, SessionListings, SessionView } from "./status.js";
 import { isKindId } from "./types.js";
 import type { RexBlockIdentity, RexFailure } from "./types.js";
@@ -641,7 +641,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
       // A Rex record whose identity was discarded cannot be verified (and must never reach the Ghostty resolver, which reads Rex records through this function).
       if (!current.rex) return settled(plain([`${project} record has no Rex identity; nothing adopted or removed`]));
       const cli = deps.cliFor(current.rex.server);
-      const state = sessionState(cli, current.rex, project, listings.of(cli));
+      const state = recordedSessionState(cli, { rex: current.rex, launchId: current.launchId }, project, listings.of(cli));
       if (state.state === "unknown") return settled(plain([`${project} could not be verified on ${current.rex.server}: ${state.reason ?? "unknown"}; nothing adopted or removed`]));
       // A remaining block may belong to an unmapped pane. No adoption path can replace this record yet.
       live = isLiveState(state.state) || hasUnverifiedLiveBlocks(current, state.reason);
@@ -936,7 +936,8 @@ export function maybeSwitchToExisting(project: string, newWindow: boolean, deps:
   const cli = deps.cliFor(identity.server);
   // Another launch can publish this record after adoption first listed the server.
   const listed = deps.listings && listingAfterRead(deps.listings, cli, identity.sessionId);
-  const state = sessionState(cli, identity, project, listed);
+  // D6: a restored session still counts as running here; Phase 3 relaunches its commands.
+  const state = recordedSessionState(cli, { rex: identity, launchId: record.launchId }, project, listed);
   if (state.state === "unknown") return { kind: "refused", reason: `${project} is recorded in Rex but could not be verified on ${identity.server}: ${state.reason ?? "unknown"}. Open the Rex app and retry, or run summon doctor.` };
   if (state.state === "stopped" && (sameDirectory || !hasUnverifiedLiveBlocks(record, state.reason))) return { kind: "proceed" };
   if (!sameDirectory) return { kind: "refused", reason: conflict() };
@@ -970,7 +971,7 @@ export function keptSession(project: string, cliFor: (server: string) => RexCli,
   // Only a Rex record carries a Rex identity (AR-L2).
   if (!record?.rex) return;
   const cli = cliFor(record.rex.server);
-  if (!isLiveState(sessionState(cli, record.rex, project, listings?.of(cli)).state)) return;
+  if (!isLiveState(recordedSessionState(cli, record, project, listings?.of(cli)).state)) return;
   const id = record.rex.sessionId;
   const keeps = record.launchId ? [record.launchId, ...(readLaunchManifest(project, record.launchId)?.keeps ?? [])] : [];
   return { notice: `the earlier [${project}] session ${id} stays open; summon ${project} now switches to this one, and rex kill ${id} closes the earlier one`, keeps };

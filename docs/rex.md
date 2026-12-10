@@ -141,12 +141,13 @@ An absolute `executable` alone does not help when `node` is not on the login `PA
 
 ## Status, open, focus, inspect, title
 
-A Rex workspace resolves to one of four states, each with a reason when it is not `active`:
+A Rex workspace resolves to one of five states, each with a reason when it is not `active`:
 
 | State | Meaning |
 |---|---|
 | `active` | The session exists and the root pane's block is present (other recorded panes may be closed; `summon inspect` lists them) |
 | `partial` | The session exists but the root pane's block is gone while other recorded panes are alive (`exit` in the root shell, or the root block closed) |
+| `restored` | Rex brought the session back after a server restart: the root pane's block is present and its startup receipt remains, but the launch's markers are gone, so its pane commands and its cleanup trap are not running (the panes hold fresh shells). A launch whose shells are still starting has no receipt yet and reads `active`. Reason `restored by Rex after a server restart; run summon <project> to restart its commands`. It counts as a live session but not as active: `open`, `focus` and the monitor's Enter key show it, `clean` refuses it, a launch does not create a second session, and the `N active` counts leave it out. `summon ports` reads no live ports for it and says so in a note. If the operating system has since given the old shell's process id to another process, Summon cannot tell and reads `active`; `summon <project> --new-window` or closing the session settles it |
 | `stopped` | The session no longer exists, or it exists with no live recorded pane (reason `empty Rex session remains; run summon clean <project>` or `no live panes`) |
 | `unknown` | The server did not answer, or answered with a shape Summon cannot read, or the record's identity could not be read, or the status record file itself could not be read (reason `record unreadable; run summon '<directory>' to replace it`, with the registered directory when the recorded one cannot be shown, else `launch <project> again`); nothing is assumed, nothing is launched over it, `open` and `focus` refuse with exit 2 and the reason. The refusal ends with `Open the Rex app and retry, or run summon doctor.` only for a Rex cause; for an unreadable record the reason's own command is the fix |
 

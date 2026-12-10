@@ -83,7 +83,11 @@ const mockPreviewAdoption = vi.fn((_project: string, ..._rest: unknown[]): unkno
 const mockRealRunReports = vi.fn((_text: string) => {});
 const mockAdoptDeps = vi.fn((..._args: unknown[]) => ({}));
 const SHARED_LISTINGS = { of: () => ({ ok: true, sessions: [] }) };
-vi.mock("./backends/rex/status.js", () => ({ sessionState: (...args: unknown[]) => mockSessionState(...args), sessionListings: () => SHARED_LISTINGS }));
+vi.mock("./backends/rex/status.js", () => ({
+  // The record readers probe through recordedSessionState; mockSessionState answers for the P10 table.
+  recordedSessionState: (cli: unknown, record: { rex: unknown }, project: unknown, listed: unknown) => mockSessionState(cli, record.rex, project, listed),
+  sessionListings: () => SHARED_LISTINGS,
+}));
 const mockCloseLauncherTab = vi.fn();
 const mockStartLauncherTabWatch = vi.fn();
 const mockMarkAttention = vi.fn();
@@ -97,10 +101,11 @@ vi.mock("./backends/rex/cli.js", () => ({
 
 // Mock the record layer (write is a no-op in tests); the launch path never loads the status reader.
 const mockReadStatusRecord = vi.fn((_project: string): unknown => null);
-vi.mock("./status-record.js", () => ({
+vi.mock("./status-record.js", async (original) => ({
   publishStatus: vi.fn(() => "published"),
   readStatusRecord: (project: string) => mockReadStatusRecord(project),
-  isLiveState: (state: string) => state === "active" || state === "partial",
+  // The real rule (D6 added `restored`), so this mock cannot drift from it.
+  isLiveState: (await original<typeof import("./status-record.js")>()).isLiveState,
   // Read when the Rex backend module loads (its waiter timeout); the lock itself is replaced by mockLaunchLock.
   LAUNCH_LOCK_STALE_MS: 5 * 60_000,
 }));
@@ -4465,6 +4470,14 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
     stderrText = "";
     await launch("/tmp/workspace");
     expect(stderrText).not.toContain("is still running");
+  });
+
+  it("D6: a Ghostty launch over a restored Rex session says it is still open, not running", async () => {
+    mockResolveBackendForLaunch.mockReturnValue({ ok: true, backend: "ghostty", placement: "outside", notices: [] });
+    mockReadStatusRecord.mockReturnValue({ project: "workspace", backend: "rex", rex: REX_IDENTITY });
+    mockSessionState.mockReturnValue({ state: "restored", reason: "restored by Rex after a server restart; run summon workspace to restart its commands", liveBlocks: ["editor"] });
+    await launch("/tmp/workspace");
+    expect(stderrText).toContain("summon: note: Rex session [workspace] session:0000aaaa-0000-0000-0000-000000000001 is still open (restored by Rex after a server restart); rex kill session:0000aaaa-0000-0000-0000-000000000001 closes it");
   });
 });
 

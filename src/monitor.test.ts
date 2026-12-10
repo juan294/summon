@@ -1638,7 +1638,7 @@ describe("UX-L1 (#616): narrow terminal renders single-line guard message", () =
 });
 
 describe("four-state rows (plan P10, Phase 4)", () => {
-  const { classifyState, renderRow, isLiveState } = monitorModule;
+  const { classifyState, renderRow, isLiveState, isRunningState } = monitorModule;
 
   it("classifyState keeps unknown and partial distinct and splits active by uptime", () => {
     expect(classifyState(makeResolvedStatus({ state: "unknown", uptime: null, reason: "server unreachable" }) as never)).toBe("unknown");
@@ -1663,6 +1663,18 @@ describe("four-state rows (plan P10, Phase 4)", () => {
     const stoppedWithReason = renderRow(makeRow({ state: "stopped", reason: "empty Rex session remains; run summon clean myapp" }), 80, false);
     expect(stoppedWithReason).toContain("empty Rex session remains");
     expect(stoppedWithReason).not.toContain("/tmp/myapp");
+  });
+
+  it("D6: a restored workspace keeps its own state, dot and hint, sorts after active, and counts as live (Enter focuses it)", () => {
+    expect(classifyState(makeResolvedStatus({ state: "restored", uptime: null, reason: "restored by Rex after a server restart; run summon myapp to restart its commands" }) as never)).toBe("restored");
+    expect(isLiveState("restored")).toBe(true);
+    expect(isRunningState("restored")).toBe(false);
+    expect(["active", "active-long", "partial"].every((s) => isRunningState(s as never))).toBe(true);
+    const row = renderRow(makeRow({ state: "restored", uptime: "\u2014", reason: "restored by Rex after a server restart; run summon myapp to restart its commands" }), 200, false);
+    expect(row).toContain("\u25D0 ");
+    expect(row).toContain("restored");
+    expect(row).toContain("run summon myapp to restart its commands");
+    expect(row).not.toContain("/tmp/myapp");
   });
 
   it("loadProjectRows carries reason and notices, counts partial as active and sorts live rows first", async () => {

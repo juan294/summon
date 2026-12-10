@@ -327,12 +327,13 @@ Layout names must start with a letter and contain only letters, digits, hyphens,
 
 Interactive workspace status dashboard showing all registered projects with real-time updates. Displays project name, state, uptime, and current git branch.
 
-A Ghostty workspace is `active` or `stopped` (or `unknown` when its status record file cannot be read). A Rex workspace has one of four states, with a reason when it is not `active`:
+A Ghostty workspace is `active` or `stopped` (or `unknown` when its status record file cannot be read). A Rex workspace has one of five states, with a reason when it is not `active`:
 
 | State | Meaning |
 |---|---|
 | `active` | The Rex session exists and the root pane's block is present (other recorded panes may be closed) |
 | `partial` | The session exists, but the root pane's block is gone while other recorded panes are alive (for example, after `exit` in the root shell) |
+| `restored` | Rex brought the session back after a server restart with fresh shells: the panes are there, but their commands are not running. The reason is `restored by Rex after a server restart; run summon <project> to restart its commands`. It is a live session, so Summon never opens a second session over it, but it is not counted as active; `summon ports` reads no live ports for it |
 | `stopped` | The session no longer exists, or it exists with no live recorded pane (reason `empty Rex session remains; run summon clean <project>` or `no live panes`) |
 | `unknown` | Summon could not read the workspace's liveness: the Rex server did not answer, its answer had a shape Summon cannot read, the record's Rex identity could not be read, the `rex` CLI is missing, or the status record file itself cannot be read (any backend; for example, a newer Summon wrote it). Summon assumes nothing and never launches over it. For an unreadable record the reason gives the fix, `record unreadable; run summon '<directory>' to replace it`: a launch from that directory replaces the record. When the recorded directory is not an absolute path that can be shown safely, the reason names the project's registered directory instead; when that cannot be used either, the reason is `record unreadable; launch <project> again to replace it` |
 
@@ -345,7 +346,7 @@ summon status --once              # print status table once and exit
 
 The TUI refreshes every 3 seconds and supports keyboard navigation:
 - `↑`/`↓` or `j`/`k` — navigate projects (arrow keys also work when the terminal is in application cursor mode)
-- `Enter` — focus an active or partial workspace, or launch a stopped one (an `unknown` workspace is refused with the reason)
+- `Enter` — focus an active, partial or restored workspace, or launch a stopped one (an `unknown` workspace is refused with the reason)
 - `r` — force refresh
 - `?` — show the key bindings and the state legend (when the terminal cannot report that the monitor is hidden, the help also says that it refreshes every 3 seconds even then)
 - `q` — quit

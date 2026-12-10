@@ -79,8 +79,11 @@ export interface UnidentifiedRexWorkspaceStatus extends WorkspaceStatusFields {
  */
 export type WorkspaceStatus = GhosttyWorkspaceStatus | RexWorkspaceStatus | UnidentifiedRexWorkspaceStatus;
 
-/** `partial`: a Rex session whose root pane closed while other recorded panes live (plan P10). */
-export type WorkspaceState = "active" | "partial" | "stopped" | "unknown";
+/**
+ * `partial`: a Rex session whose root pane closed while other recorded panes live (plan P10). `restored` (D6): a Rex
+ * session brought back after a server restart, its commands and cleanup trap not running.
+ */
+export type WorkspaceState = "active" | "partial" | "restored" | "stopped" | "unknown";
 
 /** The one reason every reader gives for a Rex record whose identity the parser discarded (plan P10). */
 export function rexIdentityMissing(project: string): string {
@@ -179,15 +182,23 @@ export function unverifiedPanes(record: WorkspaceStatus): number {
   return record.panes.length - (record.rex?.blocks.length ?? 0);
 }
 
-/** States with a live workspace to focus or count (plan P10 reader rules). */
+/**
+ * States with a live workspace to focus or count (plan P10 reader rules). D6 (plan R2): a `restored` session exists and
+ * must never be replaced or adopted over silently, so it counts as live here; it has no uptime and no running commands.
+ */
 export function isLiveState(state: WorkspaceState): boolean {
+  return state === "active" || state === "partial" || state === "restored";
+}
+
+/** Live states whose launch's commands run: what "N active" counts and what has an uptime (D6: not `restored`). */
+export function isRunningState(state: WorkspaceState): boolean {
   return state === "active" || state === "partial";
 }
 
-/** Milliseconds since `startedAt` for a live state; null for any other state or an unreadable timestamp. */
+/** Milliseconds since `startedAt` while the launch runs; null for any other state (a `restored` one too) or an unreadable timestamp. */
 export function liveUptime(state: WorkspaceState, startedAt: string): number | null {
   const started = Date.parse(startedAt);
-  return isLiveState(state) && !Number.isNaN(started) ? Date.now() - started : null;
+  return isRunningState(state) && !Number.isNaN(started) ? Date.now() - started : null;
 }
 
 /**
@@ -468,6 +479,17 @@ function readPidFile(path: string): number | null {
 }
 
 export type LaunchLiveness = "alive" | "dead" | "unknown";
+
+/**
+ * D6 (plan R1): a launch that Rex restored after a server restart. The root pane's bootstrap writes the `.pid` and the
+ * `.active` marker, then (same `&&` chain) the root pane's receipt; the cleanup trap removes only the markers. So the
+ * receipt without live markers means the launch's shell ran and has stopped. A launch still starting has no receipt
+ * yet (its record is published on the create answer, before the shell runs the bootstrap), so it is not restored.
+ */
+export function launchRestored(projectName: string, launchId: string, rootPane: string): boolean {
+  if (launchLiveness(projectName, launchId) === "alive") return false;
+  return existsSync(launchArtifactPaths(projectName, launchId).pane(rootPane).file);
+}
 
 /**
  * Liveness of a launch from its own sidecars: `alive` when its `.active` names it and its `.pid` is

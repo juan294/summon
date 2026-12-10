@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { MAX_CONFIG_FILE_BYTES, readKVFromString, listProjects } from "./config.js";
 import { readAllStatuses } from "./status.js";
 import type { ResolvedStatus } from "./status.js";
-import { isLiveState } from "./status-record.js";
+import { isRunningState } from "./status-record.js";
 import type { WorkspaceState } from "./status-record.js";
 import { isTrustedContent, readSummonFile, SummonFileRefusedError } from "./trust.js";
 import { getErrorMessage, runPool, IO_CONCURRENCY } from "./utils.js";
@@ -190,10 +190,14 @@ export interface PortsReport {
 }
 
 async function readLive(statuses: readonly ResolvedStatus[]): Promise<Pick<PortsReport, "live" | "notes" | "liveWorkspaces" | "readWorkspaces">> {
-  const running = statuses.filter((status) => isLiveState(status.state));
+  // D6: a restored workspace's commands are not running, so its live ports are not read; a note says how to restart them.
+  const running = statuses.filter((status) => isRunningState(status.state));
   // A Rex workspace that could not be verified may hold ports nobody read; one recorded as ended holds none.
   const notes: LiveNote[] = statuses.filter((status) => status.state === "unknown" && status.backend === "rex" && !status.endedAt)
     .map((status) => ({ project: status.project, status: "unavailable", reason: status.reason ?? "could not be verified" }));
+  for (const status of statuses) {
+    if (status.state === "restored") notes.push({ project: status.project, status: "unavailable", reason: `workspace restored; its commands are not running; run summon ${status.project}` });
+  }
   if (running.length === 0) return { live: [], notes, liveWorkspaces: 0, readWorkspaces: 0 };
   // Loaded only when a workspace runs: the backends are not part of a static-only read.
   const [{ workspaceBackendFor }, { createLiveBudget }] = await Promise.all([import("./backends/workspace.js"), import("./backends/live-budget.js")]);

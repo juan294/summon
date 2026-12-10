@@ -183,12 +183,12 @@ export async function handleOpenCommand({ args, overrides }: CommandContext): Pr
     process.exit(1);
   }
 
-  const { loadProjectRows, renderRow, isLiveState } = await import("../monitor.js");
+  const { loadProjectRows, renderRow, isRunningState } = await import("../monitor.js");
 
   const rows = dryRun ? loadProjectRows(PREVIEW_READ) : loadProjectRows();
   if (rows.length === 0) noProjects();
 
-  const activeCount = rows.filter((row) => isLiveState(row.state)).length;
+  const activeCount = rows.filter((row) => isRunningState(row.state)).length;
   const { nameWidth } = computeColumnWidths(rows);
   const colPad = " ".repeat(Math.max(0, nameWidth - "name".length));
   console.log(`  summon — select a project${dryRun ? " to preview" : ""}${colPad}  ${activeCount} active / ${rows.length} total\n`);
