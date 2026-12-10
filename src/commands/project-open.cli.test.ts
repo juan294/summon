@@ -36,7 +36,7 @@ type RexServer = Record<string, string[]>;
 const DEFAULT_SERVER: RexServer = { [REX_IDENTITY.sessionId]: [REX_IDENTITY.rootBlockId] };
 
 /**
- * A fake `rex` that answers the reads a status read makes (`ls`, `session.view`, a block's `program_status`) from
+ * A fake `rex` with one connected app that answers read-only status and focus-preview requests from
  * `server`; any other operation marks `mutated` and fails, so a dry run that changes Rex is caught.
  */
 function fakeRexBody(server: RexServer, mutated: string, calls: string): string {
@@ -53,6 +53,7 @@ function fakeRexBody(server: RexServer, mutated: string, calls: string): string 
     "  console.log(JSON.stringify({ session_id: id, label: 'x', revision: 1, windows: [{ window_id: 'window:0000aaaa-0000-0000-0000-000000000002', label: 'x', layers: [{ layer_id: 'l', kind: 'tiled', bounds: [0, 0, 1, 1], layout: null, blocks: server[id].map((b) => ({ block_id: b, host_id: 'host-1' })) }] }] }));",
     "  process.exit(0);",
     "}",
+    "if (a.slice(-4).join(' ') === 'api call client.list -') { console.log(JSON.stringify({ clients: [{ client_id: 'client:app', connected_at: '2026-10-29T08:00:00Z', info: { kind: 'app' } }] })); process.exit(0); }",
     "if (a.includes('program_status')) { console.log(JSON.stringify({})); process.exit(0); }",
     `fs.writeFileSync(${JSON.stringify(mutated)}, a.join(' '));`,
     "process.exit(1);",
@@ -335,7 +336,7 @@ describe("summon open --dry-run lists the rows summon open lists (review D2, D4)
 
   // R2 K1: a launch whose answer was lost, its session running and its root pane file written. The real picker adopts it
   // before it lists the rows; the dry run decides the same adoption in memory, so it shows the same rows, numbers,
-  // states and decision, writes nothing and asks Rex nothing the real read does not ask.
+  // states and decision. After a selection it makes one more read to check that an app can show that workspace.
   const LOST_LAUNCH = "00000000-0000-4000-8000-0000000000d1";
   const OLD_LAUNCH = "00000000-0000-4000-8000-0000000000d0";
   const lostAnswer = (status: string, project: string, directory: string) => {
@@ -374,9 +375,9 @@ describe("summon open --dry-run lists the rows summon open lists (review D2, D4)
       expect(dry.stdout).not.toContain("-- Target:");
       expect(dry.rexMutated).toBe(false);
       expect(dry.wrote).toBe(false);
-      // Every Rex call of the dry run is one the real picker's read also makes.
+      // The real picker was cancelled. Only the selected row's app check is additional in the preview.
       const realCalls = new Set(real.rexCalls);
-      expect(dry.rexCalls.filter((call) => !realCalls.has(call))).toEqual([]);
+      expect(dry.rexCalls.filter((call) => !realCalls.has(call))).toEqual([expect.stringMatching(/ api call client\.list -$/)]);
     });
 
     it("open <name> --dry-run decides the switch a real run makes, and writes nothing", () => {

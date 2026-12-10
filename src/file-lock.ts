@@ -203,8 +203,36 @@ export interface AsyncLockOptions {
   timeoutMessage: string;
   /** Called once, when the first attempt finds the lock held. */
   onWait?: () => void;
+  /** Release this attempt's token before propagating SIGINT, SIGTERM or SIGHUP. */
+  releaseOnSignals?: boolean;
   /** Pause between attempts (default 50 ms); the event loop keeps running meanwhile. */
   pollMs?: number;
+}
+
+const lockSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+/** Give libuv a poll phase to deliver signals queued during a synchronous subprocess.
+ * The first immediate can run in the current turn, before the next poll. */
+export function deliverPendingSignals(): Promise<void> {
+  return new Promise(resolve => setImmediate(() => setImmediate(resolve)));
+}
+
+async function runWithSignalRelease<T>(attempt: LockAttempt, action: () => Promise<T>): Promise<T> {
+  function stopListening(): void {
+    for (const signal of lockSignals) process.off(signal, onSignal);
+  }
+  function onSignal(signal: NodeJS.Signals): void {
+    abandon(attempt);
+    stopListening();
+    process.kill(process.pid, signal);
+  }
+  for (const signal of lockSignals) process.on(signal, onSignal);
+  try {
+    return await action();
+  } finally {
+    await deliverPendingSignals();
+    stopListening();
+  }
 }
 
 /**
@@ -226,7 +254,7 @@ export async function withFileLockAsync<T>(file: string, action: () => Promise<T
       }
       await new Promise((resolve) => setTimeout(resolve, options.pollMs ?? 50));
     }
-    result = await action();
+    result = options.releaseOnSignals ? await runWithSignalRelease(attempt, action) : await action();
   } catch (error) {
     abandon(attempt);
     throw error;

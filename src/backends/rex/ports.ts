@@ -23,7 +23,7 @@ export interface LiveTarget {
   binary: string;
   server: string;
   sessionId: string;
-  /** The record's pane-to-block mapping. */
+  /** The record's pane-to-block mapping, in the pane order shown by inspect. */
   blocks: readonly RexBlockIdentity[];
 }
 
@@ -107,21 +107,24 @@ export async function readLivePorts(target: LiveTarget, budget: LiveBudget, run:
   const blocks = terminalBlocks(listed.json);
   if (!blocks) return unavailable("unreadable block list");
 
-  const names = new Map(target.blocks.map((b) => [b.blockId, b.name]));
-  const replies = await runPool(blocks, IO_CONCURRENCY, async (block): Promise<PaneReply & { recorded: boolean }> => {
-    const pane = names.get(block.blockId) ?? block.label ?? "unrecorded pane";
-    const recorded = names.has(block.blockId);
-    if (budget.expired()) return { pane, recorded, failed: PORTS_TIMED_OUT };
+  const layout = new Map(target.blocks.map((b, index) => [b.blockId, { name: b.name, index }]));
+  const replies = await runPool(blocks, IO_CONCURRENCY, async (block): Promise<PaneReply & { layoutIndex: number | undefined }> => {
+    const recorded = layout.get(block.blockId);
+    const pane = recorded?.name ?? block.label ?? "unrecorded pane";
+    const layoutIndex = recorded?.index;
+    if (budget.expired()) return { pane, layoutIndex, failed: PORTS_TIMED_OUT };
     const answer = await bounded("block-call", ["block", "call", "-s", target.sessionId, "-b", block.blockId, "ports"], target, budget, run);
-    if (!answer.ok) return { ...failedReply(pane, answer, describedReason(answer, budget)), recorded };
-    return { pane, recorded, parsed: parsePortsReply(answer.json) };
+    if (!answer.ok) return { ...failedReply(pane, answer, describedReason(answer, budget)), layoutIndex };
+    return { pane, layoutIndex, parsed: parsePortsReply(answer.json) };
   });
 
-  const outcome = summarizePortReplies(replies);
+  // Only the note uses layout order. A stable sort leaves extra panes in block ls order.
+  const ordered = [...replies].sort((a, b) => (a.layoutIndex ?? target.blocks.length) - (b.layoutIndex ?? target.blocks.length));
+  const outcome = summarizePortReplies(ordered);
   if (outcome.status === "unsupported" || outcome.status === "unavailable") return { status: outcome.status, ports: [], ...(outcome.reason ? { reason: outcome.reason } : {}) };
   const ports: LivePort[] = [];
   for (const reply of replies) {
-    if ("parsed" in reply && reply.parsed.status !== "unsupported") for (const port of reply.parsed.ports) ports.push({ ...port, pane: reply.pane, recorded: reply.recorded });
+    if ("parsed" in reply && reply.parsed.status !== "unsupported") for (const port of reply.parsed.ports) ports.push({ ...port, pane: reply.pane, recorded: reply.layoutIndex !== undefined });
   }
   ports.sort((a, b) => a.port - b.port || a.address.localeCompare(b.address));
   return { status: outcome.status, ports, ...(outcome.reason ? { reason: outcome.reason } : {}) };

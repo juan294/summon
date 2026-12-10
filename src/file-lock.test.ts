@@ -220,6 +220,61 @@ function deadPid(): number {
 describe("asynchronous transaction lock (BE-L1)", () => {
   const options = { timeoutMs: 2000, timeoutMessage: "timed out waiting for the launch lock", pollMs: 5 };
 
+  it.each([
+    ["SIGINT", "wait"], ["SIGTERM", "wait"], ["SIGHUP", "wait"], ["SIGINT", "unlink fails"],
+    ["SIGINT", "blocking call returns"], ["SIGTERM", "blocking call throws"],
+  ] as const)("releases on %s and terminates with the original signal (%s)", (signal, scenario) => {
+    const dir = fixture(), file = join(dir, "project.launch");
+    const lockModule = new URL("./file-lock.ts", import.meta.url).href;
+    writeFileSync(join(dir, "holder.mjs"), `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { execFileSync } from "node:child_process";
+      const [file, signal, scenario, lockModule] = process.argv.slice(2);
+      if (scenario === "unlink fails") {
+        fs.unlinkSync = () => {
+          fs.writeFileSync(file + ".failed-unlink", "");
+          throw Object.assign(new Error("unlink denied"), { code: "EACCES" });
+        };
+        syncBuiltinESMExports();
+      }
+      const { withFileLockAsync } = await import(lockModule);
+      await withFileLockAsync(file, async () => {
+        if (scenario.startsWith("blocking call")) {
+          execFileSync(process.execPath, ["-e", "process.kill(process.ppid, process.argv[1])", signal]);
+          if (scenario === "blocking call throws") throw new Error("launch interrupted");
+          return;
+        }
+        process.kill(process.pid, signal);
+        await new Promise(resolve => setTimeout(resolve, 5000));
+      }, { timeoutMs: 2000, timeoutMessage: "busy", releaseOnSignals: true });
+    `);
+    const held = spawnSync(process.execPath, ["--experimental-strip-types", join(dir, "holder.mjs"), file, signal, scenario, lockModule], { timeout: 8000, killSignal: "SIGKILL" });
+    expect(held.error).toBeUndefined();
+    expect(held.status, held.stderr.toString()).toBeNull();
+    expect(held.signal).toBe(signal);
+    if (scenario === "unlink fails") {
+      expect(existsSync(file + ".failed-unlink")).toBe(true);
+      expect(recoverStaleLock(file + ".lock")).toMatchObject({ removed: true, state: { kind: "dead", pid: held.pid } });
+    }
+    expect(existsSync(file + ".lock")).toBe(false);
+  });
+
+  it.each([false, true])("restores the original signal listeners after the action (rejected: %s)", async (reject) => {
+    const file = join(fixture(), "project.launch");
+    const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+    const counts = () => signals.map(signal => process.listenerCount(signal));
+    const before = counts();
+    const held = withFileLockAsync(file, async () => {
+      expect(counts()).toEqual(before.map(count => count + 1));
+      if (reject) throw new Error("action failed");
+    }, { ...options, releaseOnSignals: true });
+    if (reject) await expect(held).rejects.toThrow("action failed");
+    else await held;
+    expect(counts()).toEqual(before);
+    expect(existsSync(file + ".lock")).toBe(false);
+  });
+
   it("serializes two transactions of one file: the second starts after the first finished, and is told once that it waits", async () => {
     const dir = fixture(), file = join(dir, "project.launch");
     const events: string[] = [];

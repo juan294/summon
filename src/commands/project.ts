@@ -8,7 +8,6 @@ import { withTrustPrompt } from "../trust.js";
 import { promptUser, exitWithUsageHint, PromptCancelled, CANCELLED_EXIT_CODE } from "../utils.js";
 import { fail, warn } from "../ui/output.js";
 import { unverifiedMessage } from "../status-record.js";
-import { recordedDirectoryConflict } from "../project-directory.js";
 import { parseMenuNumber, projectArgOrExit } from "../validation.js";
 import type { ProjectRow } from "../monitor.js";
 import { validateProjectNameOrExit } from "../validation.js";
@@ -116,7 +115,7 @@ async function watchSwitch(project: string): Promise<() => void> {
 /**
  * Focus a live workspace, launch a stopped one, refuse an unknown one: the picker and `open <project>` agree.
  * A launch offers to trust a new or changed `.summon` on a terminal, as a direct launch does (UX-M4).
- * UX-M1: a dry run takes the same decision and says what a real run would do; only a launch is previewed.
+ * UX-M1: a dry run reports the same focus, launch or refusal decision using read-only checks.
  */
 async function openRow(row: ProjectRow, overrides: CommandContext["overrides"]): Promise<void> {
   const { isLiveState } = await import("../monitor.js");
@@ -127,12 +126,9 @@ async function openRow(row: ProjectRow, overrides: CommandContext["overrides"]):
   if (isLiveState(row.state)) {
     // A running workspace is focused whatever the launch flags say (--new-window included).
     if (dryRun) {
-      // As focusWorkspace does first: a record from another checkout of the name is refused (v2.2.0 F2, review D1). It
-      // checks the record a real run focuses: after late adoption, the adopted one (R2 K1). The row's own read (without
-      // writing) already resolved that record, so its directory is carried on the row, not read a second time.
-      const recorded = row.recordedDirectory;
-      const conflict = recorded === undefined ? undefined : recordedDirectoryConflict(row.name, recorded, row.directory);
-      if (conflict) refuse(conflict, true);
+      const { previewRecorded } = await import("../workspace-focus.js");
+      const result = previewRecorded(row.name, row.recordedStatus, row.directory);
+      if (result.kind !== "focused") refuse(escapeControlChars(result.reason), true);
       console.log(`${DRY_RUN} a real run switches to [${name}]${row.reason ? ` (${escapeControlChars(row.reason)})` : ""} and launches nothing`);
       return;
     }

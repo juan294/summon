@@ -30,6 +30,9 @@ export interface NativeFailure {
 export type FocusResult =
   { kind: "focused"; terminalId: string } | NativeFailure;
 
+/** A read-only focus decision never needs a native terminal id. */
+export type FocusPreview = { kind: "focused" } | NativeFailure;
+
 /** `summon title`: read, set or reset a title override. */
 export type TitleOperation =
   { kind: "read" } | { kind: "set"; text: string } | { kind: "reset" };
@@ -184,6 +187,7 @@ export interface LiveBudget {
 export interface WorkspaceBackend {
   readonly id: BackendId;
   /** Focus a recorded workspace or one of its panes; `status` is null when nothing is recorded. */
+  previewFocus(project: string, status: ResolvedStatus | null): FocusPreview;
   focus(project: string, status: ResolvedStatus | null, pane?: string): FocusResult;
   /** `summon inspect`: print the workspace (JSON or text) and exit 2 when it is unavailable; the command handles no record first. */
   inspect(project: string, status: ResolvedStatus, json: boolean): void;

@@ -1,9 +1,10 @@
+import { holdProgress } from "./ui/progress.js";
 import { setConfig, isValidLayoutName, isCustomLayout, saveCustomLayout } from "./config.js";
 // PE-L2 (#445): setup-gallery is lazy-imported inside wizard functions that need it.
 // Type-only re-export is cost-free (erased at compile time).
 export type { GridTemplate } from "./setup-gallery.js";
 import type { BackendId } from "./backend-detect.js";
-import { SAFE_COMMAND_RE, resolveCommand as resolveCommandPath, promptUser, probeAccessibility, openAccessibilitySettings, isGhosttyInstalled, ACCESSIBILITY_SETTINGS_PATH, ACCESSIBILITY_ENABLE_HINT, debugLog, CANCELLED_EXIT_CODE } from "./utils.js";
+import { SAFE_COMMAND_RE, resolveCommand as resolveCommandPath, promptUser, probeAccessibility, openAccessibilitySettings, isGhosttyInstalled, ACCESSIBILITY_SETTINGS_PATH, ACCESSIBILITY_ENABLE_HINT, debugLog, CANCELLED_EXIT_CODE, PromptCancelled } from "./utils.js";
 import { isStarshipInstalled, listStarshipPresets } from "./starship.js";
 import { bold, dim, green, yellow, cyan, magenta, brightCyan, colorSwatch } from "./ui/ansi.js";
 import { renderLayoutPreview, renderTemplateGallery, getDisplayWidth } from "./ui/layout-preview.js";
@@ -294,6 +295,11 @@ export function renderGridBuilderHints(state: GridBuilderState): string {
  * Returns null if user presses Escape (cancel).
  */
 export async function runGridBuilder(): Promise<number[] | null> {
+  const release = holdProgress();
+  return readGrid().finally(release);
+}
+
+async function readGrid(): Promise<number[] | null> {
   const { emitKeypressEvents } = await import("node:readline");
 
   let state = createGridState();
@@ -323,15 +329,21 @@ export async function runGridBuilder(): Promise<number[] | null> {
   emitKeypressEvents(process.stdin);
   process.stdin.resume();
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const cleanup = (): void => {
       process.stdin.setRawMode(false);
       process.stdin.pause();
       process.stdin.removeListener("keypress", onKey);
+      process.stdin.removeListener("end", onEnd);
       process.removeListener("SIGINT", onSigInt);
       // Remove emergency handlers registered before raw mode
       process.removeListener("exit", emergencyCleanup);
       process.removeListener("uncaughtException", uncaughtHandler);
+    };
+
+    const onEnd = (): void => {
+      cleanup();
+      reject(new PromptCancelled());
     };
 
     // UX-L3: Ctrl+C is a user cancel (130), as in every other prompt.
@@ -345,11 +357,8 @@ export async function runGridBuilder(): Promise<number[] | null> {
     const onKey = (_str: string | undefined, key: { name: string; ctrl?: boolean; shift?: boolean }): void => {
       if (!key) return;
 
-      if (key.ctrl && key.name === "c") {
-        cleanup();
-        console.log();
-        process.exit(CANCELLED_EXIT_CODE);
-      }
+      if (key.ctrl && key.name === "c") return onSigInt();
+      if (key.ctrl && key.name === "d") return onEnd();
 
       if (key.name === "escape") {
         cleanup();
@@ -391,6 +400,8 @@ export async function runGridBuilder(): Promise<number[] | null> {
       }
     };
 
+    if (process.stdin.readableEnded) return onEnd();
+    process.stdin.on("end", onEnd);
     process.stdin.on("keypress", onKey);
   });
 }

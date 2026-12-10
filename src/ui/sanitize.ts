@@ -18,6 +18,8 @@ export function isPlainText(value: unknown, options: { allowEmpty?: boolean } = 
 const CONTROL_OR_BIDI_CLASS = "\\x00-\\x1f\\x7f-\\x9f\\u202a-\\u202e\\u2066-\\u2069";
 const CONTROL_OR_BIDI_RE = new RegExp(`[${CONTROL_OR_BIDI_CLASS}]`);
 const CONTROL_OR_BIDI_GLOBAL_RE = new RegExp(`[${CONTROL_OR_BIDI_CLASS}]`, "g");
+/** Controls and bidi marks unsafe in config output, except the literal tab a stored value may contain. */
+export const NON_TAB_DISPLAY_CONTROL_RE = new RegExp(`(?!\\t)[${CONTROL_OR_BIDI_CLASS}]`);
 
 /** One BMP character as the six printable characters `\uNNNN` (a `replace` callback). */
 export function unicodeEscape(char: string): string {

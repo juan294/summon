@@ -1,7 +1,7 @@
 import { rawResult } from "./cli.js";
 import type { RexCli } from "./cli.js";
 import { classifyRexFailure } from "./errors.js";
-import { pickAppClient, selectInApp } from "./app.js";
+import { appUnavailable, pickAppClient, selectInApp } from "./app.js";
 import { asRecord } from "./types.js";
 import { isDisplaySafe } from "../../ui/sanitize.js";
 import type { RexFailure, RexIdentity, RexResult } from "./types.js";
@@ -244,28 +244,32 @@ function failed(result: RexFailure): NativeFailure {
   return { kind: "failed", code: "unavailable", reason: result.reason };
 }
 
-/**
- * Focus a pane (the named block, else the root, else the first live pane of a partial session)
- * with `rex focus`, then show the session in the newest app. The caller resolved `state`.
- */
-export function focusRex(cli: RexCli, identity: RexIdentity, panes: readonly string[], project: string, liveBlocks: readonly string[], paneName?: string, preferSession?: string): FocusResult {
-  let target: { blockId: string; name: string } | undefined;
+function focusTarget(identity: RexIdentity, panes: readonly string[], project: string, liveBlocks: readonly string[], paneName?: string): BlockTarget {
   if (paneName !== undefined) {
-    const resolved = blockOfPane(identity, panes, project, paneName);
-    if (!resolved.ok) return resolved.failure;
-    if (!liveBlocks.includes(resolved.name)) return { kind: "unavailable", code: "missing", reason: `pane ${resolved.name} is closed in Rex; run summon inspect ${project}` };
-    target = resolved;
-  } else {
-    const root = identity.blocks.find((b) => b.blockId === identity.rootBlockId);
-    target = root && liveBlocks.includes(root.name) ? root : identity.blocks.find((b) => liveBlocks.includes(b.name));
+    const target = blockOfPane(identity, panes, project, paneName);
+    if (!target.ok) return target;
+    if (!liveBlocks.includes(target.name)) return { ok: false, failure: { kind: "unavailable", code: "missing", reason: `pane ${target.name} is closed in Rex; run summon inspect ${project}` } };
+    return target;
   }
-  if (!target) return { kind: "unavailable", code: "missing", reason: `no live pane to focus; run summon inspect ${project}` };
-  const focused = cli.call("focus", ["focus", "-s", identity.sessionId, target.blockId]);
-  if (!focused.ok) return failed(focused);
-  const choice = pickAppClient(cli, preferSession);
-  if (!choice) return { kind: "failed", code: "unavailable", reason: `no Rex app is connected; open Rex and pick [${project}]` };
-  const selected = selectInApp(cli, choice.chosen.clientId, identity.sessionId, identity.windowId);
-  if (!selected.ok) return failed(selected);
+  const root = identity.blocks.find((block) => block.blockId === identity.rootBlockId);
+  const target = root && liveBlocks.includes(root.name) ? root : identity.blocks.find((block) => liveBlocks.includes(block.name));
+  return target ? { ok: true, ...target } : { ok: false, failure: { kind: "unavailable", code: "missing", reason: `no live pane to focus; run summon inspect ${project}` } };
+}
+
+/** A preview makes the same pane and app choices, skipping the two mutations in a real focus. */
+export function focusRex(cli: RexCli, identity: RexIdentity, panes: readonly string[], project: string, liveBlocks: readonly string[], paneName?: string, preferSession?: string, mode: "focus" | "preview" = "focus"): FocusResult {
+  const target = focusTarget(identity, panes, project, liveBlocks, paneName);
+  if (!target.ok) return target.failure;
+  if (mode === "focus") {
+    const focused = cli.call("focus", ["focus", "-s", identity.sessionId, target.blockId]);
+    if (!focused.ok) return failed(focused);
+  }
+  const pick = pickAppClient(cli, preferSession);
+  if (pick.kind !== "chosen") return { kind: "failed", code: "unavailable", reason: appUnavailable(pick, project) };
+  if (mode === "focus") {
+    const selected = selectInApp(cli, pick.choice.chosen.clientId, identity.sessionId, identity.windowId);
+    if (!selected.ok) return failed(selected);
+  }
   return { kind: "focused", terminalId: target.blockId };
 }
 

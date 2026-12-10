@@ -27,12 +27,12 @@ vi.mock("node:fs", () => ({
 }));
 
 // SE-L1: readSummonFile serves the mocked readFileSync content (null for ENOENT); trust.file.test.ts reads real files.
-vi.mock("./trust.js", async () => {
+vi.mock("./trust.js", async (importOriginal) => {
   const fs = await import("node:fs");
   return {
+    ...await importOriginal<typeof import("./trust.js")>(),
     assertTrusted: vi.fn(),
     assertTrustedContent: vi.fn(),
-    SummonFileRefusedError: class SummonFileRefusedError extends Error {},
     readSummonFile: (dir: string) => {
       try {
         return fs.readFileSync(`${dir}/.summon`, "utf-8");

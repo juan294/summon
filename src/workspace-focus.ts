@@ -4,9 +4,9 @@
  * the exact native identity, Rex through the shared pre-flight (plan P10) and the caller's app (P7).
  */
 import { recordedDirectoryConflict } from "./project-directory.js";
-import { resolveRecordStatus } from "./status.js";
+import { resolveRecordStatus, type ResolvedStatus } from "./status.js";
 import { workspaceBackendFor } from "./backends/workspace.js";
-import type { FocusResult } from "./backends/port.js";
+import type { FocusPreview, FocusResult, NativeFailure } from "./backends/port.js";
 import { PROJECT_NAME_RE } from "./validation.js";
 import { listLaunchManifests } from "./launch-identity.js";
 import { readRecordFile, unreadableRecordMessage } from "./status-record.js";
@@ -22,12 +22,21 @@ export function noRecordMessage(project: string): string {
   return `[${project}] was never launched: Summon has no workspace record for it.`;
 }
 
+function directoryRefusal(project: string, recorded: string, directory?: string): NativeFailure | undefined {
+  const reason = directory && recordedDirectoryConflict(project, recorded, directory);
+  if (reason) return { kind: "unavailable", code: "unavailable", reason };
+}
+
 /** Focus a record the caller already read; a different selected directory is refused before the backend runs. */
 export function focusRecorded(projectName: string, record: WorkspaceStatus, paneName?: string, directory?: string): FocusResult {
   const status = resolveRecordStatus(projectName, record);
-  const conflict = directory ? recordedDirectoryConflict(projectName, status.directory, directory) : undefined;
-  if (conflict) return { kind: "unavailable", code: "unavailable", reason: conflict };
-  return workspaceBackendFor(status.backend).focus(projectName, status, paneName);
+  return directoryRefusal(projectName, status.directory, directory) ?? workspaceBackendFor(status.backend).focus(projectName, status, paneName);
+}
+
+/** Use the row's read-only status. Reading the file again would lose a forecast adoption. */
+export function previewRecorded(project: string, status: ResolvedStatus | undefined, directory: string): FocusPreview {
+  if (!status) return { kind: "unavailable", code: "missing", reason: noRecordMessage(project) };
+  return directoryRefusal(project, status.directory, directory) ?? workspaceBackendFor(status.backend).previewFocus(project, status);
 }
 
 /** Focus only a recorded exact identity. Legacy/stale records never launch implicitly. */

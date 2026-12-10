@@ -14,8 +14,7 @@ import { listConfig, readKVFromString, readCustomLayout, isCustomLayout, LAYOUT_
 import { parseTreeDSL, extractPaneDefinitions, extractPaneCwds, extractPaneBackground, assertPaneCwdContained } from "./tree.js";
 import type { LayoutNode } from "./tree.js";
 import { warn } from "./ui/output.js";
-import { escapeControlChars, unicodeEscape } from "./ui/sanitize.js";
-import { assertTrusted, assertTrustedContent, readSummonFile, SummonFileRefusedError } from "./trust.js";
+import { assertTrusted, assertTrustedContent, readSummonFile, SummonFileRefusedError, UnprintableValueError } from "./trust.js";
 import { parseIntInRange, parsePositiveFloat, ENV_KEY_RE } from "./validation.js";
 
 /** Convert resolved layout options to a key-value config map suitable for saving as a custom layout. */
@@ -163,19 +162,19 @@ export const COMMAND_CONFIG_KEYS = ["editor", "sidebar", "secondary-editor", "sh
 export type CommandConfigKey = (typeof COMMAND_CONFIG_KEYS)[number];
 const COMMAND_KEYS: ReadonlySet<string> = new Set([...COMMAND_CONFIG_KEYS, "tree"]);
 
-/** The refused-control pattern for a config key: commands (`tree` holds inline pane commands), env values, or none. */
-function controlPatternFor(key: string): RegExp | undefined {
-  if (key.startsWith("env.")) return ENV_VALUE_CONTROL_RE;
-  if (COMMAND_KEYS.has(key) || /^pane\.[^.]+$/.test(key)) return COMMAND_CONTROL_RE;
+/** First character a launch refuses in this command or env value, if any. */
+export function launchValueControlChar(key: string, value: string): string | undefined {
+  if (key.startsWith("env.")) return storedValueControlChar(value);
+  if (COMMAND_KEYS.has(key) || /^pane\.[^.]+$/.test(key)) return COMMAND_CONTROL_RE.exec(value)?.[0];
   return undefined;
 }
 
 /** SE-L2: refuse a command or env value with a control character, naming the key and the source it came from. */
 function assertPrintableCommands(entries: Iterable<[string, string]>, source: string): void {
   for (const [key, value] of entries) {
-    const control = controlPatternFor(key)?.exec(value)?.[0];
+    const control = launchValueControlChar(key, value);
     if (control !== undefined) {
-      throw new Error(`${escapeControlChars(key)} from ${source} contains the control character ${unicodeEscape(control)}. Commands and env values must be printable text (a tab is allowed).`);
+      throw new UnprintableValueError(key, source, control);
     }
   }
 }

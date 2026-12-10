@@ -17,11 +17,11 @@ const IDENTITY = {
   blocks: [{ name: "editor", blockId: "block:e", label: "editor" }],
 };
 
-function status(state: ResolvedStatus["state"]): ResolvedStatus {
+function status(state: ResolvedStatus["state"]) {
   return {
     project: "api", directory: "/work/api", pid: 1, startedAt: "2026-11-19T00:00:00Z", layout: "minimal", panes: ["editor"],
     source: "summon", version: 1, backend: "rex", rex: IDENTITY, state, uptime: null, liveBlocks: ["editor"],
-  };
+  } satisfies ResolvedStatus;
 }
 
 beforeEach(() => {
@@ -39,6 +39,19 @@ describe("RexWorkspace.livePorts", () => {
       expect(await RexWorkspace.livePorts!("api", status(state), budget)).toEqual({ status: "ok", ports: [] });
     }
     expect(readLivePorts).toHaveBeenCalledWith({ binary: "/opt/rex", server: IDENTITY.server, sessionId: "session:1", blocks: IDENTITY.blocks }, budget);
+  });
+
+  it("passes blocks in inspect's pane order when a missing pane was mapped later", async () => {
+    const right = { name: "right-1", blockId: "block:r", label: "" };
+    const sidebar = { name: "sidebar", blockId: "block:s", label: "" };
+    const current = {
+      ...status("active"),
+      panes: ["editor", "sidebar", "unverified", "right-1"],
+      rex: { ...IDENTITY, blocks: [...IDENTITY.blocks, right, sidebar] },
+    };
+    const budget = createLiveBudget();
+    await RexWorkspace.livePorts!("api", current, budget);
+    expect(readLivePorts).toHaveBeenCalledWith(expect.objectContaining({ blocks: [...IDENTITY.blocks, sidebar, right] }), budget);
   });
 
   it("never reads a stopped or unknown workspace", async () => {

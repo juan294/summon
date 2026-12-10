@@ -4,6 +4,7 @@ import type { LiveTarget, RexAsyncRunner } from "./ports.js";
 import { createLiveBudget } from "../live-budget.js";
 import { rawResult } from "./cli.js";
 import { classifyRexFailure } from "./errors.js";
+import { inspectRex } from "./status.js";
 import type { RexOp, RexResult } from "./types.js";
 import { IO_CONCURRENCY } from "../../utils.js";
 
@@ -178,6 +179,28 @@ describe("readLivePorts", () => {
     expect(calls.filter((c) => c.op === "api-describe")).toHaveLength(1);
     await readLivePorts({ ...TARGET, server: "unix:///other.sock" }, budget, run);
     expect(calls.filter((c) => c.op === "api-describe")).toHaveLength(2);
+  });
+
+  it("names unsupported recorded panes in the same order as inspect, then unrecorded panes in block list order", async () => {
+    const recorded = ["editor", "sidebar", "right-1"].map((name) => ({ name, blockId: `block:${name}`, label: name }));
+    const target = { ...TARGET, blocks: recorded };
+    const ports = (id: string) => id === "block:editor"
+      ? ok("block-call", SERVER_PORTS)
+      : failure("block-call", 1, 'Error: block has no method "ports"');
+    const panes = recorded.map((block) => block.name);
+    const inspected = inspectRex({
+      ...target,
+      call: (op, argv) => argv.at(-1) === "ports" ? ports(argv[5]!) : ok(op, {}),
+    }, { ...target, hostId: "host", windowId: "window:1", rootBlockId: "block:editor" }, panes, "project", panes);
+    expect(inspected.portsReason).toBe("2 panes do not support live ports (sidebar, right-1)");
+
+    const read = (names: string[]) => readLivePorts(target, createLiveBudget(), runner({
+      blocks: { blocks: names.map((name) => ({ block_id: `block:${name}`, label: name })) },
+      ports,
+    }).run);
+    expect((await read(["right-1", "editor", "sidebar"])).reason).toBe(inspected.portsReason);
+    expect((await read(["logs", "right-1", "editor", "build", "sidebar"])).reason)
+      .toBe("4 panes do not support live ports (sidebar, right-1, logs, build)");
   });
 
   it("a server without the method is unsupported and nothing else is called", async () => {

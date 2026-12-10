@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-10
+
+This release fixes the 13 known issues listed for 2.3.0.
+
+### Fixed
+
+- `summon export` skips settings that would write unsafe control characters to the terminal or the exported file, including bidirectional overrides and isolates. It warns for each skipped key and keeps tabs in values.
+- A launch that refuses a control character in a command or environment value now prints the reason and exits 1 without suggesting `SUMMON_DEBUG=1`.
+- The manual explains when setup opens after you skip the first-run wizard with Ctrl+C. An interactive launch that needs an editor still offers setup until you configure one.
+- An empty `NO_COLOR` now allows `FORCE_COLOR` and the output stream to determine color. A non-empty `NO_COLOR` still disables color.
+- An unsupported shell for `summon completions` points to that command’s help. A missing flag value names the flag, and missing values and unknown flags point to the subcommand’s help when one was given first.
+- `summon config` marks stored denylisted environment keys, explains that every launch ignores them, and shows how to remove them.
+- Under Rex, dry runs of `summon open`, `summon switch` and the picker check whether an app can show the selected workspace. They print the same refusal and exit 2 when it cannot.
+- When a launch record is unreadable, launching the same checkout recovers its verified running Rex session. The dry run previews that recovery.
+- When Rex cannot list its app clients, Summon shows the reason and points to `summon doctor`. An empty list still prompts you to open Rex.
+- `summon ports` and `summon inspect` name recorded panes in layout order when reporting incomplete live ports. `summon ports` lists manually added panes afterward in Rex’s block order.
+- During `summon session`, the progress spinner pauses while a question is waiting for input.
+- When permissions prevent Summon from reading the Rex launch lock, the launch and its dry run both exit 2 and show how to fix it.
+- An interrupted Rex launch releases its lock on Ctrl+C, SIGTERM or SIGHUP, so `summon doctor` no longer reports a stale lock after a normal interrupt.
+
 ## [2.3.0] - 2026-12-09
 
 ### Changed
@@ -70,6 +90,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ctrl+C, SIGTERM or SIGHUP (a closed terminal) during the Ghostty script run ended Summon at once and left the root pane's setup file, which holds the workspace variables, until a later `summon clean`. The launch now removes the file and then ends by that signal. The script runs without blocking Summon, so this also holds for a signal sent only to the Summon process, not to its process group: Summon stops osascript at once (SIGTERM, then SIGKILL after 0.5 s), removes the file and ends by that signal. Success is decided by osascript's exit: a signal that arrives after osascript exited 0 lets the launch finish (the workspace is recorded, the file stays for the root shell), and then Summon ends by that signal. The line that the root pane types loads the file only when it can be read, so when the interrupt comes after the script typed it into a root pane in another window or tab (for example one that `--new-window` opened), that abandoned pane prints no error; it runs without the workspace variables and the cleanup trap.
 - The warning for a directory name with unsupported characters, the launch error for a path that holds a control character, `summon add` and `summon list` printed the directory as given, so a control or bidi character in it could retitle the terminal or rewrite lines. They now print it escaped; the project registry keeps the path as given.
 - `summon config`, `summon layout list` and `summon layout show` printed stored keys, values and layout names raw, so a control character in a hand-edited file, or in a value that an older Summon stored, reached the terminal. They now show such characters escaped.
+
+### Known issues
+
+Found by the release charters on this candidate. None loses data or blocks normal use; each is planned for a later release.
+
+- (S3) `summon open <project> --dry-run`, `summon switch <project> --dry-run` and the picker preview a switch when no Rex app is connected, while the real run exits 2 with "no Rex app is connected". 2.2.2 previewed a launch here, also wrong.
+- (S3) For an unreadable status record of a running Rex workspace, the printed fix (`run summon '<directory>' to replace it`) starts a second Rex session; Summon then reports the extra session with a `rex kill` hint. Close the extra session, or remove the unreadable record and run `summon status`.
+- (S3) During `summon session <name>` and `session --all`, the spinner draws over the `Continue with <key>? [y/N/s(kip pane)]` question. The warning list above it still names each command; type y, n or s. Same in 2.2.2.
+- (S3) `summon export` prints stored control and bidi characters raw and copies values that every launch refuses into the `.summon` it writes. Only a hand-edited config or a value stored by an older Summon can hold them; remove them with `summon set <key>`.
+- (S4) The control-character refusal for `--env` and `.summon` values ends with a `SUMMON_DEBUG=1` hint that only adds a stack trace.
+- (S4) With an unreadable launch lock, the dry run previews a launch while the real launch fails with a raw `EACCES` error. Same in 2.2.2.
+- (S4) A failed `client.list` is reported as "no Rex app is connected". Same in 2.2.2.
+- (S4) `summon inspect` and `summon ports` can list the same unsupported panes in a different order.
+- (S4) Ctrl+C during a Rex launch leaves the project's launch lock with a dead owner; `summon doctor` reports it until the next launch recovers the lock. Same in 2.2.2.
+- (S4) The user manual says a welcome wizard skipped with Ctrl+C does not come back; it comes back on the next interactive launch while no editor is configured. Set one with `summon set editor <command>`.
+- (S4) An empty `NO_COLOR` turns color off, unlike the no-color.org rule the manual cites.
+- (S4) `summon completions tcsh` points to `summon --help` instead of `summon completions --help`, and `summon open --layout` without a value prints Node's wording.
+- (S4) `summon config` lists a denylisted env key stored by an older Summon (such as `env.REX_SERVER`) without saying that launches ignore it.
 
 ## [2.2.2] - 2026-11-25
 
@@ -1031,7 +1069,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.0...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.3.1...develop
+[2.3.1]: https://github.com/juan294/summon/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/juan294/summon/compare/v2.2.2...v2.3.0
 [2.2.2]: https://github.com/juan294/summon/compare/v2.2.1...v2.2.2
 [2.2.1]: https://github.com/juan294/summon/compare/v2.2.0...v2.2.1

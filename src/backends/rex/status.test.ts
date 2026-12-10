@@ -168,12 +168,26 @@ describe("focusRex", async () => {
     expect(focusRex(partial, IDENTITY, PANES, "chapa", live(["shell"]))).toMatchObject({ kind: "focused", terminalId: "block:0000aaaa-0000-0000-0000-000000000012" });
   });
 
+  it("previews the first remaining pane using only the app listing", () => {
+    const cli = fakeCli({ "client-ls": () => ({ ok: true, op: "client-ls", stdout: "", json: CLIENTS }) });
+    const preview = (panes: string[]) => focusRex(cli, IDENTITY, PANES, "chapa", panes, undefined, undefined, "preview");
+    expect(preview([])).toMatchObject({ kind: "unavailable", reason: "no live pane to focus; run summon inspect chapa" });
+    expect(cli.calls).toEqual([]);
+    expect(preview(["shell"])).toEqual({ kind: "focused", terminalId: "block:0000aaaa-0000-0000-0000-000000000012" });
+    expect(cli.calls.map((call) => call.op)).toEqual(["client-ls"]);
+  });
+
   it("refuses an unverified pane, an unknown pane and a closed pane without calling rex", () => {
     const cli = fakeCli({});
     expect(focusRex(cli, IDENTITY, PANES, "chapa", live(["editor"]), "editor-2")).toEqual({ kind: "unavailable", code: "missing", reason: "pane editor-2 could not be verified after recovery; run summon inspect chapa" });
     expect(focusRex(cli, IDENTITY, PANES, "chapa", live(["editor"]), "nope")).toEqual({ kind: "unavailable", code: "missing", reason: "Unknown pane. Valid panes: editor, sidebar, editor-2, shell. Run summon inspect chapa." });
     expect(focusRex(cli, IDENTITY, PANES, "chapa", live(["editor"]), "shell")).toEqual({ kind: "unavailable", code: "missing", reason: "pane shell is closed in Rex; run summon inspect chapa" });
     expect(cli.calls).toEqual([]);
+  });
+
+  it("reports the listing error when the focused pane cannot be shown", () => {
+    const cli = fakeCli({ focus: () => ({ ok: true, op: "focus", stdout: "" }), "client-ls": () => failure("client-ls", "failed", "Error: boom") });
+    expect(focusRex(cli, IDENTITY, PANES, "chapa", live(["editor"]))).toEqual({ kind: "failed", code: "unavailable", reason: "the Rex app clients cannot be listed (boom); run summon doctor" });
   });
 
   it("reports a failed focus or a session that no app can show", () => {

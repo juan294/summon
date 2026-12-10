@@ -11,7 +11,8 @@ import {
 } from "../sessions.js";
 import { SummonFileRefusedError, UntrustedSummonError } from "../trust.js";
 import { TabOpenError } from "../errors.js";
-import { exitCodeFor, exitWithUsageHint, getErrorMessage, supportsColor, PromptCancelled } from "../utils.js";
+import { exitCodeFor, exitWithUsageHint, getErrorMessage, PromptCancelled } from "../utils.js";
+import { spinWhile } from "../ui/progress.js";
 import { sym } from "../ui/symbols.js";
 import { fail, err, warn } from "../ui/output.js";
 import { printProjectSuggestions } from "../cli/resolve-target.js";
@@ -31,32 +32,6 @@ const SKIP_REASONS = {
   refused: { warning: "refused .summon file", summary: "refused .summon" },
 } as const;
 type SkipReason = keyof typeof SKIP_REASONS;
-
-const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
-
-/** Returns true when the spinner should run in static (non-animating) mode.
- *  Static mode applies when NO_COLOR is set (https://no-color.org/),
- *  SUMMON_NO_SPINNER is set, or stdout is not a TTY. */
-function isStaticSpinner(): boolean {
-  if (!process.stdout.isTTY) return true;
-  if (process.env["SUMMON_NO_SPINNER"] !== undefined) return true;
-  return !supportsColor(); // covers NO_COLOR and FORCE_COLOR=0
-}
-
-async function runWithSpinner<T>(label: string, fn: () => Promise<T>): Promise<T> {
-  if (isStaticSpinner()) {
-    process.stdout.write(`${label}\n`);
-    return fn();
-  }
-  let frame = 0;
-  const timer = setInterval(() => {
-    process.stdout.write(`\r${SPINNER_FRAMES[frame++ % SPINNER_FRAMES.length]} ${label}`);
-  }, 80);
-  return fn().finally(() => {
-    clearInterval(timer);
-    process.stdout.write("\r\x1b[K");
-  });
-}
 
 export async function handleSessionCommand(ctx: CommandContext): Promise<void> {
   const [sub, ...rest] = ctx.args;
@@ -163,7 +138,7 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
       delete overrides["new-window"];
     }
     try {
-      const outcome = (await runWithSpinner(`[${i + 1}/${total}] Summoning ${proj}...`, () => launch(dir, overrides)));
+      const outcome = await spinWhile(`[${i + 1}/${total}] Summoning ${proj}...`, () => launch(dir, overrides));
       const step = `[${i + 1}/${total}]`;
       const labels = { launched: "Launched", switched: "Switched to", unshown: "Already running, could not show", "dry-run": "Dry run printed for" };
       console.log(`${step} ${labels[outcome]} ${proj}`);
