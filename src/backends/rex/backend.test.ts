@@ -16,7 +16,7 @@ import type { RexResult } from "./types.js";
 // Status records, launch files and the launch lock live in a private home (beforeLaunch reads and writes them).
 const tmpHome = vi.hoisted(() => `${process.env["TMPDIR"] ?? "/tmp"}/summon-rex-backend-${process.pid}-${Date.now()}`);
 vi.mock("../../paths.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../paths.js")>();
+  const actual = (await importOriginal()) as typeof import("../../paths.js");
   const configDir = `${tmpHome}/.config/summon`;
   return { ...actual, CONFIG_DIR: configDir, STATUS_DIR: `${configDir}/status` };
 });

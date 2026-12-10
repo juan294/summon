@@ -105,7 +105,7 @@ vi.mock("./status-record.js", async (original) => ({
   publishStatus: vi.fn(() => "published"),
   readStatusRecord: (project: string) => mockReadStatusRecord(project),
   // The real rule (D6 added `restored`), so this mock cannot drift from it.
-  isLiveState: (await original<typeof import("./status-record.js")>()).isLiveState,
+  isLiveState: ((await original()) as typeof import("./status-record.js")).isLiveState,
   // Read when the Rex backend module loads (its waiter timeout); the lock itself is replaced by mockLaunchLock.
   LAUNCH_LOCK_STALE_MS: 5 * 60_000,
 }));

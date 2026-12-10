@@ -40,7 +40,7 @@ const mockWithOwnedRecord = vi.fn();
 
 vi.mock("../status-record.js", async (original) => ({
   // The real rule (D6 added `restored`), so this mock cannot drift from it.
-  isLiveState: (await original<typeof import("../status-record.js")>()).isLiveState,
+  isLiveState: ((await original()) as typeof import("../status-record.js")).isLiveState,
   withOwnedRecord: (...args: unknown[]) => mockWithOwnedRecord(...args),
 }));
 
@@ -59,7 +59,7 @@ vi.mock("../briefing.js", () => ({
 
 // Pure formatting helpers stay real; the report gets the live fields a static-only read returns.
 vi.mock("../ports.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../ports.js")>()),
+  ...((await importOriginal()) as typeof import("../ports.js")),
   detectAllPorts: async (...args: unknown[]) => ({ live: [], held: [], notes: [], liveWorkspaces: 0, readWorkspaces: 0, ...(await mockDetectAllPorts(...args)) }),
 }));
 
