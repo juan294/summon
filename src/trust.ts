@@ -59,10 +59,16 @@ export class SummonFileRefusedError extends SummonError {
   }
 }
 
-/** A launch value contains a character that cannot be sent safely to a pane. */
+/**
+ * A launch value contains a character that cannot be sent safely to a pane. N5: the message states the rule of the value
+ * kind that refused it (config-resolve.ts launchValueControlChar): an `env.` key is an env value, any other a command.
+ */
 export class UnprintableValueError extends SummonError {
   constructor(key: string, source: string, control: string) {
-    super(`${escapeControlChars(key)} from ${source} contains the control character ${unicodeEscape(control)}. Commands and env values must be printable text (a tab is allowed).`);
+    const rule = key.startsWith("env.")
+      ? "Env values must be printable text on one line (a tab is allowed)."
+      : "Commands must be printable text (a tab or a line break is allowed).";
+    super(`${escapeControlChars(key)} from ${source} contains the control character ${unicodeEscape(control)}. ${rule}`);
     this.name = "UnprintableValueError";
   }
 }

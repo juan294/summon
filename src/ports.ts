@@ -247,16 +247,23 @@ export function heldLine(held: HeldConflict): string {
   return `Port ${held.port} is held by ${escapeControlChars(held.holder)}/${holderLabel(held.pane, held.process)}; ${escapeControlChars(who)}`;
 }
 
-/** One line per reason: the projects whose live ports are incomplete, and the API note once (it names no project). */
+/**
+ * One line per reason: the projects whose live ports are incomplete, and the API note once (it names no project).
+ * N3: a project with several notes for one reason (one per unverified launch) is named once, with its count.
+ */
 export function liveNoteLines(notes: readonly LiveNote[]): string[] {
-  const byReason = new Map<string, string[]>();
+  const byReason = new Map<string, Map<string, number>>();
   for (const note of notes) {
     const key = note.status === "unsupported" ? `\u0000${note.reason}` : note.reason;
-    byReason.set(key, [...(byReason.get(key) ?? []), note.project]);
+    const counts = byReason.get(key) ?? new Map<string, number>();
+    counts.set(note.project, (counts.get(note.project) ?? 0) + 1);
+    byReason.set(key, counts);
   }
-  return [...byReason].map(([key, projects]) => key.startsWith("\u0000")
+  const named = (counts: Map<string, number>): string =>
+    [...counts].map(([project, count]) => (count > 1 ? `${project} ×${count}` : project)).join(", ");
+  return [...byReason].map(([key, counts]) => key.startsWith("\u0000")
     ? escapeControlChars(key.slice(1))
-    : `live ports incomplete for ${escapeControlChars(projects.join(", "))} (${escapeControlChars(key)})`);
+    : `live ports incomplete for ${escapeControlChars(named(counts))} (${escapeControlChars(key)})`);
 }
 
 export async function detectAllPorts(): Promise<PortsReport> {

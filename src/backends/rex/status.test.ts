@@ -154,8 +154,8 @@ describe("focusRex", async () => {
     const result = focusRex(cli, IDENTITY, PANES, "chapa", live(["editor", "sidebar", "shell"]), "shell");
     expect(result).toEqual({ kind: "focused", terminalId: "block:0000aaaa-0000-0000-0000-000000000012" });
     expect(cli.calls.map((c) => [c.op, ...c.argv])).toEqual([
-      ["focus", "focus", "-s", IDENTITY.sessionId, "block:0000aaaa-0000-0000-0000-000000000012"],
       ["client-ls", "api", "call", "client.list", "-"],
+      ["focus", "focus", "-s", IDENTITY.sessionId, "block:0000aaaa-0000-0000-0000-000000000012"],
       ["do-select", "-C", "client:app", "do", "session.select", `session_id=${IDENTITY.sessionId}`, `window_id=${IDENTITY.windowId}`, "--json"],
     ]);
   });
@@ -190,11 +190,19 @@ describe("focusRex", async () => {
     expect(focusRex(cli, IDENTITY, PANES, "chapa", live(["editor"]))).toEqual({ kind: "failed", code: "unavailable", reason: "the Rex app clients cannot be listed (boom); run summon doctor" });
   });
 
-  it("reports a failed focus or a session that no app can show", () => {
-    const noFocus = fakeCli({ focus: () => failure("focus", "failed", "boom") });
+  it("reports a failed focus", () => {
+    const noFocus = fakeCli({ "client-ls": () => ({ ok: true, op: "client-ls", stdout: "", json: CLIENTS }), focus: () => failure("focus", "failed", "boom") });
     expect(focusRex(noFocus, IDENTITY, PANES, "chapa", live(["editor"]))).toEqual({ kind: "failed", code: "unavailable", reason: "boom" });
+    expect(noFocus.calls.map((call) => call.op)).toEqual(["client-ls", "focus"]);
+  });
+
+  it("lists the app clients before any focus, and sends no focus when no app can show the session (O1)", () => {
     const noApp = fakeCli({ focus: () => ({ ok: true, op: "focus", stdout: "" }), "client-ls": () => ({ ok: true, op: "client-ls", stdout: "", json: { clients: [] } }) });
     expect(focusRex(noApp, IDENTITY, PANES, "chapa", live(["editor"]))).toEqual({ kind: "failed", code: "unavailable", reason: "no Rex app is connected; open Rex and pick [chapa]" });
+    expect(noApp.calls.map((call) => call.op)).toEqual(["client-ls"]);
+    const listingFails = fakeCli({ focus: () => ({ ok: true, op: "focus", stdout: "" }), "client-ls": () => failure("client-ls", "failed", "Error: boom") });
+    expect(focusRex(listingFails, IDENTITY, PANES, "chapa", live(["editor"]))).toMatchObject({ kind: "failed", code: "unavailable" });
+    expect(listingFails.calls.map((call) => call.op)).toEqual(["client-ls"]);
   });
 });
 

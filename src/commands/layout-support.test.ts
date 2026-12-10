@@ -5,7 +5,7 @@ const mockIsPresetName = vi.fn();
 const mockIsCustomLayout = vi.fn();
 const mockIsValidLayoutName = vi.fn();
 const mockListCustomLayouts = vi.fn();
-const mockExitWithUsageHint = vi.fn((message?: string) => {
+const mockExitWithUsageHint = vi.fn((message?: string, _command?: string) => {
   throw new Error(`usage:${message ?? ""}`);
 });
 
@@ -24,7 +24,7 @@ vi.mock("../utils.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../utils.js")>();
   return {
     ...actual,
-    exitWithUsageHint: (message?: string) => mockExitWithUsageHint(message),
+    exitWithUsageHint: (message?: string, command?: string) => mockExitWithUsageHint(message, command),
   };
 });
 
@@ -166,7 +166,27 @@ describe("validateLayoutOrExit", () => {
       throw new Error('Invalid layout path: "../../../etc/passwd"');
     });
     expect(() => validateLayoutOrExit("../../../etc/passwd", "--layout")).toThrow("usage:");
-    expect(mockExitWithUsageHint).toHaveBeenCalledWith("--layout is not a valid layout name.");
+    expect(mockExitWithUsageHint).toHaveBeenCalledWith("--layout is not a valid layout name.", undefined);
+  });
+
+  // N6 (P5): an empty --layout= names the flag and points to the help of the subcommand it was given to.
+  it("refuses an empty value with the flag name and the subcommand help", () => {
+    expect(() => validateLayoutOrExit("", "--layout", "open")).toThrow("usage:");
+    expect(mockExitWithUsageHint).toHaveBeenCalledWith("Flag '--layout' needs a layout name.", "open");
+    expect(() => validateLayoutOrExit("", "layout", "set")).toThrow("usage:");
+    expect(mockExitWithUsageHint).toHaveBeenLastCalledWith("layout needs a layout name.", "set");
+  });
+
+  it("points an invalid name to the subcommand help", () => {
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    expect(() => validateLayoutOrExit("wat", "--layout", "open")).toThrow("usage:");
+    expect(mockExitWithUsageHint).toHaveBeenLastCalledWith(undefined, "open");
+    mockIsCustomLayout.mockImplementationOnce(() => {
+      throw new Error('Invalid layout path: "../x"');
+    });
+    expect(() => validateLayoutOrExit("../x", "--layout", "open")).toThrow("usage:");
+    expect(mockExitWithUsageHint).toHaveBeenLastCalledWith("--layout is not a valid layout name.", "open");
+    writeSpy.mockRestore();
   });
 });
 

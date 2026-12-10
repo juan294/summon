@@ -4395,7 +4395,7 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
 
     it("previews the unshown outcome of a real run with no connected app, exits 0 and needs no editor (R2-S2)", async () => {
       vi.mocked(listConfig).mockReturnValue(new Map());
-      const notShown = "-- Not shown: no Rex app is connected; open Rex and pick [workspace]; run summon open workspace";
+      const notShown = "-- Not shown: no Rex app is connected; open Rex and pick [workspace], or run summon open workspace";
       mockMaybeSwitch.mockReturnValue({ kind: "unshown", preview: [...PREVIEW, notShown] });
       await expect(launch("/tmp/workspace", { dryRun: true })).resolves.toBe("dry-run");
       expect(stdoutText).toBe([

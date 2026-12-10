@@ -447,6 +447,7 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     writeState({ ...readState(), sessions: readState().sessions.filter(s => s.session_id !== sessionId) });
     const lock = join(status, "repair.launch.lock");
     const manifest = join(launches, earlier + ".json");
+    const marker = join(status, "..", "on-start-ran");
     mkdirSync(lock, { mode: 0o000 });
     try {
       const notice = `launch lock unreadable: ${lock}; left in place`;
@@ -458,7 +459,8 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
       }
       const reason = `launch lock unreadable: ${lock} (EACCES). Fix its permissions or remove it, then retry.`;
       const preview = launch("--dry-run");
-      const real = launch();
+      // N1: the real run refuses before the prompts and the on-start hook.
+      const real = launch("--on-start", `touch ${marker}`);
       expect.soft(preview.status, preview.stderr).toBe(2);
       expect.soft(preview.stdout).toContain(`-- summon dry-run: a real run refuses: ${reason}`);
       expect.soft(preview.stdout).not.toContain('"initial_windows":');
@@ -467,11 +469,13 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
       expect(real.stderr).not.toContain("SUMMON_DEBUG");
       expect(opsOf(rexCalls())).not.toContain("api call session.create");
       expect(existsSync(manifest)).toBe(true);
+      expect(existsSync(marker)).toBe(false);
     } finally {
       chmodSync(lock, 0o700);
     }
-    const repaired = launch();
+    const repaired = launch("--on-start", `touch ${marker}`);
     expect(repaired.status, repaired.stderr).toBe(0);
+    expect(existsSync(marker)).toBe(true);
     expect(opsOf(rexCalls()).filter(op => op === "api call session.create")).toHaveLength(1);
     expect(existsSync(lock)).toBe(false);
   });

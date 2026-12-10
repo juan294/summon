@@ -101,7 +101,7 @@ describe("parseCli", () => {
     expect(mockValidateIntFlag).toHaveBeenNthCalledWith(1, "panes", "3", 1);
     expect(mockValidateIntFlag).toHaveBeenNthCalledWith(2, "editor-size", "70", 10, 90);
     expect(mockValidateFloatFlag).toHaveBeenCalledWith("font-size", "13.5");
-    expect(mockValidateLayoutOrExit).toHaveBeenCalledWith("pair", "--layout");
+    expect(mockValidateLayoutOrExit).toHaveBeenCalledWith("pair", "--layout", "layout");
   });
 
   it("errors when both --auto-resize and --no-auto-resize are passed", () => {
@@ -703,5 +703,26 @@ describe("unknown flag wording (UX-L1 #729)", () => {
     expect(await stderrFor(["open", "--bogus"])).toBe(
       "summon: error: Unknown flag '--bogus'.\nRun 'summon open --help' for usage information.\n",
     );
+  });
+
+  // N6, V7c (P5): Node's wording for a boolean flag given a value is mapped, and the subcommand comes from the parsed
+  // positionals, so a root flag before the subcommand still points to that subcommand's help.
+  it.each([
+    [["doctor", "--fix=1"], "Flag '--fix' takes no value.", "summon doctor --help"],
+    [["--dry-run", "doctor", "--fix=yes"], "Flag '--fix' takes no value.", "summon doctor --help"],
+    [["--dry-run", "open", "--layout"], "Flag '--layout' needs a value.", "summon open --help"],
+    [["--dry-run", "open", "--bogus"], "Unknown flag '--bogus'.", "summon open --help"],
+    [["--dry-run=1"], "Flag '--dry-run' takes no value.", "summon --help"],
+  ] as const)("gives Summon's wording and the subcommand help for %j", async (argv, message, help) => {
+    expect(await stderrFor([...argv])).toBe(`summon: error: ${message}\nRun '${help}' for usage information.\n`);
+  });
+
+  it("passes the subcommand to the --layout check, so an empty --layout= points to its help", () => {
+    expect(() => parseCli(["open", "--layout="])).not.toThrow();
+    expect(mockValidateLayoutOrExit).toHaveBeenLastCalledWith("", "--layout", "open");
+    parseCli(["--dry-run", "open", "--layout=pair"]);
+    expect(mockValidateLayoutOrExit).toHaveBeenLastCalledWith("pair", "--layout", "open");
+    parseCli(["my-project", "--layout=pair"]);
+    expect(mockValidateLayoutOrExit).toHaveBeenLastCalledWith("pair", "--layout", undefined);
   });
 });

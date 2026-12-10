@@ -163,7 +163,7 @@ describe("a launch dry run on a running Rex workspace (R2 K2)", () => {
       "-- Backend: rex",
       `-- Server: ${SERVER}`,
       `-- Session: ${SESSION} (use --new-window for a fresh one)`,
-      `-- Not shown: ${reason}; run summon open proj`,
+      `-- Not shown: ${reason}, or run summon open proj`,
       "",
     ]);
     expect(rexOps()).toEqual(["ls --json", "api call session.view", "api call client.list"]);

@@ -1252,6 +1252,33 @@ describe("withOwnedRecord (plan §3 status write protocol)", () => {
     expect(recordBytes("p")).toBe(before);
   });
 
+  describe("{unreadable: true} (V2, V6a): recovery while nobody has published a readable record", () => {
+    it("an unreadable file -> the action runs with no current record and writes", () => {
+      mkdirSync(TEST_STATUS_DIR, { recursive: true });
+      writeFileSync(join(TEST_STATUS_DIR, "p.json"), "{broken");
+      const action = vi.fn(() => makeStatus({ project: "p", launchId: GEN_A }));
+      expect(withOwnedRecord("p", { unreadable: true }, action)).toEqual({ outcome: "written", afterErrors: [] });
+      expect(action).toHaveBeenCalledWith(null);
+      expect(readStatusRecord("p")?.launchId).toBe(GEN_A);
+    });
+
+    it("an absent file (deleted between the passes) -> the action runs and writes", () => {
+      const action = vi.fn(() => makeStatus({ project: "p", launchId: GEN_A }));
+      expect(withOwnedRecord("p", { unreadable: true }, action)).toEqual({ outcome: "written", afterErrors: [] });
+      expect(action).toHaveBeenCalledWith(null);
+      expect(readStatusRecord("p")?.launchId).toBe(GEN_A);
+    });
+
+    it("a readable record published meanwhile -> superseded, the action never runs and the bytes stay", () => {
+      writeStatus(makeStatus({ project: "p", launchId: GEN_B }));
+      const before = recordBytes("p");
+      const action = vi.fn(() => makeStatus({ project: "p", launchId: GEN_A }));
+      expect(withOwnedRecord("p", { unreadable: true }, action).outcome).toBe("superseded");
+      expect(action).not.toHaveBeenCalled();
+      expect(recordBytes("p")).toBe(before);
+    });
+  });
+
   it('"replace" always writes, even over another live generation', () => {
     writeStatus(makeStatus({ project: "p", launchId: GEN_A }));
     expect(withOwnedRecord("p", "replace", () => makeStatus({ project: "p", launchId: GEN_B })).outcome).toBe("written");

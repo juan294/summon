@@ -1656,6 +1656,18 @@ describe("CLI integration", () => {
       expect(result.stderr).toBe("summon: error: Unsupported shell: tcsh\nSupported shells: zsh, bash, fish\nRun 'summon completions --help' for usage information.\n");
     });
 
+    it("an empty --layout= names the flag and points to the subcommand help (N6)", () => {
+      const result = run("open", "--layout=");
+      expect(result.status).toBe(1);
+      expect(result.stderr).toBe("summon: error: Flag '--layout' needs a layout name.\nRun 'summon open --help' for usage information.\n");
+    });
+
+    it("a value given to a flag that takes none names the flag and points to the subcommand help (N6)", () => {
+      const result = run("doctor", "--fix=1");
+      expect(result.status).toBe(1);
+      expect(result.stderr).toBe("summon: error: Flag '--fix' takes no value.\nRun 'summon doctor --help' for usage information.\n");
+    });
+
     it("completions missing shell shows usage hint", () => {
       const result = run("completions");
       expect(result.status).toBe(1);
@@ -2145,10 +2157,10 @@ describe("CLI integration", () => {
     }
 
     it.each([
-      { args: [".", "--env", "FOO=a\u001b[2Jb"], context: "env.FOO from the --env flag", projectFile: false },
-      { args: ["."], context: "editor from .summon", projectFile: true },
-      { args: ["session", "work"], context: "launching web: editor from .summon", projectFile: true },
-    ])("reports just the control-character refusal for $context", ({ args, context, projectFile }) => {
+      { args: [".", "--env", "FOO=a\u001b[2Jb"], context: "env.FOO from the --env flag", projectFile: false, rule: "Env values must be printable text on one line (a tab is allowed)." },
+      { args: ["."], context: "editor from .summon", projectFile: true, rule: "Commands must be printable text (a tab or a line break is allowed)." },
+      { args: ["session", "work"], context: "launching web: editor from .summon", projectFile: true, rule: "Commands must be printable text (a tab or a line break is allowed)." },
+    ])("reports just the control-character refusal for $context", ({ args, context, projectFile, rule }) => {
       inFreshHome((cli, _configFile, home) => {
         if (projectFile) {
           writeFileSync(join(home, ".summon"), "editor=vi\u001b[2Jm\n");
@@ -2160,7 +2172,7 @@ describe("CLI integration", () => {
         }
         const result = cli(...args);
         expect(result.status).toBe(1);
-        expect(result.stderr).toBe(`summon: error: ${context} contains the control character \\u001b. Commands and env values must be printable text (a tab is allowed).\n`);
+        expect(result.stderr).toBe(`summon: error: ${context} contains the control character \\u001b. ${rule}\n`);
         expect(readdirSync(home, { recursive: true, encoding: "utf8" }).filter((name) => name.endsWith(".setup"))).toEqual([]);
       });
     });

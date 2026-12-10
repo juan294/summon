@@ -16,7 +16,7 @@ import { commandExecutable } from "../command-spec.js";
 import { green, red, yellow, bold, dim } from "../ui/ansi.js";
 import { sym } from "../ui/symbols.js";
 import { CONFIG_DIR, STATUS_DIR, TRUST_FILE } from "../paths.js";
-import { describeLock, inspectLock, recoverStaleLock, type LockState } from "../file-lock.js";
+import { describeLock, inspectLock, lockPermissionFix, recoverStaleLock, type LockState } from "../file-lock.js";
 import { GHOSTTY_ONLY_CONFIG_KEYS, resolveBackendForLaunch } from "../backend.js";
 import { lockStaleBound } from "../status-record.js";
 import { discoverRex, printRexChecks } from "../backends/rex/doctor.js";
@@ -34,6 +34,12 @@ function rexIgnoredConfigKeys(config: Map<string, string>): string[] {
     const value = config.get(key);
     return key === "font-size" ? value !== undefined && value !== "" : value === "true";
   });
+}
+
+/** O2: the fix a launch prints for a lock it cannot read. */
+function printLockPermissionFix(error: unknown): void {
+  const fix = lockPermissionFix((error as NodeJS.ErrnoException).code);
+  if (fix) console.log(`    ${fix}`);
 }
 
 export interface LivePortsCheck {
@@ -361,6 +367,8 @@ export async function handleDoctorCommand({
         lockFindings++;
         record(false);
         console.log(`  ${FAIL}  Could not inspect lock directory ${escapeControlChars(dir)}: ${escapeControlChars(getErrorMessage(error))}`);
+        // A config or status directory holds every record: its fix never says to remove it.
+        if (lockPermissionFix((error as NodeJS.ErrnoException).code)) console.log("    Fix its permissions, then retry.");
       }
       return [];
     }
@@ -377,6 +385,7 @@ export async function handleDoctorCommand({
       lockFindings++;
       record(false);
       console.log(`  ${FAIL}  Could not ${fixFlag ? "recover" : "inspect"} lock ${shown}: ${escapeControlChars(getErrorMessage(error))}`);
+      printLockPermissionFix(error);
       continue;
     }
     if (state.kind === "absent" || state.kind === "live") continue;

@@ -3,7 +3,9 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { confirm, promptUser, PromptCancelled } from "../utils.js";
 import { runGridBuilder } from "../setup.js";
-import { holdProgress, spinWhile } from "./progress.js";
+import { confirmDangerousCommands } from "../launch-guards.js";
+import { getDisplayWidth } from "./width.js";
+import { holdProgress, spinWhile, transientLine } from "./progress.js";
 
 describe("session progress during input", () => {
   const stdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
@@ -131,5 +133,101 @@ describe("session progress during input", () => {
     });
     releaseLate();
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("progress output in narrow terminals and around warnings", () => {
+  const stdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
+  const tty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+  const columns = Object.getOwnPropertyDescriptor(process.stdout, "columns");
+  let input: PassThrough & { isTTY?: boolean };
+  let writes: { stream: "out" | "err"; text: string }[];
+
+  beforeEach(() => {
+    input = new PassThrough();
+    input.isTTY = true;
+    Object.defineProperty(process, "stdin", { configurable: true, value: input });
+    Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: true });
+    vi.stubEnv("NO_COLOR", undefined);
+    vi.stubEnv("FORCE_COLOR", "1");
+    vi.stubEnv("SUMMON_NO_SPINNER", undefined);
+    vi.useFakeTimers();
+    writes = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      writes.push({ stream: "out", text: String(chunk) });
+      return true;
+    });
+    vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      writes.push({ stream: "err", text: String(chunk) });
+      return true;
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    Object.defineProperty(process, "stdin", stdin);
+    if (tty) Object.defineProperty(process.stdout, "isTTY", tty);
+    else Reflect.deleteProperty(process.stdout, "isTTY");
+    if (columns) Object.defineProperty(process.stdout, "columns", columns);
+    else Reflect.deleteProperty(process.stdout, "columns");
+    input.destroy();
+  });
+
+  const frameWidths = (): number[] =>
+    writes.filter((w) => w.stream === "out").map((w) => getDisplayWidth(w.text.replaceAll("\r\x1b[K", "").replaceAll("\r", ""))).filter((n) => n > 0);
+
+  it("cuts every spinner frame to the terminal width, so a frame never wraps (N4)", async () => {
+    Object.defineProperty(process.stdout, "columns", { configurable: true, value: 30 });
+    await spinWhile("[1/2] Summoning summon-rel-20261210b-6...", async () => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(frameWidths().length).toBeGreaterThan(0);
+    expect(Math.max(...frameWidths())).toBeLessThan(30);
+  });
+
+  it("draws nothing in a terminal too narrow for the glyph and one character (N4)", async () => {
+    Object.defineProperty(process.stdout, "columns", { configurable: true, value: 3 });
+    await spinWhile("Working", async () => {
+      vi.advanceTimersByTime(400);
+    });
+    const line = transientLine();
+    line.show("Waiting");
+    line.clear();
+    expect(frameWidths()).toEqual([]);
+  });
+
+  it("cuts a transient line to the terminal width, measured at each show (N4)", () => {
+    Object.defineProperty(process.stdout, "columns", { configurable: true, value: 30 });
+    const line = transientLine();
+    line.show("Waiting for the launch of summon-rel-20261210a-8 to finish");
+    Object.defineProperty(process.stdout, "columns", { configurable: true, value: 20 });
+    line.show("Waiting for the launch of summon-rel-20261210a-8 to finish");
+    line.clear();
+    const [first, second] = frameWidths();
+    expect(first).toBeLessThan(30);
+    expect(second).toBeLessThan(20);
+  });
+
+  it("clears the spinner before the metacharacter warning and draws no frame until the answer (V4)", async () => {
+    let result: Awaited<ReturnType<typeof confirmDangerousCommands>> | undefined;
+    await spinWhile("Working", async () => {
+      vi.advanceTimersByTime(80);
+      const pending = confirmDangerousCommands([["shell", "npm run dev; echo done"]]);
+      await vi.waitFor(() => expect(writes.some((w) => w.text.includes("Continue with shell?"))).toBe(true));
+      const warning = writes.findIndex((w) => w.stream === "err" && w.text.includes("shell metacharacters"));
+      const lastFrameBeforeWarning = writes.slice(0, warning).map((w) => w.text).lastIndexOf("\r\x1b[K");
+      expect(warning).toBeGreaterThan(-1);
+      expect(lastFrameBeforeWarning).toBeGreaterThan(-1);
+      expect(writes.slice(lastFrameBeforeWarning + 1, warning).some((w) => w.stream === "out" && w.text.includes("Working"))).toBe(false);
+      const count = writes.length;
+      vi.advanceTimersByTime(1000);
+      expect(writes).toHaveLength(count);
+      input.write("y\n");
+      result = await pending;
+    });
+    expect(result?.skipped).toEqual(new Set());
+    expect(result?.confirmed).toEqual([["shell", "npm run dev; echo done"]]);
   });
 });

@@ -323,7 +323,8 @@ export function unreadableRecordMessage(project: string, file: RecordFile): stri
  *
  * - `{ launchId: null }` requires that NO record file exists (a legacy record is present).
  * - `{ launchId: g }` requires a record whose `launchId` is g (a legacy record never matches).
- * - `{ unreadable: true }` lets a launch recover only while the file is still unreadable.
+ * - `{ unreadable: true }` lets a launch recover only while no readable record exists: the file is still unreadable,
+ *   or it was deleted meanwhile (nobody has published yet, V2). A readable record supersedes.
  * - `"replace"` is for user-initiated launches only: it always publishes.
  *
  * `onWriteFailure` runs under the same lock when the record write itself fails, before
@@ -346,7 +347,7 @@ export function withOwnedRecord(
       const current = recordOf(observed);
       if (expectation !== "replace") {
         const matches = "unreadable" in expectation
-          ? observed.kind === "unreadable"
+          ? observed.kind === "unreadable" || observed.kind === "absent"
           : expectation.launchId === null ? observed.kind === "absent" : current?.launchId === expectation.launchId;
         if (!matches) return { outcome: "superseded", afterErrors: [] };
       }

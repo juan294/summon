@@ -100,6 +100,12 @@ const parseOpts = {
   },
 } as const;
 
+/** The subcommand a usage hint points to: the first positional, when it names one. */
+function subcommandOf(positionals: readonly string[]): string | undefined {
+  const first = positionals[0];
+  return first !== undefined && SUBCOMMAND_NAMES.has(first) ? first : undefined;
+}
+
 function safeParse(args: string[]): { values: ParsedValues; positionals: string[] } {
   try {
     const parsed = parseArgs({ ...parseOpts, args });
@@ -109,7 +115,9 @@ function safeParse(args: string[]): { values: ParsedValues; positionals: string[
     };
   } catch (caught) {
     const msg = getErrorMessage(caught);
-    const command = SUBCOMMAND_NAMES.has(args[0] ?? "") ? args[0] : undefined;
+    // P5 (N6, V7c): the subcommand is the first positional, so a root flag before it (`--dry-run open --layout`) keeps
+    // the subcommand's help hint. A non-strict parse cannot fail on the flags the strict one refused.
+    const command = subcommandOf(parseArgs({ ...parseOpts, args, strict: false }).positionals);
     const unknownMatch = msg.match(/Unknown option\s+'?(--[A-Za-z0-9-]+|-[A-Za-z0-9])/);
     if (unknownMatch?.[1]) {
       exitWithUsageHint(`Unknown flag '${unknownMatch[1]}'.`, command);
@@ -117,6 +125,10 @@ function safeParse(args: string[]): { values: ParsedValues; positionals: string[
     const missingValue = msg.match(/^Option '(?:-[A-Za-z0-9], )?(--[A-Za-z0-9-]+) <value>' argument missing$/);
     if (missingValue?.[1]) {
       exitWithUsageHint(`Flag '${missingValue[1]}' needs a value.`, command);
+    }
+    const unexpectedValue = msg.match(/^Option '(?:-[A-Za-z0-9], )?(--[A-Za-z0-9-]+)' does not take an argument/);
+    if (unexpectedValue?.[1]) {
+      exitWithUsageHint(`Flag '${unexpectedValue[1]}' takes no value.`, command);
     }
     fail(msg);
     if (msg.includes("ambiguous")) {
@@ -157,7 +169,7 @@ export function parseCli(argv: string[]): ParsedCli {
   }
 
   if (values.layout !== undefined && !LAYOUT_LABEL_SUBCOMMANDS.has(positionals[0] ?? "")) {
-    validateLayoutOrExit(values.layout, "--layout");
+    validateLayoutOrExit(values.layout, "--layout", subcommandOf(positionals));
   }
 
   if (values["auto-resize"] && values["no-auto-resize"]) {

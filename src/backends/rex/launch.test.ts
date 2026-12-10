@@ -517,6 +517,23 @@ describe("createWorkspace", () => {
       expect(cli.calls.map((c) => c.op)).toEqual(["ls", "session-create", "client-ls"]);
     });
 
+    it("names the listing failure when the app opens and the wait for its client ends failed (V6c)", async () => {
+      const open = vi.fn(() => true);
+      const cli = fakeCli({
+        "ls": () => ok("ls", { sessions: [] }),
+        "session-create": created,
+        "client-ls": (_argv, _input, nth) => nth === 1 ? ok("client-ls", { clients: [] }) : fail("client-ls", "failed", "none", "Error: boom"),
+      });
+      const result = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(cli, { app: { discover: () => "/Applications/Rex Beta.app", open } }));
+      expect(open).toHaveBeenCalledWith("/Applications/Rex Beta.app");
+      expect(result).toMatchObject({
+        kind: "created-unselected",
+        ids: { sessionId: SESSION },
+        notices: ["Created in Rex but the Rex app clients cannot be listed (boom); run summon doctor, or run summon open chapa"],
+      });
+      expect(cli.calls.map((c) => c.op)).not.toContain("do-select");
+    });
+
     it("is created-unselected when no client appears in time, when the app bundle is missing, or when select fails", async () => {
       const noClient = fakeCli({ "ls": () => ok("ls", { sessions: [] }), "session-create": created, "client-ls": () => ok("client-ls", { clients: [] }) });
       const outcome = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(noClient));
@@ -1104,7 +1121,9 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     expect(new Set(cli.calls.map((c) => c.op))).toEqual(new Set(["ls", "session-view"]));
     // The oldest live orphan, as PASS 2 adopts it; a launch from another checkout prefers its own.
     const oldest = adoptionPreview(plan);
-    const fromRequested = adoptionPreview(plan, requested);
+    // V9: the launch forecast (previewAdoptionForLaunch) is the one preview that takes a launch checkout.
+    const fromRequested = previewAdoptionForLaunch("chapa", depsFor({ [SERVER]: cli }), requested).record;
+    expect(files()).toEqual(before);
     expect(oldest).toMatchObject({ launchId: ID, rex: { sessionId: SESSION } });
     expect(fromRequested).toMatchObject({ launchId: ID2, directory: requested, rex: { sessionId: second } });
     // What the writing call then publishes is exactly the preview.
@@ -1130,8 +1149,11 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     writeFileSync(join(STATUS_DIR, "chapa.json"), "{");
     const plan = planAdoption("chapa", depsFor({ [SERVER]: cli }));
     expect(adoptionPreview(plan)).toBeUndefined();
-    expect(adoptionPreview(plan, "/other/chapa")).toBeUndefined();
-    expect(adoptionPreview(plan, "/Users/me/code/chapa")).toMatchObject({ launchId: ID, rex: { sessionId: SESSION } });
+    // V9: a launch of another checkout is refused and adopts nothing; a launch of its checkout adopts it.
+    const other = previewAdoptionForLaunch("chapa", depsFor({ [SERVER]: cli }), "/other/chapa");
+    expect(other.record).toBeUndefined();
+    expect(other.refusal).toEqual(expect.any(String));
+    expect(previewAdoptionForLaunch("chapa", depsFor({ [SERVER]: cli }), "/Users/me/code/chapa").record).toMatchObject({ launchId: ID, rex: { sessionId: SESSION } });
     rmSync(join(STATUS_DIR, "chapa.json"));
     writeFileSync(launchArtifactPaths("chapa", ID).pane("editor").file, "not a pane file");
     const settled = planAdoption("chapa", depsFor({ [SERVER]: cli }));
@@ -1512,7 +1534,7 @@ describe("maybeSwitchToExisting (plan P2) and showWorkspace", () => {
     const deps = { targetDir: "/Users/me/code/chapa", cliFor: () => cli };
     const reason = "the Rex app clients cannot be listed (boom); run summon doctor";
     expect(maybeSwitchToExisting("chapa", false, { ...deps, dryRun: true })).toMatchObject({
-      kind: "unshown", preview: expect.arrayContaining([`-- Not shown: ${reason}; run summon open chapa`]),
+      kind: "unshown", preview: expect.arrayContaining([`-- Not shown: ${reason}, or run summon open chapa`]),
     });
     expect(maybeSwitchToExisting("chapa", false, deps)).toEqual({ kind: "unshown" });
     expect(stderrText).toContain(`could not be shown (${reason}); run summon open chapa`);
@@ -1740,6 +1762,27 @@ describe("a launch dry run after late adoption, with the app clients and notices
     expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
   });
 
+  it("adopts the live launch when the unreadable record is deleted between PASS 1 and PASS 2, and makes no second session (V2)", () => {
+    const file = join(STATUS_DIR, "chapa.json");
+    writeFileSync(file, "{");
+    writeLaunchManifest(manifestFor(ID, { directory: TARGET }));
+    writePane(ID, "editor", SESSION, blockId(1));
+    const cli = server({ [SESSION]: blockId(1) });
+    const listings = sessionListings();
+    statusTestHooks.beforeLock = () => {
+      delete statusTestHooks.beforeLock;
+      rmSync(file);
+    };
+    const { notices } = adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: cli }, { listings }), TARGET);
+    expect(notices.map(n => n.text)).toEqual([`adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`]);
+    expect(readStatusRecord("chapa")).toMatchObject({ launchId: ID, rex: { sessionId: SESSION } });
+    expect(maybeSwitchToExisting("chapa", false, { targetDir: TARGET, cliFor: () => cli, listings })).toEqual({ kind: "switched" });
+    expect(cli.calls.filter(call => call.op === "do-select").map(call => call.argv)).toEqual([
+      expect.arrayContaining([`session_id=${SESSION}`]),
+    ]);
+    expect(cli.calls.map(call => call.op)).not.toContain("session-create");
+  });
+
   // (a) A lost answer the real launch adopts first, then switches to.
   it("previews the switch a real launch makes after adopting a lost answer, printing the adoption as a real run's report", () => {
     writeLaunchManifest(manifestFor());
@@ -1778,7 +1821,7 @@ describe("a launch dry run after late adoption, with the app clients and notices
     const dry = server({ [SESSION]: blockId(1) }, []);
     const decision = maybeSwitchToExisting("chapa", false, { targetDir: TARGET, cliFor: () => dry, dryRun: true });
     const reason = "no Rex app is connected; open Rex and pick [chapa]";
-    expect(decision).toEqual({ kind: "unshown", preview: [`-- Server: ${SERVER}`, `-- Session: ${SESSION} (use --new-window for a fresh one)`, `-- Not shown: ${reason}; run summon open chapa`] });
+    expect(decision).toEqual({ kind: "unshown", preview: [`-- Server: ${SERVER}`, `-- Session: ${SESSION} (use --new-window for a fresh one)`, `-- Not shown: ${reason}, or run summon open chapa`] });
     expect(stderrText).toBe("");
     const real = server({ [SESSION]: blockId(1) }, []);
     expect(maybeSwitchToExisting("chapa", false, { targetDir: TARGET, cliFor: () => real })).toEqual({ kind: "unshown" });

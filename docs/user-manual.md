@@ -195,13 +195,13 @@ summon set new-window true             # always open in a new window
 summon set env.API_URL http://localhost:3000  # per-workspace env var
 ```
 
-`summon set` refuses a value that holds a control character, such as an escape sequence, exits 1 and stores nothing. The error shows the value escaped and says `Config values must be printable text on one line (a tab is allowed).` A newline is refused in a command too, because the config file keeps one value per line. It also refuses an `env.<KEY>` that every launch ignores (see [Per-Workspace Environment Variables](#per-workspace-environment-variables)) with `env var key "<KEY>" is denylisted: every launch ignores it, so it is not saved.` and exit 1. Without a value, `summon set env.<KEY>` still removes such a key.
+`summon set` refuses a value that holds a control character, such as an escape sequence, exits 1 and stores nothing. The error shows the value escaped and says `Config values must be printable text on one line (a tab is allowed).` A newline is refused in a command too, because the config file keeps one value per line. At launch, the rules differ by kind: an env value must be printable text on one line (a tab is allowed), and a command must be printable text (a tab or a line break is allowed). Under Rex, a pane command may not hold a tab either; that refusal has its own message (see [Summon under Rex](rex.md)). It also refuses an `env.<KEY>` that every launch ignores (see [Per-Workspace Environment Variables](#per-workspace-environment-variables)) with `env var key "<KEY>" is denylisted: every launch ignores it, so it is not saved.` and exit 1. Without a value, `summon set env.<KEY>` still removes such a key.
 
 A key that is not a config key is refused with the list of valid keys. The one exception is removal: when the config file holds an unknown key, `summon set <key>` without a value removes it, as `summon config` suggests.
 
 ### `summon config`
 
-Show current machine configuration. Keys and values are shown with control characters escaped. A key that is not a config key is marked `(unknown key — will be ignored)`, followed by `Remove with: summon set <key>`. `summon config` takes no arguments: with any, it exits 1 and points to `summon set <key> <value>`.
+Show current machine configuration. Keys and values are shown with control characters escaped. A key that is not a config key is marked `(unknown key — will be ignored)`, followed by `Remove with: summon set <key>`. When the key holds a control character, or is an `env.<KEY>` with an invalid name, the hint is `Remove the entry from ~/.config/summon/config.` instead, because the key shown escaped cannot be typed back. `summon config` takes no arguments: with any, it exits 1 and points to `summon set <key> <value>`.
 
 ```bash
 $ summon config
@@ -1068,7 +1068,7 @@ All files use `key=value` format, one entry per line.
 | `0` | Success |
 | `1` | Usage error or configuration error (bad flag, invalid value, unknown project, etc.), or a launch failure (no supported terminal found, Accessibility permission denied, etc.) |
 | `2` | A guard failure or refusal, for example: commands with shell metacharacters that cannot be confirmed without a TTY, `summon doctor` found issues, a Rex workspace that cannot be verified (Rex server not answering, or a record whose Rex identity cannot be read), the `rex` CLI missing for a command that needs it, or `summon clean` refusing a session that still has panes |
-| `130` | User cancelled — Ctrl+C or EOF at a prompt (and Escape at a yes/no key prompt), `n` at a launch confirmation (nested workspace, install, dangerous commands), or `0` in the `summon open` picker (128 + SIGINT). Declining to save or overwrite a custom layout exits 0; declining "Save these settings?" in the wizard starts it over |
+| `130` | User cancelled — Ctrl+C or EOF at a prompt (and Escape or Ctrl+D at a yes/no key prompt), `n` at a launch confirmation (nested workspace, install, dangerous commands), or `0` in the `summon open` picker (128 + SIGINT). Declining to save or overwrite a custom layout exits 0; declining "Save these settings?" in the wizard starts it over |
 
 If you see an unexpected error, re-run with `SUMMON_DEBUG=1` for full diagnostics:
 
@@ -1144,7 +1144,7 @@ Trust this file and continue? [y/N]
 | Key | Direct launch, `--dry-run`, `summon open` and the picker | Enter in `summon status` |
 |-----|-----------------------------------------------------------|--------------------------|
 | `n` or Enter | Nothing more is printed; exit 130 | `Launch cancelled.` and `Trust declined. Nothing was trusted.`, then any key returns to the dashboard |
-| Escape or Ctrl+C | Nothing more is printed; exit 130 | `Launch cancelled.` and `Nothing was trusted.`, then any key returns to the dashboard |
+| Escape, Ctrl+C or Ctrl+D | Nothing more is printed; exit 130 | `Launch cancelled.` and `Nothing was trusted.`, then any key returns to the dashboard |
 
 Other keys are ignored until you answer. A `y` or `n` followed only by Enter in one read (a paste, or automation that sends both at once) counts as that key; longer text is ignored. The status monitor asks on the normal screen after it closes the dashboard. Without a terminal (scripts, CI) nothing is asked: the launch fails with exit 1, as before. `summon session` (a named session or `--all`) never asks; it skips the untrusted project and continues. You can also grant trust explicitly:
 
@@ -1157,7 +1157,7 @@ Trust is stored in `~/.config/summon/trust.json` and revoked automatically if th
 
 A `.summon` must be a regular file of at most 1 MiB. A symlink to such a file is fine (for example from a dotfiles repository). Summon refuses a `.summon` that is a directory, a FIFO, a device or a socket, or that is larger than 1 MiB, without reading it, and `summon trust` refuses it too. `summon session` skips such a project like an untrusted one and lists it as `skipped (refused .summon)`.
 
-Summon refuses a command or env value that contains a control character, from any source (flag, machine config, `.summon` or a layout), with an error that names the key and its source. A tab is allowed, except in a pane command under Rex (see [Summon under Rex](rex.md)). `summon set` refuses such a value before it stores it (see [`summon set`](#summon-set-key-value)).
+Summon refuses a command or env value that contains a control character, from any source (flag, machine config, `.summon` or a layout), with an error that names the key and its source and states the rule: an env value must be printable text on one line, and a command may also hold a line break. A tab is allowed in both, except in a pane command under Rex (see [Summon under Rex](rex.md)). `summon set` refuses such a value before it stores it (see [`summon set`](#summon-set-key-value)).
 
 ### Shell Metacharacter Detection
 

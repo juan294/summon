@@ -8,7 +8,7 @@ import type { LaunchContext } from "../../backend.js";
 import type { CLIOverrides } from "../../config-resolve.js";
 import type { LaunchManifest } from "../../launch-identity.js";
 import { LAUNCH_LOCK_STALE_MS, launchLockFile, readStatusRecord } from "../../status-record.js";
-import { withFileLockAsync } from "../../file-lock.js";
+import { lockPermissionFix, withFileLockAsync } from "../../file-lock.js";
 import { note, out, warn } from "../../ui/output.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
 import { sym } from "../../ui/symbols.js";
@@ -52,8 +52,22 @@ export interface RexBackendDeps {
 const LAUNCH_LOCK_TIMEOUT_MS = LAUNCH_LOCK_STALE_MS + 30_000;
 
 function permissionRefusal(path: string, code: string | undefined): LaunchDecision | undefined {
-  if (code !== "EACCES" && code !== "EPERM") return undefined;
-  return { kind: "refused", reason: `launch lock unreadable: ${escapeControlChars(path)} (${code}). Fix its permissions or remove it, then retry.` };
+  const fix = lockPermissionFix(code);
+  if (fix === undefined) return undefined;
+  return { kind: "refused", reason: `launch lock unreadable: ${escapeControlChars(path)} (${code}). ${fix}` };
+}
+
+/**
+ * N1, N2: the launch lock as a decision to launch finds it, before the prompts and on-start. An unreadable lock refuses
+ * both a real run and a dry run (the late check in `rexLaunchLock` stays: a prompt can wait minutes). A lock another
+ * launch holds is the real run's to wait on; a dry run cannot settle that race, so it says what the real run does.
+ */
+function lockDecision(project: string, decision: LaunchDecision, dryRun: boolean): LaunchDecision {
+  if (decision.kind !== "proceed") return decision;
+  const hold = launchLockHold(project);
+  if (hold.kind === "unreadable") return permissionRefusal(hold.path, hold.code) ?? decision;
+  if (hold.kind === "held" && dryRun) note(`a real run waits for the launch of ${project} in progress, then switches to it or launches`);
+  return decision;
 }
 
 /**
@@ -230,12 +244,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
         const adoption = previewAdoptionForLaunch(project, adoptDeps(context.rexBinary, listings), targetDir);
         if (adoption.refusal) return { kind: "refused", reason: adoption.refusal };
         for (const text of adoption.notices) realRunReports(text);
-        const decision = maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings, dryRun: true, record: adoption.record });
-        if (decision.kind === "proceed") {
-          const hold = launchLockHold(project);
-          if (hold.kind === "unreadable") return permissionRefusal(hold.path, hold.code) ?? decision;
-        }
-        return decision;
+        return lockDecision(project, maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings, dryRun: true, record: adoption.record }), true);
       }
       startLauncherTabWatch(context);
       const listings = sessionListings();
@@ -250,7 +259,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
       if (adopted.refusal) return { kind: "refused", reason: adopted.refusal };
       for (const notice of adopted.notices) note(notice.text, { routine: notice.routine === true });
       decidedOn = readStatusRecord(project)?.launchId ?? null;
-      return maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings });
+      return lockDecision(project, maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings }), false);
     },
 
     /**

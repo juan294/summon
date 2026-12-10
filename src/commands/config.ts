@@ -80,7 +80,7 @@ export async function handleSetCommand({ args }: CommandContext): Promise<void> 
     validateIntFlag("editor-size", value, EDITOR_SIZE_MIN, EDITOR_SIZE_MAX);
   }
   if (key === "layout" && value !== undefined) {
-    validateLayoutOrExit(value, "layout");
+    validateLayoutOrExit(value, "layout", "set");
   }
   if (BOOLEAN_KEYS.has(key) && value !== undefined && value !== "true" && value !== "false") {
     fail(`${shownKey} must be "true" or "false", got "${value}".`);
@@ -148,7 +148,9 @@ export async function handleConfigCommand({ args }: CommandContext): Promise<voi
       : DISPLAY_COMMAND_KEYS.includes(key) ? "(plain shell)" : "(empty)";
     console.log(`  ${shownKey} → ${shownValue}${suffix}`);
     if (suffix) {
-      console.log(invalidEnvName(key) ? `    ${REMOVE_FROM_FILE}` : `    Remove with: summon set ${shownKey}`);
+      // V7a: a key shown escaped names a different key than the stored one, so the hint points to the file (as export does).
+      const fileOnly = invalidEnvName(key) || shownKey !== key;
+      console.log(fileOnly ? `    ${REMOVE_FROM_FILE}` : `    Remove with: summon set ${shownKey}`);
     }
   }
   console.log(EDIT_HINT);

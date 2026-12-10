@@ -256,17 +256,18 @@ function focusTarget(identity: RexIdentity, panes: readonly string[], project: s
   return target ? { ok: true, ...target } : { ok: false, failure: { kind: "unavailable", code: "missing", reason: `no live pane to focus; run summon inspect ${project}` } };
 }
 
-/** A preview makes the same pane and app choices, skipping the two mutations in a real focus. */
+/**
+ * A preview makes the same pane and app choices, skipping the two mutations in a real focus.
+ * The app clients are listed first, so a refusal for want of an app sends no focus (O1).
+ */
 export function focusRex(cli: RexCli, identity: RexIdentity, panes: readonly string[], project: string, liveBlocks: readonly string[], paneName?: string, preferSession?: string, mode: "focus" | "preview" = "focus"): FocusResult {
   const target = focusTarget(identity, panes, project, liveBlocks, paneName);
   if (!target.ok) return target.failure;
-  if (mode === "focus") {
-    const focused = cli.call("focus", ["focus", "-s", identity.sessionId, target.blockId]);
-    if (!focused.ok) return failed(focused);
-  }
   const pick = pickAppClient(cli, preferSession);
   if (pick.kind !== "chosen") return { kind: "failed", code: "unavailable", reason: appUnavailable(pick, project) };
   if (mode === "focus") {
+    const focused = cli.call("focus", ["focus", "-s", identity.sessionId, target.blockId]);
+    if (!focused.ok) return failed(focused);
     const selected = selectInApp(cli, pick.choice.chosen.clientId, identity.sessionId, identity.windowId);
     if (!selected.ok) return failed(selected);
   }

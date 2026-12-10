@@ -728,10 +728,13 @@ function chooseAdoption(plan: Extract<AdoptionPlan, { kind: "plan" }>, targetDir
   return { chosen: oldest };
 }
 
-/** The record a read would adopt. Recovering an unreadable file requires an explicit launch of the matching checkout. */
-export function adoptionPreview(plan: AdoptionPlan, targetDir?: string): WorkspaceStatus | undefined {
-  if (plan.kind === "settled" || (plan.file.kind === "unreadable" && targetDir === undefined)) return undefined;
-  return chooseAdoption(plan, targetDir).chosen?.record;
+/**
+ * The record a read would adopt: the oldest live orphan. A read never recovers an unreadable file; only a launch of the
+ * matching checkout does, and its forecast is `previewAdoptionForLaunch` (V9).
+ */
+export function adoptionPreview(plan: AdoptionPlan): WorkspaceStatus | undefined {
+  if (plan.kind === "settled" || plan.file.kind === "unreadable") return undefined;
+  return chooseAdoption(plan).chosen?.record;
 }
 
 /**
@@ -942,7 +945,7 @@ export function maybeSwitchToExisting(project: string, newWindow: boolean, deps:
   if (deps.dryRun) {
     const preview = [`-- Server: ${identity.server}`, `-- Session: ${identity.sessionId} (use --new-window for a fresh one)`];
     const pick = pickAppClient(cli, deps.callerSession);
-    if (pick.kind !== "chosen") return { kind: "unshown", preview: [...preview, `-- Not shown: ${appUnavailable(pick, project)}; run summon open ${project}`] };
+    if (pick.kind !== "chosen") return { kind: "unshown", preview: [...preview, `-- Not shown: ${appUnavailable(pick, project)}, or run summon open ${project}`] };
     const { choice } = pick;
     if (choice.others.length > 0) realRunReports(multipleAppsNotice(choice));
     return { kind: "switched", preview };

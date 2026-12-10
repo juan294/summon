@@ -211,12 +211,27 @@ export interface AsyncLockOptions {
 
 const lockSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
+/**
+ * O2: the step that repairs a lock Summon may not read (EACCES or EPERM). The launch refusal and `summon doctor`
+ * print the same words; `undefined` for any other failure.
+ */
+export function lockPermissionFix(code: string | undefined): string | undefined {
+  return code === "EACCES" || code === "EPERM" ? "Fix its permissions or remove it, then retry." : undefined;
+}
+
 /** Give libuv a poll phase to deliver signals queued during a synchronous subprocess.
  * The first immediate can run in the current turn, before the next poll. */
 export function deliverPendingSignals(): Promise<void> {
   return new Promise(resolve => setImmediate(() => setImmediate(resolve)));
 }
 
+/**
+ * Release the attempt's token on SIGINT, SIGTERM or SIGHUP, then re-raise the signal with the listener gone, so the
+ * process ends as it would have without the lock. Under `nohup` this changes nothing: Node resets signal dispositions
+ * at startup, so an inherited "ignore" for SIGHUP is already gone before this runs (on Node 24.23.0 under `nohup`,
+ * SIGHUP ends the process with 129 even with no listener). Adding and then removing the listener leaves SIGHUP at
+ * that same default.
+ */
 async function runWithSignalRelease<T>(attempt: LockAttempt, action: () => Promise<T>): Promise<T> {
   function stopListening(): void {
     for (const signal of lockSignals) process.off(signal, onSignal);

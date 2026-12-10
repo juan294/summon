@@ -732,4 +732,15 @@ describe("live ports (plan 2026-11-19-rex-live-ports)", async () => {
       "live ports incomplete for e (bad\\u001b[2Jreason)",
     ]);
   });
+
+  it("names a project once per reason, with a count when several launches share it (N3)", () => {
+    const unverified = { status: "unavailable" as const, reason: "unverified launch" };
+    expect(liveNoteLines([
+      { project: "p", ...unverified },
+      { project: "p", ...unverified },
+      { project: "q", ...unverified },
+      { project: "p", ...unverified },
+      { project: "p", ...unverified },
+    ])).toEqual(["live ports incomplete for p ×4, q (unverified launch)"]);
+  });
 });

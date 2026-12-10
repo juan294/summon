@@ -463,6 +463,7 @@ export const IO_CONCURRENCY: number = (() => {
  *   Enter (\r or \n) → false (default no)
  *   Escape (\x1b)    → throws PromptCancelled
  *   Ctrl+C (\x03)    → throws PromptCancelled
+ *   Ctrl+D (\x04)    → throws PromptCancelled (EOF, like a closed stdin)
  *
  * WB T1: a paste or automation can deliver the key and Enter in one read, so y, Y, n or N followed only by CR/LF
  * ("y\r", "Y\r\n") decides the same as the key, and a read of only CR/LF is Enter. Longer text ("yes", "yy") decides
