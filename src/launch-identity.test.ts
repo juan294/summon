@@ -261,6 +261,11 @@ describe("launch manifests", () => {
     expect(parseLaunchManifest({ ...manifest(), keeps: "nope" })).toEqual(manifest());
   });
 
+  it("parseLaunchManifest keeps restarts (the session a D6 relaunch types into) and drops a malformed one, never the manifest", () => {
+    expect(parseLaunchManifest({ ...manifest(), restarts: "session:1" })).toEqual({ ...manifest(), restarts: "session:1" });
+    expect(parseLaunchManifest({ ...manifest(), restarts: 7 })).toEqual(manifest());
+  });
+
   it("parseLaunchManifest keeps minimize (the panes a launch minimizes) and drops anything unreadable, never the manifest", () => {
     expect(parseLaunchManifest({ ...manifest(), minimize: ["sidebar"] })).toEqual({ ...manifest(), minimize: ["sidebar"] });
     // A name outside paneOrder cannot name a pane of this launch.

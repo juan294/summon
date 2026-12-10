@@ -99,6 +99,11 @@ export interface TerminalBackend {
    * (R2 K2) takes the same decision read-only: no writing backend command, no file written, no late adoption.
    */
   beforeLaunch?(project: string, targetDir: string, options?: { dryRun?: boolean }): LaunchDecision;
+  /**
+   * After the wizard, before every prompt and on-start: throws when the decided launch cannot use this layout (Rex D6:
+   * a restored session whose root pane is no longer the layout's first). `paneNames` plans the layout on demand.
+   */
+  checkLayout?(paneNames: () => string[]): void;
   /** After the nested-workspace check: adjust or comment on the launch options. */
   applyLaunchOptions(input: LaunchOptionsInput): void;
   /**

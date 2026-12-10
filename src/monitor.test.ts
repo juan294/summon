@@ -1665,7 +1665,7 @@ describe("four-state rows (plan P10, Phase 4)", () => {
     expect(stoppedWithReason).not.toContain("/tmp/myapp");
   });
 
-  it("D6: a restored workspace keeps its own state, dot and hint, sorts after active, and counts as live (Enter focuses it)", () => {
+  it("D6: a restored workspace keeps its own state, dot and hint, sorts after active, and counts as live (Enter restarts it)", () => {
     expect(classifyState(makeResolvedStatus({ state: "restored", uptime: null, reason: "restored by Rex after a server restart; run summon myapp to restart its commands" }) as never)).toBe("restored");
     expect(isLiveState("restored")).toBe(true);
     expect(isRunningState("restored")).toBe(false);

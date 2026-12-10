@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,8 +14,8 @@ vi.mock("../../paths.js", () => ({
 }));
 
 const { buildSessionCreateRequest, paneSetupScript, paneStartupLines, startupPanes } = await import("./layout.js");
-const { launchArtifactPaths, paneSetupInput, removePaneSetup, writePaneSetup } = await import("../../launch-identity.js");
-const { relaunchRestored, paneSetupScriptsPreview } = await import("./relaunch.js");
+const { launchArtifactPaths, paneSetupInput, readLaunchManifest, removePaneSetup, writeLaunchManifest, writePaneSetup } = await import("../../launch-identity.js");
+const { endPreviousLaunch, planRelaunch, relaunchRestored, paneSetupScriptsPreview } = await import("./relaunch.js");
 const { planLayout, getPreset } = await import("../../layout.js");
 const { parseTreeDSL, resolveTreeCommands, buildTreePlan } = await import("../../tree.js");
 import type { SessionCreateInput, RexBlockNode, RexLayoutNode } from "./layout.js";
@@ -164,7 +164,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
       record: {
         project: "chapa", directory: DIR, pid: 1, startedAt: "2026-12-10T09:00:00.000Z", layout: "pair", panes: names, source: "summon", version: 1,
         launchId: "1f1f1f1f-1f1f-4f1f-8f1f-1f1f1f1f1f1f", backend: "rex",
-        rex: { server: "unix:///tmp/rex.sock", hostId: "host-1", sessionId: SESSION, windowId: "window:1", rootBlockId: block(1), blocks },
+        rex: { server: "unix:///tmp/rex.sock", hostId: "host-1", sessionId: SESSION, windowId: "window:0000aaaa-0000-0000-0000-000000000099", rootBlockId: block(1), blocks },
       },
       panes: blocks.map((b) => ({ block: b, program: "zsh", shell: true, fish: false })),
     };
@@ -185,5 +185,113 @@ describe("D6 relaunch: the panes it types into and records", () => {
     const [root, other] = startupPanes(input()).map((pane) => pane.name);
     const swapped = target([other!, root!]);
     expect(() => paneSetupScriptsPreview(swapped, input())).toThrow(`Workspace [chapa] was restored by Rex with root pane ${other}, but the layout now starts with ${root}. Run summon chapa --new-window for the new layout.`);
+  });
+
+  type Cli = import("./cli.js").RexCli;
+  type Answer = { ok: true; json: unknown } | { ok: false; reason: string; outcome: "none" | "unknown" };
+  /** A fake `RexCli`: `process` answers per block, `write` per block (default: written). */
+  function fakeCli(processes: Record<string, Answer>, writes: Record<string, Answer> = {}): Cli & { written: string[] } {
+    const written: string[] = [];
+    return {
+      binary: "/mock/rex", server: "unix:///tmp/rex.sock", written,
+      call(op: string, argv: string[]) {
+        const blockId = argv[argv.indexOf("-b") + 1]!;
+        const answer = op === "block-write" ? (writes[blockId] ?? { ok: true, json: {} }) : (processes[blockId] ?? { ok: true, json: { foreground: { pid: 7, name: "-zsh" } } });
+        if (op === "block-write" && answer.ok) written.push(blockId);
+        return answer.ok ? { ok: true, op, stdout: JSON.stringify(answer.json), json: answer.json } : { ok: false, op, kind: "rejected", outcome: answer.outcome, reason: answer.reason, raw: { code: 1, signal: null, timedOut: false, enoent: false, stdout: "", stderr: "" } };
+      },
+    } as unknown as Cli & { written: string[] };
+  }
+  const NEW_ID = ID;
+  const names = () => startupPanes(input()).map((pane) => pane.name) as [string, string, ...string[]];
+
+  it("planRelaunch refuses a record without a root pane, and a root pane whose program cannot be read, naming the way on", () => {
+    const [root, other] = names();
+    const noRoot = target([root, other]);
+    noRoot.record.rex.rootBlockId = block(9);
+    expect(planRelaunch(fakeCli({}), noRoot.record, undefined)).toEqual({ ok: false, reason: "Workspace [chapa] was restored by Rex, but its root pane is not recorded. Run summon chapa --new-window." });
+    const unreadable = fakeCli({ [block(1)]: { ok: false, reason: "timed out", outcome: "none" } });
+    expect(planRelaunch(unreadable, target([root, other]).record, undefined)).toEqual({ ok: false, reason: "Workspace [chapa] was restored by Rex, but its root pane's program could not be read (timed out). Retry, or run summon chapa --new-window." });
+    // A non-root pane whose program cannot be read is planned as left, never typed into.
+    const planned = planRelaunch(fakeCli({ [block(2)]: { ok: true, json: { foreground: {} } } }), target([root, other]).record, undefined);
+    expect(planned.ok && planned.target.panes.map((pane) => [pane.block.name, pane.shell, pane.unreadable])).toEqual([[root, true, undefined], [other, false, "Rex named no foreground program"]]);
+  });
+
+  it("a non-root write that fails is a note, its setup file goes, and the root restart stands; an unreadable pane is named", async () => {
+    const [root, other, third] = names();
+    expect(third).toBeDefined();
+    const panes = [root, other, third!];
+    const restored = target(panes);
+    restored.panes[2] = { ...restored.panes[2]!, shell: false, program: undefined, unreadable: "timed out" } as never;
+    const cli = fakeCli({}, { [block(2)]: { ok: false, reason: "Error: no open block has ID", outcome: "none" } });
+    const result = await relaunchRestored(cli, restored, input(), panes);
+    expect(cli.written).toEqual([block(1)]);
+    expect(result.notices[0]).toBe(`could not restart pane ${other} (Error: no open block has ID); it stays at its shell prompt`);
+    expect(existsSync(launchArtifactPaths("chapa", NEW_ID).paneSetup(other))).toBe(false);
+    expect(existsSync(launchArtifactPaths("chapa", NEW_ID).paneSetup(root))).toBe(true);
+    expect(result.notices).toContain(`left as is: ${third} (its program could not be read)`);
+  });
+
+  it("a setup file that cannot be written fails the restart before anything is typed and names any file it could not remove", async () => {
+    const [root, other] = names();
+    mkdirSync(launchArtifactPaths("chapa", NEW_ID).paneSetup(root), { recursive: true }); // a directory where the file goes
+    const cli = fakeCli({});
+    const paths = launchArtifactPaths("chapa", NEW_ID);
+    // The path that blocks the write cannot be removed either: the manifest stays (it goes last) and the error names it.
+    await expect(relaunchRestored(cli, target([root, other]), input(), [root, other])).rejects.toThrow(
+      new RegExp(`^could not write the setup files of \\[chapa\\]: .*; could not remove the files of failed launch ${NEW_ID}: .*; summon clean --orphans names it$`),
+    );
+    expect(cli.written).toEqual([]);
+    expect(existsSync(paths.manifest)).toBe(true);
+  });
+
+  it("endPreviousLaunch removes the earlier launch's receipts without its manifest, only when the record is the new launch, and names a file it cannot remove", () => {
+    const [root, other] = names();
+    const previous = target([root, other]).record;
+    const prev = launchArtifactPaths("chapa", previous.launchId!);
+    mkdirSync(prev.dir, { recursive: true });
+    const receipts = [prev.pane(root).file, prev.pane(other).file];
+    for (const file of receipts) writeFileSync(file, `${SESSION}\n${block(1)}\n`);
+    const recordFile = join(HOME, ".config", "summon", "status", "chapa.json");
+    // The record still names the earlier launch: nothing is removed.
+    writeFileSync(recordFile, JSON.stringify(previous));
+    expect(endPreviousLaunch("chapa", NEW_ID, previous)).toBeUndefined();
+    expect(receipts.every((file) => existsSync(file))).toBe(true);
+    // The new launch is the record: the receipts go (paneOrder from the record's blocks, root first).
+    writeFileSync(recordFile, JSON.stringify({ ...previous, launchId: NEW_ID }));
+    chmodSync(prev.dir, 0o500);
+    try {
+      expect(endPreviousLaunch("chapa", NEW_ID, previous)).toMatch(new RegExp(`^could not remove the files of the earlier launch ${previous.launchId} of \\[chapa\\]: .*EACCES.*; summon clean --orphans removes them$`));
+    } finally {
+      chmodSync(prev.dir, 0o700);
+    }
+    expect(endPreviousLaunch("chapa", NEW_ID, previous)).toBeUndefined();
+    expect(receipts.some((file) => existsSync(file))).toBe(false);
+  });
+
+  it("endPreviousLaunch removes an unconfirmed restart of the same session, and keeps one that ran, one of another session and the new launch", () => {
+    const [root, other] = names();
+    const previous = target([root, other]).record;
+    const recordFile = join(HOME, ".config", "summon", "status", "chapa.json");
+    mkdirSync(join(HOME, ".config", "summon", "status"), { recursive: true });
+    writeFileSync(recordFile, JSON.stringify({ ...previous, launchId: NEW_ID }));
+    const relaunch = (launchId: string, restarts: string, server = previous.rex.server) => {
+      writeLaunchManifest({ version: 1, launchId, project: "chapa", directory: DIR, layout: "pair", panes: [root, other], paneOrder: [root, other], blockLabels: {}, backend: "rex", server, startedAt: new Date().toISOString(), restarts });
+      writePaneSetup("chapa", launchId, root, "true\n");
+    };
+    const stuck = "2a2a2a2a-2a2a-4a2a-8a2a-2a2a2a2a2a2a";
+    const ran = "3b3b3b3b-3b3b-4b3b-8b3b-3b3b3b3b3b3b";
+    const elsewhere = "4c4c4c4c-4c4c-4c4c-8c4c-4c4c4c4c4c4c";
+    const otherServer = "5d5d5d5d-5d5d-4d5d-8d5d-5d5d5d5d5d5d";
+    relaunch(stuck, SESSION);
+    relaunch(ran, SESSION);
+    writeFileSync(launchArtifactPaths("chapa", ran).pane(root).file, `${SESSION}\n${block(1)}\n`);
+    relaunch(elsewhere, "session:0000bbbb-0000-0000-0000-000000000001");
+    relaunch(otherServer, SESSION, "unix:///tmp/other.sock");
+    relaunch(NEW_ID, SESSION);
+    expect(endPreviousLaunch("chapa", NEW_ID, previous)).toBeUndefined();
+    expect(readLaunchManifest("chapa", stuck)).toBeNull();
+    expect(existsSync(launchArtifactPaths("chapa", stuck).paneSetup(root))).toBe(false);
+    for (const kept of [ran, elsewhere, otherServer, NEW_ID]) expect(readLaunchManifest("chapa", kept)?.launchId).toBe(kept);
   });
 });

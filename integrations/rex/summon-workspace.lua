@@ -2,8 +2,9 @@
 --
 -- Adds "Summon: Open workspace..." to the Rex palette. It lists the projects registered with
 -- `summon add`, and opens the one you choose in a new tab of the current session, which runs
--- `summon open <name>`: a live workspace is focused, a stopped one is launched (with the usual
--- trust and confirmation prompts in that tab).
+-- `summon open <name>`: a live workspace is focused, one Rex restored after a server restart has its
+-- commands restarted, and a stopped one is launched (with the usual trust and confirmation prompts
+-- in that tab).
 --
 -- Install: save this file beside your Rex config as summon-workspace.lua, for example with
 --   summon keybindings rex > ~/.config/rex/summon-workspace.lua

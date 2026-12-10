@@ -61,7 +61,7 @@ vi.mock("./snapshot.js", async (original) => ({
 }));
 
 const { compareStatuses, readMaySpawn, statusesMaySpawn, readStatus, readAllStatuses, readProjectStatus, getGitBranch, resetRexBinaryMemo } = await import("./status.js");
-const { writeStatus, publishStatus, parseWorkspaceStatus, readStatusRecord, withOwnedRecord, statusTestHooks, removeLaunchFileSet, launchRestored } = await import("./status-record.js");
+const { writeStatus, publishStatus, parseWorkspaceStatus, readStatusRecord, withOwnedRecord, statusTestHooks, removeLaunchFileSet, launchRestored, RESTART_GRACE_MS } = await import("./status-record.js");
 const { NO_LIVE_PANES } = await import("./backends/rex/status.js");
 const { launchArtifactFiles } = await import("./launch-identity.js");
 const { writeLaunchManifest } = await import("./launch-identity.js");
@@ -448,6 +448,25 @@ describe("readAllStatuses", () => {
     // Another pane's receipt does not count.
     rmSync(join(launchDir("myapp"), `${id}.pid`));
     expect(launchRestored("myapp", id, "sidebar")).toBe(false);
+  });
+
+  it("D6 launchRestored: a relaunch whose root line has not run reads restored once its root setup file outlives the grace", () => {
+    const id = "33333333-3333-4333-8333-333333333333";
+    mkdirSync(launchDir("myapp"), { recursive: true });
+    const setup = join(launchDir("myapp"), `${id}.setup.editor`);
+    writeFileSync(setup, "", { mode: 0o600 });
+    const written = statSync(setup).mtimeMs;
+    // Just typed: the shell is about to run the line, as a fresh launch is about to bootstrap.
+    expect(launchRestored("myapp", id, "editor", written + RESTART_GRACE_MS - 1)).toBe(false);
+    // The line never ran: the restored shells are still idle.
+    expect(launchRestored("myapp", id, "editor", written + RESTART_GRACE_MS + 1)).toBe(true);
+    // Once the line runs, the file is gone: the markers and the receipt decide again.
+    rmSync(setup);
+    expect(launchRestored("myapp", id, "editor", written + RESTART_GRACE_MS + 1)).toBe(false);
+    // Live markers win over an old setup file.
+    writeLaunchFiles("myapp", id);
+    writeFileSync(setup, "", { mode: 0o600 });
+    expect(launchRestored("myapp", id, "editor", statSync(setup).mtimeMs + RESTART_GRACE_MS + 1)).toBe(false);
   });
 
   it("exports its order: active, restored, partial, then the rest, each newest first (the open --dry-run picker reuses it)", () => {

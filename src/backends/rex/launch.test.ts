@@ -1160,7 +1160,7 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     // V9: a launch of another checkout is refused and adopts nothing; a launch of its checkout adopts it.
     const other = previewAdoptionForLaunch("chapa", depsFor({ [SERVER]: cli }), "/other/chapa");
     expect(other.record).toBeUndefined();
-    expect(other.refusal).toEqual(expect.any(String));
+    expect(other.refusal).toBe("Workspace [chapa] belongs to /Users/me/code/chapa. Register /other/chapa under a different name with 'summon add <name> <path>'.");
     expect(previewAdoptionForLaunch("chapa", depsFor({ [SERVER]: cli }), "/Users/me/code/chapa").record).toMatchObject({ launchId: ID, rex: { sessionId: SESSION } });
     rmSync(join(STATUS_DIR, "chapa.json"));
     writeFileSync(launchArtifactPaths("chapa", ID).pane("editor").file, "not a pane file");

@@ -288,6 +288,7 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
   }
 
   const { opts, machineConfig, starshipPreset, onStart, onStop, envVars, treeLayout, paneBackground, paneBackgroundWarnings } = config;
+  backend.checkLayout?.(() => planWorkspace(treeLayout, opts, targetDir).paneNames);
 
   if (await warnIfNested(opts, dryRun, backend)) {
     // UX-L3: declining is a user cancel: exit 130, without an error line or the debug hint.

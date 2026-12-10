@@ -10,21 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - After a Rex server restart brings a workspace session back with fresh shells, `summon status`, the monitor, the `summon open` picker, the briefing and `summon inspect` now show it as `restored`, with the hint `run summon <project> to restart its commands`, instead of `active`, and no longer count it as active. `summon ports` reads no live ports for it and says why, and `summon clean` refuses it as a live session.
-- `summon <project>` on a `restored` Rex workspace now restarts its pane commands in the restored session's panes instead of switching to the idle shells, so no second session is made. Panes that run a program are left as they are and named; when the root pane runs a program the launch refuses with exit 2 and says how to retry. `summon open`, the monitor's Enter key and `--dry-run` follow the same decision.
+- `summon <project>` on a `restored` Rex workspace now restarts its pane commands in the restored session's panes instead of switching to the idle shells, so no second session is made. Panes that run a program are left as they are and named; when the root pane runs a program the launch refuses with exit 2 and says how to retry. It also refuses with exit 2 when Summon runs in one of the restored panes, and with exit 1, before any prompt, when the layout's first pane is no longer the restored root pane. A restart whose root line did not run reads `restored` again after 10 seconds, so the next run retries. `summon open`, the Rex picker, the monitor's Enter key and `--dry-run` follow the same decision; `summon focus` shows the workspace and prints the hint.
 
 ### Fixed
 
 - With an unreadable Rex launch lock, a real launch now refuses before any prompt and before the `on-start` hook runs. `summon doctor` shows the same fix as the launch, and for a config or status directory it cannot list it asks only for a permissions fix.
 - A dry run made while another launch holds the project's launch lock says that a real run waits for that launch, then switches to it or launches.
-- `summon ports` and `summon doctor` name a project once in the "live ports incomplete" note, with a count when several of its launches are unverified.
+- `summon ports` and `summon doctor` name a project once in the "live ports incomplete" note, with a count when the same note applies to several of its launches.
 - The launch spinner and progress lines fit the terminal width, so a narrow terminal keeps no wrapped lines. The warning about commands with shell metacharacters no longer joins a spinner frame.
 - The control-character refusal states the rule that refused the value: env values must be printable text on one line (a tab is allowed), and commands must be printable text (a tab or a line break is allowed).
 - `summon doctor --fix=1` and similar flags given a value say `Flag '--fix' takes no value.`, and an empty `--layout=` says `Flag '--layout' needs a layout name.`. Usage errors point to the subcommand's help also after a leading flag such as `--dry-run`.
-- `summon open`, `summon switch` and the Rex picker check for a connected Rex app before they focus a pane, so a refusal changes nothing in Rex.
+- `summon open`, `summon switch`, `summon focus` and the Rex picker check for a connected Rex app before they focus a pane, so a refusal changes nothing in Rex.
 - A launch that recovers an unreadable status record no longer creates a second Rex session when the record is removed during the launch.
 - `summon config` shows how to remove a stored key whose name has a control character.
 - The user manual says that Ctrl+D cancels a yes/no prompt, like Escape and Ctrl+C.
-- The dry-run line for a workspace no app can show reads `…; run summon doctor, or run summon open <project>`.
+- The dry-run line for a workspace no app can show ends with `, or run summon open <project>`, after the reason no app can show it.
+- `summon set layout ""` says `layout needs a layout name.` and points to `summon set --help`.
 
 ## [2.3.1] - 2026-12-10
 

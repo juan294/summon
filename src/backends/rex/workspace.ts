@@ -184,7 +184,10 @@ function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | n
 function focusWorkspacePane(project: string, status: ResolvedStatus | null, pane?: string, mode: "focus" | "preview" = "focus") {
   const gate = gateOf(project, status);
   if (!gate.ok) return gate.failure;
-  return focusRex(gate.cli, gate.identity, status?.panes ?? [], project, gate.liveBlocks, pane, callerRexSession(), mode);
+  const result = focusRex(gate.cli, gate.identity, status?.panes ?? [], project, gate.liveBlocks, pane, callerRexSession(), mode);
+  // D6 (R6): focus shows a restored workspace and never restarts it; the hint says how.
+  if (mode === "focus" && result.kind === "focused" && status?.state === "restored" && status.reason) note(`[${project}] ${status.reason}`);
+  return result;
 }
 
 export const RexWorkspace: WorkspaceBackend = {

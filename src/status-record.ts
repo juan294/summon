@@ -480,15 +480,27 @@ function readPidFile(path: string): number | null {
 
 export type LaunchLiveness = "alive" | "dead" | "unknown";
 
+/** D6: how long a relaunch's typed root line may take to run before the launch counts as not restarted. */
+export const RESTART_GRACE_MS = 10_000;
+
 /**
  * D6 (plan R1): a launch that Rex restored after a server restart. The root pane's bootstrap writes the `.pid` and the
  * `.active` marker, then (same `&&` chain) the root pane's receipt; the cleanup trap removes only the markers. So the
  * receipt without live markers means the launch's shell ran and has stopped. A launch still starting has no receipt
  * yet (its record is published on the create answer, before the shell runs the bootstrap), so it is not restored.
+ * A relaunch whose typed root line never ran (it reached a script or a program, not the shell) keeps its root setup
+ * file, which removes itself first thing when it runs: older than `RESTART_GRACE_MS`, the restart did not happen, and
+ * the session still holds the restored shells, so it reads restored again and `summon <project>` retries.
  */
-export function launchRestored(projectName: string, launchId: string, rootPane: string): boolean {
+export function launchRestored(projectName: string, launchId: string, rootPane: string, now = Date.now()): boolean {
   if (launchLiveness(projectName, launchId) === "alive") return false;
-  return existsSync(launchArtifactPaths(projectName, launchId).pane(rootPane).file);
+  const paths = launchArtifactPaths(projectName, launchId);
+  if (existsSync(paths.pane(rootPane).file)) return true;
+  try {
+    return now - statSync(paths.paneSetup(rootPane)).mtimeMs > RESTART_GRACE_MS;
+  } catch {
+    return false;
+  }
 }
 
 /**

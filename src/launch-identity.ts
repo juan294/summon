@@ -368,12 +368,12 @@ export function rootSetupLine(project: string, launchId: string, fish = false): 
   return sourceSetupLine(launchArtifactPaths(project, launchId).setup, fish);
 }
 
-/** The fixed line that sources a setup script when it is readable (Ghostty root pane, Rex relaunch panes). */
 /** The first line of a setup script: it removes itself before anything else runs. */
 export function removeSetupLine(setupPath: string, fish: boolean): string {
   return `rm -f ${shellQuote(typedPath(setupPath), fish)}`;
 }
 
+/** The fixed line that sources a setup script when it is readable (Ghostty root pane, Rex relaunch panes). */
 function sourceSetupLine(setupPath: string, fish: boolean): string {
   const path = typedPath(setupPath);
   return fish
@@ -447,6 +447,8 @@ export interface LaunchManifest {
    * launch adopted later can finish the job. Advisory like `keeps`: names outside `paneOrder` are dropped.
    */
   minimize?: string[];
+  /** D6: the restored Rex session this relaunch types into (no `session.create`). Advisory: a malformed value is dropped. */
+  restarts?: string;
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -496,6 +498,7 @@ export function parseLaunchManifest(raw: unknown): LaunchManifest | null {
     // Advisory only: a malformed list is dropped, never the manifest.
     ...(isStringArray(d["keeps"]) ? { keeps: d["keeps"].filter((id) => isLaunchId(id)) } : {}),
     ...minimizeOf(d["minimize"], d["paneOrder"]),
+    ...(typeof d["restarts"] === "string" ? { restarts: d["restarts"] } : {}),
   };
 }
 

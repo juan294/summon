@@ -1,8 +1,9 @@
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { launchArtifactFiles, paneSetupInput, readLaunchManifest, removePaneSetup, writeLaunchManifest, writePaneSetup } from "../../launch-identity.js";
+import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, paneSetupInput, readLaunchManifest, removePaneSetup, writeLaunchManifest, writePaneSetup } from "../../launch-identity.js";
 import type { LaunchManifest } from "../../launch-identity.js";
 import { deliverPendingSignals } from "../../file-lock.js";
-import { removeLaunchFileSet, withOwnedRecord } from "../../status-record.js";
+import { launchLiveness, removeLaunchFileSet, withOwnedRecord } from "../../status-record.js";
 import type { RexWorkspaceStatus } from "../../status-record.js";
 import { escapeControlChars, isDisplaySafe } from "../../ui/sanitize.js";
 import { getErrorMessage } from "../../utils.js";
@@ -104,16 +105,23 @@ interface TypedPane { pane: StartupPane; restored: RestoredPane }
  * which carries the bootstrap and the trap; a layout whose first pane is not the restored root cannot restart there.
  * The real run and its dry run share this list.
  */
+/** R-4: the refusal when the layout's first pane is not the restored root (only there can the bootstrap run); else undefined. */
+export function layoutRootMismatch(target: RelaunchTarget, firstPane: string | undefined): string | undefined {
+  const project = target.record.project;
+  const restoredRoot = rootOf(target.record.rex)?.name;
+  if (firstPane !== undefined && firstPane === restoredRoot) return undefined;
+  return `Workspace [${project}] was restored by Rex with root pane ${restoredRoot ?? "(unknown)"}, but the layout now starts with ${firstPane ?? "no pane"}. Run summon ${project} --new-window for the new layout.`;
+}
+
 function typedPanes(target: RelaunchTarget, input: SessionCreateInput): { planned: StartupPane[]; typed: [TypedPane, ...TypedPane[]] } {
-  const project = input.project;
   const planned = startupPanes(input);
   const byName = new Map(target.panes.map((pane) => [pane.block.name, pane]));
   const typed = planned.flatMap((pane) => { const restored = byName.get(pane.name); return restored?.shell ? [{ pane, restored }] : []; });
-  const restoredRoot = rootOf(target.record.rex)?.name;
   const [first, ...rest] = typed;
-  if (!first || planned[0]?.name !== restoredRoot || first.pane.name !== restoredRoot) {
-    throw new Error(`Workspace [${project}] was restored by Rex with root pane ${restoredRoot ?? "(unknown)"}, but the layout now starts with ${planned[0]?.name ?? "no pane"}. Run summon ${project} --new-window for the new layout.`);
-  }
+  const mismatch = layoutRootMismatch(target, planned[0]?.name);
+  if (mismatch) throw new Error(mismatch);
+  // The root pane is a shell (planRelaunch refused it otherwise), so it is the first typed pane.
+  if (!first) throw new Error(layoutRootMismatch(target, undefined));
   return { planned, typed: [first, ...rest] };
 }
 
@@ -189,6 +197,7 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
     backend: "rex",
     server: identity.server,
     startedAt: new Date().toISOString(),
+    restarts: identity.sessionId,
   };
   writeLaunchManifest(manifest);
 
@@ -231,12 +240,26 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
  * session stays. Its trap already ran when the server stopped. Nothing is removed when the record is not the new
  * launch (another launch published, or the publication failed). Returns a notice when a file could not go.
  */
+/** A relaunch whose root line ran: its root receipt exists, or its markers are alive. */
+function relaunchRan(project: string, manifest: LaunchManifest): boolean {
+  const root = manifest.paneOrder[0];
+  return launchLiveness(project, manifest.launchId) === "alive"
+    || (root !== undefined && existsSync(launchArtifactPaths(project, manifest.launchId).pane(root).file));
+}
+
 export function endPreviousLaunch(project: string, launchId: string, previous: RexWorkspaceStatus): string | undefined {
   const previousId = previous.launchId;
   if (!previousId) return undefined;
   const root = rootOf(previous.rex)?.name;
   const paneOrder = readLaunchManifest(project, previousId)?.paneOrder
     ?? [...(root ? [root] : []), ...previous.rex.blocks.map((block) => block.name).filter((name) => name !== root)];
-  const failure = removeLaunchFiles(project, { launchId }, previousId, paneOrder);
-  return failure ? `could not remove the files of the earlier launch ${previousId} of [${project}]: ${failure}; summon clean --orphans removes them` : undefined;
+  // V12: an earlier relaunch of this session whose root line never ran (no root receipt, no live marker) goes too; its
+  // setup files hold the panes' environment. One that ran is left for adoption or `clean --orphans`. The launch lock
+  // is held here, so no other relaunch of this project is in flight.
+  const unconfirmed = listLaunchManifests(project).filter((manifest) =>
+    manifest.restarts === previous.rex.sessionId && manifest.server === previous.rex.server
+    && manifest.launchId !== launchId && manifest.launchId !== previousId && !relaunchRan(project, manifest));
+  const failures = [[previousId, paneOrder] as const, ...unconfirmed.map((manifest) => [manifest.launchId, manifest.paneOrder] as const)]
+    .flatMap(([id, order]) => { const failure = removeLaunchFiles(project, { launchId }, id, order); return failure ? [`could not remove the files of the earlier launch ${id} of [${project}]: ${failure}`] : []; });
+  return failures.length > 0 ? `${failures.join("; ")}; summon clean --orphans removes them` : undefined;
 }

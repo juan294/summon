@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -131,8 +131,9 @@ else if (cmd === "block" && sub === "call" && rest[rest.length - 1] === "ports")
 else if (cmd === "block" && sub === "call" && rest[rest.length - 2] === "write") {
   const target = rest[rest.indexOf("-b") + 1];
   if (!state.sessions.some((s) => s.windows.some((w) => w.blocks.includes(target)))) { process.stderr.write("Error: no open block has ID " + target + "\n"); process.exit(3); }
-  // A refusal the server explains (nothing written), and one it does not (the outcome is unknown).
-  if ((state.writeFail || []).includes(target)) { process.stderr.write("Error: conflict: the block refused the write\n"); process.exit(1); }
+  // A block closed since the read: the real Rex 1.0.1 text and exit code (nothing written); and a failure the server does
+  // not explain (the outcome is unknown).
+  if ((state.writeFail || []).includes(target)) { process.stderr.write("Error: block target \"" + target + "\" not found\n"); process.exit(3); }
   if ((state.writeUnknown || []).includes(target)) { process.stderr.write("Error: write failed\n"); process.exit(1); }
   state.writes = [...(state.writes || []), { block: target, data: JSON.parse(input).data }];
   save();
@@ -477,6 +478,26 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     expect(homeTree()).toEqual(before);
   });
 
+  it("N2: a dry run while another launch holds the lock previews, says the real run waits, exits 0 and writes nothing", () => {
+    mkdirSync(projectDir("held"), { recursive: true });
+    const lock = join(statusDir, "held.launch.lock");
+    mkdirSync(lock, { recursive: true });
+    writeFileSync(join(lock, `${process.pid}-11111111-1111-4111-8111-111111111111.owner`), "");
+    writeFileSync(logFile, "");
+    const before = readdirSync(statusDir).sort();
+    try {
+      const preview = summon("held", "--dry-run");
+      expect(preview.status, preview.stderr).toBe(0);
+      expect(preview.stderr).toContain("summon: note: a real run waits for the launch of held in progress, then switches to it or launches");
+      expect(preview.stdout).toContain("\"initial_windows\"");
+      expect(opsOf(rexCalls())).not.toContain("api call session.create");
+      expect(readdirSync(statusDir).sort()).toEqual(before);
+      expect(readdirSync(lock)).toHaveLength(1);
+    } finally {
+      rmSync(lock, { recursive: true, force: true });
+    }
+  });
+
   it("refuses an unreadable launch lock in the preview and real launch, then launches after repair", () => {
     const { run, launch, status, earlier, sessionId, launches } = earlierLaunchFixture("missing");
     writeState({ ...readState(), sessions: readState().sessions.filter(s => s.session_id !== sessionId) });
@@ -703,6 +724,24 @@ describe("relaunch of a session Rex restored (D6, plan R3-R7)", () => {
     expect(status().stdout.split("\n").find((line) => line.includes("lambda"))).toContain("active");
   });
 
+  it("a restart whose root line never ran reads restored after the grace; summon <p> retries and removes the stuck launch", () => {
+    restore("phi");
+    expect(summon("phi").status).toBe(0);
+    const stuck = recorded("phi");
+    // The line reached the pane but never ran (the fake runs no shell): the root setup file stays. Age it past the grace.
+    const rootSetup = join(statusDir, "phi.launches", `${stuck.launchId}.setup.${stuck.rex.blocks[0]!.name}`);
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(rootSetup, old, old);
+    expect(status().stdout.split("\n").find((line) => line.includes("phi"))).toContain("restored");
+    const retry = summon("phi");
+    expect(retry.status, retry.stderr).toBe(0);
+    expect(retry.stdout).toContain("Workspace [phi] restarted in its restored Rex session.");
+    expect(recorded("phi").launchId).not.toBe(stuck.launchId);
+    expect(recorded("phi").rex.sessionId).toBe(stuck.rex.sessionId);
+    // The stuck launch's files go, its setup files (which hold the environment) included.
+    expect(launchFiles("phi").filter((name) => name.startsWith(stuck.launchId))).toEqual([]);
+  });
+
   it("refuses with exit 2 when the root pane runs a program, and types nothing", () => {
     const before = restore("mu", { editor: { pid: 4243, name: "claude" } });
     const run = summon("mu");
@@ -735,6 +774,37 @@ describe("relaunch of a session Rex restored (D6, plan R3-R7)", () => {
     expect(run.stderr).toContain("could not restart [xi] in its restored Rex session");
     expect(recorded("xi").launchId).toBe(before.launchId);
     expect(launchFiles("xi")).toEqual(filesBefore);
+    // The state stays restored, so the next run retries and restarts it.
+    expect(status().stdout.split("\n").find((line) => line.includes("xi"))).toContain("restored");
+    writeState({ ...readState(), writeFail: [] });
+    const retry = summon("xi");
+    expect(retry.status, retry.stderr).toBe(0);
+    expect(retry.stdout).toContain("Workspace [xi] restarted in its restored Rex session.");
+    expect(recorded("xi").launchId).not.toBe(before.launchId);
+  });
+
+  it("a layout whose first pane is no longer the restored root is refused before the prompts and on-start (R-4)", () => {
+    const before = restore("psi");
+    // Rex restored the session with sidebar as its root pane; the layout still starts with editor.
+    const file = join(statusDir, "psi.json");
+    const record = JSON.parse(readFileSync(file, "utf8")) as { rex: Identity };
+    writeFileSync(file, JSON.stringify({ ...record, rex: { ...record.rex, rootBlockId: before.rex.blocks[1]!.blockId } }));
+    const marker = join(home, "psi-on-start-ran");
+    const run = summon("psi", "--on-start", `touch ${marker}`);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("Workspace [psi] was restored by Rex with root pane sidebar, but the layout now starts with editor. Run summon psi --new-window for the new layout.");
+    expect(existsSync(marker)).toBe(false);
+    expect(readState().writes ?? []).toEqual([]);
+    expect(recorded("psi").launchId).toBe(before.launchId);
+  });
+
+  it("summon focus shows a restored workspace with the hint and types nothing (R6)", () => {
+    restore("chi");
+    const run = spawnSync(process.execPath, [cliBuild("production"), "focus", "chi"], { cwd: home, env: env(), encoding: "utf8", input: "", timeout: 30_000 });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toContain("Focused [chi]");
+    expect(run.stderr).toContain("summon: note: [chi] restored by Rex after a server restart; run summon chi to restart its commands");
+    expect(readState().writes ?? []).toEqual([]);
   });
 
   it("a root write whose outcome is unknown keeps the new launch's files and says how on; a retry restarts it", () => {
@@ -754,6 +824,9 @@ describe("relaunch of a session Rex restored (D6, plan R3-R7)", () => {
     expect(retry.status, retry.stderr).toBe(0);
     expect(retry.stdout).toContain("Workspace [upsilon] restarted in its restored Rex session.");
     expect(recorded("upsilon").launchId).not.toBe(before.launchId);
+    // V12: the unconfirmed launch's files (its setup files hold the environment) do not outlive the retry.
+    const unconfirmed = kept.find((name) => name.endsWith(".json"))!.slice(0, -".json".length);
+    expect(launchFiles("upsilon").filter((name) => name.startsWith(unconfirmed))).toEqual([]);
   });
 
   it("interrupted after the root write: the next status read adopts the new launch once its root shell ran the line", () => {

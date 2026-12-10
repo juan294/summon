@@ -479,7 +479,7 @@ Flags override both machine and per-project config for a single launch.
 | `--new-window` | Open workspace in a new Ghostty window. Under Rex, create a fresh session (shown in the current window) instead of switching to the running one |
 | `--new-tab` | Open workspace in a new Ghostty tab (no separate meaning under Rex) |
 | `--clean` | Auto-close stale panes from a prior Ghostty session (default: off; ignored under Rex) |
-| `--no-clean` | Skip auto-close of restored panes |
+| `--no-clean` | Skip auto-close of Ghostty-restored panes |
 | `--fullscreen` | Start workspace in fullscreen mode (ignored under Rex) |
 | `--maximize` | Start workspace maximized (ignored under Rex) |
 | `--float` | Float workspace window on top (ignored under Rex) |

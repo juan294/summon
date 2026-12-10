@@ -79,7 +79,7 @@ const FLAG_SPECS: FlagSpec[] = [
   { long: "auto-resize",                   desc: "Enable auto-resize" },
   { long: "no-auto-resize",                desc: "Disable auto-resize" },
   { long: "clean",                         desc: "Auto-close stale panes from prior session" },
-  { long: "no-clean",                      desc: "Skip auto-close of restored panes" },
+  { long: "no-clean",                      desc: "Skip auto-close of Ghostty-restored panes" },
   { long: "starship-preset",               desc: "Starship prompt preset name", arg: "starship" },
   { long: "env",                           desc: "Set environment variable (KEY=VALUE)", arg: "value", repeatable: true },
   { long: "font-size",                     desc: "Font size in points",        arg: "number" },

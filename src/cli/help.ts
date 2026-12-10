@@ -151,7 +151,7 @@ async function buildHelp(): Promise<string> {
     wrap(`  --auto-resize               Resize sidebar to match editor-size (default: on)`),
     wrap(`  --no-auto-resize            Disable auto-resize`),
     wrap(`  --clean                     Auto-close stale panes from prior Ghostty session (default: off)`),
-    wrap(`  --no-clean                  Skip auto-close of restored panes`),
+    wrap(`  --no-clean                  Skip auto-close of Ghostty-restored panes`),
     wrap(`  --starship-preset <preset>  Starship prompt preset name (per-workspace)`),
     wrap(`  --env <KEY=VALUE>           Set environment variable (repeatable; e.g. --env PORT=3000)`),
     wrap(`  --font-size <n>             Override font size for workspace panes`),
@@ -175,7 +175,7 @@ async function buildHelp(): Promise<string> {
     wrap(`  shell           Shell pane: true, false, or command (default: true)`),
     wrap(`  layout          Default layout preset or custom layout name`),
     wrap(`  auto-resize     Resize sidebar to match editor-size (default: on)`),
-    wrap(`  clean           Auto-close restored panes on launch (default: off)`),
+    wrap(`  clean           Auto-close Ghostty-restored panes on launch (default: off)`),
     wrap(`  starship-preset Starship prompt theme preset (per-workspace)`),
     wrap(`  new-window      Open workspace in a new window (default: false)`),
     wrap(`  new-tab         Open workspace in a new tab (default: false)`),
@@ -294,15 +294,16 @@ Launches an interactive TUI dashboard with live refresh.
 Options:
   --once  Print status table once and exit (non-interactive)
 
-In TUI mode: ↑↓/jk navigate, Enter focuses active projects or launches stopped projects, r refreshes,
+In TUI mode: ↑↓/jk navigate, Enter focuses active projects, restarts restored (Rex) ones or launches stopped ones, r refreshes,
 ? shows help (any key, such as Esc, closes the help and error screens), q quits.
 Automatically uses --once when stdout is not a TTY (e.g., piped output).`,
 
   open: `Usage: summon open [project]
 
 Without a project: interactively select a registered project, with status indicators.
-With a project: act on it directly. A running workspace is focused (switched to), a stopped
-one launches a new workspace with the flags given, and one whose liveness cannot be read
+With a project: act on it directly. A running workspace is focused (switched to), one Rex
+restored after a server restart has its commands restarted in that session, a stopped one
+launches a new workspace with the flags given, and one whose liveness cannot be read
 (Rex server not answering) is refused with the reason (exit 2).`,
 
   switch: `Usage: summon switch [project]
