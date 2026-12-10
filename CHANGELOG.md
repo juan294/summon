@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-10
+
+This release fixes the 13 known issues listed for 2.3.0.
+
 ### Fixed
 
 - `summon export` skips settings that would write unsafe control characters to the terminal or the exported file, including bidirectional overrides and isolates. It warns for each skipped key and keeps tabs in values.
@@ -1065,7 +1069,8 @@ Found by the release charters on this candidate. None loses data or blocks norma
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.0...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.3.1...develop
+[2.3.1]: https://github.com/juan294/summon/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/juan294/summon/compare/v2.2.2...v2.3.0
 [2.2.2]: https://github.com/juan294/summon/compare/v2.2.1...v2.2.2
 [2.2.1]: https://github.com/juan294/summon/compare/v2.2.0...v2.2.1
