@@ -72,7 +72,8 @@ vi.mock("./backends/rex/backend.js", async (original) => {
   return { ...actual, createRexBackend: (context: unknown, deps: unknown) => mockCreateRexBackend(context, deps) };
 });
 vi.mock("./backends/rex/launch.js", () => ({
-  adoptOrphansForLaunch: (project: string, _deps: unknown) => mockAdoptOrphansForLaunch(project),
+  launchLockHold: () => ({ kind: "free" }),
+  adoptOrphansForLaunch: (project: string, _deps: unknown) => ({ notices: mockAdoptOrphansForLaunch(project) }),
   adoptDeps: (...args: unknown[]) => mockAdoptDeps(...args),
   maybeSwitchToExisting: (...args: unknown[]) => mockMaybeSwitch(...args),
   previewAdoptionForLaunch: (project: string, ...rest: unknown[]) => mockPreviewAdoption(project, ...rest),

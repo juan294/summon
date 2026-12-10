@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,8 +14,7 @@ import { listSessions, viewSession } from "./backends/rex/status.js";
  * tab) against a scripted fake `rex` at the process boundary, in the normal `pnpm test` run. The fake keeps its
  * server state in a JSON file and answers in the shapes the unit suites and the rex-cli E2E pin for the real CLI
  * (`ls`, `session.view`, `session.create`, `client.list`, `whoami`, `block call process`); the first test checks
- * those answers through Summon's own parsers. Nothing here starts Rex, Ghostty or osascript: an app client is
- * always connected, so no launch path opens the Rex app.
+ * those answers through Summon's own parsers. Every create starts with a connected fake app client. The app-listing failure cases exercise an already running workspace.
  */
 const root = mkdtempSync(join(tmpdir(), "summon-rex-hermetic-"));
 const home = join(root, "home");
@@ -63,6 +62,11 @@ const view = (s) => ({
 });
 const leaves = (node) => (node.block ? [node] : [...leaves(node.split.before), ...leaves(node.split.after)]);
 const [cmd, sub, method] = rest;
+// Deliver the interrupt while the caller is still blocked inside this fake Rex operation.
+const operation = cmd === "api" && sub === "call" ? method : cmd === "do" ? sub : cmd;
+if (state.interruptDuring === operation) {
+  process.once("exit", () => process.kill(process.ppid, "SIGINT"));
+}
 if (cmd === "whoami") print({ host_id: "host-fake", session_id: process.env.REX_SESSION, endpoint: "fake" });
 else if (cmd === "ls") print({ sessions: state.sessions.map((s) => ({ session_id: s.session_id, label: s.label })) });
 else if (cmd === "api" && sub === "describe") {
@@ -93,7 +97,11 @@ else if (cmd === "api" && method === "session.set_layer_state") {
   print({ revision: 3 });
 }
 else if (cmd === "api" && method === "session.view") { const s = find(JSON.parse(input).session_id); if (!s) notFound(); print(view(s)); }
-else if (cmd === "api" && method === "client.list") print({ clients: state.clients });
+else if (cmd === "api" && method === "client.list") {
+  if (state.clientListError) { process.stderr.write("Error: boom\n"); process.exit(1); }
+  print({ clients: state.clients });
+}
+else if (cmd === "focus") print({});
 else if (cmd === "api" && method === "session.create") {
   // BE-L1: the test holds session.create (at most 8 s) until it removes the gate file, then the fake reads the state again.
   if (state.createGate) { const deadline = Date.now() + 8000; while (fs.existsSync(state.createGate) && Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); Object.assign(state, JSON.parse(fs.readFileSync(stateFile, "utf8"))); }
@@ -128,6 +136,7 @@ interface FakeFloating { layer_id: string; block: string; bounds: number[]; stat
 interface FakeSession { session_id: string; label: string; windows: Array<{ window_id: string; label: string; blocks: string[]; floating?: FakeFloating[] }> }
 interface FakeState {
   sessions: FakeSession[]; clients: unknown[]; createMode?: "lost"; foreground?: "agent"; createGate?: string;
+  interruptDuring?: string;
   /** A Rex build without session.set_layer_state (preview.24). */ noLayerState?: boolean;
   /** `block call ports` answers by block id (live ports, plan 2026-11-19-rex-live-ports). */ ports?: Record<string, unknown>;
   /** A server older than API 16: no ports method. */ noPorts?: boolean;
@@ -154,6 +163,12 @@ const opsOf = (calls: string[][]) => calls.map((argv) => {
 });
 const launcherAlive = () => readState().sessions.some((s) => s.session_id === LAUNCHER.session_id);
 const record = (project: string) => JSON.parse(readFileSync(join(statusDir, `${project}.json`), "utf8")) as { launchId: string; backend: string; rex: { sessionId: string; rootBlockId: string } };
+
+function writeBackgroundLayout(sandbox: string): void {
+  const layouts = join(sandbox, ".config", "summon", "layouts");
+  mkdirSync(layouts, { recursive: true });
+  writeFileSync(join(layouts, "bgtree"), ["tree=editor | server", "pane.editor=sleep 300", "pane.server=sleep 301", "pane.server.background=true", ""].join("\n"));
+}
 
 function env(): NodeJS.ProcessEnv {
   const result: NodeJS.ProcessEnv = {};
@@ -215,7 +230,11 @@ beforeEach(() => {
 });
 
 describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", () => {
-  it("open and switch dry runs predict the switch to a running named or picker target, reading Rex without changing it (UX-M1, WB I1)", () => {
+  it.each([
+    { mode: "connected", reason: "" },
+    { mode: "empty", reason: "no Rex app is connected; open Rex and pick [preview]" },
+    { mode: "failed", reason: "the Rex app clients cannot be listed (boom); run summon doctor" },
+  ])("open, switch and picker preview a running workspace with app listing $mode", ({ mode, reason }) => {
     const fixture = mkdtempSync(join(root, "preview-"));
     const dir = join(fixture, "preview");
     mkdirSync(dir);
@@ -228,21 +247,37 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     });
     expect(run(["add", "preview", dir]).status).toBe(0);
     expect(run([".", "--layout", "minimal", "--editor", "sleep 300"]).status).toBe(0);
+    const server = JSON.parse(readFileSync(state, "utf8")) as FakeState;
+    writeFileSync(state, JSON.stringify({ ...server, clients: mode === "connected" ? [CLIENT] : [], clientListError: mode === "failed" }));
     const file = join(fixture, ".config", "summon", "status", "preview.json");
     const original = readFileSync(file, "utf8");
+    if (reason) {
+      const launch = run(["."]);
+      expect(launch.status, launch.stderr).toBe(0);
+      expect(launch.stderr).toContain(`could not be shown (${reason})`);
+      const preview = run([".", "--dry-run"]);
+      expect(preview.status, preview.stderr).toBe(0);
+      expect(preview.stdout).toContain(`-- Not shown: ${reason}`);
+      for (const command of ["focus", "open"]) {
+        const real = run([command, "preview"]);
+        expect(real.status, real.stderr).toBe(2);
+        expect(real.stderr).toContain(reason);
+      }
+    }
     for (const command of ["open", "switch", "picker"]) {
       if (command === "picker") expect(run(["remove", "preview"]).status).toBe(0);
       writeFileSync(calls, "");
       const args = command === "picker" ? ["open"] : [command, "preview"];
       const result = run([...args, "--dry-run", "--layout", "minimal"], "1\n");
-      expect(result.status, result.stderr).toBe(0);
-      // A real open switches to the running workspace (UX-M1): the dry run says so and previews no new session.
-      expect(result.stdout).toContain("-- summon dry-run: a real run switches to [preview]");
+      expect(result.status, result.stderr).toBe(reason ? 2 : 0);
+      expect(result.stdout).toContain(reason ? `-- summon dry-run: a real run refuses: ${reason}` : "-- summon dry-run: a real run switches to [preview]");
       expect(result.stdout).not.toContain('"initial_windows":');
-      // WB I1: the dry run reads liveness as a real open does, read-only: listings, views and (picker) program status.
       const ops = readFileSync(calls, "utf8").split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { argv: string[] }).argv.slice(7).join(" "));
-      expect(ops.length).toBeGreaterThan(0);
-      for (const op of ops) expect(op).toMatch(/^(ls --json|api call session\.view -|block call -s \S+ -b \S+ program_status)$/);
+      expect(ops.filter((op) => op === "api call client.list -")).toHaveLength(1);
+      for (const op of ops) {
+        if (command === "picker" && /^block call -s \S+ -b \S+ program_status$/.test(op)) continue;
+        expect(op).toMatch(/^(ls --json|api call (session\.view|client\.list) -)$/);
+      }
       expect(readFileSync(file, "utf8")).toBe(original);
     }
   });
@@ -326,6 +361,170 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     expect(launcherAlive()).toBe(true);
   });
 
+  function repairFixture() {
+    const fixture = mkdtempSync(join(root, "repair-"));
+    const dir = join(fixture, "checkout");
+    const sandbox = join(fixture, "home");
+    mkdirSync(dir);
+    mkdirSync(sandbox);
+    const run = (...args: string[]) => spawnSync(process.execPath, [cliBuild("production"), ...args], {
+      cwd: dir, env: { ...env(), HOME: sandbox, SUMMON_WORKSPACE: "1" }, encoding: "utf8", input: "", timeout: 15_000,
+    });
+    expect(run("add", "repair", dir).status).toBe(0);
+    const launch = (...flags: string[]) => run(dir, "--layout", "minimal", "--editor", "sleep 300", ...flags);
+    return { dir, sandbox, run, launch, status: join(sandbox, ".config", "summon", "status") };
+  }
+
+  it("previews a first Rex launch without creating the status directory", () => {
+    const { launch, status } = repairFixture();
+    expect(existsSync(status)).toBe(false);
+    const preview = launch("--dry-run");
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(preview.stdout).toContain('"initial_windows":');
+    expect(existsSync(status)).toBe(false);
+  });
+
+  it.each([
+    ["ls", "ls"],
+    ["session.create", "api call session.create"],
+    ["session.float_block", "api call session.float_block"],
+    ["session.set_layer_state", "api call session.set_layer_state"],
+    ["client.list", "api call client.list"],
+    ["session.select", "do session.select"],
+  ] as const)("releases the launch lock before the next request when interrupted during %s", (operation, lastRequest) => {
+    const { run, sandbox, dir, status } = repairFixture();
+    writeBackgroundLayout(sandbox);
+    const lock = join(status, "repair.launch.lock");
+    writeState({ ...readState(), interruptDuring: operation });
+    const interrupted = run(dir, "--layout", "bgtree", "--editor", "sleep 300");
+    expect(interrupted.signal, interrupted.stderr).toBe("SIGINT");
+    expect(existsSync(lock)).toBe(false);
+    const calls = opsOf(rexCalls());
+    expect(calls.at(-1)).toBe(lastRequest);
+    expect(readdirSync(join(status, "repair.launches")).filter(name => name.endsWith(".json"))).toHaveLength(1);
+    expect(existsSync(join(status, "repair.json"))).toBe(false);
+  });
+
+  function earlierLaunchFixture(recordState: "unreadable" | "missing") {
+    const { dir, sandbox, run, launch, status } = repairFixture();
+    expect(launch().status).toBe(0);
+    const file = join(status, "repair.json");
+    const original = JSON.parse(readFileSync(file, "utf8")) as { launchId: string; rex: { sessionId: string } };
+    const earlier = original.launchId;
+    const sessionId = original.rex.sessionId;
+    const session = readState().sessions.find(s => s.session_id === sessionId)!;
+    const launches = join(status, "repair.launches");
+    const manifest = JSON.parse(readFileSync(join(launches, earlier + ".json"), "utf8")) as { paneOrder: string[] };
+    manifest.paneOrder.forEach((name, i) => writeFileSync(join(launches, earlier + ".pane." + name), sessionId + "\n" + session.windows[0]!.blocks[i] + "\n"));
+    if (recordState === "unreadable") writeFileSync(file, "{");
+    else rmSync(file);
+    writeFileSync(logFile, "");
+    const adoption = `adopted earlier launch ${earlier} of repair (Rex session ${sessionId})`;
+    const homeTree = () => Object.fromEntries(readdirSync(sandbox, { recursive: true, withFileTypes: true }).map(entry => {
+      const path = join(entry.parentPath, entry.name);
+      return [path, entry.isDirectory() ? null : readFileSync(path)];
+    }));
+    return { dir, run, launch, status, file, earlier, sessionId, launches, adoption, homeTree };
+  }
+
+  it("preserves the unreadable record and its recovery hint in status, clean and focus", () => {
+    const { dir, run, homeTree } = earlierLaunchFixture("unreadable");
+    const before = homeTree();
+    const hint = `record unreadable; run summon '${dir}' to replace it`;
+    const listed = run("status", "--once");
+    expect(listed.status, listed.stderr).toBe(0);
+    expect(listed.stdout).toContain(hint);
+    for (const command of ["clean", "focus"]) {
+      const refused = run(command, "repair");
+      expect(refused.status).toBe(2);
+      expect(refused.stderr).toContain(hint);
+    }
+    expect(homeTree()).toEqual(before);
+  });
+
+  it("refuses an unreadable launch lock in the preview and real launch, then launches after repair", () => {
+    const { run, launch, status, earlier, sessionId, launches } = earlierLaunchFixture("missing");
+    writeState({ ...readState(), sessions: readState().sessions.filter(s => s.session_id !== sessionId) });
+    const lock = join(status, "repair.launch.lock");
+    const manifest = join(launches, earlier + ".json");
+    mkdirSync(lock, { mode: 0o000 });
+    try {
+      const notice = `launch lock unreadable: ${lock}; left in place`;
+      for (const command of [["status", "--once"], ["clean", "--orphans", "repair"]]) {
+        const result = run(...command);
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toContain(notice);
+        expect(existsSync(manifest)).toBe(true);
+      }
+      const reason = `launch lock unreadable: ${lock} (EACCES). Fix its permissions or remove it, then retry.`;
+      const preview = launch("--dry-run");
+      const real = launch();
+      expect.soft(preview.status, preview.stderr).toBe(2);
+      expect.soft(preview.stdout).toContain(`-- summon dry-run: a real run refuses: ${reason}`);
+      expect.soft(preview.stdout).not.toContain('"initial_windows":');
+      expect.soft(real.status, real.stderr).toBe(2);
+      expect.soft(real.stderr).toContain(`summon: error: ${reason}\n`);
+      expect(real.stderr).not.toContain("SUMMON_DEBUG");
+      expect(opsOf(rexCalls())).not.toContain("api call session.create");
+      expect(existsSync(manifest)).toBe(true);
+    } finally {
+      chmodSync(lock, 0o700);
+    }
+    const repaired = launch();
+    expect(repaired.status, repaired.stderr).toBe(0);
+    expect(opsOf(rexCalls()).filter(op => op === "api call session.create")).toHaveLength(1);
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  it("previews recovery of an unreadable record without changing the home or Rex session", () => {
+    const { launch, adoption, homeTree } = earlierLaunchFixture("unreadable");
+    const before = homeTree();
+    const preview = launch("--dry-run");
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(preview.stderr).toBe(`summon: note: a real run reports: ${adoption}\n`);
+    expect(preview.stdout).toContain("-- summon dry-run: a real run switches to [repair] and launches nothing");
+    expect(opsOf(rexCalls())).not.toContain("do session.select");
+    expect(opsOf(rexCalls())).not.toContain("api call session.create");
+    expect(homeTree()).toEqual(before);
+  });
+
+  it("replaces an unreadable record and removes the launch files when its session is gone", () => {
+    const { launch, earlier, file, sessionId, launches } = earlierLaunchFixture("unreadable");
+    writeState({ ...readState(), sessions: readState().sessions.filter(s => s.session_id !== sessionId) });
+    const created = launch();
+    expect(created.status, created.stderr).toBe(0);
+    expect(created.stderr).toContain(`removed the files of earlier launch ${earlier} (its Rex session is gone)`);
+    expect(opsOf(rexCalls()).filter(op => op === "api call session.create")).toHaveLength(1);
+    expect(readdirSync(launches).filter(name => name.startsWith(earlier))).toEqual([]);
+    expect((JSON.parse(readFileSync(file, "utf8")) as {launchId: string}).launchId).not.toBe(earlier);
+  });
+
+  it("recovers an unreadable record by selecting its live session once", () => {
+    const { launch, earlier, file, sessionId, adoption } = earlierLaunchFixture("unreadable");
+    const recovered = launch();
+    expect(recovered.status, recovered.stderr).toBe(0);
+    expect(recovered.stderr).toBe(`summon: note: ${adoption}\nWorkspace [repair] is already running in Rex; switched to it (use --new-window for a fresh one)\n`);
+    expect(opsOf(rexCalls()).filter(op => op === "do session.select")).toHaveLength(1);
+    expect(opsOf(rexCalls())).not.toContain("api call session.create");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({launchId: earlier, rex: {sessionId}});
+  });
+
+  it("refuses recovery from another checkout without changing the unreadable record", () => {
+    const { file, dir, run, homeTree } = earlierLaunchFixture("unreadable");
+    const foreign = join(dir, "repair");
+    mkdirSync(foreign);
+    for (const flags of [["--dry-run"], []]) {
+      const before = homeTree();
+      const refused = run(foreign, "--editor", "sleep 300", ...flags);
+      expect(refused.status, refused.stderr).toBe(2);
+      expect(flags.length ? refused.stdout : refused.stderr).toContain(`Workspace [repair] belongs to ${dir}. Register ${foreign} under a different name`);
+      expect(homeTree()).toEqual(before);
+      expect(readFileSync(file, "utf8")).toBe("{");
+    }
+    expect(opsOf(rexCalls())).not.toContain("do session.select");
+    expect(opsOf(rexCalls())).not.toContain("api call session.create");
+  });
+
   it("BE-L1: two concurrent launches of one project create one session; the second waits, then switches to it", { timeout: 60_000 }, async () => {
     // An earlier launch whose session is gone: each launcher's early P2 decision then lists the server (`ls`) and proceeds.
     const first = summon("delta");
@@ -377,15 +576,8 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
 });
 
 describe("Rex background panes through the built CLI and the fake rex (plan Phase 1)", () => {
-  /** A custom layout with a background pane; the machine config is under the sandbox home. */
-  function writeLayout(): void {
-    const layouts = join(home, ".config", "summon", "layouts");
-    mkdirSync(layouts, { recursive: true });
-    writeFileSync(join(layouts, "bgtree"), ["tree=editor | server", "pane.editor=sleep 300", "pane.server=sleep 301", "pane.server.background=true", ""].join("\n"));
-  }
-
   it("floats and minimizes the pane between the create and the app selection, then says so", async () => {
-    writeLayout();
+    writeBackgroundLayout(home);
     const run = summon("epsilon", "--layout", "bgtree");
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toContain("Workspace [epsilon] ready in Rex (minimized: server; summon focus epsilon server shows one).");
@@ -402,7 +594,7 @@ describe("Rex background panes through the built CLI and the fake rex (plan Phas
   });
 
   it("S1: a Rex build without session.set_layer_state keeps the pane in the layout, says so and still launches", () => {
-    writeLayout();
+    writeBackgroundLayout(home);
     writeState({ ...readState(), noLayerState: true });
     const run = summon("zeta", "--layout", "bgtree");
     expect(run.status, run.stderr).toBe(0);
@@ -415,7 +607,7 @@ describe("Rex background panes through the built CLI and the fake rex (plan Phas
   });
 
   it("S6: a lost create answer leaves the background pane tiled; the next launch adopts the session and minimizes it, without a second create", { timeout: 60_000 }, async () => {
-    writeLayout();
+    writeBackgroundLayout(home);
     writeState({ ...readState(), createMode: "lost" });
     const lost = summon("eta", "--layout", "bgtree");
     expect(lost.status).not.toBe(0);

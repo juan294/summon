@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-10
+
+This release fixes the 13 known issues listed for 2.3.0.
+
+### Fixed
+
+- `summon export` skips settings that would write unsafe control characters to the terminal or the exported file, including bidirectional overrides and isolates. It warns for each skipped key and keeps tabs in values.
+- A launch that refuses a control character in a command or environment value now prints the reason and exits 1 without suggesting `SUMMON_DEBUG=1`.
+- The manual explains when setup opens after you skip the first-run wizard with Ctrl+C. An interactive launch that needs an editor still offers setup until you configure one.
+- An empty `NO_COLOR` now allows `FORCE_COLOR` and the output stream to determine color. A non-empty `NO_COLOR` still disables color.
+- An unsupported shell for `summon completions` points to that command’s help. A missing flag value names the flag, and missing values and unknown flags point to the subcommand’s help when one was given first.
+- `summon config` marks stored denylisted environment keys, explains that every launch ignores them, and shows how to remove them.
+- Under Rex, dry runs of `summon open`, `summon switch` and the picker check whether an app can show the selected workspace. They print the same refusal and exit 2 when it cannot.
+- When a launch record is unreadable, launching the same checkout recovers its verified running Rex session. The dry run previews that recovery.
+- When Rex cannot list its app clients, Summon shows the reason and points to `summon doctor`. An empty list still prompts you to open Rex.
+- `summon ports` and `summon inspect` name recorded panes in layout order when reporting incomplete live ports. `summon ports` lists manually added panes afterward in Rex’s block order.
+- During `summon session`, the progress spinner pauses while a question is waiting for input.
+- When permissions prevent Summon from reading the Rex launch lock, the launch and its dry run both exit 2 and show how to fix it.
+- An interrupted Rex launch releases its lock on Ctrl+C, SIGTERM or SIGHUP, so `summon doctor` no longer reports a stale lock after a normal interrupt.
+
+### Known issues
+
+Found by the release charters and validation on this candidate. Each is minor (S4), none loses data or blocks normal use, and each is planned for a later release.
+
+- (S4) With an unreadable Rex launch lock, a real launch runs its prompts and the `on-start` hook before it refuses with exit 2. The dry run refuses at once. Fix the lock permissions as the message says.
+- (S4) A dry run made while another launch holds the project's launch lock previews a new launch; the real run waits for the lock and then switches. The dry run's notes say that a launch is in progress.
+- (S4) `summon ports` repeats the project name once for each unverified launch in its "incomplete" note. Same in 2.3.0.
+- (S4) In a terminal narrower than the spinner label, each spinner frame wraps and leaves extra lines. The prompts stay readable. Use a wider terminal or `SUMMON_NO_SPINNER=1`. Same in 2.3.0.
+- (S4) The control-character refusal says "(a tab is allowed)", which is not exact for every case: a command given as a flag accepts a newline, and Rex refuses a tab in a pane command by a separate rule.
+- (S4) `summon doctor --fix=1` prints Node's wording (`Option '--fix' does not take an argument`), and `summon open --layout=` points to the root help instead of the subcommand's help. Same in 2.3.0.
+
 ## [2.3.0] - 2026-12-09
 
 ### Changed
@@ -1049,7 +1080,8 @@ Found by the release charters on this candidate. None loses data or blocks norma
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.0...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.3.1...develop
+[2.3.1]: https://github.com/juan294/summon/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/juan294/summon/compare/v2.2.2...v2.3.0
 [2.2.2]: https://github.com/juan294/summon/compare/v2.2.1...v2.2.2
 [2.2.1]: https://github.com/juan294/summon/compare/v2.2.0...v2.2.1

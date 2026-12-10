@@ -17,17 +17,22 @@ import {
   EDITOR_SIZE_MIN,
   EDITOR_SIZE_MAX,
 } from "../layout.js";
-import { isDenylistedEnvKey, optsToConfigMap, readTrustedSummonFile, resolveConfig, storedValueControlChar } from "../config-resolve.js";
+import { isDenylistedEnvKey, launchValueControlChar, optsToConfigMap, readTrustedSummonFile, resolveConfig, storedValueControlChar } from "../config-resolve.js";
 import type { CLIOverrides } from "../config-resolve.js";
 import { ENV_KEY_RE, validateFloatFlag, validateIntFlag } from "../validation.js";
 import { exitWithUsageHint } from "../utils.js";
 import { fail, err, warn } from "../ui/output.js";
-import { escapeControlChars, unicodeEscape } from "../ui/sanitize.js";
+import { escapeControlChars, NON_TAB_DISPLAY_CONTROL_RE, unicodeEscape } from "../ui/sanitize.js";
 import { isValidPreset } from "../starship.js";
 import type { CommandContext } from "./types.js";
 import { validateLayoutNameOrExit, validateLayoutOrExit } from "./layout-support.js";
 
 const DISPLAY_COMMAND_KEYS = ["editor", "sidebar"];
+const REMOVE_FROM_FILE = "Remove the entry from ~/.config/summon/config.";
+
+function invalidEnvName(key: string): boolean {
+  return key.startsWith("env.") && !ENV_KEY_RE.test(key.slice(4));
+}
 
 export async function handleSetCommand({ args }: CommandContext): Promise<void> {
   const [key, value] = args;
@@ -131,19 +136,19 @@ export async function handleConfigCommand({ args }: CommandContext): Promise<voi
 
   console.log("Machine config:");
   for (const [key, value] of config) {
-    const isUnknown = !VALID_KEYS.includes(key) && !key.startsWith("env.");
-    const unknownSuffix = isUnknown ? "  (unknown key — will be ignored)" : "";
+    let suffix = "";
+    if (key.startsWith("env.")) {
+      if (isDenylistedEnvKey(key.slice(4))) suffix = "  (denylisted — every launch ignores it)";
+    } else if (!VALID_KEYS.includes(key)) {
+      suffix = "  (unknown key — will be ignored)";
+    }
     // WB D2: a value stored before `summon set` refused control characters (2.2.2) is shown escaped.
     const shownKey = escapeControlChars(key);
-    if (value !== "") {
-      console.log(`  ${shownKey} → ${escapeControlChars(value)}${unknownSuffix}`);
-    } else if (DISPLAY_COMMAND_KEYS.includes(key)) {
-      console.log(`  ${shownKey} → (plain shell)${unknownSuffix}`);
-    } else {
-      console.log(`  ${shownKey} → (empty)${unknownSuffix}`);
-    }
-    if (isUnknown) {
-      console.log(`    Remove with: summon set ${shownKey}`);
+    const shownValue = value !== "" ? escapeControlChars(value)
+      : DISPLAY_COMMAND_KEYS.includes(key) ? "(plain shell)" : "(empty)";
+    console.log(`  ${shownKey} → ${shownValue}${suffix}`);
+    if (suffix) {
+      console.log(invalidEnvName(key) ? `    ${REMOVE_FROM_FILE}` : `    Remove with: summon set ${shownKey}`);
     }
   }
   console.log(EDIT_HINT);
@@ -169,6 +174,27 @@ export async function handleFreezeCommand({ args, overrides }: CommandContext): 
   console.log(`Frozen current config as layout "${freezeName}". Launch with: summon . --layout ${freezeName}`);
 }
 
+function appendExportEntry(lines: string[], key: string, value: string): void {
+  const shownKey = escapeControlChars(key);
+  if (shownKey !== key) {
+    warn(`skipped ${shownKey}: its name contains a control character. ${REMOVE_FROM_FILE}`);
+    return;
+  }
+  if (key.startsWith("env.") && isDenylistedEnvKey(key.slice(4))) {
+    warn(`skipped denylisted env var key "${key.slice(4)}"; every launch ignores it.`);
+    return;
+  }
+  const control = NON_TAB_DISPLAY_CONTROL_RE.exec(value)?.[0];
+  if (control !== undefined) {
+    const refused = launchValueControlChar(key, value);
+    const reason = refused !== undefined ? "which every launch refuses" : "which is unsafe to print";
+    const fix = invalidEnvName(key) ? REMOVE_FROM_FILE : `Replace it with summon set ${key} <value>.`;
+    warn(`skipped ${key}: its value has the control character ${unicodeEscape(refused ?? control)}, ${reason}. ${fix}`);
+    return;
+  }
+  lines.push(`${key}=${value}`);
+}
+
 export async function handleExportCommand({ args }: CommandContext): Promise<void> {
   const config = listConfig();
   const lines: string[] = [];
@@ -192,18 +218,11 @@ export async function handleExportCommand({ args }: CommandContext): Promise<voi
     for (const key of VALID_KEYS) {
       const value = config.get(key);
       if (value !== undefined) {
-        lines.push(`${key}=${value}`);
+        appendExportEntry(lines, key, value);
       }
     }
     for (const [key, value] of config) {
-      if (!key.startsWith("env.")) continue;
-      const envKey = key.slice(4);
-      // WB D3: a launch ignores a denylisted key, so an exported `.summon` does not carry it.
-      if (isDenylistedEnvKey(envKey)) {
-        warn(`skipped denylisted env var key "${escapeControlChars(envKey)}"; every launch ignores it.`);
-        continue;
-      }
-      lines.push(`${key}=${value}`);
+      if (key.startsWith("env.")) appendExportEntry(lines, key, value);
     }
   }
 

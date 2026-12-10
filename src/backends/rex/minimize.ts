@@ -1,3 +1,4 @@
+import { deliverPendingSignals } from "../../file-lock.js";
 import { REX_PROCESS_GRACE_MS, REX_READ_TIMEOUT_MS } from "./cli.js";
 import type { RexCli } from "./cli.js";
 import { blockLayers } from "./status.js";
@@ -65,12 +66,13 @@ type MinimizeStep =
   /** Rex is not answering (the recovery read failed). `inDoubt`: the pane may already float. */
   | { kind: "stopped"; inDoubt: boolean };
 
-function minimizeOne(cli: RexCli, sessionId: string, target: MinimizeTarget, index: number): MinimizeStep {
+function* minimizeOne(cli: RexCli, sessionId: string, target: MinimizeTarget, index: number): Generator<void, MinimizeStep> {
   const { name } = target;
   const floated = cli.call("block-float", ["api", "call", "session.float_block", "-"], {
     input: JSON.stringify({ session_id: sessionId, block_id: target.blockId, bounds: floatBounds(index) }),
     timeoutMs: MINIMIZE_TIMEOUT_MS,
   });
+  yield;
   let layerId: string | undefined;
   let reason = "";
   if (floated.ok) {
@@ -83,6 +85,7 @@ function minimizeOne(cli: RexCli, sessionId: string, target: MinimizeTarget, ind
   if (!layerId) {
     // The view is the truth, not the answer (D6): a lost answer may still have floated the block.
     const seen = blockLayers(cli, sessionId);
+    yield;
     if (!seen.ok) {
       // The float call may have gone through (its answer was lost or unreadable): the pane may already float.
       const inDoubt = floated.ok || floated.outcome === "unknown";
@@ -102,20 +105,23 @@ function minimizeOne(cli: RexCli, sessionId: string, target: MinimizeTarget, ind
     input: JSON.stringify({ session_id: sessionId, layer_id: layerId, state: "minimized" }),
     timeoutMs: MINIMIZE_TIMEOUT_MS,
   });
+  yield;
   if (set.ok) return { kind: "minimized" };
   const seen = blockLayers(cli, sessionId);
+  yield;
   const left: MinimizeStep = { kind: "left", notice: floatsOnly(name, set.reason) };
   if (!seen.ok) return set.outcome === "unknown" || unanswered(seen) ? { kind: "stopped", inDoubt: true } : left;
   return seen.layers.get(target.blockId)?.minimized ? { kind: "minimized" } : left;
 }
 
-function minimizePass(cli: RexCli, sessionId: string, targets: readonly MinimizeTarget[], options: MinimizeOptions, result: MinimizeResult): void {
+function* minimizePass(cli: RexCli, sessionId: string, targets: readonly MinimizeTarget[], options: MinimizeOptions, result: MinimizeResult): Generator<void> {
   const now = options.now ?? Date.now;
   const deadline = now() + MINIMIZE_BUDGET_MS;
   const names = targets.map((t) => t.name);
   const unavailable = (reason: string): string => `could not check whether Rex can minimize floating panes (${reason}); ${staysInLayout(names)}`;
 
   const described = cli.call("api-describe", ["api", "describe", "session.set_layer_state"], { timeoutMs: MINIMIZE_TIMEOUT_MS });
+  yield;
   if (!described.ok) {
     result.notices.push(described.kind === "not-found"
       ? `this Rex build cannot minimize floating panes (session.set_layer_state is missing); ${stay(names)} in the layout. Update Rex to use background panes.`
@@ -127,6 +133,7 @@ function minimizePass(cli: RexCli, sessionId: string, targets: readonly Minimize
   let wanted = targets.map((target, index) => ({ target, index }));
   if (options.onlyTiled) {
     const seen = blockLayers(cli, sessionId);
+    yield;
     if (!seen.ok) {
       result.notices.push(unavailable(seen.reason));
       return;
@@ -140,7 +147,7 @@ function minimizePass(cli: RexCli, sessionId: string, targets: readonly Minimize
       break;
     }
     const { target, index } = wanted[i]!;
-    const step = minimizeOne(cli, sessionId, target, index);
+    const step = yield* minimizeOne(cli, sessionId, target, index);
     if (step.kind === "minimized") {
       result.minimized.push(target.name);
     } else if (step.kind === "left") {
@@ -159,15 +166,34 @@ function minimizePass(cli: RexCli, sessionId: string, targets: readonly Minimize
  * not depend on it. The first unanswered call ends the pass and a 30 s budget ends it after a slow one, which bounds the
  * time under the launch lock (`MINIMIZE_WORST_CASE_MS`).
  */
-export function minimizePanes(cli: RexCli, sessionId: string, targets: readonly MinimizeTarget[], options: MinimizeOptions = {}): MinimizeResult {
+function* minimizeSteps(cli: RexCli, sessionId: string, targets: readonly MinimizeTarget[], options: MinimizeOptions): Generator<void, MinimizeResult> {
   const result: MinimizeResult = { minimized: [], notices: [] };
   if (targets.length === 0) return result;
   try {
-    minimizePass(cli, sessionId, targets, options, result);
+    yield* minimizePass(cli, sessionId, targets, options, result);
   } catch (error) {
     // Presentation only (D5): a defect here must not fail a launch whose session and manifest already exist. The state of
     // the panes not yet minimized is not known (one may float, one may already have a notice), so the notice claims none.
     result.notices.push(`could not minimize background panes (${getErrorMessage(error)}); check ${targets.map((t) => t.name).filter((name) => !result.minimized.includes(name)).join(", ")} in Rex`);
   }
   return result;
+}
+
+/** Adoption runs the pass synchronously. Each yield follows a Rex call. */
+export function minimizePanes(cli: RexCli, sessionId: string, targets: readonly MinimizeTarget[], options: MinimizeOptions = {}): MinimizeResult {
+  const steps = minimizeSteps(cli, sessionId, targets, options);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+/** While the launch lock holds signal listeners, let pending interrupts run after each Rex call. */
+export async function minimizePanesForLaunch(cli: RexCli, sessionId: string, targets: readonly MinimizeTarget[]): Promise<MinimizeResult> {
+  const steps = minimizeSteps(cli, sessionId, targets, {});
+  let step = steps.next();
+  while (!step.done) {
+    await deliverPendingSignals();
+    step = steps.next();
+  }
+  return step.value;
 }

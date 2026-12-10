@@ -1,3 +1,4 @@
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockLaunch = vi.fn();
@@ -765,6 +766,47 @@ describe("session launch — partial failure shows already-launched list", () =>
 });
 
 describe("session launch — spinner", () => {
+  it("keeps the metacharacter question visible until the user answers", async () => {
+    const { confirmDangerousCommands } = await import("../launch-guards.js");
+    const input = Object.assign(new PassThrough(), { isTTY: true });
+    const stdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
+    const tty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const warning = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    Object.defineProperty(process, "stdin", { configurable: true, value: input });
+    Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: true });
+    vi.stubEnv("NO_COLOR", undefined);
+    vi.stubEnv("FORCE_COLOR", "1");
+    vi.stubEnv("SUMMON_NO_SPINNER", undefined);
+    vi.useFakeTimers();
+    try {
+      mockReadSession.mockReturnValue(["api"]);
+      mockGetProject.mockReturnValue("/tmp/api");
+      mockLaunch.mockImplementation(async () => {
+        await confirmDangerousCommands([["on-stop", "echo a && echo b"]]);
+        return "launched";
+      });
+
+      const run = handleSessionCommand(makeContext({ args: ["relsess"] }));
+      await vi.waitFor(() => expect(output).toHaveBeenCalledWith("Continue with on-stop? [y/N/s(kip pane)] "));
+      output.mockClear();
+      vi.advanceTimersByTime(1500);
+      const writesWhileWaiting = output.mock.calls.slice();
+      input.write("y\n");
+      await run;
+      expect(writesWhileWaiting).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+      Object.defineProperty(process, "stdin", stdin);
+      if (tty) Object.defineProperty(process.stdout, "isTTY", tty);
+      else Reflect.deleteProperty(process.stdout, "isTTY");
+      input.destroy();
+      warning.mockRestore();
+      output.mockRestore();
+    }
+  });
+
   it("non-TTY static mode: prints label once, no animation interval (#615)", async () => {
     const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});

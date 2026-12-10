@@ -113,13 +113,13 @@ describe("pickAppClient with a block selector", () => {
     const cli = fakeCli((argv) => argv[0] === "block"
       ? { ok: true, op: "block-inspect", stdout: "", json: { session_id: session, block: { block_id: block } } }
       : { ok: true, op: "client-ls", stdout: "", json: { clients: [attached, RAW_CLIENTS.clients[1]] } });
-    expect(pickAppClient(cli, block)?.chosen.clientId).toBe(attached.client_id);
+    expect(pickAppClient(cli, block)).toMatchObject({ kind: "chosen", choice: { chosen: { clientId: attached.client_id } } });
     expect(cli.calls.map((c) => c.op)).toEqual(["client-ls", "block-inspect"]);
   });
 
   it("skips the block lookup with one connected client", () => {
     const cli = fakeCli(() => ({ ok: true, op: "client-ls", stdout: "", json: { clients: [attached] } }));
-    expect(pickAppClient(cli, block)?.chosen.clientId).toBe(attached.client_id);
+    expect(pickAppClient(cli, block)).toMatchObject({ kind: "chosen", choice: { chosen: { clientId: attached.client_id } } });
     expect(cli.calls.map((c) => c.op)).toEqual(["client-ls"]);
   });
 });
@@ -135,7 +135,7 @@ describe("waitForAppClient", () => {
     const sleeps: number[] = [];
     const clock = { now: () => now, sleep: async (ms: number) => { sleeps.push(ms); now += ms; } };
     const found = await waitForAppClient(cli, undefined, { timeoutMs: 8000, intervalMs: 250, clock });
-    expect(found?.chosen.clientId).toBe("client:a");
+    expect(found).toMatchObject({ kind: "chosen", choice: { chosen: { clientId: "client:a" } } });
     expect(sleeps).toEqual([250, 250]);
   });
 
@@ -147,11 +147,11 @@ describe("waitForAppClient", () => {
     expect(reads).toEqual([0, 250, 500]);
   });
 
-  it("gives up at the deadline and treats a listing failure like an empty answer", async () => {
+  it("returns the last listing failure at the deadline", async () => {
     const cli = fakeCli(() => ({ ok: false, op: "client-ls", kind: "failed", outcome: "none", reason: "boom", raw: { code: 1, signal: null, timedOut: false, enoent: false, stdout: "", stderr: "" } }));
     let now = 0;
     const clock = { now: () => now, sleep: async (ms: number) => { now += ms; } };
-    expect(await waitForAppClient(cli, "session:1", { timeoutMs: 1000, intervalMs: 250, clock })).toBeUndefined();
+    expect(await waitForAppClient(cli, "session:1", { timeoutMs: 1000, intervalMs: 250, clock })).toEqual({ kind: "failed", reason: "boom" });
     expect(cli.calls.length).toBe(5);
   });
 });

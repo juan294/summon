@@ -26,7 +26,7 @@ export async function handleCompletionsCommand({ args }: CommandContext): Promis
   }
 
   if (shell !== "zsh" && shell !== "bash" && shell !== "fish") {
-    exitWithUsageHint(`Unsupported shell: ${shell}\nSupported shells: zsh, bash, fish`);
+    exitWithUsageHint(`Unsupported shell: ${shell}\nSupported shells: zsh, bash, fish`, "completions");
   }
 
   const { generateZshCompletion, generateBashCompletion, generateFishCompletion } = await import("../completions.js");
