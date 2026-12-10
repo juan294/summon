@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,7 +38,7 @@ for (let i = 0; i < argv.length; i++) {
   if (a.startsWith("--autostart=")) continue;
   rest.push(a);
 }
-const input = rest[0] === "api" && rest[rest.length - 1] === "-" ? fs.readFileSync(0, "utf8") : undefined;
+const input = (rest[0] === "api" || (rest[0] === "block" && rest[1] === "call")) && rest[rest.length - 1] === "-" ? fs.readFileSync(0, "utf8") : undefined;
 fs.appendFileSync(logFile, JSON.stringify({ argv, input, caller: process.ppid }) + "\n");
 const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
 // Atomic (write, then rename): the test and other fakes read this file while it is replaced, and a plain write truncates it first.
@@ -63,7 +63,8 @@ const view = (s) => ({
 const leaves = (node) => (node.block ? [node] : [...leaves(node.split.before), ...leaves(node.split.after)]);
 const [cmd, sub, method] = rest;
 // Deliver the interrupt while the caller is still blocked inside this fake Rex operation.
-const operation = cmd === "api" && sub === "call" ? method : cmd === "do" ? sub : cmd;
+// A block call is named by its method (block.write, block.process); the args may follow as "-" (stdin).
+const operation = cmd === "api" && sub === "call" ? method : cmd === "do" ? sub : cmd === "block" && sub === "call" ? "block." + rest[rest.length - (rest[rest.length - 1] === "-" ? 2 : 1)] : cmd;
 if (state.interruptDuring === operation) {
   process.once("exit", () => process.kill(process.ppid, "SIGINT"));
 }
@@ -126,6 +127,19 @@ else if (cmd === "block" && sub === "call" && rest[rest.length - 1] === "ports")
   if (state.portsDelayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, state.portsDelayMs);
   print((state.ports || {})[target] || { status: "ok", ports: [], processes: [] });
 }
+// D6: typing into a pane (com.superlogical.terminal.write) is recorded; a listed block fails.
+else if (cmd === "block" && sub === "call" && rest[rest.length - 2] === "write") {
+  const target = rest[rest.indexOf("-b") + 1];
+  if (!state.sessions.some((s) => s.windows.some((w) => w.blocks.includes(target)))) { process.stderr.write("Error: no open block has ID " + target + "\n"); process.exit(3); }
+  // A refusal the server explains (nothing written), and one it does not (the outcome is unknown).
+  if ((state.writeFail || []).includes(target)) { process.stderr.write("Error: conflict: the block refused the write\n"); process.exit(1); }
+  if ((state.writeUnknown || []).includes(target)) { process.stderr.write("Error: write failed\n"); process.exit(1); }
+  state.writes = [...(state.writes || []), { block: target, data: JSON.parse(input).data }];
+  save();
+  print({ bytes_written: Buffer.byteLength(JSON.parse(input).data) });
+}
+// D6: a block with a foreground program in the state answers with it (a restored pane's shell, or a program).
+else if (cmd === "block" && rest.includes("process") && (state.foregrounds || {})[rest[rest.indexOf("-b") + 1]]) print({ foreground: state.foregrounds[rest[rest.indexOf("-b") + 1]] });
 else if (cmd === "block" && rest.includes("process")) print({ foreground: { pid: state.foreground === "agent" ? 1 : process.ppid, name: "node" }, ancestors: [{ pid: 1, name: "zsh" }] });
 else if (cmd === "kill") { const s = find(rest[1]); if (!s) notFound(); state.sessions = state.sessions.filter((x) => x !== s); save(); }
 else if (cmd === "window" && sub === "close") { const s = find(rest[rest.indexOf("-s") + 1]); if (!s) notFound(); s.windows = s.windows.filter((w) => w.window_id !== rest[rest.length - 1]); save(); }
@@ -142,6 +156,10 @@ interface FakeState {
   /** A server older than API 16: no ports method. */ noPorts?: boolean;
   /** Blocks that answer "has no method" on a server that has it (v2.2.2 known issue 8). */ noPortsBlocks?: string[];
   /** Every ports call waits this long. */ portsDelayMs?: number;
+  /** D6: `block call process` foreground per block id. */ foregrounds?: Record<string, { pid: number; name: string; argv0?: string }>;
+  /** D6: what `block call write` typed, in order. */ writes?: Array<{ block: string; data: string }>;
+  /** D6: blocks whose `block call write` fails. */ writeFail?: string[];
+  /** D6: blocks whose `block call write` fails without an explanation (outcome unknown). */ writeUnknown?: string[];
 }
 
 const LAUNCHER: FakeSession = {
@@ -166,8 +184,14 @@ const record = (project: string) => JSON.parse(readFileSync(join(statusDir, `${p
 
 /** The markers a running launch's bootstrap writes (the fake runs no shell): this test process stands in for the root shell. */
 function markRunning(project: string): void {
-  const { launchId } = record(project);
-  const launches = join(statusDir, `${project}.launches`);
+  bootstrapped(join(statusDir, `${project}.launches`), record(project).launchId);
+}
+
+/**
+ * D6: a root shell writes its markers before its receipt (one `&&` chain), so a fixture that writes the receipts of a
+ * launch that is running writes the markers too; receipts alone are what a Rex server restart leaves (`restored`).
+ */
+function bootstrapped(launches: string, launchId: string): void {
   mkdirSync(launches, { recursive: true });
   writeFileSync(join(launches, `${launchId}.pid`), `${process.pid}\n`);
   writeFileSync(join(launches, `${launchId}.active`), `${launchId}\n`);
@@ -355,6 +379,7 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     const manifestName = readdirSync(launches).find((f) => f.endsWith(".json"))!;
     const manifest = JSON.parse(readFileSync(join(launches, manifestName), "utf8")) as { launchId: string; paneOrder: string[] };
     manifest.paneOrder.forEach((pane, i) => writeFileSync(join(launches, `${manifest.launchId}.pane.${pane}`), `${session.session_id}\n${session.windows[0]!.blocks[i]}\n`));
+    bootstrapped(launches, manifest.launchId);
 
     writeState({ ...readState(), createMode: undefined } as FakeState);
     writeFileSync(logFile, "");
@@ -425,6 +450,7 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     const launches = join(status, "repair.launches");
     const manifest = JSON.parse(readFileSync(join(launches, earlier + ".json"), "utf8")) as { paneOrder: string[] };
     manifest.paneOrder.forEach((name, i) => writeFileSync(join(launches, earlier + ".pane." + name), sessionId + "\n" + session.windows[0]!.blocks[i] + "\n"));
+    bootstrapped(launches, earlier);
     if (recordState === "unreadable") writeFileSync(file, "{");
     else rmSync(file);
     writeFileSync(logFile, "");
@@ -624,6 +650,168 @@ describe("a session Rex restored after a server restart (D6, plan R1)", () => {
   });
 });
 
+describe("relaunch of a session Rex restored (D6, plan R3-R7)", () => {
+  const ZSH = { pid: 4242, name: "zsh", argv0: "-zsh" };
+  type Identity = { sessionId: string; rootBlockId: string; blocks: Array<{ name: string; blockId: string }> };
+  const recorded = (project: string) => JSON.parse(readFileSync(join(statusDir, `${project}.json`), "utf8")) as { launchId: string; startedAt: string; rex: Identity };
+  const launchFiles = (project: string) => readdirSync(join(statusDir, `${project}.launches`)).sort();
+  const status = () => spawnSync(process.execPath, [cliBuild("production"), "status", "--once"], { cwd: home, env: env(), encoding: "utf8", input: "", timeout: 30_000 });
+
+  /** Launch, then what a Rex server restart leaves: the receipts stay, no markers, each pane a fresh shell (`foregrounds`). */
+  function restore(project: string, foregrounds: Record<string, { pid: number; name: string; argv0?: string }> = {}): { launchId: string; rex: Identity } {
+    mkdirSync(projectDir(project), { recursive: true });
+    const launched = summon(project);
+    expect(launched.status, launched.stderr).toBe(0);
+    const { launchId, rex } = recorded(project);
+    for (const block of rex.blocks) writeFileSync(join(statusDir, `${project}.launches`, `${launchId}.pane.${block.name}`), `${rex.sessionId}\n${block.blockId}\n`);
+    const state = readState();
+    writeState({ ...state, foregrounds: Object.fromEntries(rex.blocks.map((block) => [block.blockId, foregrounds[block.name] ?? ZSH])), writes: [] });
+    writeFileSync(logFile, "");
+    expect(status().stdout.split("\n").find((line) => line.includes(project))).toContain("restored");
+    writeFileSync(logFile, "");
+    return { launchId, rex };
+  }
+
+  it("summon <p> types one short line per shell pane, root first, creates no session and records the new launch; the earlier launch's files go", () => {
+    const before = restore("lambda");
+    const run = summon("lambda");
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toContain("Workspace [lambda] restarted in its restored Rex session.");
+    expect(opsOf(rexCalls())).not.toContain("api call session.create");
+    expect(readState().sessions.filter((s) => s.label === "lambda")).toHaveLength(1);
+    const after = recorded("lambda");
+    expect(after.launchId).not.toBe(before.launchId);
+    expect(after.rex.sessionId).toBe(before.rex.sessionId);
+    expect(after.rex.blocks).toEqual(before.rex.blocks);
+    const writes = readState().writes!;
+    expect(writes.map((w) => w.block)).toEqual([before.rex.rootBlockId, ...before.rex.blocks.filter((b) => b.blockId !== before.rex.rootBlockId).map((b) => b.blockId)]);
+    for (const [i, write] of writes.entries()) {
+      const pane = before.rex.blocks.find((b) => b.blockId === write.block)!.name;
+      const setup = join(statusDir, "lambda.launches", `${after.launchId}.setup.${pane}`);
+      expect(write.data).toBe(`\u0015 [ -r '${setup}' ] && . '${setup}'\n`);
+      // The fake runs no shell: the setup file waits, 0600, holding the pane's startup (the root one the bootstrap).
+      expect(statSync(setup).mode & 0o777).toBe(0o600);
+      expect(readFileSync(setup, "utf8").includes(`${after.launchId}.pid`)).toBe(i === 0);
+      expect(readFileSync(setup, "utf8")).toContain("eval 'sleep 300'");
+    }
+    // R3: the earlier launch's manifest and receipts are gone; the session is untouched.
+    expect(launchFiles("lambda").filter((name) => name.startsWith(before.launchId))).toEqual([]);
+    expect(launchFiles("lambda")).toContain(`${after.launchId}.json`);
+    // Until the root shell runs the line, the new launch reads active (no receipt yet), as a fresh launch does.
+    expect(status().stdout.split("\n").find((line) => line.includes("lambda"))).toContain("active");
+    markRunning("lambda");
+    expect(status().stdout.split("\n").find((line) => line.includes("lambda"))).toContain("active");
+  });
+
+  it("refuses with exit 2 when the root pane runs a program, and types nothing", () => {
+    const before = restore("mu", { editor: { pid: 4243, name: "claude" } });
+    const run = summon("mu");
+    expect(run.status, run.stderr).toBe(2);
+    expect(run.stderr).toContain("Workspace [mu] was restored by Rex, but its root pane runs claude. Close that program and retry, or run summon mu --new-window.");
+    expect(readState().writes).toEqual([]);
+    expect(recorded("mu").launchId).toBe(before.launchId);
+    expect(launchFiles("mu").filter((name) => !name.startsWith(before.launchId))).toEqual([]);
+    // After the program ends, the relaunch goes on.
+    writeState({ ...readState(), foregrounds: Object.fromEntries(before.rex.blocks.map((b) => [b.blockId, ZSH])) });
+    const retry = summon("mu");
+    expect(retry.status, retry.stderr).toBe(0);
+    expect(readState().writes!.map((w) => w.block)[0]).toBe(before.rex.rootBlockId);
+  });
+
+  it("leaves a pane that runs a program as it is and names it", () => {
+    const before = restore("nu", { sidebar: { pid: 4244, name: "claude" } });
+    const run = summon("nu");
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stderr).toContain("left as is: sidebar runs claude");
+    expect(readState().writes!.map((w) => w.block)).toEqual([before.rex.rootBlockId]);
+  });
+
+  it("a failed write to the root pane is an error; the record and the earlier files stay, no file of the new launch is left", () => {
+    const before = restore("xi");
+    writeState({ ...readState(), writeFail: [before.rex.rootBlockId] });
+    const filesBefore = launchFiles("xi");
+    const run = summon("xi");
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("could not restart [xi] in its restored Rex session");
+    expect(recorded("xi").launchId).toBe(before.launchId);
+    expect(launchFiles("xi")).toEqual(filesBefore);
+  });
+
+  it("a root write whose outcome is unknown keeps the new launch's files and says how on; a retry restarts it", () => {
+    const before = restore("upsilon");
+    writeState({ ...readState(), writeUnknown: [before.rex.rootBlockId] });
+    const run = summon("upsilon");
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("could not confirm the restart of [upsilon] in its restored Rex session");
+    expect(run.stderr).toContain("the next summon status adopts it");
+    expect(recorded("upsilon").launchId).toBe(before.launchId);
+    const kept = launchFiles("upsilon").filter((name) => !name.startsWith(before.launchId));
+    expect(kept.some((name) => name.endsWith(".json"))).toBe(true);
+    expect(kept.some((name) => name.includes(".setup."))).toBe(true);
+    // The line never arrived: the record still reads restored, and a retry restarts it.
+    writeState({ ...readState(), writeUnknown: [] });
+    const retry = summon("upsilon");
+    expect(retry.status, retry.stderr).toBe(0);
+    expect(retry.stdout).toContain("Workspace [upsilon] restarted in its restored Rex session.");
+    expect(recorded("upsilon").launchId).not.toBe(before.launchId);
+  });
+
+  it("interrupted after the root write: the next status read adopts the new launch once its root shell ran the line", () => {
+    const before = restore("omicron");
+    writeState({ ...readState(), interruptDuring: "block.write" });
+    const run = summon("omicron");
+    expect(run.signal, run.stderr).toBe("SIGINT");
+    expect(recorded("omicron").launchId).toBe(before.launchId);
+    const manifest = launchFiles("omicron").find((name) => name.endsWith(".json") && !name.startsWith(before.launchId))!;
+    const next = manifest.replace(/\.json$/, "");
+    // What the root shell does with the typed line: markers, then its receipt.
+    const launches = join(statusDir, "omicron.launches");
+    writeFileSync(join(launches, `${next}.pid`), `${process.pid}\n`);
+    writeFileSync(join(launches, `${next}.active`), `${next}\n`);
+    writeFileSync(join(launches, `${next}.pane.editor`), `${before.rex.sessionId}\n${before.rex.rootBlockId}\n`);
+    writeState({ ...readState(), interruptDuring: undefined });
+    const adopted = status();
+    expect(adopted.status, adopted.stderr).toBe(0);
+    expect(recorded("omicron").launchId).toBe(next);
+    expect(recorded("omicron").rex.sessionId).toBe(before.rex.sessionId);
+    expect(adopted.stdout.split("\n").find((line) => line.includes("omicron"))).toContain("active");
+    // The earlier launch of the same session is a leftover now, never an extra session to kill.
+    const later = status();
+    expect(later.stdout + later.stderr).not.toContain("rex kill");
+    expect(launchFiles("omicron").filter((name) => name.startsWith(before.launchId))).toEqual([]);
+  });
+
+  it("summon open <p> on a restored row relaunches; the dry run previews the restart and writes nothing", () => {
+    const before = restore("pi", { sidebar: { pid: 4245, name: "claude" } });
+    const flags = ["--editor", "sleep 300", "--sidebar", "sleep 300", "--layout", "minimal"];
+    const cli = (...args: string[]) => spawnSync(process.execPath, [cliBuild("production"), ...args], { cwd: home, env: env(), encoding: "utf8", input: "", timeout: 30_000 });
+    const open = (...args: string[]) => cli("open", "pi", ...flags, ...args);
+    expect(cli("add", "pi", projectDir("pi")).status).toBe(0);
+    writeFileSync(logFile, "");
+    const filesBefore = launchFiles("pi");
+    const preview = open("--dry-run");
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(preview.stdout).toContain(`-- Restart: Rex session ${before.rex.sessionId} (restored); restarts editor; leaves sidebar (claude)`);
+    expect(preview.stdout).not.toContain('"initial_windows":');
+    expect(readState().writes).toEqual([]);
+    expect(launchFiles("pi")).toEqual(filesBefore);
+    expect(opsOf(rexCalls()).filter((op) => !["ls", "api call session.view", "block call", "api call client.list", "whoami"].includes(op))).toEqual([]);
+    const real = open();
+    expect(real.status, real.stderr).toBe(0);
+    expect(real.stdout).toContain("Workspace [pi] restarted in its restored Rex session.");
+    expect(recorded("pi").launchId).not.toBe(before.launchId);
+  });
+
+  it("--new-window still makes a fresh session and names the restored one it keeps", () => {
+    const before = restore("rho");
+    const run = summon("rho", "--new-window");
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stderr).toContain(`the earlier [rho] session ${before.rex.sessionId} stays open`);
+    expect(readState().writes).toEqual([]);
+    expect(readState().sessions.filter((s) => s.label === "rho")).toHaveLength(2);
+  });
+});
+
 describe("Rex background panes through the built CLI and the fake rex (plan Phase 1)", () => {
   it("floats and minimizes the pane between the create and the app selection, then says so", async () => {
     writeBackgroundLayout(home);
@@ -669,6 +857,7 @@ describe("Rex background panes through the built CLI and the fake rex (plan Phas
     const manifest = JSON.parse(readFileSync(join(launches, manifestName), "utf8")) as { launchId: string; paneOrder: string[]; minimize?: string[] };
     expect(manifest.minimize).toEqual(["server"]);
     manifest.paneOrder.forEach((pane, i) => writeFileSync(join(launches, `${manifest.launchId}.pane.${pane}`), `${session.session_id}\n${session.windows[0]!.blocks[i]}\n`));
+    bootstrapped(launches, manifest.launchId);
 
     writeState({ ...readState(), createMode: undefined } as FakeState);
     const firstLaunch = rexCalls();

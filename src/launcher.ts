@@ -188,7 +188,7 @@ function planWorkspace(
 /** The status record of a launch, in the key order on disk; each backend's record keeps only its own identity (AR-L2). */
 function launchRecord(fields: Pick<WorkspaceStatus, "project" | "directory" | "pid" | "startedAt" | "layout" | "panes">, launchId: string, launched: BackendLaunchResult): WorkspaceStatus {
   return launched.backend === "rex"
-    ? { ...fields, source: "summon", version: 1, launchId, backend: "rex", ...(launched.rex ? { rex: launched.rex } : {}) }
+    ? { ...fields, ...(launched.panes ? { panes: launched.panes } : {}), source: "summon", version: 1, launchId, backend: "rex", ...(launched.rex ? { rex: launched.rex } : {}) }
     : { ...fields, ...(launched.native ? { native: launched.native } : {}), source: "summon", version: 1, launchId, backend: "ghostty" };
 }
 
@@ -424,7 +424,7 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
   // BE-L1: a backend may serialize creation and publication per project (Rex), after every prompt and on-start; under
   // its lock it can find that a concurrent launch won and switch to that workspace instead.
   const decision: LaunchDecision = backend.exclusiveLaunch
-    ? await backend.exclusiveLaunch(projectName, targetDir, createAndPublish)
+    ? await backend.exclusiveLaunch(projectName, targetDir, createAndPublish, launchId)
     : (await createAndPublish(), { kind: "proceed" });
   if (decision.kind === "refused") {
     fail(decision.reason);

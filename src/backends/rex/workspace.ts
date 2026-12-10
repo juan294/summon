@@ -14,7 +14,7 @@ import type { LaunchLockHold } from "./launch.js";
 import { endRexLaunch } from "./reconcile.js";
 import { requireRexBinary, rexBinaryPath, rexCommandGate } from "./read.js";
 import type { RexCommandGate } from "./read.js";
-import { isLiveState, unverifiedMessage } from "../../status-record.js";
+import { isLiveState, readStatusRecord, unverifiedMessage } from "../../status-record.js";
 import { launchArtifactFiles, launchArtifactPaths, launchFileList, listLaunchManifests } from "../../launch-identity.js";
 import type { LaunchManifest } from "../../launch-identity.js";
 import type { ResolvedStatus } from "../../status.js";
@@ -133,7 +133,7 @@ function closeRex(project: string, record: Parameters<WorkspaceBackend["close"]>
 }
 
 /** `--orphans`: what to say and do about one launch that is not the current record's (one `ls` per server). */
-function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | null, binary: string, listings: SessionListings, lock: () => LaunchLockHold): string {
+function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | null, binary: string, listings: SessionListings, lock: () => LaunchLockHold, recordedSession?: string): string {
   const id = manifest.launchId;
   const paths = launchArtifactPaths(project, id);
   const rootName = manifest.paneOrder[0];
@@ -171,6 +171,8 @@ function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | n
   if (fate.kind === "in-progress") return `${where}: ${leftForLock(`[${project}]`, fate.hold)}.`;
   if (fate.kind === "gone") return removed("its Rex session is gone");
   if (fate.kind === "unreadable") return `${where}: session could not be read (${fate.reason}); left in place.`;
+  // D6 (R3): the current record's session itself, restarted by a later launch: this launch's files are left over.
+  if (recordedSession === root.sessionId) return removed(`Summon restarted its Rex session ${root.sessionId} (now launch ${gen ?? "unknown"})`);
   const blocks = viewBlockIds(fate.view).size;
   if (blocks > 0) return `${where}: Rex session ${root.sessionId} still has ${blocks} block${blocks === 1 ? "" : "s"}; close it yourself with: rex -S ${shellQuote(manifest.server)} kill ${root.sessionId}`;
   const killed = cli.call("kill", ["kill", root.sessionId], { timeoutMs: 10_000 });
@@ -237,10 +239,13 @@ export const RexWorkspace: WorkspaceBackend = {
     // WB L2 / BE-M1: the project's launch lock is read at most once for the whole review.
     const lock = launchLockOnce(project);
     let reviewed = 0;
+    // D6: the session the current record names; a launch of the same session is a leftover of a relaunch, never an extra session.
+    const record = readStatusRecord(project);
+    const recordedSession = record?.launchId === current ? record?.rex?.sessionId : undefined;
     for (const manifest of listLaunchManifests(project)) {
       if (manifest.launchId === current) continue;
       reviewed += 1;
-      out(reviewOrphan(project, manifest, current, binary, listings, lock));
+      out(reviewOrphan(project, manifest, current, binary, listings, lock, recordedSession));
     }
     return reviewed;
   },

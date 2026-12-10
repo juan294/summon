@@ -89,6 +89,7 @@ src/
       layout.ts         buildSessionCreateRequest: LayoutPlan/TreeLayoutPlan -> session.create request, pane order, block labels, the panes to minimize (pure)
       app.ts            App client listing and choice (P7), selectInApp, waitForAppClient, openRexApp
       launch.ts         createWorkspace (manifest first, token wait, adoption), adoptOrphans (P13), showWorkspace, maybeSwitchToExisting (P2)
+      relaunch.ts       D6: restart a restored session in place (planRelaunch R5 check, relaunchRestored: setup files + one typed line per shell pane, endPreviousLaunch, dry-run preview)
       minimize.ts       The background-pane pass: minimizePanes (float_block, set_layer_state; view as truth, bounded, never fails a launch), floatBounds; re-exported by launch.ts
       status.ts         sessionState (four-state table P10), recordedSessionState (restored, D6), focusRex, inspectRex, titleRex, program status (OSC 7501)
       read.ts           The Rex half of a status read: resolveRexStatus, adoptUnrecordedRex, rex binary memo, rexCommandGate

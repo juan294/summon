@@ -759,7 +759,8 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     cleanup();
     // On the normal screen, after leaving the alternate one, so it stays visible during the handoff (FE-L2).
     if (visible) process.stdout.write(`Opening ${escapeControlChars(selected.name)}...\n`);
-    const isActive = isLiveState(selected.state);
+    // D6: a restored workspace launches, so its commands restart in the restored session; it is never only focused.
+    const isActive = isRunningState(selected.state);
     try {
       // Plan P10: an unknown workspace is never launched over or focused; the reason is shown.
       if (selected.state === "unknown") throw new Error(unverifiedMessage(selected.name, selected.reason, selected.cause ?? "other"));

@@ -56,6 +56,8 @@ export interface LaunchArtifactPaths {
   setup: string;
   /** Per-pane `<session ID>\n<REX_BLOCK>\n` file and its atomic-publication temp name. */
   pane(name: string): { file: string; tmp: string };
+  /** D6 (Rex relaunch): a restored pane's setup script, written 0600 by the relaunch, removed by its own first line. */
+  paneSetup(name: string): string;
 }
 
 /** Directory holding every per-launch artifact of a project; path-confined to STATUS_DIR. */
@@ -76,12 +78,15 @@ export function launchArtifactPaths(project: string, launchId: string): LaunchAr
       const file = confinedPath(dir, `${launchId}.pane.${name}`, "pane");
       return { file, tmp: `${file}.tmp` };
     },
+    paneSetup(name: string) {
+      return confinedPath(dir, `${launchId}.setup.${name}`, "pane setup");
+    },
   };
 }
 
 /** The files a launch generation may own, grouped by what they prove (see `removeLaunchFileSet`). */
 export interface LaunchFileSet {
-  /** The liveness sidecars (pid, active marker) and the Ghostty setup script. */
+  /** The liveness sidecars (pid, active marker) and the setup scripts (Ghostty root pane, Rex relaunch panes). */
   liveness: string[];
   /** Rex pane files and their temp names, except the root pane's file. */
   panes: string[];
@@ -99,7 +104,7 @@ export function launchArtifactFiles(project: string, launchId: string, paneOrder
   const paths = launchArtifactPaths(project, launchId);
   const [rootName] = paneOrder;
   return {
-    liveness: [paths.pid, paths.active, paths.setup],
+    liveness: [paths.pid, paths.active, paths.setup, ...paneOrder.map((name) => paths.paneSetup(name))],
     panes: paneOrder.flatMap((name, i) => (i === 0 ? [paths.pane(name).tmp] : [paths.pane(name).file, paths.pane(name).tmp])),
     manifest: paths.manifest,
     token: rootName === undefined ? undefined : paths.pane(rootName).file,
@@ -346,7 +351,7 @@ export function ghosttyRootSetup(input: {
   const { projectName: project, launchId } = input;
   const fish = isFishShell(input.loginShell ?? resolveLoginShell());
   return [
-    `rm -f ${shellQuote(typedPath(launchArtifactPaths(project, launchId).setup), fish)}`,
+    removeSetupLine(launchArtifactPaths(project, launchId).setup, fish),
     ...buildEnvVarsList(input.starshipConfigPath, input.envVars, project).map((envVar) => exportLine(envVar, fish)),
     bootstrapLine(project, launchId, fish),
     cleanupTrapLine(project, launchId, { onStop: input.onStop, targetDir: input.targetDir, layout: input.layoutLabel, fish }),
@@ -360,23 +365,62 @@ export function ghosttyRootSetup(input: {
  * by an interrupted launch (which removed the file) prints nothing instead of a "no such file" error.
  */
 export function rootSetupLine(project: string, launchId: string, fish = false): string {
-  const path = typedPath(launchArtifactPaths(project, launchId).setup);
+  return sourceSetupLine(launchArtifactPaths(project, launchId).setup, fish);
+}
+
+/** The fixed line that sources a setup script when it is readable (Ghostty root pane, Rex relaunch panes). */
+/** The first line of a setup script: it removes itself before anything else runs. */
+export function removeSetupLine(setupPath: string, fish: boolean): string {
+  return `rm -f ${shellQuote(typedPath(setupPath), fish)}`;
+}
+
+function sourceSetupLine(setupPath: string, fish: boolean): string {
+  const path = typedPath(setupPath);
   return fish
     ? ` test -r ${shellQuote(path, true)}; and source ${shellQuote(path, true)}`
     : ` [ -r ${shellQuote(path)} ] && . ${shellQuote(path)}`;
 }
 
-/** Write the root pane's setup script, readable by its owner only, in the launch directory (mode 700). */
-export function writeRootSetup(project: string, launchId: string, content: string): void {
+/** D6: the line that sources a restored pane's setup script (`rootSetupLine` for any pane of a Rex relaunch). */
+function paneSetupLine(project: string, launchId: string, paneName: string, fish = false): string {
+  assertPaneName(paneName);
+  return sourceSetupLine(launchArtifactPaths(project, launchId).paneSetup(paneName), fish);
+}
+
+/**
+ * D6: what a relaunch types into a restored pane through `block call write`: Ctrl+U first (it clears a half-typed line
+ * in zsh, bash and fish), then the source line and Enter. It holds no environment value and no pane command.
+ */
+export function paneSetupInput(project: string, launchId: string, paneName: string, fish = false): string {
+  return "\u0015" + paneSetupLine(project, launchId, paneName, fish) + "\n";
+}
+
+/** Write a launch's script readable by its owner only, in the launch directory (mode 700). */
+function writeSetupFile(project: string, launchId: string, file: string, content: string): void {
   const paths = launchArtifactPaths(project, launchId);
   mkdirSync(paths.dir, { recursive: true, mode: 0o700 });
   chmodSync(paths.dir, 0o700);
-  atomicWrite(paths.setup, content, { mode: 0o600 });
+  atomicWrite(file, content, { mode: 0o600 });
+}
+
+/** Write the root pane's setup script, readable by its owner only, in the launch directory (mode 700). */
+export function writeRootSetup(project: string, launchId: string, content: string): void {
+  writeSetupFile(project, launchId, launchArtifactPaths(project, launchId).setup, content);
 }
 
 /** Remove a setup script the root pane never ran (failed launch); a missing file is fine. */
 export function removeRootSetup(project: string, launchId: string): void {
   rmSync(launchArtifactPaths(project, launchId).setup, { force: true });
+}
+
+/** D6: write a restored pane's setup script (0600, launch directory 700). */
+export function writePaneSetup(project: string, launchId: string, paneName: string, content: string): void {
+  writeSetupFile(project, launchId, launchArtifactPaths(project, launchId).paneSetup(paneName), content);
+}
+
+/** D6: remove the setup scripts of panes that never ran them (failed relaunch); a missing file is fine. */
+export function removePaneSetup(project: string, launchId: string, paneName: string): void {
+  rmSync(launchArtifactPaths(project, launchId).paneSetup(paneName), { force: true });
 }
 
 // --- Launch manifest (Rex only; written before session.create, P13) ---

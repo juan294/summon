@@ -1779,6 +1779,18 @@ describe("handoff on the four states (plan P10, Phase 4)", () => {
     expect(shown).not.toContain("Cancelled");
   });
 
+  it("D6: Enter on a restored row launches it (the launch restarts its commands in place); it never only focuses it", async () => {
+    listProjects.mockReturnValue([["myapp", "/tmp/myapp"]]);
+    readAllStatuses.mockReturnValue([makeResolvedStatus({ project: "myapp", state: "restored", uptime: 1000, reason: "restored by Rex after a server restart; run summon myapp to restart its commands" })]);
+    mockLaunch.mockClear();
+    mockFocusWorkspace.mockClear();
+    const monitorPromise = runMonitor();
+    process.stdin.emit("data", Buffer.from("\r"));
+    await monitorPromise;
+    expect(mockLaunch).toHaveBeenCalledWith("/tmp/myapp", undefined, { projectName: "myapp" });
+    expect(mockFocusWorkspace).not.toHaveBeenCalled();
+  });
+
   it("Enter on an unknown row shows the reason and neither launches nor focuses", async () => {
     listProjects.mockReturnValue([["myapp", "/tmp/myapp"]]);
     readAllStatuses.mockReturnValue([makeResolvedStatus({ project: "myapp", state: "unknown", uptime: null, reason: "server unreachable" })]);

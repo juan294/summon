@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - After a Rex server restart brings a workspace session back with fresh shells, `summon status`, the monitor, the `summon open` picker, the briefing and `summon inspect` now show it as `restored`, with the hint `run summon <project> to restart its commands`, instead of `active`, and no longer count it as active. `summon ports` reads no live ports for it and says why, and `summon clean` refuses it as a live session.
+- `summon <project>` on a `restored` Rex workspace now restarts its pane commands in the restored session's panes instead of switching to the idle shells, so no second session is made. Panes that run a program are left as they are and named; when the root pane runs a program the launch refuses with exit 2 and says how to retry. `summon open`, the monitor's Enter key and `--dry-run` follow the same decision.
 
 ### Fixed
 

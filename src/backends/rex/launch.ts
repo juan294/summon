@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
 import type { LaunchArtifactPaths, LaunchManifest } from "../../launch-identity.js";
 import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
@@ -21,6 +21,8 @@ import type { RexBlockIdentity, RexFailure } from "./types.js";
 import type { SessionCreateRequest } from "./layout.js";
 import { minimizePanes, minimizePanesForLaunch } from "./minimize.js";
 import type { MinimizeTarget } from "./minimize.js";
+import { planRelaunch } from "./relaunch.js";
+import type { RelaunchTarget } from "./relaunch.js";
 
 // The background-pane pass lives in minimize.ts; its entry points are part of this module's surface (the launch and adoption call it).
 export { floatBounds, minimizePanes } from "./minimize.js";
@@ -435,10 +437,10 @@ interface PendingMinimize {
 /** One earlier launch's fate in PASS 1 (`planAdoption`). */
 export type Decision =
   | { kind: "report"; notice: string }
-  | { kind: "remove"; manifest: LaunchManifest }
+  | { kind: "remove"; manifest: LaunchManifest; restarted?: true }
   | AdoptDecision;
 
-type AdoptDecision = { kind: "adopt"; manifest: LaunchManifest; record: WorkspaceStatus; sessionId: string } & PendingMinimize;
+type AdoptDecision = { kind: "adopt"; manifest: LaunchManifest; record: WorkspaceStatus; sessionId: string; notRestarted?: string[] } & PendingMinimize;
 
 export type OrphanRemoval = { outcome: "superseded" } | ({ outcome: "removed" } & LaunchRemoval);
 
@@ -636,6 +638,8 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
 
   // PASS 1: the current record.
   let live = false;
+  /** D6: the current record's Rex session, and whether Rex restored it after a server restart (R3). */
+  let recorded: { sessionId: string; restored: boolean } | undefined;
   if (current) {
     if (current.backend === "rex") {
       // A Rex record whose identity was discarded cannot be verified (and must never reach the Ghostty resolver, which reads Rex records through this function).
@@ -645,6 +649,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
       if (state.state === "unknown") return settled(plain([`${project} could not be verified on ${current.rex.server}: ${state.reason ?? "unknown"}; nothing adopted or removed`]));
       // A remaining block may belong to an unmapped pane. No adoption path can replace this record yet.
       live = isLiveState(state.state) || hasUnverifiedLiveBlocks(current, state.reason);
+      recorded = { sessionId: current.rex.sessionId, restored: state.state === "restored" };
     } else {
       const state = deps.ghosttyState(project);
       if (state === "unknown") return settled(plain([`${project} could not be verified; nothing adopted or removed`]));
@@ -682,7 +687,11 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     if (fate.kind === "in-progress") { if (fate.hold.kind === "unreadable") report(`earlier launch ${id} of ${project}: ${leftForLock(project, fate.hold)}`); continue; }
     if (fate.kind === "gone") { decisions.push({ kind: "remove", manifest }); continue; }
     if (mapping.foreign.length > 0) { report(`earlier launch ${id} of ${project} has pane files that do not belong to its session (${mapping.foreign.join(", ")}); ${CLEAN_HINT}`, false); continue; }
-    if (live) { if (!announced.has(id)) report(extraSessionNotice(project, root.sessionId, id)); continue; }
+    // D6 (R3): a launch of the recorded session itself is a relaunch of it. Interrupted before it published (the
+    // record still reads restored), it is adopted; once a later launch of that session is the record, its files are left over.
+    const sameSession = recorded?.sessionId === root.sessionId;
+    if (sameSession && recorded?.restored === false) { decisions.push({ kind: "remove", manifest, restarted: true }); continue; }
+    if (!sameSession && live) { if (!announced.has(id)) report(extraSessionNotice(project, root.sessionId, id)); continue; }
     const window = windowFor(fate.view, project, root.blockId);
     if (!window) { report(`earlier launch ${id} of ${project} left an empty Rex session ${root.sessionId}; rex kill ${root.sessionId} closes it`); continue; }
     const hostId = hostIdOf(fate.view, cli);
@@ -708,7 +717,9 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
       if (pane) minimize.push({ name, blockId: pane });
       else unconfirmed.push(name);
     }
-    decisions.push({ kind: "adopt", manifest, record, sessionId: root.sessionId, server: manifest.server, minimize, unconfirmed });
+    // An interrupted relaunch typed into its root pane only: a pane whose setup file is still there never ran its line.
+    const notRestarted = sameSession ? manifest.paneOrder.filter((name) => !mapping.blocks.has(name) && existsSync(paths.paneSetup(name))) : [];
+    decisions.push({ kind: "adopt", manifest, record, sessionId: root.sessionId, server: manifest.server, minimize, unconfirmed, ...(notRestarted.length > 0 ? { notRestarted } : {}) });
   }
 
   const reports = decisions.filter((d): d is Extract<Decision, { kind: "report" }> => d.kind === "report").map((d) => d.notice);
@@ -791,14 +802,15 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
   for (const decision of decisions) {
     if (decision.kind === "report") { notices.push({ text: decision.notice }); continue; }
     if (decision.kind === "remove") {
+      const why = decision.restarted ? "Summon restarted its Rex session" : "its Rex session is gone";
       const removal = steps.remove(decision.manifest, expected);
       if (removal.outcome === "superseded") { notices.push(superseded()); return { notices }; }
       if (removal.failures.length === 0) {
         acted = true;
         // Housekeeping after a session ended outside Summon (D1 routine); its failure below is for the user to read.
-        notices.push({ text: `removed the files of earlier launch ${decision.manifest.launchId} (its Rex session is gone)`, routine: true });
+        notices.push({ text: `removed the files of earlier launch ${decision.manifest.launchId} (${why})`, routine: true });
       } else {
-        notices.push({ text: `could not remove the files of earlier launch ${decision.manifest.launchId} (its Rex session is gone): ${strandedLine(removal) ?? `${removal.failures[0]}; ${CLEAN_HINT}`}` });
+        notices.push({ text: `could not remove the files of earlier launch ${decision.manifest.launchId} (${why}): ${strandedLine(removal) ?? `${removal.failures[0]}; ${CLEAN_HINT}`}` });
       }
       continue;
     }
@@ -810,6 +822,7 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
     expected = { launchId: decision.manifest.launchId };
     acted = true;
     notices.push({ text: `adopted earlier launch ${decision.manifest.launchId} of ${project} (Rex session ${decision.sessionId})` });
+    if (decision.notRestarted) notices.push({ text: `its restart was interrupted: ${decision.notRestarted.join(", ")} did not restart; summon ${project} --new-window starts the full layout` });
     // A launch whose answer was lost left its background panes tiled: finish the job once. A pane that floats already is left alone (D9).
     notices.push(...plain(decision.unconfirmed.map((name) => `pane ${name} stays in the layout as a normal split (its block was not confirmed)`)));
     if (decision.minimize.length > 0) notices.push(...plain(steps.minimize(decision)));
@@ -846,7 +859,8 @@ function hasUnverifiedLiveBlocks(record: WorkspaceStatus, reason: string | undef
   return reason === NO_LIVE_PANES && unverifiedPanes(record) > 0;
 }
 
-export type SwitchDecision = import("../port.js").LaunchDecision;
+/** The P2 decision; `relaunch` (D6) is the Rex backend's own: it carries what the decision found, and the port sees `proceed`. */
+export type SwitchDecision = import("../port.js").LaunchDecision | { kind: "relaunch"; target: RelaunchTarget };
 
 export interface SwitchDeps {
   targetDir: string;
@@ -936,11 +950,16 @@ export function maybeSwitchToExisting(project: string, newWindow: boolean, deps:
   const cli = deps.cliFor(identity.server);
   // Another launch can publish this record after adoption first listed the server.
   const listed = deps.listings && listingAfterRead(deps.listings, cli, identity.sessionId);
-  // D6: a restored session still counts as running here; Phase 3 relaunches its commands.
   const state = recordedSessionState(cli, { rex: identity, launchId: record.launchId }, project, listed);
   if (state.state === "unknown") return { kind: "refused", reason: `${project} is recorded in Rex but could not be verified on ${identity.server}: ${state.reason ?? "unknown"}. Open the Rex app and retry, or run summon doctor.` };
   if (state.state === "stopped" && (sameDirectory || !hasUnverifiedLiveBlocks(record, state.reason))) return { kind: "proceed" };
   if (!sameDirectory) return { kind: "refused", reason: conflict() };
+  // D6 (R5, R6): a restored session is restarted in place, never replaced; a root pane that runs a program refuses.
+  if (state.state === "restored") {
+    const planned = planRelaunch(cli, { ...record, rex: identity });
+    if (!planned.ok) return { kind: "refused", reason: planned.reason };
+    return { kind: "relaunch", target: planned.target };
+  }
   // R2 K2: a dry run shows, focuses and selects nothing; the launcher prints the preview. R2-S2: it lists the app
   // clients as the real show does (a read), so it previews the real outcome when none is connected.
   if (deps.dryRun) {

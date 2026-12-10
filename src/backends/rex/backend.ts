@@ -16,8 +16,10 @@ import { createRexCli, probeWhoami } from "./cli.js";
 import type { RexCli } from "./cli.js";
 import { discoverRexApp, openRexApp } from "./app.js";
 import { buildSessionCreateRequest } from "./layout.js";
-import { adoptDeps, adoptOrphansForLaunch, createWorkspace, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace } from "./launch.js";
-import type { CreateContext, LaunchOutcome } from "./launch.js";
+import { adoptDeps, adoptOrphansForLaunch, createWorkspace, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace, showWorkspace } from "./launch.js";
+import { endPreviousLaunch, paneSetupScriptsPreview, relaunchPreview, relaunchRestored } from "./relaunch.js";
+import type { RelaunchTarget } from "./relaunch.js";
+import type { CreateContext, LaunchOutcome, SwitchDecision } from "./launch.js";
 import { sessionListings } from "./status.js";
 import type { SessionListings } from "./status.js";
 import { closeLauncherTabAfterRexLaunch, startLauncherTabWatch } from "./launcher-tab.js";
@@ -138,6 +140,13 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
   const newWindow = deps.newWindow === true;
   /** The record generation `beforeLaunch` decided on (BE-L1); `undefined` until it ran. */
   let decidedOn: string | null | undefined;
+  /** D6: set by a `relaunch` decision (the restored record and its panes' programs); the launch step then restarts it. */
+  let relaunch: RelaunchTarget | undefined;
+  /** The port's view of a decision: a relaunch is a launch (`proceed`) whose target this backend keeps. */
+  const settle = (decision: SwitchDecision): LaunchDecision => {
+    relaunch = decision.kind === "relaunch" ? decision.target : undefined;
+    return decision.kind === "relaunch" ? { kind: "proceed" } : decision;
+  };
 
   /** The `session.create` input for a planned layout (a real launch and the dry run build it the same way). */
   function requestInput(layout: PlannedLayout, ctx: BackendLaunchContext, starshipConfigPath: string | null) {
@@ -154,8 +163,28 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     };
   }
 
+  /**
+   * D6 (R3, R7): restart the pane commands in the restored session the decision under the launch lock found, then show
+   * it as a switch does. The launcher publishes the record with the new launch id; `exclusiveLaunch` then ends the
+   * previous launch's files.
+   */
+  async function relaunchRex(target: RelaunchTarget, layout: PlannedLayout, ctx: BackendLaunchContext, panes: string[]): Promise<BackendLaunchResult> {
+    const project = ctx.projectName;
+    const cli = serverCli(target.record.rex.server);
+    for (const message of ctx.paneBackgroundWarnings ?? []) warn(message);
+    const progress = transientLine();
+    progress.show(`Summoning ${project}… restarting its restored Rex session`);
+    const result = await relaunchRestored(cli, target, requestInput(layout, ctx, ctx.resolveStarship()), panes).finally(() => progress.clear());
+    for (const line of result.notices) note(line);
+    const shown = showWorkspace(cli, { ...target.record, rex: result.identity }, [], deps.callerSession);
+    if (!shown.shown) note(`Restarted in Rex but could not show it (${shown.reason}); pick [${project}] in Rex or run summon open ${project}`);
+    out(`${sym.ok} Workspace [${project}] restarted in its restored Rex session.`);
+    return { backend: "rex", rex: result.identity, panes: result.panes };
+  }
+
   async function launchRex(layout: PlannedLayout, ctx: BackendLaunchContext): Promise<BackendLaunchResult> {
     const panes = layout.kind === "tree" ? [...layout.plan.leaves] : traditionalPaneNames(layout.plan);
+    if (relaunch) return relaunchRex(relaunch, layout, ctx, panes);
     const cli = serverCli(context.server);
     const create = deps.createWorkspace ?? createWorkspace;
     const app = deps.app ?? { discover: discoverRexApp, open: openRexApp };
@@ -244,7 +273,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
         const adoption = previewAdoptionForLaunch(project, adoptDeps(context.rexBinary, listings), targetDir);
         if (adoption.refusal) return { kind: "refused", reason: adoption.refusal };
         for (const text of adoption.notices) realRunReports(text);
-        return lockDecision(project, maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings, dryRun: true, record: adoption.record }), true);
+        return lockDecision(project, settle(maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings, dryRun: true, record: adoption.record })), true);
       }
       startLauncherTabWatch(context);
       const listings = sessionListings();
@@ -259,7 +288,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
       if (adopted.refusal) return { kind: "refused", reason: adopted.refusal };
       for (const notice of adopted.notices) note(notice.text, { routine: notice.routine === true });
       decidedOn = readStatusRecord(project)?.launchId ?? null;
-      return lockDecision(project, maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings }), false);
+      return lockDecision(project, settle(maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings })), false);
     },
 
     /**
@@ -267,13 +296,19 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
      * it is made again only when the record changed since (another launch published meanwhile, or nothing was decided),
      * so a second concurrent launch switches to the first one's workspace instead of creating a second session.
      */
-    async exclusiveLaunch(project: string, targetDir: string, create: () => Promise<void>): Promise<LaunchDecision> {
+    async exclusiveLaunch(project: string, targetDir: string, create: () => Promise<void>, launchId?: string): Promise<LaunchDecision> {
       return (deps.launchLock ?? rexLaunchLock)(project, async (): Promise<LaunchDecision> => {
-        if (decidedOn === undefined || (readStatusRecord(project)?.launchId ?? null) !== decidedOn) {
-          const decision = maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession });
+        // D6: a relaunch is always decided again here: the panes' programs may have changed during the prompts.
+        if (decidedOn === undefined || relaunch || (readStatusRecord(project)?.launchId ?? null) !== decidedOn) {
+          const decision = settle(maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession }));
           if (decision.kind !== "proceed") return decision;
         }
+        const restarted = relaunch;
         await create();
+        if (restarted && launchId) {
+          const leftover = endPreviousLaunch(project, launchId, restarted.record);
+          if (leftover) note(leftover);
+        }
         return { kind: "proceed" };
       });
     },
@@ -291,6 +326,11 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
      * Rex does not resolve commands before launch (plan D5), so there are no command notes.
      */
     dryRun(layout, ctx, starshipConfigPath, headerLines) {
+      // D6 (R6): a relaunch previews the restart and the setup scripts it would write; it types and writes nothing.
+      if (relaunch) {
+        headerLines.push(...relaunchPreview(relaunch));
+        return { body: paneSetupScriptsPreview(relaunch, requestInput(layout, ctx, starshipConfigPath)), notes: [] };
+      }
       const { request, paneOrder, minimize, autodetected } = buildSessionCreateRequest(requestInput(layout, ctx, starshipConfigPath));
       headerLines.push(`-- Server: ${context.server}`);
       headerLines.push(`-- Pane order (block_ids): ${paneOrder.join(", ")}`);

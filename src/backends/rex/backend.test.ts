@@ -480,6 +480,18 @@ describe("createRexBackend", () => {
       expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "refused", reason: `launch lock unreadable: ${lockDir()} (EACCES). Fix its permissions or remove it, then retry.` });
     });
 
+    it("N1 with D6: a relaunch also refuses an unreadable launch lock in beforeLaunch, before the prompts", () => {
+      const restored: records.RexWorkspaceStatus = { ...newerRecord(), launchId: ID, rex: { ...newerRecord().rex, sessionId: SESSION, rootBlockId: blockId(1), blocks: [{ name: "editor", blockId: blockId(1), label: "editor" }] } };
+      writeFileSync(join(STATUS_DIR, "chapa.json"), JSON.stringify(restored));
+      mkdirSync(launchArtifactPaths("chapa", ID).dir, { recursive: true });
+      writeFileSync(launchArtifactPaths("chapa", ID).pane("editor").file, `${SESSION}\n${blockId(1)}\n`);
+      const base = server({ [SESSION]: blockId(1) });
+      const cli: RexCli & { ops: string[] } = { ...base, call(op, argv, opts) { if (op === "block-call") return ok(op, { foreground: { pid: 7, name: "zsh" } }); return base.call(op, argv, opts); } };
+      const { backend } = backendWith(cli);
+      mkdirSync(lockDir(), { mode: 0o000 });
+      expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "refused", reason: `launch lock unreadable: ${lockDir()} (EACCES). Fix its permissions or remove it, then retry.` });
+    });
+
     it("N2: a dry run during another launch's hold keeps its preview and says what the real run does", () => {
       const { backend } = backendWith(server({}));
       mkdirSync(lockDir());
@@ -515,6 +527,26 @@ describe("createRexBackend", () => {
       expect(create).not.toHaveBeenCalled();
       expect(cli.ops).not.toContain("session-create");
       expect(records.readStatusRecord("chapa")?.launchId).toBe(ID2);
+    });
+
+    it("D6 (R7): a relaunch is decided again under the lock; a root pane that started a program meanwhile refuses, and nothing is created", async () => {
+      const restored: records.RexWorkspaceStatus = { ...newerRecord(), launchId: ID, rex: { ...newerRecord().rex, sessionId: SESSION, rootBlockId: blockId(1), blocks: [{ name: "editor", blockId: blockId(1), label: "editor" }] } };
+      writeFileSync(join(STATUS_DIR, "chapa.json"), JSON.stringify(restored));
+      // What a server restart leaves: the root receipt, no markers.
+      mkdirSync(launchArtifactPaths("chapa", ID).dir, { recursive: true });
+      writeFileSync(launchArtifactPaths("chapa", ID).pane("editor").file, `${SESSION}\n${blockId(1)}\n`);
+      let program = "zsh";
+      const base = server({ [SESSION]: blockId(1) });
+      const cli: RexCli & { ops: string[] } = { ...base, call(op, argv, opts) { if (op === "block-call") { base.ops.push(op); return ok(op, { foreground: { pid: 7, name: program } }); } return base.call(op, argv, opts); } };
+      const { backend, create } = backendWith(cli);
+      // The port sees a launch; the backend keeps the relaunch target.
+      expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "proceed" });
+      program = "claude";
+      const decision = await backend.exclusiveLaunch!("chapa", TARGET, async () => { await create(); }, ID2);
+      expect(decision).toEqual({ kind: "refused", reason: "Workspace [chapa] was restored by Rex, but its root pane runs claude. Close that program and retry, or run summon chapa --new-window." });
+      expect(create).not.toHaveBeenCalled();
+      expect(cli.ops).not.toContain("block-write");
+      expect(cli.ops.filter((op) => op === "block-call")).toHaveLength(2);
     });
 
     it("V6d: a launch published after the unlocked decision is seen under the lock; exclusiveLaunch switches and never creates", async () => {

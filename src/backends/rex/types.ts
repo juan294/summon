@@ -104,6 +104,8 @@ export const REX_OPS = {
   "block-float": { mutating: true, json: true },
   /** `session.set_layer_state`: minimizes a floating layer or returns it to normal. */
   "layer-state": { mutating: true, json: true },
+  /** `block call <block> write`: types text into a pane (D6 relaunch of a restored session; never a read). */
+  "block-write": { mutating: true, json: true },
 } as const satisfies Record<string, RexOpTraits>;
 
 export type RexOp = keyof typeof REX_OPS;

@@ -785,6 +785,13 @@ describe("summon open <project> (guide F1: the documented direct form)", () => {
     expect(mockFocusWorkspace).not.toHaveBeenCalled();
   });
 
+  it("D6: launches a workspace Rex restored, so the launch restarts its commands; it never focuses it", async () => {
+    mockLoadProjectRow.mockReturnValue({ name: "api", directory: "/tmp/api", state: "restored", uptime: "—", gitBranch: "main", reason: "restored by Rex after a server restart; run summon api to restart its commands" });
+    await handleOpenCommand(makeContext({ args: ["api"] }));
+    expect(mockLaunch).toHaveBeenCalledWith("/tmp/api", {}, { projectName: "api" });
+    expect(mockFocusWorkspace).not.toHaveBeenCalled();
+  });
+
   it("UX-M4: the launch goes through the trust prompt; a focus does not", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     mockWithTrustPrompt.mockClear();

@@ -212,7 +212,7 @@ describe("launchArtifactFiles", () => {
   it("groups the liveness sidecars, the pane files and the manifest, and lists them as one", () => {
     const paths = launchArtifactPaths("chapa", ID);
     const files = launchArtifactFiles("chapa", ID, ["editor", "shell"]);
-    expect(files).toEqual({ liveness: [paths.pid, paths.active, paths.setup], panes: [paths.pane("editor").tmp, paths.pane("shell").file, paths.pane("shell").tmp], manifest: paths.manifest, token: paths.pane("editor").file });
+    expect(files).toEqual({ liveness: [paths.pid, paths.active, paths.setup, paths.paneSetup("editor"), paths.paneSetup("shell")], panes: [paths.pane("editor").tmp, paths.pane("shell").file, paths.pane("shell").tmp], manifest: paths.manifest, token: paths.pane("editor").file });
     expect(launchFileList(files)).toEqual([...files.liveness, ...files.panes, paths.manifest, paths.pane("editor").file]);
     expect(launchFileList({ liveness: files.liveness, panes: [] })).toEqual(files.liveness);
   });

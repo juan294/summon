@@ -339,12 +339,12 @@ function blockLabels(cli: RexCli, sessionId: string): { ok: true; labels: Map<st
 }
 
 /** `block call <method>` for one block; `timeoutMs` replaces the CLI's default timeout. */
-function blockCall(cli: RexCli, sessionId: string, blockId: string, method: string, timeoutMs?: number): RexResult {
+export function blockCall(cli: RexCli, sessionId: string, blockId: string, method: string, timeoutMs?: number): RexResult {
   return cli.call("block-call", ["block", "call", "-s", sessionId, "-b", blockId, method], timeoutMs === undefined ? undefined : { timeoutMs });
 }
 
 /** The JSON object of an answered call; undefined for a failure or a call not made. */
-function answer(result: RexResult | undefined): Record<string, unknown> | undefined {
+export function answer(result: RexResult | undefined): Record<string, unknown> | undefined {
   return result?.ok ? asRecord(result.json) : undefined;
 }
 
