@@ -732,7 +732,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     // An interrupted relaunch typed into its root pane only: a pane whose setup file is still there never ran its line.
     const notRestarted = sameSession ? manifest.paneOrder.filter((name) => !mapping.blocks.has(name) && existsSync(paths.paneSetup(name))) : [];
     const previousManifest = currentManifest?.backend === "rex" ? currentManifest : undefined;
-    const previous = sameSession && recorded?.restored && current?.rex ? predecessorFiles(current, previousManifest ?? null) : undefined;
+    const previous = sameSession && recorded?.restored && current?.rex ? predecessorFiles(project, current, previousManifest ?? null) : undefined;
     if (previous && !previousManifest) record.pendingPredecessor = previous;
     decisions.push({ kind: "adopt", manifest, record, ...(previous ? { previous } : {}), sessionId: root.sessionId, server: manifest.server, minimize, unconfirmed, ...(notRestarted.length > 0 ? { notRestarted } : {}) });
   }
@@ -818,6 +818,11 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
     const why = restarted ? "Summon restarted its Rex session" : "its Rex session is gone";
     const removal = steps.remove(launchArtifactFiles(project, manifest.launchId, manifest.paneOrder), expected, manifest.launchId);
     if (removal.outcome === "superseded") { notices.push(superseded()); return false; }
+    if (removal.recordNotice) {
+      acted = true;
+      notices.push({ text: removal.recordNotice });
+      return true;
+    }
     if (removal.failures.length === 0) {
       acted = true;
       notices.push({ text: `removed the files of earlier launch ${manifest.launchId} (${why})`, routine: true });

@@ -2507,6 +2507,39 @@ describe("D6: the relaunch decision and a relaunch interrupted after it typed (p
     expect(adoptOrphans("chapa", adoption)).toEqual([]);
   });
 
+  it("retains the adoption cleanup witness under the new spelling of a case-only registration", ({ skip }) => {
+    seedInterrupted();
+    if (!existsSync(join(STATUS_DIR, "CHAPA.json"))) skip();
+    const previous = launchArtifactPaths("chapa", ID);
+    rmSync(previous.manifest);
+    const adoption = depsFor({ [SERVER]: restoredServer({}) });
+    chmodSync(previous.dir, 0o500);
+    try {
+      adoptOrphans("CHAPA", adoption);
+      expect(readStatusRecord("CHAPA")).toMatchObject({ project: "CHAPA", launchId: ID2, pendingPredecessor: { project: "CHAPA", launchId: ID } });
+    } finally { chmodSync(previous.dir, 0o700); }
+    expect(adoptOrphans("CHAPA", adoption)).toContain(`removed the files of earlier launch ${ID} (Summon restarted its Rex session)`);
+    expect(existsSync(previous.pane("editor").file)).toBe(false);
+  });
+
+  it("reports a status write failure separately after the predecessor files were removed", () => {
+    seedInterrupted();
+    const previous = launchArtifactPaths("chapa", ID);
+    rmSync(previous.manifest);
+    const adoption = depsFor({ [SERVER]: restoredServer({}) });
+    statusTestHooks.beforeWrite = () => {
+      if (readStatusRecord("chapa")?.launchId === ID2) throw new Error("record write denied");
+    };
+    let notices: string[];
+    try { notices = adoptOrphans("chapa", adoption); }
+    finally { delete statusTestHooks.beforeWrite; }
+    expect(notices).toContain(`removed the files of earlier launch ${ID}, but could not clear its pending cleanup in the status record: record write denied; summon status retries it`);
+    expect(existsSync(previous.pane("editor").file)).toBe(false);
+    expect(readStatusRecord("chapa")).toHaveProperty("pendingPredecessor.launchId", ID);
+    adoptOrphans("chapa", adoption);
+    expect(readStatusRecord("chapa")).not.toHaveProperty("pendingPredecessor");
+  });
+
   it("accepts pending cleanup only for a different launch of the same identified Rex project", () => {
     const current = restoredRecord(ID2);
     const valid = { project: "chapa", launchId: ID, paneOrder: ["editor", "sidebar"] };

@@ -324,6 +324,38 @@ describe("asynchronous transaction lock (BE-L1)", () => {
     expect(readdirSync(dir)).toEqual([]);
   });
 
+  it("refreshes only the acquired token during a long transaction", async () => {
+    const file = join(fixture(), "project.launch");
+    const directory = `${file}.lock`;
+    await withFileLockAsync(file, async (refresh) => {
+      const [token] = readdirSync(directory);
+      age(join(directory, token!), 40_000);
+      refresh();
+      expect(inspectLock(directory, 10_000).kind).toBe("live");
+      rmSync(join(directory, token!));
+      const replacement = `${process.pid}-${randomUUID()}.owner`;
+      writeFileSync(join(directory, replacement), "");
+      age(join(directory, replacement), 40_000);
+      expect(refresh).toThrow();
+      expect(inspectLock(directory, 10_000)).toMatchObject({ kind: "expired", token: replacement });
+    }, options);
+  });
+
+  it("refuses to renew after the owner has been suspended past the stale bound", async () => {
+    const file = join(fixture(), "project.launch");
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      await expect(withFileLockAsync(file, async (refresh) => {
+        clock.mockReturnValue(now + STALE_LOCK_MS + 1);
+        refresh();
+      }, options)).rejects.toThrow("expired during the operation");
+      expect(existsSync(`${file}.lock`)).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("recovers a dead owner at once whatever the lock's stale bound", async () => {
     const dir = fixture(), file = join(dir, "project.launch");
     owner(file, deadPid());

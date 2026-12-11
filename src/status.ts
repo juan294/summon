@@ -8,7 +8,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { STATUS_DIR } from "./paths.js";
 import { gitOutput } from "./utils.js";
-import { listLaunchManifests } from "./launch-identity.js";
+import { listLaunchManifests, matchesLaunchProject } from "./launch-identity.js";
 import type { LaunchManifest } from "./launch-identity.js";
 import type { BackendId } from "./backend-detect.js";
 import type { ProgramStatus } from "./backends/rex/status.js";
@@ -237,20 +237,22 @@ export function readAllStatuses(options: ReadOptions = {}): ResolvedStatus[] {
   const read = newStatusRead(options);
   const registered = registryLookup();
 
-  const recordedProjects = new Set<string>();
-  // BE-L1: a record file that does not parse is listed (unknown, with the fix), never hidden with its launches.
-  const unreadable = new Map<string, UnreadableRecord>();
+  const exactNames = new Set<string>();
+  const namesByCase = new Map<string, string>();
   for (const projectName of recorded) {
     const file = readRecordFile(projectName);
-    if (file.kind === "unreadable") unreadable.set(projectName, file);
-    if (file.kind !== "record") continue;
-    recordedProjects.add(projectName);
-    statuses.push(read.resolveRecord(projectName, file.record, []));
+    if (file.kind === "absent") continue;
+    exactNames.add(projectName);
+    namesByCase.set(projectName.toLowerCase(), projectName);
+    if (file.kind === "record") statuses.push(read.resolveRecord(file.record.project, file.record, []));
+    else statuses.push(...unreadableRows(projectName, file, registered));
   }
-  for (const projectName of new Set([...launchDirProjects, ...unreadable.keys()])) {
-    if (recordedProjects.has(projectName)) continue;
-    const file = unreadable.get(projectName);
-    statuses.push(...(file ? unreadableRows(projectName, file, registered) : unverifiedLaunchRows(projectName, read)));
+  for (const projectName of launchDirProjects) {
+    if (exactNames.has(projectName)) continue;
+    // The first launch's directory can retain a different case from the record on a case-insensitive volume.
+    const candidate = namesByCase.get(projectName.toLowerCase());
+    if (candidate && matchesLaunchProject(projectName, candidate)) continue;
+    statuses.push(...unverifiedLaunchRows(projectName, read));
   }
   return statuses.sort(compareStatuses);
 }

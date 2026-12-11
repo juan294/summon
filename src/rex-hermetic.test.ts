@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeFakeRex } from "./fixtures/fake-rex.js";
@@ -514,6 +515,71 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
       expect(readdirSync(lock)).toHaveLength(1);
     } finally {
       rmSync(lock, { recursive: true, force: true });
+    }
+  });
+
+  it("checks a real unreadable lock before trust and detects Rex once across the trust retry", () => {
+    const dir = projectDir("trust retry");
+    const sandbox = join(root, "trust-retry-home");
+    const config = join(sandbox, ".config", "summon");
+    const lock = join(config, "status", "trust-retry.launch.lock");
+    const trust = join(config, "trust.json");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(config, "status"), { recursive: true });
+    mkdirSync(lock, { mode: 0o000 });
+    writeFileSync(join(dir, ".summon"), "editor=sleep 300\n");
+    writeFileSync(join(config, "config"), "");
+    writeFileSync(trust, "{}\n");
+    // Match the index CLI fixture: only the terminal flags are faked; the real prompt reads y from stdin.
+    const tty = join(sandbox, "tty.mjs");
+    writeFileSync(tty, "process.stdin.isTTY = true; process.stdout.isTTY = true;\n");
+    const inherited: NodeJS.ProcessEnv = { ...env(), HOME: sandbox };
+    delete inherited.TERM_PROGRAM;
+    const run = () => spawnSync(process.execPath, ["--import", tty, cliBuild("production"), ".", "--dry-run"], {
+      cwd: dir, env: inherited, encoding: "utf8", input: "y", timeout: 30_000,
+    });
+    try {
+      const refused = run();
+      expect(refused.status, refused.stderr + refused.stdout).toBe(2);
+      expect(refused.stdout).toContain(`launch lock unreadable: ${lock} (EACCES)`);
+      expect(refused.stdout).not.toContain("Trust this file");
+      expect(readFileSync(trust, "utf8")).toBe("{}\n");
+    } finally { chmodSync(lock, 0o700); }
+    writeFileSync(logFile, "");
+    const accepted = run();
+    expect(accepted.status, accepted.stderr + accepted.stdout).toBe(0);
+    expect(accepted.stdout).toContain("Trust this file and continue?");
+    expect(accepted.stdout).toContain('"initial_windows":');
+    expect(JSON.parse(readFileSync(trust, "utf8"))).toEqual({ [realpathSync(dir)]: createHash("sha256").update(readFileSync(join(dir, ".summon"))).digest("hex") });
+    expect.soft(accepted.stderr.split('Project name "trust retry"')).toHaveLength(2);
+    expect(opsOf(rexCalls()).filter((op) => op === "whoami")).toHaveLength(1);
+  });
+
+  it("refuses a direct launch of a running workspace with an unreadable lock while focus still shows it", () => {
+    const project = "live-lock";
+    mkdirSync(projectDir(project), { recursive: true });
+    expect(summon(project).status).toBe(0);
+    markRunning(project);
+    const run = (...args: string[]) => spawnSync(process.execPath, [cliBuild("production"), ...args], { env: env(), encoding: "utf8", timeout: 30_000 });
+    expect(run("add", project, projectDir(project)).status).toBe(0);
+    const lock = join(statusDir, project + ".launch.lock");
+    mkdirSync(lock, { mode: 0o000 });
+    try {
+      writeFileSync(logFile, "");
+      const refused = summon(project);
+      expect(refused.status, refused.stderr).toBe(2);
+      expect(refused.stderr).toContain(`launch lock unreadable: ${lock}`);
+      expect(opsOf(rexCalls())).not.toContain("do session.select");
+      for (const command of ["focus", "open"]) {
+        writeFileSync(logFile, "");
+        const shown = run(command, project);
+        expect(shown.status, shown.stderr).toBe(0);
+        expect(opsOf(rexCalls())).toContain("do session.select");
+        expect(opsOf(rexCalls())).not.toContain("api call session.create");
+      }
+    } finally {
+      chmodSync(lock, 0o700);
+      expect(run("remove", project).status).toBe(0);
     }
   });
 

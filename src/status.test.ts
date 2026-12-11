@@ -1550,6 +1550,27 @@ describe("readAllStatuses discovery of unverified launches (plan P13 §6)", () =
     expect(rows.map((r) => r.launchId)).toEqual([GEN_B]);
   });
 
+  it("uses the filesystem spelling when matching a record to its launch directory", () => {
+    writeStatus(makeStatus({ project: "recorded", launchId: GEN_B }));
+    mkdirSync(launchDir("Recorded"));
+    const aliases = existsSync(join(TEST_STATUS_DIR, "Recorded.json"));
+    const project = aliases ? "recorded" : "Recorded";
+    writeLaunchManifest({ ...manifest(project, GEN_A), backend: "ghostty" });
+    const rows = readAllStatuses({ reconcile: false });
+    expect(rows.filter((row) => row.launchId === GEN_B).map((row) => row.project)).toEqual(["recorded"]);
+    expect(rows.filter((row) => row.launchId === GEN_A).map((row) => row.project)).toEqual(aliases ? [] : ["Recorded"]);
+  });
+
+  it("keeps all orphan launches when their directory retained a different spelling", ({ skip }) => {
+    mkdirSync(launchDir("Orphan"), { recursive: true });
+    if (!existsSync(launchDir("orphan"))) skip();
+    writeLaunchManifest(manifest("orphan", GEN_A));
+    writeLaunchManifest(manifest("orphan", GEN_B));
+    const rows = readAllStatuses({ reconcile: false });
+    expect(rows.map((row) => row.launchId).sort()).toEqual([GEN_A, GEN_B]);
+    expect(rows.every((row) => row.reason === "unverified launch")).toBe(true);
+  });
+
   // BE-L1 (#738): an unreadable record (here a newer Summon's) hides neither the project nor its launches.
   it("lists the launches of a project whose record is unreadable, with the reason, and attempts no adoption", () => {
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);

@@ -189,6 +189,19 @@ describe("D6 relaunch: the panes it types into and records", () => {
     expect(result.notices).toEqual(preview.notes);
   });
 
+  it("both runs name an outside program once and leave its block alone", async () => {
+    const layout = treeInput("editor");
+    const restored = target(["editor", "side"]);
+    Object.assign(restored.panes[1]!, { shell: false, program: "claude" });
+    const preview = relaunchPreview(restored, layout);
+    const cli = fakeCli({});
+    const result = await relaunchRestored(cli, restored, layout, ["editor"]);
+    expect(preview.notes).toEqual(["not in this layout: side (claude); left as is (summon chapa --new-window starts the new layout)"]);
+    expect(preview.headerLines.join("\n")).not.toContain("side");
+    expect(result.notices).toEqual(preview.notes);
+    expect(cli.written).toEqual([block(1)]);
+  });
+
   it("both runs name a layout pane absent from the record, and the new record leaves it out", async () => {
     const layout = treeInput("editor | side");
     const restored = target(["editor"]);
@@ -244,6 +257,17 @@ describe("D6 relaunch: the panes it types into and records", () => {
       expect(cli.written).toEqual([block(1)]);
       expect(result.notices).toEqual(["left as is: side runs bash"]);
     }
+  });
+
+  it.each([
+    { child: null, ancestors: [] },
+    { child: {}, ancestors: [{ pid: 3 }] },
+    { child: { pid: 0 }, ancestors: [{ pid: 3 }] },
+    { child: { pid: 3 }, ancestors: null },
+    { child: { pid: 3 }, ancestors: [{}] },
+  ])("falls back to the shell name when Rex supplies unusable ancestry %#", (ancestry) => {
+    const cli = fakeCli({ [block(1)]: { ok: true, json: { foreground: { pid: 7, name: "zsh" }, ...ancestry } } });
+    expect(planRelaunch(cli, target(["editor"]).record)).toMatchObject({ ok: true });
   });
 
   it("planRelaunch refuses a record without a root pane, and a root pane whose program cannot be read, naming the way on", () => {

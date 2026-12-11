@@ -19,13 +19,15 @@ import type { PollOptions } from "./app.js";
 import { discoverRexApp, openRexApp } from "./app.js";
 import { buildSessionCreateRequest } from "./layout.js";
 import { adoptDeps, adoptOrphansForLaunch, createWorkspace, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace, showWorkspace } from "./launch.js";
-import { endPreviousLaunch, predecessorFiles, layoutRootMismatch, relaunchPreview, relaunchRestored } from "./relaunch.js";
+import { endPreviousLaunch, predecessorFiles, layoutRootMismatch, relaunchPreview, relaunchRestored, unconfirmedRestarts } from "./relaunch.js";
 import type { RelaunchTarget } from "./relaunch.js";
 import type { CreateContext, LaunchOutcome, SwitchDecision } from "./launch.js";
 import { sessionListings } from "./status.js";
 import type { SessionListings } from "./status.js";
 import { closeLauncherTabAfterRexLaunch, startLauncherTabWatch } from "./launcher-tab.js";
 import type { RexIdentity } from "./types.js";
+
+const removedRestartNotice = (id: string) => `removed the files of an earlier restart ${id} that never ran`;
 
 /** Detection row the Rex backend is built from (plan P5: server and binary come from detection). */
 type RexLaunchContext = Extract<LaunchContext, { backend: "rex" }>;
@@ -51,8 +53,8 @@ export interface RexBackendDeps {
 }
 
 /**
- * BE-L1: a waiter gives up after this long. It exceeds the launch lock's stale bound (LAUNCH_LOCK_STALE_MS, above the
- * longest launch), so the lock of a launcher that hangs or is suspended (Ctrl-Z) is taken over before a waiter gives up.
+ * BE-L1: a waiter gives up after this long. It exceeds the launch lock's stale bound (LAUNCH_LOCK_STALE_MS, measured from the
+ * last progress), so the lock of a launcher that hangs or is suspended (Ctrl-Z) is taken over before a waiter gives up.
  */
 const LAUNCH_LOCK_TIMEOUT_MS = LAUNCH_LOCK_STALE_MS + 30_000;
 
@@ -80,16 +82,16 @@ function lockDecision(project: string, decision: LaunchDecision, dryRun: boolean
  * publication, never across a prompt or on-start. A second launcher of the same project waits here, with a transient
  * progress line on stdout (never stderr, so the D1 watch does not count it).
  */
-async function rexLaunchLock(project: string, action: () => Promise<LaunchDecision>): Promise<LaunchDecision> {
+async function rexLaunchLock(project: string, action: (refresh: () => void) => Promise<LaunchDecision>): Promise<LaunchDecision> {
   const file = launchLockFile(project);
   const lock = `${file}.lock`;
   const line = transientLine();
   let acquired = false;
   try {
-    return await withFileLockAsync(file, async () => {
+    return await withFileLockAsync(file, async (refresh) => {
       acquired = true;
       line.clear();
-      return action();
+      return action(refresh);
     }, {
       timeoutMs: LAUNCH_LOCK_TIMEOUT_MS,
       staleMs: LAUNCH_LOCK_STALE_MS,
@@ -139,7 +141,30 @@ export function unknownOutcomeMessage(project: string, candidates: string[] | "u
 export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps = {}): TerminalBackend {
   // Dependencies are read when a step runs, not here: building the backend for a dry run or a session loads nothing it does not use.
   const cliFor = (binary: string, server: string): RexCli => (deps.cliFor ?? createRexCli)(binary, server);
-  const serverCli = (server: string): RexCli => cliFor(context.rexBinary, server);
+  let refreshLaunchLock: (() => void) | undefined;
+  const serverCli = (server: string): RexCli => {
+    const cli = cliFor(context.rexBinary, server);
+    const refresh = refreshLaunchLock;
+    if (!refresh) return cli;
+    return {
+      ...cli,
+      call(...args) {
+        refresh();
+        const result = cli.call(...args);
+        refresh();
+        return result;
+      },
+    };
+  };
+  const underLaunchLock = deps.launchLock ?? ((project: string, action: () => Promise<LaunchDecision>) =>
+    rexLaunchLock(project, async (refresh) => {
+      refreshLaunchLock = refresh;
+      try {
+        return await action();
+      } finally {
+        refreshLaunchLock = undefined;
+      }
+    }));
   const newWindow = deps.newWindow === true;
   /** The record generation `beforeLaunch` decided on (BE-L1); `undefined` until it ran. */
   let decidedOn: string | null | undefined;
@@ -183,7 +208,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     if (!shown.shown) note(`Restarted in Rex but could not show it (${shown.reason}); pick [${project}] in Rex or run summon open ${project}`);
     out(`${sym.ok} Workspace [${project}] restarted in its restored Rex session.`);
     const previous = target.record;
-    const pendingPredecessor = previous.launchId && !readLaunchManifest(project, previous.launchId) ? predecessorFiles(previous, null) : undefined;
+    const pendingPredecessor = previous.launchId && !readLaunchManifest(project, previous.launchId) ? predecessorFiles(project, previous, null) : undefined;
     return { backend: "rex", rex: result.identity, panes: result.panes, restarted: true, ...(pendingPredecessor ? { pendingPredecessor } : {}) };
   }
 
@@ -306,18 +331,18 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
      * it is made again only when the record changed since (another launch published meanwhile, or nothing was decided),
      * so a second concurrent launch switches to the first one's workspace instead of creating a second session.
      */
-    async exclusiveLaunch(project: string, targetDir: string, create: () => Promise<void>, launchId?: string): Promise<LaunchDecision> {
-      return (deps.launchLock ?? rexLaunchLock)(project, async (): Promise<LaunchDecision> => {
+    async exclusiveLaunch(project: string, targetDir: string, create: (verifyOwnership?: () => void) => Promise<void>, launchId?: string): Promise<LaunchDecision> {
+      return underLaunchLock(project, async (): Promise<LaunchDecision> => {
         // D6: a relaunch is always decided again here: the panes' programs may have changed during the prompts.
         if (decidedOn === undefined || relaunch || (readStatusRecord(project)?.launchId ?? null) !== decidedOn) {
           const decision = settle(maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession }));
           if (decision.kind !== "proceed") return decision;
         }
         const restarted = relaunch;
-        await create();
+        await create(refreshLaunchLock);
         if (restarted && launchId) {
           const cleanup = endPreviousLaunch(project, launchId, restarted.record);
-          for (const id of cleanup.removed) note(`removed the files of an earlier restart ${id} that never ran`, { routine: true });
+          for (const id of cleanup.removed) note(removedRestartNotice(id), { routine: true });
           if (cleanup.failure) note(cleanup.failure);
         }
         return { kind: "proceed" };
@@ -346,7 +371,9 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
       if (relaunch) {
         const preview = relaunchPreview(relaunch, requestInput(layout, ctx, starshipConfigPath));
         headerLines.push(...preview.headerLines);
-        return { body: preview.body, notes: preview.notes };
+        const cleanup = unconfirmedRestarts(ctx.projectName, ctx.launchId, relaunch.record)
+          .map(({ launchId }) => `a real run reports: ${removedRestartNotice(launchId)}`);
+        return { body: preview.body, notes: [...preview.notes, ...cleanup] };
       }
       const { request, paneOrder, minimize, autodetected } = buildSessionCreateRequest(requestInput(layout, ctx, starshipConfigPath));
       headerLines.push(`-- Server: ${context.server}`);

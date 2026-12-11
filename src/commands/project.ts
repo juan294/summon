@@ -158,8 +158,8 @@ function refuse(message: string, dryRun: boolean): never {
 
 async function launchProject(directory: string, overrides: CommandContext["overrides"], projectName: string): Promise<void> {
   // AR-M2: only a launch loads the launcher; `list`, `add`, `remove` and a focus do not.
-  const { launch } = await import("../launcher.js");
-  await withTrustPrompt(() => launch(directory, overrides, { projectName }));
+  const { prepareLaunch } = await import("../launcher.js");
+  await withTrustPrompt(prepareLaunch(directory, overrides, { projectName }));
 }
 
 /**

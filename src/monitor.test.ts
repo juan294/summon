@@ -22,7 +22,7 @@ const mockFocusWorkspace = vi.fn<(...args: unknown[]) => import("./backends/port
 // UX-M4: the Enter handoff launches through the trust prompt (from trust.js, as `open` does); by default it runs the launch once.
 const mockWithTrustPrompt = vi.fn(async (attempt: () => Promise<unknown>) => attempt());
 vi.mock("./launcher.js", () => ({
-  launch: (...args: unknown[]) => mockLaunch(...args),
+  prepareLaunch: (...args: unknown[]) => () => mockLaunch(...args),
 }));
 vi.mock("./trust.js", async (original) => ({
   ...(await original<typeof import("./trust.js")>()),

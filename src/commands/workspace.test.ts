@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  existsSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -604,6 +605,22 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     exitSpy = vi.spyOn(process, "exit").mockImplementation(((code: number) => { throw new Error(`exit:${code}`); }) as never);
   });
   afterEach(() => { exitSpy.mockRestore(); });
+
+  it("resolves focus, inspect and title through the stored spelling on a case-insensitive volume", async ({ skip }) => {
+    seedRex();
+    if (!existsSync(join(STATUS_DIR, "DEMO.json"))) skip();
+    const calls = rexExec();
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await handleFocusCommand(context(["DEMO"]));
+      expect(calls.map((args) => args.slice(args.indexOf("-S") + 2))).toContainEqual(["focus", "-s", SESSION, block(1)]);
+      await handleInspectCommand(context(["DEMO"], { json: true }));
+      expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({ project: "demo", state: "active", availability: "available" });
+      await handleTitleCommand(context(["DEMO"]));
+      expect(output).toHaveBeenLastCalledWith("[demo]");
+      expect(focusWorkspace("DEMO").kind).toBe("focused");
+    } finally { output.mockRestore(); }
+  });
 
   it("focus targets the root block of an active session, then selects it in the app", async () => {
     seedRex();

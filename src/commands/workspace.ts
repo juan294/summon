@@ -35,7 +35,7 @@ export async function handleFocusCommand({
   // UX-M3: a name Summon has never launched may be a typo of a registered project (exitWithoutRecord suggests names).
   const file = readRecordFile(project);
   if (file.kind !== "record") exitWithoutRecord(project, file);
-  const result = focusRecorded(project, file.record, args[1]);
+  const result = focusRecorded(file.record.project, file.record, args[1]);
   if (result.kind !== "focused") {
     fail(result.reason);
     process.exit(2);
@@ -55,8 +55,8 @@ export async function handleInspectCommand({
   );
   const file = readRecordFile(project);
   if (file.kind !== "record") exitWithoutRecord(project, file, values.json === true);
-  const status = resolveRecordStatus(project, file.record);
-  workspaceBackendFor(status.backend).inspect(project, status, values.json === true);
+  const status = resolveRecordStatus(file.record.project, file.record);
+  workspaceBackendFor(status.backend).inspect(file.record.project, status, values.json === true);
 }
 
 export async function handleTitleCommand({
@@ -83,8 +83,8 @@ export async function handleTitleCommand({
   const scope = args[1] === undefined ? "tab" : "pane";
   const file = readRecordFile(project);
   if (file.kind !== "record") exitWithoutRecord(project, file);
-  const status = resolveRecordStatus(project, file.record);
-  const result = workspaceBackendFor(status.backend).title(project, status, scope, operation, args[1]);
+  const status = resolveRecordStatus(file.record.project, file.record);
+  const result = workspaceBackendFor(status.backend).title(file.record.project, status, scope, operation, args[1]);
   if (result.kind !== "title") {
     fail(result.reason);
     process.exit(2);

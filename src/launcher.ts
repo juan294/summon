@@ -225,15 +225,23 @@ function refuseLaunch(reason: string, dryRun: boolean): never {
 /** What a launch did: created a workspace, tried to show a live Rex workspace, or printed a dry run. */
 export type LaunchOutcome = "launched" | "restarted" | "switched" | "unshown" | "dry-run";
 
-/** `projectName`: the recorded name of an unregistered workspace (UX-M1); see resolveProjectName. */
+/** Launch once. Named sessions use this entry point and skip projects that require trust. */
 export async function launch(targetDir: string, cliOverrides?: CLIOverrides, options: { projectName?: string } = {}): Promise<LaunchOutcome> {
-  // UX-L3: thrown errors are printed once, by the caller (reportError, `session --all`, the monitor).
-  if (!existsSync(targetDir)) throw new Error(`Directory not found: ${targetDir}`);
+  const attempt = prepareLaunch(targetDir, cliOverrides, options);
+  return attempt();
+}
 
-  const dryRun = cliOverrides?.dryRun === true;
-  const launchContext = resolveLaunchBackend(dryRun);
+/** Resolve terminal and project once. Each attempt rechecks the lock and reads the current .summon bytes. */
+export function prepareLaunch(targetDir: string, cliOverrides?: CLIOverrides, options: { projectName?: string } = {}): () => Promise<LaunchOutcome> {
+  if (!existsSync(targetDir)) throw new Error(`Directory not found: ${targetDir}`);
+  const launchContext = resolveLaunchBackend(cliOverrides?.dryRun);
   for (const notice of launchContext.notices) err(notice);
   const projectName = resolveProjectName(targetDir, options.projectName);
+  return () => launchWorkspace(targetDir, projectName, launchContext, cliOverrides);
+}
+
+async function launchWorkspace(targetDir: string, projectName: string, launchContext: LaunchContext, cliOverrides?: CLIOverrides): Promise<LaunchOutcome> {
+  const dryRun = cliOverrides?.dryRun === true;
   const backend: TerminalBackend = await createTerminalBackend(launchContext, { newWindow: cliOverrides?.["new-window"] === "true" });
   const refusal = backend.preflight?.(projectName, { dryRun });
   if (refusal) refuseLaunch(refusal.reason, dryRun);
@@ -388,7 +396,7 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
   };
   // The backend launch and the status publication. A dry run prints instead and publishes nothing.
   let outcome: LaunchOutcome = "launched";
-  const createAndPublish = async (): Promise<void> => {
+  const createAndPublish = async (verifyOwnership?: () => void): Promise<void> => {
     const { layout, paneNames } = planWorkspace(treeLayout, opts, targetDir);
     if (dryRun) {
       printDryRun(layout, inputs);
@@ -410,7 +418,7 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
 
     // A user-initiated launch always publishes (expectation "replace", plan P12); a failed write
     // discards only the record observed under the publication's own lock.
-    const published = publishStatus(status);
+    const published = verifyOwnership ? publishStatus(status, verifyOwnership) : publishStatus(status);
     if (published === "discarded") {
       warn("workspace launched, but status could not be saved; exact targeting is unavailable. Check config directory permissions and run summon doctor.");
     } else if (published === "unsaved") {

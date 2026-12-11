@@ -226,6 +226,29 @@ describe("launch manifests", () => {
     expect(readFileSync(launchArtifactPaths("chapa", ID).manifest, "utf-8").endsWith("\n")).toBe(true);
   });
 
+  it("reads a manifest by another spelling only when the filesystem resolves that name to its project directory", () => {
+    writeLaunchManifest(manifest());
+    if (existsSync(join(TEST_STATUS_DIR, "CHAPA.launches"))) {
+      expect(readLaunchManifest("CHAPA", ID)).toEqual(manifest());
+      expect(listLaunchManifests("CHAPA")).toEqual([manifest()]);
+    } else {
+      const wrong = join(TEST_STATUS_DIR, "CHAPA.launches");
+      mkdirSync(wrong);
+      writeFileSync(join(wrong, `${ID}.json`), JSON.stringify(manifest()));
+      expect(readLaunchManifest("CHAPA", ID)).toBeNull();
+      expect(listLaunchManifests("CHAPA")).toEqual([]);
+    }
+  });
+
+  it("resolves both spellings when a launch directory retained the first launch's mixed case", ({ skip }) => {
+    const initialDir = join(TEST_STATUS_DIR, "Chapa.launches");
+    mkdirSync(initialDir, { recursive: true });
+    if (!existsSync(join(TEST_STATUS_DIR, "chapa.launches"))) skip();
+    writeLaunchManifest(manifest());
+    expect(readLaunchManifest("CHAPA", ID)).toEqual(manifest());
+    expect(listLaunchManifests("CHAPA")).toEqual([manifest()]);
+  });
+
   it("ignores a manifest filed under another project", () => {
     writeLaunchManifest(manifest());
     writeFileSync(launchArtifactPaths("chapa", ID).manifest, JSON.stringify(manifest({ project: "other" })));

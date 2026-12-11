@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { createRexBackend, unknownOutcomeMessage, unreachableMessage } from "./backend.js";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -422,8 +422,8 @@ describe("createRexBackend", () => {
     const lockDir = () => `${records.launchLockFile("chapa")}.lock`;
     let stderrText = "";
 
-    /** A fake server holding `sessions` (session id to its one block), with one connected app. */
-    function server(sessions: Record<string, string>): RexCli & { ops: string[] } {
+    /** A fake server holding `sessions` (session id to its blocks), with one connected app. */
+    function server(sessions: Record<string, string | string[]>): RexCli & { ops: string[] } {
       const ops: string[] = [];
       return {
         binary: "/mock/rex",
@@ -436,7 +436,8 @@ describe("createRexBackend", () => {
             const id = (JSON.parse(opts.input!) as { session_id: string }).session_id;
             const block = sessions[id];
             if (!block) return { ok: false, op, kind: "not-found", outcome: "none", reason: "session not found", raw: { code: 1, signal: null, timedOut: false, enoent: false, stdout: "", stderr: "" } };
-            return ok(op, { session_id: id, label: "chapa", revision: 3, windows: [{ window_id: WINDOW, label: "[chapa]", layers: [{ layer_id: "layer:1", kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks: [{ block_id: block, host_id: "host-1" }] }] }] });
+            const ids = Array.isArray(block) ? block : [block];
+            return ok(op, { session_id: id, label: "chapa", revision: 3, windows: [{ window_id: WINDOW, label: "[chapa]", layers: [{ layer_id: "layer:1", kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks: ids.map((block_id) => ({ block_id, host_id: "host-1" })) }] }] });
           }
           if (op === "client-ls") return ok(op, { clients: [CLIENT] });
           if (op === "focus" || op === "do-select") return ok(op, {});
@@ -474,6 +475,24 @@ describe("createRexBackend", () => {
       rmSync(tmpHome, { recursive: true, force: true });
     });
 
+    it.each(["rename", "discard", "status lock"] as const)("preserves a newer record when the launch lock is lost before %s", async (step) => {
+      const { backend } = backendWith(server({}));
+      const newer = newerRecord();
+      const older = { ...newer, launchId: ID };
+      await expect(backend.exclusiveLaunch!("chapa", TARGET, async (verifyOwnership) => {
+        const hook = step === "status lock" ? "beforeLock" : "beforeWrite";
+        records.statusTestHooks[hook] = () => {
+          delete records.statusTestHooks[hook];
+          // Resume after another launcher recovered the expired locks, published its record, and finished.
+          rmSync(lockDir(), { recursive: true });
+          writeFileSync(join(STATUS_DIR, "chapa.json"), JSON.stringify(newer));
+          if (step !== "rename") throw new Error(`could not complete ${step}`);
+        };
+        records.publishStatus(older, verifyOwnership);
+      })).rejects.toThrow(/launch lock.*summon status/i);
+      expect(records.readStatusRecord("chapa")).toEqual(newer);
+    });
+
     it("lock preflight refuses a mode-000 directory, allows a readable lock, and never contacts Rex", () => {
       const cli = server({});
       const { backend } = backendWith(cli);
@@ -484,6 +503,104 @@ describe("createRexBackend", () => {
       rmSync(lockDir(), { recursive: true });
       expect(backend.preflight!("chapa", { dryRun: false })).toBeUndefined();
       expect(cli.ops).toEqual([]);
+    });
+
+    function backendForRestoredEditor() {
+      const previous = newerRecord();
+      const { sessionId, rootBlockId } = previous.rex;
+      writeFileSync(join(STATUS_DIR, "chapa.json"), JSON.stringify(previous));
+      const paths = launchArtifactPaths("chapa", ID2);
+      mkdirSync(paths.dir, { recursive: true });
+      writeFileSync(paths.pane("editor").file, `${sessionId}\n${rootBlockId}\n`);
+      const base = server({ [sessionId]: rootBlockId });
+      const { backend } = backendWith({ ...base, call(op, argv, opts) {
+        if (op === "block-call") return ok(op, { foreground: { pid: 7, name: "zsh" } });
+        if (op === "block-write") {
+          writeFileSync(launchArtifactPaths("chapa", ID).pane("editor").file, `${sessionId}\n${rootBlockId}\n`);
+          return ok(op, {});
+        }
+        return base.call(op, argv, opts);
+      } });
+      const layout = { kind: "traditional" as const, plan: planLayout({ ...getPreset("minimal"), editor: "vim" }) };
+      return { backend, previous, layout, context: ctx({ targetDir: TARGET, projectName: "chapa" }) };
+    }
+
+    it("passes the restored layout notes and pending cleanup forecast through the backend dry run", () => {
+      const { backend, previous, layout, context } = backendForRestoredEditor();
+      const stuck = randomUUID();
+      writeLaunchManifest({ version: 1, project: "chapa", launchId: stuck, directory: TARGET, backend: "rex", server: SERVER, restarts: previous.rex.sessionId, startedAt: new Date().toISOString(), layout: "minimal", paneOrder: ["editor"], panes: ["editor"], blockLabels: {} });
+      expect(backend.beforeLaunch!("chapa", TARGET, { dryRun: true })).toEqual({ kind: "proceed" });
+      const { notes } = backend.dryRun(layout, context, null, []);
+      expect(notes).toContain("not recorded for the restored session: sidebar; summon chapa --new-window starts the full layout");
+      expect(notes).toContain(`a real run reports: removed the files of an earlier restart ${stuck} that never ran`);
+      expect(existsSync(launchArtifactPaths("chapa", stuck).manifest)).toBe(true);
+      expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(false);
+    });
+
+    it("forecasts and completes predecessor cleanup after a case-only registration change", async ({ skip }) => {
+      const { backend, previous, layout, context } = backendForRestoredEditor();
+      const project = "CHAPA";
+      if (!existsSync(join(STATUS_DIR, project + ".json"))) skip();
+      const renamed = { ...context, projectName: project };
+      const stuck = randomUUID();
+      writeLaunchManifest({ version: 1, project: previous.project, launchId: stuck, directory: TARGET, backend: "rex", server: SERVER, restarts: previous.rex.sessionId, startedAt: previous.startedAt, layout: "minimal", paneOrder: ["editor"], panes: ["editor"], blockLabels: {} });
+      expect(backend.beforeLaunch!(project, TARGET, { dryRun: true })).toEqual({ kind: "proceed" });
+      expect(backend.dryRun(layout, renamed, null, []).notes).toContain(`a real run reports: removed the files of an earlier restart ${stuck} that never ran`);
+      expect(existsSync(launchArtifactPaths(project, stuck).manifest)).toBe(true);
+      expect(backend.beforeLaunch!(project, TARGET)).toEqual({ kind: "proceed" });
+      const decision = await backend.exclusiveLaunch!(project, TARGET, async () => {
+        const result = await backend.launch(layout, renamed);
+        if (result.backend !== "rex" || !result.rex) throw new Error("expected a restarted Rex workspace");
+        expect(result.pendingPredecessor).toMatchObject({ project, launchId: previous.launchId });
+        records.writeStatus({ ...previous, project, rex: result.rex, launchId: ID, pendingPredecessor: result.pendingPredecessor });
+      }, ID);
+      expect(decision.kind).toBe("proceed");
+      expect(existsSync(launchArtifactPaths(project, stuck).manifest)).toBe(false);
+      expect(existsSync(launchArtifactPaths(project, previous.launchId!).pane("editor").file)).toBe(false);
+      expect(records.readStatusRecord(project)).not.toHaveProperty("pendingPredecessor");
+    });
+
+    it("returns the restarted outcome through the real Rex backend", async () => {
+      const { backend, previous, layout, context } = backendForRestoredEditor();
+      expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "proceed" });
+      expect(await backend.launch(layout, context)).toMatchObject({ restarted: true, backend: "rex", rex: { sessionId: previous.rex.sessionId } });
+    });
+
+    it("keeps the real launch lock live through a many-pane restart longer than its stale bound", async () => {
+      const blocks = Array.from({ length: 12 }, (_, i) => ({ name: `pane${i + 1}`, blockId: blockId(i + 1), label: `pane${i + 1}` }));
+      const names = blocks.map((b) => b.name);
+      const root = blocks[0]!;
+      const previous = newerRecord();
+      previous.rex = { ...previous.rex, sessionId: SESSION, rootBlockId: root.blockId, blocks };
+      previous.panes = names;
+      writeFileSync(join(STATUS_DIR, "chapa.json"), JSON.stringify(previous));
+      const paths = launchArtifactPaths("chapa", ID2);
+      mkdirSync(paths.dir, { recursive: true });
+      writeFileSync(paths.pane(root.name).file, `${SESSION}\n${root.blockId}\n`);
+
+      const start = Date.now();
+      let now = start;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const base = server({ [SESSION]: blocks.map((b) => b.blockId) });
+      const { backend } = backendWith({ ...base, call(op, argv, opts) {
+        if (op === "block-call" || op === "block-write") {
+          now += 10_000; // Each bounded Rex call takes 10 seconds on this simulated clock.
+          expect(launchModule.launchLockHold("chapa").kind).toBe("held");
+          if (op === "block-call") return ok(op, { foreground: { pid: 7, name: "zsh" } });
+          if (argv.includes(root.blockId)) writeFileSync(launchArtifactPaths("chapa", ID).pane(root.name).file, `${SESSION}\n${root.blockId}\n`);
+          return ok(op, {});
+        }
+        return base.call(op, argv, opts);
+      } });
+      const tree = resolveTreeCommands(parseTreeDSL(names.join(" | ")), new Map(names.map((name) => [name, "sleep 60"])), undefined, TARGET);
+      const decision = await backend.exclusiveLaunch!("chapa", TARGET, async () => {
+        const result = await backend.launch({ kind: "tree", plan: buildTreePlan(tree) }, ctx({ projectName: "chapa", targetDir: TARGET }));
+        expect(result).toMatchObject({ restarted: true, panes: names });
+        expect(now - start).toBeGreaterThan(records.LAUNCH_LOCK_STALE_MS);
+        expect(launchModule.launchLockHold("chapa").kind).toBe("held");
+      });
+      expect(decision).toEqual({ kind: "proceed" });
+      expect(existsSync(lockDir())).toBe(false);
     });
 
     it("N1: a real run refuses an unreadable launch lock in beforeLaunch, before the prompts and on-start", () => {

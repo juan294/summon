@@ -1134,7 +1134,7 @@ Files are plain text (`key=value` format) and safe to edit manually.
 
 ### `.summon` File Trust Gate
 
-Rex checks the project's launch lock before asking whether to trust its `.summon` file. If permissions prevent reading the lock, both a launch and its dry run exit with code 2 and print the lock path. Fix its permissions or remove it, then retry.
+For a Rex launch, Summon checks the project's launch lock before asking whether to trust its `.summon` file. If permissions prevent reading the lock, both a launch and its dry run exit with code 2 and print the lock path. Fix its permissions or remove it, then retry. To show an already running workspace while the lock is unreadable, use `summon focus <project>`, `summon open <project>` or Enter on its running monitor row.
 
 Before a project's `.summon` file is acted upon, its SHA-256 hash must be recorded as trusted. This is a direnv-style model. A launch with an untrusted file says why: `This project has a .summon file.` when it was never trusted, or `This project's .summon file changed since you trusted it.` (for example after `git pull`). On a terminal, summon then shows the file (control characters escaped) and asks:
 

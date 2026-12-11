@@ -46,7 +46,7 @@ function prepareLaunch(layout: PlannedLayout, ctx: BackendLaunchContext, starshi
 export async function withLaunchSpinner(label: string, fn: () => Promise<void>): Promise<void> {
   // FE-M5/UX-M6: keep stderr progress so pipelines are not polluted
   const stderrLabel = process.stderr.isTTY ? fitProgressLabel(label, process.stderr.columns || 80) : label;
-  process.stderr.write(`${stderrLabel}\n`);
+  if (stderrLabel) process.stderr.write(`${stderrLabel}\n`);
   if (isStaticLaunchSpinner()) {
     // Static mode: one labelled line to stdout (matches session.ts spinner convention)
     process.stdout.write(`${label}\n`);

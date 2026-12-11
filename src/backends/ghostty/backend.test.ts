@@ -85,8 +85,8 @@ describe("launch progress on a narrow terminal", () => {
   const label = `Summoning ${projectName}…`;
   const restore: Array<() => void> = [];
 
-  function setStream(stream: NodeJS.WriteStream, isTTY: boolean) {
-    for (const [key, value] of Object.entries({ isTTY, columns: 30 })) {
+  function setStream(stream: NodeJS.WriteStream, isTTY: boolean, columns = 30) {
+    for (const [key, value] of Object.entries({ isTTY, columns })) {
       const previous = Object.getOwnPropertyDescriptor(stream, key);
       Object.defineProperty(stream, key, { configurable: true, value });
       restore.push(() => previous ? Object.defineProperty(stream, key, previous) : Reflect.deleteProperty(stream, key));
@@ -96,6 +96,13 @@ describe("launch progress on a narrow terminal", () => {
   afterEach(() => {
     for (const reset of restore.splice(0)) reset();
     vi.unstubAllEnvs();
+  });
+
+  it("omits a blank progress line when stderr cannot fit the label", async () => {
+    setStream(process.stderr, true, 3);
+    await GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, { ...ctx, projectName });
+    expect(stderrSpy.mock.calls.map(([chunk]) => chunk)).not.toContain("\n");
+    expect(stderrText()).toContain("Workspace ready.");
   });
 
   it.each([true, false])("clears the last frame before reporting ready (stderr is a TTY: %s)", async (stderrTTY) => {

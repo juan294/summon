@@ -121,8 +121,9 @@ export interface TerminalBackend {
    * Real launches only, after every prompt and on-start: run `create` (the backend launch and the status publication)
    * exclusively per project (BE-L1). Without it `create` runs as is. Under its lock a backend may find that another
    * launch published meanwhile and switch to that workspace (or refuse) instead of calling `create`.
+   * A recoverable lock supplies an ownership check for the final status publication.
    */
-  exclusiveLaunch?(project: string, targetDir: string, create: () => Promise<void>, launchId?: string): Promise<LaunchDecision>;
+  exclusiveLaunch?(project: string, targetDir: string, create: (verifyOwnership?: () => void) => Promise<void>, launchId?: string): Promise<LaunchDecision>;
   /** Launch a planned layout of either kind. */
   launch(layout: PlannedLayout, ctx: BackendLaunchContext): Promise<BackendLaunchResult>;
   /** What a dry run prints for this backend (no terminal command runs). */

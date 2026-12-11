@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 
@@ -195,8 +195,7 @@ export interface AsyncLockOptions {
   /** Give up after this long; it should exceed `staleMs` so a hung owner is recovered before a waiter gives up. */
   timeoutMs: number;
   /**
-   * The lock's stale bound (default STALE_LOCK_MS). It must exceed the longest transaction: the owner's token is not
-   * refreshed while it works (its subprocess calls block the event loop), so a live owner older than this loses the lock.
+   * The lock's stale bound (default STALE_LOCK_MS). Long transactions must refresh their token between bounded operations.
    */
   staleMs?: number;
   /** The error message when the wait times out. */
@@ -255,7 +254,7 @@ async function runWithSignalRelease<T>(attempt: LockAttempt, action: () => Promi
  * its publication). Same lock directory protocol, owner tokens and stale/dead-owner recovery, with the lock's own
  * stale bound; the wait does not block the event loop. A dead owner is recovered at once.
  */
-export async function withFileLockAsync<T>(file: string, action: () => Promise<T>, options: AsyncLockOptions): Promise<T> {
+export async function withFileLockAsync<T>(file: string, action: (refresh: () => void) => Promise<T>, options: AsyncLockOptions): Promise<T> {
   const attempt = newAttempt(file, options.staleMs);
   let result: T;
   try {
@@ -269,7 +268,19 @@ export async function withFileLockAsync<T>(file: string, action: () => Promise<T
       }
       await new Promise((resolve) => setTimeout(resolve, options.pollMs ?? 50));
     }
-    result = options.releaseOnSignals ? await runWithSignalRelease(attempt, action) : await action();
+    const tokenPath = join(attempt.directory, attempt.token);
+    let lastRefresh = Date.now();
+    const refresh = () => {
+      const now = Date.now();
+      if (Math.abs(now - lastRefresh) >= attempt.staleMs) {
+        throw new Error(`The lock for ${file} expired during the operation. Retry after checking its status.`);
+      }
+      // A replacement owner has a different token. Updating the old path can never refresh or create the new token.
+      utimesSync(tokenPath, now / 1000, now / 1000);
+      lastRefresh = now;
+    };
+    const run = () => action(refresh);
+    result = options.releaseOnSignals ? await runWithSignalRelease(attempt, run) : await run();
   } catch (error) {
     abandon(attempt);
     throw error;

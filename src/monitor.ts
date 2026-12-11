@@ -772,11 +772,11 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
         const result = focusWorkspace(selected.name, undefined, selected.directory);
         if (result.kind !== "focused") throw new Error(result.reason);
       } else {
-        const { launch } = await import("./launcher.js");
+        const { prepareLaunch } = await import("./launcher.js");
         const { withTrustPrompt } = await import("./trust.js");
         // UX-M4: a new or changed `.summon` is shown and offered for trust here, on the normal screen.
         // UX-M1: an unregistered recorded row launches under its recorded name (a registered directory keeps its own).
-        await withTrustPrompt(() => launch(selected.directory, undefined, { projectName: selected.name }));
+        await withTrustPrompt(prepareLaunch(selected.directory, undefined, { projectName: selected.name }));
       }
       finish();
     } catch (error) {

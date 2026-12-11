@@ -40,8 +40,8 @@ const CALL_MS = MINIMIZE_TIMEOUT_MS + REX_PROCESS_GRACE_MS;
 const VIEW_MS = REX_READ_TIMEOUT_MS + REX_PROCESS_GRACE_MS;
 /**
  * The longest the pass can hold the launch lock: the capability check, the pre-read of an `onlyTiled` pass, the budget,
- * and one last pane that outlasts it (a float, its recovery read, the minimize, its recovery read). The lock's stale
- * bound (`LAUNCH_LOCK_STALE_MS`) must stay above this plus the rest of a launch (`minimize.test.ts`).
+ * and one last pane that outlasts it (a float, its recovery read, the minimize, its recovery read). The owner renews
+ * the launch lock between these calls.
  */
 export const MINIMIZE_WORST_CASE_MS = CALL_MS + VIEW_MS + MINIMIZE_BUDGET_MS + 2 * (CALL_MS + VIEW_MS);
 
