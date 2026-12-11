@@ -59,3 +59,13 @@ The full run exposed four focus test failures. Their mocked status records omitt
 The repair worktree was `/Users/juan/code/summon-v233-repair` on `fix/v233-validation`, based on `1d4b3fe`. There was no project-specific implementation overlay. Source tree `3eeae04d72120e9deab53ebb08af75ead2bfe723` passed typecheck, lint, build and the core suite (4,703 passed, 25 gated skips). The release probes passed 82/82, Lua passed 60/60 and runtime dependencies remained zero. Coverage was 97.40% statements, 93.51% branches, 98.14% functions and 98.92% lines. The 30-column PTYs verified the Ghostty progress line, cleanup notices and lock-before-trust recovery. An isolated legacy record produced identical inspect output under both spellings. Runtime versions were Node 24.24.0, pnpm 10.29.2 and Rex 1.0.1. Raw results are in the primary worktree under `docs/agents/v233-validation-repair/`.
 
 Required native Rex suites passed in sequence (private restore 4/4, native 2/2, lifecycle 2/2 and CLI 14/14). The first CLI invocation stopped at its window prerequisite while macOS was locked. The retry used the normal required suite. The original 14 shared sessions were present after cleanup. Real Ghostty A9 remains a release check. Fish was unavailable for native execution.
+
+## Revalidation of 2cff3d4
+
+All 13 validation findings passed revalidation. In a throwaway home, both `summon inspect ARCHY` and `summon inspect archy` reported the same active Rex workspace. The native Rex and 30-column terminal results come from the implementation run. The tested source tree matches `2cff3d4:src`.
+
+| Finding | Disposition for 2.3.3 |
+| --- | --- |
+| R1 | Accepted as S4. Source review confirmed the 330-second wait limit. A second launcher can time out while the first continues to renew the lock. Retrying after the first finishes is sufficient. |
+| R2 | Accepted as S4. Review identified a possible expiry during a single Rex call, for example during system sleep. The launcher can drop a successful reply, but its ownership check protects a newer record and `summon status` can recover the created session. The sleep scenario was not reproduced. |
+| R3 | Deferred. Two registered names differing only in case already share a status file on a case-insensitive volume. Review identified that `summon focus App` can then select the workspace recorded as `app`. The duplicate-registration scenario was not reproduced. |

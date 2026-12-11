@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On a narrow terminal, Ghostty’s progress label fits the available width and its ready message starts on a cleared line.
 - `summon status --once` prints each project notice once when several launches lack a record.
 
+### Known issues
+
+- (S4) If a slow Rex launch is still making progress, a second `summon <project>` for the same project can time out after 5 minutes 30 seconds and exit 1. The first launch continues. Retry the command after it finishes.
+- (S4) If the Mac sleeps for more than five minutes during a Rex call, Summon can report an expired launch lock even if Rex created the session. Run `summon status` after waking the Mac so Summon can recover the session before you retry.
+
 ## [2.3.2] - 2026-12-10
 
 This release restarts a workspace that Rex restored after a server restart, and fixes the six known issues listed for 2.3.1.
