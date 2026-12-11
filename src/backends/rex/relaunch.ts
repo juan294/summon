@@ -1,12 +1,14 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, paneSetupInput, readLaunchManifest, removePaneSetup, writeLaunchManifest, writePaneSetup } from "../../launch-identity.js";
+import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, matchesLaunchProject, paneSetupInput, readLaunchManifest, removePaneSetup, writeLaunchManifest, writePaneSetup } from "../../launch-identity.js";
 import type { LaunchManifest } from "../../launch-identity.js";
 import { deliverPendingSignals } from "../../file-lock.js";
-import { launchLiveness, removeLaunchFileSet, withOwnedRecord } from "../../status-record.js";
-import type { RexWorkspaceStatus } from "../../status-record.js";
+import { launchLiveness, removeOwnedLaunchFiles } from "../../status-record.js";
+import type { PendingPredecessor, RexWorkspaceStatus } from "../../status-record.js";
 import { escapeControlChars, isDisplaySafe } from "../../ui/sanitize.js";
 import { getErrorMessage } from "../../utils.js";
+import { pollUntil, realClock } from "./app.js";
+import type { PollOptions } from "./app.js";
 import type { RexCli } from "./cli.js";
 import { buildSessionCreateRequest, paneSetupScript, startupPanes } from "./layout.js";
 import type { SessionCreateInput, StartupPane } from "./layout.js";
@@ -22,7 +24,7 @@ import type { RexBlockIdentity, RexIdentity } from "./types.js";
  * program is a shell (R5); the root pane must be one, because it carries the bootstrap and the cleanup trap.
  */
 
-/** Login shells a restored pane can run (the foreground's process name; Rex starts them through `login`, argv0 `-zsh`). */
+/** Login shells a restored pane can run. */
 const SHELLS = new Set(["zsh", "bash", "fish", "sh", "dash", "ksh"]);
 
 /** One recorded pane of a restored session and its foreground program, as `block call process` reads it. */
@@ -43,14 +45,29 @@ export interface RelaunchTarget {
   panes: RestoredPane[];
 }
 
+function processPid(info: unknown): number | undefined {
+  const pid = asRecord(info)?.["pid"];
+  return typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
+}
+
 /** `block call process` for one recorded pane: its foreground program and whether it is a shell. */
 function restoredPane(cli: RexCli, sessionId: string, block: RexBlockIdentity): RestoredPane {
   const result = blockCall(cli, sessionId, block.blockId, "process");
   if (!result.ok) return { block, unreadable: result.reason, shell: false, fish: false };
-  const name = asRecord(answer(result)?.["foreground"])?.["name"];
+  const processInfo = answer(result);
+  const foreground = asRecord(processInfo?.["foreground"]);
+  const name = foreground?.["name"];
   if (typeof name !== "string" || name === "" || !isDisplaySafe(name)) return { block, unreadable: "Rex named no foreground program", shell: false, fish: false };
   const base = name.replace(/^-/, "");
-  return { block, program: name, shell: SHELLS.has(base), fish: base === "fish" };
+  const childPid = processPid(processInfo?.["child"]);
+  const ancestors = processInfo?.["ancestors"];
+  // Older Rex lacks usable ancestry. A known ancestor other than the child identifies a nested program.
+  const nested = childPid !== undefined && foreground?.["pid"] !== childPid && Array.isArray(ancestors)
+    && ancestors.some((ancestor) => {
+      const pid = processPid(ancestor);
+      return pid !== undefined && pid !== childPid;
+    });
+  return { block, program: name, shell: SHELLS.has(base) && !nested, fish: base === "fish" };
 }
 
 function rootOf(identity: RexIdentity): RexBlockIdentity | undefined {
@@ -84,27 +101,8 @@ export function planRelaunch(cli: RexCli, record: RexWorkspaceStatus, callerBloc
   return { ok: true, target: { record, panes } };
 }
 
-/** The panes a relaunch leaves as they are (R5): a program runs there, or its program could not be read. */
-const leftPanes = (panes: RestoredPane[]): RestoredPane[] => panes.filter((pane) => !pane.shell);
-
-/** R6: what a dry run says about the restart, after the server line. */
-export function relaunchPreview(target: RelaunchTarget): string[] {
-  const identity = target.record.rex;
-  const restarts = target.panes.filter((pane) => pane.shell).map((pane) => pane.block.name);
-  const left = leftPanes(target.panes).map((pane) => `${pane.block.name} (${pane.program ?? "unreadable"})`);
-  return [
-    `-- Server: ${identity.server}`,
-    `-- Restart: Rex session ${identity.sessionId} (restored); restarts ${restarts.join(", ")}${left.length > 0 ? `; leaves ${left.join(", ")}` : ""}`,
-  ];
-}
-
 interface TypedPane { pane: StartupPane; restored: RestoredPane }
 
-/**
- * The panes a relaunch types into, in the layout's order: the restored ones at a shell. The first is the root pane,
- * which carries the bootstrap and the trap; a layout whose first pane is not the restored root cannot restart there.
- * The real run and its dry run share this list.
- */
 /** R-4: the refusal when the layout's first pane is not the restored root (only there can the bootstrap run); else undefined. */
 export function layoutRootMismatch(target: RelaunchTarget, firstPane: string | undefined): string | undefined {
   const project = target.record.project;
@@ -113,7 +111,12 @@ export function layoutRootMismatch(target: RelaunchTarget, firstPane: string | u
   return `Workspace [${project}] was restored by Rex with root pane ${restoredRoot ?? "(unknown)"}, but the layout now starts with ${firstPane ?? "no pane"}. Run summon ${project} --new-window for the new layout.`;
 }
 
-function typedPanes(target: RelaunchTarget, input: SessionCreateInput): { planned: StartupPane[]; typed: [TypedPane, ...TypedPane[]] } {
+/**
+ * The panes a relaunch types into, in the layout's order: the restored ones at a shell. The first is the root pane,
+ * which carries the bootstrap and the trap; a layout whose first pane is not the restored root cannot restart there.
+ * The real run and its dry run share this list.
+ */
+function restartPanes(target: RelaunchTarget, input: SessionCreateInput): { typed: [TypedPane, ...TypedPane[]]; left: RestoredPane[]; notes: string[] } {
   const planned = startupPanes(input);
   const byName = new Map(target.panes.map((pane) => [pane.block.name, pane]));
   const typed = planned.flatMap((pane) => { const restored = byName.get(pane.name); return restored?.shell ? [{ pane, restored }] : []; });
@@ -122,14 +125,33 @@ function typedPanes(target: RelaunchTarget, input: SessionCreateInput): { planne
   if (mismatch) throw new Error(mismatch);
   // The root pane is a shell (planRelaunch refused it otherwise), so it is the first typed pane.
   if (!first) throw new Error(layoutRootMismatch(target, undefined));
-  return { planned, typed: [first, ...rest] };
+  const project = target.record.project;
+  const plannedNames = new Set(planned.map((pane) => pane.name));
+  const left = target.panes.filter((pane) => !pane.shell && plannedNames.has(pane.block.name));
+  const outside = target.panes.filter((pane) => !plannedNames.has(pane.block.name));
+  const missing = planned.filter((pane) => pane.command !== "" && !byName.has(pane.name)).map((pane) => pane.name);
+  const notes: string[] = [];
+  if (outside.length) {
+    const names = outside.map((pane) => pane.shell ? pane.block.name : `${pane.block.name} (${pane.program ?? "unreadable"})`);
+    const effect = outside.every((pane) => pane.shell) ? "they stay at their shell prompt" : "left as is";
+    notes.push(`not in this layout: ${names.join(", ")}; ${effect} (summon ${project} --new-window starts the new layout)`);
+  }
+  if (missing.length) notes.push(`not recorded for the restored session: ${missing.join(", ")}; summon ${project} --new-window starts the full layout`);
+  return { typed: [first, ...rest], left, notes };
 }
 
-/** R6: the dry-run body of a relaunch: each setup script a real run would write, in typing order (root first). */
-export function paneSetupScriptsPreview(target: RelaunchTarget, input: SessionCreateInput): string {
-  return typedPanes(target, input).typed
-    .map(({ pane, restored }, i) => `# pane ${pane.name} (${restored.block.blockId})\n${paneSetupScript(input, pane, i === 0, restored.fish)}`)
-    .join("\n");
+/** R6: preview the same ordered writes, setup scripts and layout differences as the real restart. */
+export function relaunchPreview(target: RelaunchTarget, input: SessionCreateInput) {
+  const { typed, left, notes } = restartPanes(target, input);
+  const identity = target.record.rex;
+  const restarts = typed.map(({ pane }) => pane.name);
+  const leaves = left.map((pane) => `${pane.block.name} (${pane.program ?? "unreadable"})`);
+  const headerLines = [
+    `-- Server: ${identity.server}`,
+    `-- Restart: Rex session ${identity.sessionId} (restored); restarts ${restarts.join(", ")}${leaves.length > 0 ? `; leaves ${leaves.join(", ")}` : ""}`,
+  ];
+  const body = typed.map(({ pane, restored }, i) => `# pane ${pane.name} (${restored.block.blockId})\n${paneSetupScript(input, pane, i === 0, restored.fish)}`).join("\n");
+  return { headerLines, body, notes };
 }
 
 interface RelaunchResult {
@@ -145,25 +167,10 @@ function typeInto(cli: RexCli, sessionId: string, blockId: string, data: string)
   return cli.call("block-write", ["block", "call", "-s", sessionId, "-b", blockId, "write", "-"], { input: JSON.stringify({ data }) });
 }
 
-/**
- * Remove one launch's files under the status lock, when the record matches `expectation`; the record is never written.
- * Returns the first failure.
- */
-function removeLaunchFiles(project: string, expectation: Parameters<typeof withOwnedRecord>[1], launchId: string, paneOrder: readonly string[]): string | undefined {
-  try {
-    let failures: string[] = [];
-    const { afterErrors } = withOwnedRecord(project, expectation, () => null, () => {
-      failures = removeLaunchFileSet(launchArtifactFiles(project, launchId, paneOrder)).failures;
-    });
-    return failures[0] ?? afterErrors[0]?.message;
-  } catch (error) {
-    return getErrorMessage(error);
-  }
-}
-
 /** Remove every file of a relaunch that typed nothing (its manifest last); a failure is a notice. */
 function removeFailedRelaunch(manifest: LaunchManifest): string | undefined {
-  const failure = removeLaunchFiles(manifest.project, "replace", manifest.launchId, manifest.paneOrder);
+  const removal = removeOwnedLaunchFiles(manifest.project, "replace", launchArtifactFiles(manifest.project, manifest.launchId, manifest.paneOrder));
+  const failure = removal.outcome === "removed" && removal.failures[0];
   return failure ? `could not remove the files of failed launch ${manifest.launchId}: ${failure}; summon clean --orphans names it` : undefined;
 }
 
@@ -175,10 +182,10 @@ function removeFailedRelaunch(manifest: LaunchManifest): string | undefined {
  * then the next status read adopts this launch from its receipt. A later pane that fails is named and left.
  * `panes` are the pane names the launcher planned (its `paneNames`).
  */
-export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, input: SessionCreateInput, panes: string[]): Promise<RelaunchResult> {
+export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, input: SessionCreateInput, panes: string[], receiptWait: PollOptions = { clock: realClock, intervalMs: 100, timeoutMs: 8000 }): Promise<RelaunchResult> {
   const { project, launchId } = input;
   const identity = target.record.rex;
-  const { planned, typed } = typedPanes(target, input);
+  const { typed, left, notes } = restartPanes(target, input);
   const restoredNames = new Set(identity.blocks.map((block) => block.name));
   // A pane the restored session lacks is not recorded: it would stay unverified and keep the launch from ending.
   const recorded = panes.filter((name) => restoredNames.has(name));
@@ -220,46 +227,74 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
   // An interrupt during the write ends the relaunch here: the root pane restarts, the record still names the earlier
   // launch, and the next status read adopts this one from its receipt (P13).
   await deliverPendingSignals();
+  const receipt = launchArtifactPaths(project, launchId).pane(root.pane.name).file;
+  const ran = await pollUntil(() => existsSync(receipt) ? true : undefined, receiptWait);
+  if (!ran) {
+    throw new Error(`the root pane of [${project}] did not run the restart line within ${receiptWait.timeoutMs / 1000} s; it may be at a continuation prompt (for example after an unclosed quote). Press Ctrl+C in that pane, then run summon ${project} again.`);
+  }
   for (const { pane, restored } of others) {
+    // The receipt wait and earlier writes can outlast the first process check. The setup syntax must still match.
+    const current = restoredPane(cli, identity.sessionId, restored.block);
+    if (!current.shell || current.fish !== restored.fish) {
+      removePaneSetup(project, launchId, pane.name);
+      left.push(current);
+      continue;
+    }
     const written = typeInto(cli, identity.sessionId, restored.block.blockId, paneSetupInput(project, launchId, pane.name, restored.fish));
     if (!written.ok) {
       removePaneSetup(project, launchId, pane.name);
       notices.push(`could not restart pane ${pane.name} (${written.reason}); it stays at its shell prompt`);
     }
   }
-  const left = leftPanes(target.panes.filter((pane) => paneOrder.includes(pane.block.name)))
-    .map((pane) => (pane.program ? `${pane.block.name} runs ${pane.program}` : `${pane.block.name} (its program could not be read)`));
-  if (left.length > 0) notices.push(`left as is: ${left.join(", ")}`);
-  const missing = planned.filter((pane) => pane.command !== "" && panes.includes(pane.name) && !restoredNames.has(pane.name)).map((pane) => pane.name);
-  if (missing.length > 0) notices.push(`not in the restored session: ${missing.join(", ")}; summon ${project} --new-window starts the full layout`);
+  if (left.length > 0) {
+    const descriptions = left.map((pane) => pane.program ? `${pane.block.name} runs ${pane.program}` : `${pane.block.name} (its program could not be read)`);
+    notices.push(`left as is: ${descriptions.join(", ")}`);
+  }
+  notices.push(...notes);
   return { identity: { ...identity, blocks: identity.blocks.filter((block) => recorded.includes(block.name)) }, panes: recorded, notices };
 }
 
-/**
- * R3: once the new launch is the record, the previous launch's files go (manifest, pane receipts, any marker); the
- * session stays. Its trap already ran when the server stopped. Nothing is removed when the record is not the new
- * launch (another launch published, or the publication failed). Returns a notice when a file could not go.
- */
-/** A relaunch whose root line ran: its root receipt exists, or its markers are alive. */
-function relaunchRan(project: string, manifest: LaunchManifest): boolean {
-  const root = manifest.paneOrder[0];
-  return launchLiveness(project, manifest.launchId) === "alive"
-    || (root !== undefined && existsSync(launchArtifactPaths(project, manifest.launchId).pane(root).file));
+/** The newest live restart of the same session, if adoption has yet to publish it. */
+export function runningRestart(project: string, identity: RexIdentity, recordedId: string | undefined): LaunchManifest | undefined {
+  return listLaunchManifests(project).reverse().find((manifest) => manifest.backend === "rex" && manifest.launchId !== recordedId && manifest.restarts === identity.sessionId
+    && manifest.server === identity.server && launchLiveness(project, manifest.launchId) === "alive");
 }
 
-export function endPreviousLaunch(project: string, launchId: string, previous: RexWorkspaceStatus): string | undefined {
-  const previousId = previous.launchId;
-  if (!previousId) return undefined;
+/** The previous launch's own pane order, even when its manifest was lost. */
+export function predecessorFiles(project: string, previous: RexWorkspaceStatus, manifest: LaunchManifest | null): PendingPredecessor | undefined {
+  if (!previous.launchId || !matchesLaunchProject(project, previous.project)) return undefined;
   const root = rootOf(previous.rex)?.name;
-  const paneOrder = readLaunchManifest(project, previousId)?.paneOrder
-    ?? [...(root ? [root] : []), ...previous.rex.blocks.map((block) => block.name).filter((name) => name !== root)];
-  // V12: an earlier relaunch of this session whose root line never ran (no root receipt, no live marker) goes too; its
-  // setup files hold the panes' environment. One that ran is left for adoption or `clean --orphans`. The launch lock
-  // is held here, so no other relaunch of this project is in flight.
-  const unconfirmed = listLaunchManifests(project).filter((manifest) =>
-    manifest.restarts === previous.rex.sessionId && manifest.server === previous.rex.server
-    && manifest.launchId !== launchId && manifest.launchId !== previousId && !relaunchRan(project, manifest));
-  const failures = [[previousId, paneOrder] as const, ...unconfirmed.map((manifest) => [manifest.launchId, manifest.paneOrder] as const)]
-    .flatMap(([id, order]) => { const failure = removeLaunchFiles(project, { launchId }, id, order); return failure ? [`could not remove the files of the earlier launch ${id} of [${project}]: ${failure}`] : []; });
-  return failures.length > 0 ? `${failures.join("; ")}; summon clean --orphans removes them` : undefined;
+  const paneOrder = manifest?.paneOrder ?? [...new Set([...(root ? [root] : []), ...previous.panes, ...previous.rex.blocks.map((block) => block.name)])];
+  return { project, launchId: previous.launchId, paneOrder };
+}
+
+/** Candidates for a successful restart's cleanup. The preview and the removal use the same receipt and liveness checks. */
+export function unconfirmedRestarts(project: string, launchId: string, previous: RexWorkspaceStatus): LaunchManifest[] {
+  if (!previous.launchId || !matchesLaunchProject(project, previous.project)) return [];
+  return listLaunchManifests(project).filter((manifest) => {
+    if (manifest.backend !== "rex" || manifest.restarts !== previous.rex.sessionId || manifest.server !== previous.rex.server
+      || manifest.launchId === launchId || manifest.launchId === previous.launchId) return false;
+    const root = manifest.paneOrder[0];
+    return !(root && existsSync(launchArtifactPaths(project, manifest.launchId).pane(root).file))
+      && launchLiveness(project, manifest.launchId) !== "alive";
+  });
+}
+
+/** Once the new generation owns the record, remove its predecessor and unconfirmed attempts to restart that session. */
+export function endPreviousLaunch(project: string, launchId: string, previous: RexWorkspaceStatus): { removed: string[]; failure?: string } {
+  const removed: string[] = [];
+  const predecessor = previous.launchId && predecessorFiles(project, previous, readLaunchManifest(project, previous.launchId));
+  if (!predecessor) return { removed };
+  const failed: string[] = [];
+  const recordNotices: string[] = [];
+  const unconfirmed = unconfirmedRestarts(project, launchId, previous);
+  for (const attempt of [predecessor, ...unconfirmed]) {
+    const result = removeOwnedLaunchFiles(project, { launchId }, launchArtifactFiles(project, attempt.launchId, attempt.paneOrder), attempt.launchId);
+    if (result.outcome === "superseded") break;
+    if (result.recordNotice) recordNotices.push(result.recordNotice);
+    else if (result.failures.length) failed.push(`could not remove the files of the earlier launch ${attempt.launchId} of [${project}]: ${result.failures[0]}`);
+    else if (attempt !== predecessor) removed.push(attempt.launchId);
+  }
+  if (failed.length) recordNotices.push(`${failed.join("; ")}; summon clean --orphans removes them`);
+  return { removed, ...(recordNotices.length ? { failure: recordNotices.join("; ") } : {}) };
 }

@@ -31,9 +31,9 @@ describe("the background-pane pass and the launch lock (plan S8)", () => {
     expect(missed).toEqual([]);
   });
 
-  it("the pass at its worst, added to the rest of a launch at its worst (about 2 minutes), stays below the lock's stale bound", () => {
+  it("bounds the background-pane pass within one launch lock renewal interval", () => {
     // 7 s check + 10 s read + 30 s budget + one last pane (float 7, read 10, minimize 7, read 10).
     expect(MINIMIZE_WORST_CASE_MS).toBe(81_000);
-    expect(MINIMIZE_WORST_CASE_MS + 120_000).toBeLessThan(LAUNCH_LOCK_STALE_MS);
+    expect(MINIMIZE_WORST_CASE_MS).toBeLessThan(LAUNCH_LOCK_STALE_MS);
   });
 });

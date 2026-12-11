@@ -2425,25 +2425,187 @@ describe("D6: the relaunch decision and a relaunch interrupted after it typed (p
     expect(other.calls.map((c) => c.op)).not.toContain("block-call");
   });
 
-  it("adopts a relaunch of the restored session that was interrupted after its root shell ran the line, then removes the earlier launch's files", () => {
+  function seedInterrupted() {
     seedRestored();
-    // The interrupted relaunch: its manifest, and the receipt and markers its root shell wrote.
-    writeLaunchManifest(manifestFor(ID2, { startedAt: "2026-12-10T10:00:00.000Z" }));
+    writeLaunchManifest(manifestFor(ID2, { restarts: SESSION, startedAt: "2026-12-10T10:00:00.000Z" }));
     writePane(ID2, "editor", SESSION, ROOT);
     bootstrapped(ID2);
-    writeFileSync(launchArtifactPaths("chapa", ID2).paneSetup("shell"), "");
-    const cli = restoredServer({});
-    // Only the root pane ran its line: the other recorded pane did not restart, and the notice says how on.
-    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([
+    const setup = launchArtifactPaths("chapa", ID2).paneSetup("shell");
+    writeFileSync(setup, "");
+    return setup;
+  }
+
+  it("forecasts adoption and cleanup without writing; one status read completes both", () => {
+    const setup = seedInterrupted();
+    const previous = launchArtifactPaths("chapa", ID);
+    const adoption = depsFor({ [SERVER]: restoredServer({}) });
+    const notices = [
       `adopted earlier launch ${ID2} of chapa (Rex session ${SESSION})`,
       "its restart was interrupted: shell did not restart; summon chapa --new-window starts the full layout",
-    ]);
+      `removed the files of earlier launch ${ID} (Summon restarted its Rex session)`,
+    ];
+    expect(previewAdoptionForLaunch("chapa", adoption, "/Users/me/code/chapa").notices).toEqual(notices);
+    expect(readStatusRecord("chapa")?.launchId).toBe(ID);
+    expect([previous.manifest, previous.pane("editor").file, setup].every(existsSync)).toBe(true);
+    expect(adoptOrphans("chapa", adoption)).toEqual(notices);
     expect(readStatusRecord("chapa")).toMatchObject({ launchId: ID2, rex: { sessionId: SESSION, rootBlockId: ROOT } });
-    // The record is the relaunch now: the earlier launch of the same session is a leftover, never an extra session to kill.
-    const notices = adoptOrphans("chapa", depsFor({ [SERVER]: cli }));
-    expect(notices).toEqual([`removed the files of earlier launch ${ID} (Summon restarted its Rex session)`]);
-    expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(false);
-    expect(existsSync(launchArtifactPaths("chapa", ID).pane("editor").file)).toBe(false);
-    expect(readStatusRecord("chapa")?.launchId).toBe(ID2);
+    expect([previous.manifest, previous.pane("editor").file, previous.pane("shell").file, setup].some(existsSync)).toBe(false);
+    expect(adoptOrphans("chapa", adoption)).toEqual([]);
   });
+
+  it("leaves a delivered restart to its launcher while the launch lock is held", () => {
+    const setup = seedInterrupted();
+    const adoption = depsFor({ [SERVER]: restoredServer({}) });
+    withFileLock(launchLockFile("chapa"), "launch", () => {
+      adoptOrphans("chapa", adoption);
+      expect(readStatusRecord("chapa")?.launchId).toBe(ID);
+      expect(existsSync(setup)).toBe(true);
+    });
+    adoptOrphans("chapa", adoption);
+    expect(readStatusRecord("chapa")?.launchId).toBe(ID2);
+    expect(existsSync(setup)).toBe(false);
+  });
+
+  it("reports failed restart cleanup and retries after the files become removable", () => {
+    const setup = seedInterrupted();
+    const previous = launchArtifactPaths("chapa", ID);
+    const adoption = depsFor({ [SERVER]: restoredServer({}) });
+    chmodSync(previous.dir, 0o500);
+    try {
+      expect(adoptOrphans("chapa", adoption).join("\n")).toContain("could not remove");
+    } finally { chmodSync(previous.dir, 0o700); }
+    expect(readStatusRecord("chapa")?.launchId).toBe(ID2);
+    expect(existsSync(previous.manifest)).toBe(true);
+    expect(existsSync(setup)).toBe(true);
+    expect(adoptOrphans("chapa", adoption)).toContain(`removed the files of earlier launch ${ID} (Summon restarted its Rex session)`);
+    expect(existsSync(previous.manifest) || existsSync(setup)).toBe(false);
+  });
+
+  it.each([false, true])("tracks unmapped predecessor files without its manifest (fail first unlink %s)", (failFirst) => {
+    seedInterrupted();
+    const previous = launchArtifactPaths("chapa", ID);
+    rmSync(previous.manifest);
+    writeFileSync(previous.paneSetup("sidebar"), "private");
+    const adoption = depsFor({ [SERVER]: restoredServer({}) });
+    const removed = `removed the files of earlier launch ${ID} (Summon restarted its Rex session)`;
+    expect(previewAdoptionForLaunch("chapa", adoption, "/Users/me/code/chapa").notices).toContain(removed);
+    expect(existsSync(previous.manifest)).toBe(false);
+    expect(readStatusRecord("chapa")?.launchId).toBe(ID);
+    if (failFirst) chmodSync(previous.dir, 0o500);
+    try {
+      const first = adoptOrphans("chapa", adoption);
+      expect(readStatusRecord("chapa")?.launchId).toBe(ID2);
+      if (failFirst) {
+        expect(first.join("\n")).toContain("could not remove");
+        expect(existsSync(previous.paneSetup("sidebar"))).toBe(true);
+        expect(readStatusRecord("chapa")).toHaveProperty("pendingPredecessor.launchId", ID);
+      } else expect(first).toContain(removed);
+    } finally { chmodSync(previous.dir, 0o700); }
+    if (failFirst) expect(adoptOrphans("chapa", adoption)).toContain(removed);
+    expect(existsSync(previous.paneSetup("sidebar")) || existsSync(previous.pane("editor").file)).toBe(false);
+    expect(readStatusRecord("chapa")).not.toHaveProperty("pendingPredecessor");
+    expect(adoptOrphans("chapa", adoption)).toEqual([]);
+  });
+
+  it("retains the adoption cleanup witness under the new spelling of a case-only registration", ({ skip }) => {
+    seedInterrupted();
+    if (!existsSync(join(STATUS_DIR, "CHAPA.json"))) skip();
+    const previous = launchArtifactPaths("chapa", ID);
+    rmSync(previous.manifest);
+    const adoption = depsFor({ [SERVER]: restoredServer({}) });
+    chmodSync(previous.dir, 0o500);
+    try {
+      adoptOrphans("CHAPA", adoption);
+      expect(readStatusRecord("CHAPA")).toMatchObject({ project: "CHAPA", launchId: ID2, pendingPredecessor: { project: "CHAPA", launchId: ID } });
+    } finally { chmodSync(previous.dir, 0o700); }
+    expect(adoptOrphans("CHAPA", adoption)).toContain(`removed the files of earlier launch ${ID} (Summon restarted its Rex session)`);
+    expect(existsSync(previous.pane("editor").file)).toBe(false);
+  });
+
+  it("reports a status write failure separately after the predecessor files were removed", () => {
+    seedInterrupted();
+    const previous = launchArtifactPaths("chapa", ID);
+    rmSync(previous.manifest);
+    const adoption = depsFor({ [SERVER]: restoredServer({}) });
+    statusTestHooks.beforeWrite = () => {
+      if (readStatusRecord("chapa")?.launchId === ID2) throw new Error("record write denied");
+    };
+    let notices: string[];
+    try { notices = adoptOrphans("chapa", adoption); }
+    finally { delete statusTestHooks.beforeWrite; }
+    expect(notices).toContain(`removed the files of earlier launch ${ID}, but could not clear its pending cleanup in the status record: record write denied; summon status retries it`);
+    expect(existsSync(previous.pane("editor").file)).toBe(false);
+    expect(readStatusRecord("chapa")).toHaveProperty("pendingPredecessor.launchId", ID);
+    adoptOrphans("chapa", adoption);
+    expect(readStatusRecord("chapa")).not.toHaveProperty("pendingPredecessor");
+  });
+
+  it("accepts pending cleanup only for a different launch of the same identified Rex project", () => {
+    const current = restoredRecord(ID2);
+    const valid = { project: "chapa", launchId: ID, paneOrder: ["editor", "sidebar"] };
+    const store = (fields: object) => writeFileSync(join(STATUS_DIR, "chapa.json"), JSON.stringify({ ...current, pendingPredecessor: valid, ...fields }));
+    store({});
+    expect(readStatusRecord("chapa")).toHaveProperty("pendingPredecessor", valid);
+    for (const fields of [
+      { pendingPredecessor: { ...valid, project: "other" } },
+      { pendingPredecessor: { ...valid, launchId: ID2 } },
+      { pendingPredecessor: { ...valid, launchId: "invalid" } },
+      { pendingPredecessor: { ...valid, paneOrder: ["../elsewhere"] } },
+      { backend: "ghostty", rex: undefined }, { rex: undefined },
+    ]) {
+      store(fields);
+      expect(readStatusRecord("chapa")).not.toHaveProperty("pendingPredecessor");
+    }
+    store({ project: "other", pendingPredecessor: { ...valid, project: "other" } });
+    expect(readStatusRecord("chapa")).toBeNull();
+  });
+
+  it("checks the adopted generation before any restart cleanup", () => {
+    const setup = seedInterrupted();
+    const adoption = depsFor({ [SERVER]: restoredServer({}) });
+    statusTestHooks.beforeLock = () => {
+      if (readStatusRecord("chapa")?.launchId === ID2) {
+        delete statusTestHooks.beforeLock;
+        writeFileSync(join(STATUS_DIR, "chapa.json"), JSON.stringify(restoredRecord(randomUUID())));
+      }
+    };
+    expect(adoptOrphans("chapa", adoption)).toContain("another launch of chapa published meanwhile; nothing more adopted or removed");
+    expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
+    expect(existsSync(setup)).toBe(true);
+  });
+
+  it("leaves a restart with no root receipt to the launch sweep; status still names it", () => {
+    seedRestored();
+    writeLaunchManifest(manifestFor(ID2, { restarts: SESSION }));
+    const adoption = depsFor({ [SERVER]: restoredServer({}) });
+    expect(adoptOrphansForLaunch("chapa", adoption, "/Users/me/code/chapa").notices).toEqual([]);
+    expect(adoptOrphans("chapa", adoption)).toContain(`earlier launch ${ID2} of chapa never confirmed its session; summon clean --orphans names it`);
+    expect(existsSync(launchArtifactPaths("chapa", ID2).manifest)).toBe(true);
+  });
+
+  it.each([true, false])("switches to a running restart when adoption is pending (dry run %s)", (dryRun) => {
+    seedInterrupted();
+    const cli = restoredServer({ [ROOT]: "sleep" });
+    const output = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(maybeSwitchToExisting("chapa", false, deps(cli, { dryRun })).kind).toBe("switched");
+      expect(output.mock.calls.flat().join("")).toContain(`its restart ${ID2} is running but not adopted yet; summon status retries the adoption`);
+      expect(cli.calls.filter((call) => call.op === "do-select")).toHaveLength(dryRun ? 0 : 1);
+      expect(cli.calls.map((call) => call.op)).not.toContain("block-call");
+      expect(cli.calls.map((call) => call.op)).not.toContain("block-write");
+    } finally { output.mockRestore(); }
+  });
+
+  it("a stale receipt or a running restart of another server cannot stand in for this session", () => {
+    seedInterrupted();
+    const paths = launchArtifactPaths("chapa", ID2);
+    rmSync(paths.active);
+    rmSync(paths.pid);
+    const cli = restoredServer({ [ROOT]: "sleep" });
+    expect(maybeSwitchToExisting("chapa", false, deps(cli)).kind).toBe("refused");
+    writeLaunchManifest(manifestFor(ID2, { restarts: SESSION, server: "unix:///other.sock" }));
+    bootstrapped(ID2);
+    expect(maybeSwitchToExisting("chapa", false, deps(cli)).kind).toBe("refused");
+  });
+
 });

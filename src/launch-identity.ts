@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { STATUS_DIR } from "./paths.js";
-import { atomicWrite, debugLog, confinedPath, CONTROL_CHARS_RE, SUMMON_WORKSPACE_ENV } from "./utils.js";
+import { atomicWrite, debugLog, confinedPath, matchesProjectEntry, CONTROL_CHARS_RE, SUMMON_WORKSPACE_ENV } from "./utils.js";
 import { shellDoubleQuote, shellQuote } from "./shell-escape.js";
 import { selfInvocation } from "./self.js";
 
@@ -63,6 +63,11 @@ export interface LaunchArtifactPaths {
 /** Directory holding every per-launch artifact of a project; path-confined to STATUS_DIR. */
 export function launchesDir(project: string): string {
   return confinedPath(STATUS_DIR, `${project}.launches`, "status");
+}
+
+/** Whether the requested project's launches directory belongs to the project named in stored metadata. */
+export function matchesLaunchProject(project: string, stored: string): boolean {
+  return matchesProjectEntry(project, stored, launchesDir(project), ".launches");
 }
 
 export function launchArtifactPaths(project: string, launchId: string): LaunchArtifactPaths {
@@ -508,7 +513,7 @@ export function writeLaunchManifest(manifest: LaunchManifest): void {
   atomicWrite(paths.manifest, JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 });
 }
 
-function readManifestFile(file: string, launchId: string): LaunchManifest | null {
+function readManifestFile(file: string, project: string, launchId: string): LaunchManifest | null {
   let raw: string;
   try {
     raw = readFileSync(file, "utf-8");
@@ -523,7 +528,7 @@ function readManifestFile(file: string, launchId: string): LaunchManifest | null
     return null;
   }
   const manifest = parseLaunchManifest(data);
-  if (!manifest || manifest.launchId !== launchId) {
+  if (!manifest || manifest.launchId !== launchId || !matchesLaunchProject(project, manifest.project)) {
     debugLog(`launch manifest ${file} is invalid or names another launch`);
     return null;
   }
@@ -531,7 +536,7 @@ function readManifestFile(file: string, launchId: string): LaunchManifest | null
 }
 
 export function readLaunchManifest(project: string, launchId: string): LaunchManifest | null {
-  return readManifestFile(launchArtifactPaths(project, launchId).manifest, launchId);
+  return readManifestFile(launchArtifactPaths(project, launchId).manifest, project, launchId);
 }
 
 /** The launch ids in launch-directory file names (launchesDir) that end in `suffix`, such as `.json` or `.pid`, in the given order. */
@@ -553,7 +558,7 @@ export function listLaunchManifests(project: string): LaunchManifest[] {
   }
   const manifests: LaunchManifest[] = [];
   for (const launchId of launchIdsOf(names, ".json")) {
-    const manifest = readManifestFile(join(dir, `${launchId}.json`), launchId);
+    const manifest = readManifestFile(join(dir, `${launchId}.json`), project, launchId);
     if (manifest) manifests.push(manifest);
   }
   return manifests.sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));

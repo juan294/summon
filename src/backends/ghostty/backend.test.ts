@@ -80,6 +80,48 @@ function stderrText(): string {
 
 afterAll(() => rmSync(TEST_HOME, { recursive: true, force: true }));
 
+describe("launch progress on a narrow terminal", () => {
+  const projectName = "a-project-with-a-long-name-for-the-spinner";
+  const label = `Summoning ${projectName}…`;
+  const restore: Array<() => void> = [];
+
+  function setStream(stream: NodeJS.WriteStream, isTTY: boolean, columns = 30) {
+    for (const [key, value] of Object.entries({ isTTY, columns })) {
+      const previous = Object.getOwnPropertyDescriptor(stream, key);
+      Object.defineProperty(stream, key, { configurable: true, value });
+      restore.push(() => previous ? Object.defineProperty(stream, key, previous) : Reflect.deleteProperty(stream, key));
+    }
+  }
+
+  afterEach(() => {
+    for (const reset of restore.splice(0)) reset();
+    vi.unstubAllEnvs();
+  });
+
+  it("omits a blank progress line when stderr cannot fit the label", async () => {
+    setStream(process.stderr, true, 3);
+    await GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, { ...ctx, projectName });
+    expect(stderrSpy.mock.calls.map(([chunk]) => chunk)).not.toContain("\n");
+    expect(stderrText()).toContain("Workspace ready.");
+  });
+
+  it.each([true, false])("clears the last frame before reporting ready (stderr is a TTY: %s)", async (stderrTTY) => {
+    vi.stubEnv("NO_COLOR", undefined);
+    vi.stubEnv("SUMMON_NO_SPINNER", undefined);
+    vi.stubEnv("FORCE_COLOR", "1");
+    setStream(process.stdout, true);
+    setStream(process.stderr, stderrTTY);
+    const writes: string[] = [];
+    stdoutSpy.mockImplementation((chunk) => { writes.push(String(chunk)); return true; });
+    stderrSpy.mockImplementation((chunk) => { writes.push(String(chunk)); return true; });
+    await GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, { ...ctx, projectName });
+    expect(stderrSpy.mock.calls[0]?.[0]).toBe(stderrTTY ? `${label.slice(0, 26)}…\n` : `${label}\n`);
+    const clear = writes.indexOf("\r\x1b[K");
+    expect(clear).toBeGreaterThan(-1);
+    expect(writes.indexOf("✓ Workspace ready.\n")).toBeGreaterThan(clear);
+  });
+});
+
 describe("root pane setup script (SE-M2)", () => {
   const setupFile = () => launchArtifactPaths("project", ctx.launchId).setup;
   const envCtx: BackendLaunchContext = { ...ctx, envVars: { API_TOKEN: "s3cr3t-value" }, onStop: "echo bye" };

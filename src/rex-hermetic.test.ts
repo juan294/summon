@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeFakeRex } from "./fixtures/fake-rex.js";
@@ -135,17 +136,35 @@ else if (cmd === "block" && sub === "call" && rest[rest.length - 2] === "write")
   // not explain (the outcome is unknown).
   if ((state.writeFail || []).includes(target)) { process.stderr.write("Error: block target \"" + target + "\" not found\n"); process.exit(3); }
   if ((state.writeUnknown || []).includes(target)) { process.stderr.write("Error: write failed\n"); process.exit(1); }
-  state.writes = [...(state.writes || []), { block: target, data: JSON.parse(input).data }];
+  const data = JSON.parse(input).data;
+  state.writes = [...(state.writes || []), { block: target, data }];
+  // Simulate the bootstrap and receipts without executing the command. Keep setup files for inspection.
+  if (state.swallow !== target) {
+    const session = find(rest[rest.indexOf("-s") + 1]);
+    const [, launch, pane] = data.match(/\/([0-9a-f-]{36})\.setup\.([\w-]+)'\n$/);
+    const prefix = require("node:path").join(process.env.HOME, ".config", "summon", "status", session.label + ".launches", launch);
+    if (pane === JSON.parse(fs.readFileSync(prefix + ".json", "utf8")).paneOrder[0]) {
+      fs.writeFileSync(prefix + ".pid", process.env.FAKE_ROOT_PID + "\n");
+      fs.writeFileSync(prefix + ".active", launch + "\n");
+    }
+    fs.writeFileSync(prefix + ".pane." + pane, session.session_id + "\n" + target + "\n");
+  }
   save();
   print({ bytes_written: Buffer.byteLength(JSON.parse(input).data) });
 }
 // D6: a block with a foreground program in the state answers with it (a restored pane's shell, or a program).
-else if (cmd === "block" && rest.includes("process") && (state.foregrounds || {})[rest[rest.indexOf("-b") + 1]]) print({ foreground: state.foregrounds[rest[rest.indexOf("-b") + 1]] });
+else if (cmd === "block" && rest.includes("process") && (state.foregrounds || {})[rest[rest.indexOf("-b") + 1]]) print(state.foregrounds[rest[rest.indexOf("-b") + 1]]);
 else if (cmd === "block" && rest.includes("process")) print({ foreground: { pid: state.foreground === "agent" ? 1 : process.ppid, name: "node" }, ancestors: [{ pid: 1, name: "zsh" }] });
 else if (cmd === "kill") { const s = find(rest[1]); if (!s) notFound(); state.sessions = state.sessions.filter((x) => x !== s); save(); }
 else if (cmd === "window" && sub === "close") { const s = find(rest[rest.indexOf("-s") + 1]); if (!s) notFound(); s.windows = s.windows.filter((w) => w.window_id !== rest[rest.length - 1]); save(); }
 else { process.stderr.write("unexpected fake rex operation: " + argv.join(" ") + "\n"); process.exit(2); }
 `;
+
+interface ProcessInfo {
+  foreground: { pid: number; name: string; argv0?: string };
+  child: { pid: number; name: string };
+  ancestors: Array<{ pid: number; name: string }>;
+}
 
 interface FakeFloating { layer_id: string; block: string; bounds: number[]; state?: "minimized" }
 interface FakeSession { session_id: string; label: string; windows: Array<{ window_id: string; label: string; blocks: string[]; floating?: FakeFloating[] }> }
@@ -157,8 +176,9 @@ interface FakeState {
   /** A server older than API 16: no ports method. */ noPorts?: boolean;
   /** Blocks that answer "has no method" on a server that has it (v2.2.2 known issue 8). */ noPortsBlocks?: string[];
   /** Every ports call waits this long. */ portsDelayMs?: number;
-  /** D6: `block call process` foreground per block id. */ foregrounds?: Record<string, { pid: number; name: string; argv0?: string }>;
+  /** D6: `block call process` foreground per block id. */ foregrounds?: Record<string, ProcessInfo>;
   /** D6: what `block call write` typed, in order. */ writes?: Array<{ block: string; data: string }>;
+  /** Delivered write whose line the pane never runs. */ swallow?: string | undefined;
   /** D6: blocks whose `block call write` fails. */ writeFail?: string[];
   /** D6: blocks whose `block call write` fails without an explanation (outcome unknown). */ writeUnknown?: string[];
 }
@@ -211,7 +231,7 @@ function env(): NodeJS.ProcessEnv {
     ...result,
     HOME: home, PATH: `${binDir}:${process.env["PATH"] ?? ""}`, SHELL: "/bin/zsh", NO_COLOR: "1",
     TERM_PROGRAM: "rex", REX_SERVER: SERVER, REX_BIN_DIR: binDir, REX_SESSION: LAUNCHER.session_id, REX_BLOCK: LAUNCHER.windows[0]!.blocks[0]!,
-    FAKE_REX_STATE: stateFile, FAKE_REX_LOG: logFile,
+    FAKE_REX_STATE: stateFile, FAKE_REX_LOG: logFile, FAKE_ROOT_PID: String(process.pid),
   };
 }
 
@@ -498,6 +518,71 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     }
   });
 
+  it("checks a real unreadable lock before trust and detects Rex once across the trust retry", () => {
+    const dir = projectDir("trust retry");
+    const sandbox = join(root, "trust-retry-home");
+    const config = join(sandbox, ".config", "summon");
+    const lock = join(config, "status", "trust-retry.launch.lock");
+    const trust = join(config, "trust.json");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(config, "status"), { recursive: true });
+    mkdirSync(lock, { mode: 0o000 });
+    writeFileSync(join(dir, ".summon"), "editor=sleep 300\n");
+    writeFileSync(join(config, "config"), "");
+    writeFileSync(trust, "{}\n");
+    // Match the index CLI fixture: only the terminal flags are faked; the real prompt reads y from stdin.
+    const tty = join(sandbox, "tty.mjs");
+    writeFileSync(tty, "process.stdin.isTTY = true; process.stdout.isTTY = true;\n");
+    const inherited: NodeJS.ProcessEnv = { ...env(), HOME: sandbox };
+    delete inherited.TERM_PROGRAM;
+    const run = () => spawnSync(process.execPath, ["--import", tty, cliBuild("production"), ".", "--dry-run"], {
+      cwd: dir, env: inherited, encoding: "utf8", input: "y", timeout: 30_000,
+    });
+    try {
+      const refused = run();
+      expect(refused.status, refused.stderr + refused.stdout).toBe(2);
+      expect(refused.stdout).toContain(`launch lock unreadable: ${lock} (EACCES)`);
+      expect(refused.stdout).not.toContain("Trust this file");
+      expect(readFileSync(trust, "utf8")).toBe("{}\n");
+    } finally { chmodSync(lock, 0o700); }
+    writeFileSync(logFile, "");
+    const accepted = run();
+    expect(accepted.status, accepted.stderr + accepted.stdout).toBe(0);
+    expect(accepted.stdout).toContain("Trust this file and continue?");
+    expect(accepted.stdout).toContain('"initial_windows":');
+    expect(JSON.parse(readFileSync(trust, "utf8"))).toEqual({ [realpathSync(dir)]: createHash("sha256").update(readFileSync(join(dir, ".summon"))).digest("hex") });
+    expect.soft(accepted.stderr.split('Project name "trust retry"')).toHaveLength(2);
+    expect(opsOf(rexCalls()).filter((op) => op === "whoami")).toHaveLength(1);
+  });
+
+  it("refuses a direct launch of a running workspace with an unreadable lock while focus still shows it", () => {
+    const project = "live-lock";
+    mkdirSync(projectDir(project), { recursive: true });
+    expect(summon(project).status).toBe(0);
+    markRunning(project);
+    const run = (...args: string[]) => spawnSync(process.execPath, [cliBuild("production"), ...args], { env: env(), encoding: "utf8", timeout: 30_000 });
+    expect(run("add", project, projectDir(project)).status).toBe(0);
+    const lock = join(statusDir, project + ".launch.lock");
+    mkdirSync(lock, { mode: 0o000 });
+    try {
+      writeFileSync(logFile, "");
+      const refused = summon(project);
+      expect(refused.status, refused.stderr).toBe(2);
+      expect(refused.stderr).toContain(`launch lock unreadable: ${lock}`);
+      expect(opsOf(rexCalls())).not.toContain("do session.select");
+      for (const command of ["focus", "open"]) {
+        writeFileSync(logFile, "");
+        const shown = run(command, project);
+        expect(shown.status, shown.stderr).toBe(0);
+        expect(opsOf(rexCalls())).toContain("do session.select");
+        expect(opsOf(rexCalls())).not.toContain("api call session.create");
+      }
+    } finally {
+      chmodSync(lock, 0o700);
+      expect(run("remove", project).status).toBe(0);
+    }
+  });
+
   it("refuses an unreadable launch lock in the preview and real launch, then launches after repair", () => {
     const { run, launch, status, earlier, sessionId, launches } = earlierLaunchFixture("missing");
     writeState({ ...readState(), sessions: readState().sessions.filter(s => s.session_id !== sessionId) });
@@ -672,14 +757,16 @@ describe("a session Rex restored after a server restart (D6, plan R1)", () => {
 });
 
 describe("relaunch of a session Rex restored (D6, plan R3-R7)", () => {
-  const ZSH = { pid: 4242, name: "zsh", argv0: "-zsh" };
+  const login = { pid: 4241, name: "login" };
+  const ZSH = { foreground: { pid: 4242, name: "zsh", argv0: "/bin/zsh" }, child: login, ancestors: [login] };
+  const program = (pid: number) => ({ foreground: { pid, name: "claude" }, child: login, ancestors: [ZSH.foreground, login] });
   type Identity = { sessionId: string; rootBlockId: string; blocks: Array<{ name: string; blockId: string }> };
   const recorded = (project: string) => JSON.parse(readFileSync(join(statusDir, `${project}.json`), "utf8")) as { launchId: string; startedAt: string; rex: Identity };
   const launchFiles = (project: string) => readdirSync(join(statusDir, `${project}.launches`)).sort();
   const status = () => spawnSync(process.execPath, [cliBuild("production"), "status", "--once"], { cwd: home, env: env(), encoding: "utf8", input: "", timeout: 30_000 });
 
   /** Launch, then what a Rex server restart leaves: the receipts stay, no markers, each pane a fresh shell (`foregrounds`). */
-  function restore(project: string, foregrounds: Record<string, { pid: number; name: string; argv0?: string }> = {}): { launchId: string; rex: Identity } {
+  function restore(project: string, foregrounds: Record<string, ProcessInfo> = {}): { launchId: string; rex: Identity } {
     mkdirSync(projectDir(project), { recursive: true });
     const launched = summon(project);
     expect(launched.status, launched.stderr).toBe(0);
@@ -718,32 +805,54 @@ describe("relaunch of a session Rex restored (D6, plan R3-R7)", () => {
     // R3: the earlier launch's manifest and receipts are gone; the session is untouched.
     expect(launchFiles("lambda").filter((name) => name.startsWith(before.launchId))).toEqual([]);
     expect(launchFiles("lambda")).toContain(`${after.launchId}.json`);
-    // Until the root shell runs the line, the new launch reads active (no receipt yet), as a fresh launch does.
-    expect(status().stdout.split("\n").find((line) => line.includes("lambda"))).toContain("active");
-    markRunning("lambda");
+    // A successful restart has its root receipt and live markers.
     expect(status().stdout.split("\n").find((line) => line.includes("lambda"))).toContain("active");
   });
 
-  it("a restart whose root line never ran reads restored after the grace; summon <p> retries and removes the stuck launch", () => {
-    restore("phi");
-    expect(summon("phi").status).toBe(0);
-    const stuck = recorded("phi");
-    // The line reached the pane but never ran (the fake runs no shell): the root setup file stays. Age it past the grace.
-    const rootSetup = join(statusDir, "phi.launches", `${stuck.launchId}.setup.${stuck.rex.blocks[0]!.name}`);
+  it("a direct restart retains missing-manifest cleanup through a failed unlink and a later status read", () => {
+    const before = restore("lostmanifest");
+    const dir = join(statusDir, "lostmanifest.launches");
+    const blocked = join(dir, `${before.launchId}.pane.sidebar.tmp`);
+    rmSync(join(dir, `${before.launchId}.json`));
+    mkdirSync(blocked);
+    const run = summon("lostmanifest");
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stderr).toContain(`could not remove the files of the earlier launch ${before.launchId}`);
+    expect(recorded("lostmanifest")).toHaveProperty("pendingPredecessor.launchId", before.launchId);
+    rmSync(blocked, { recursive: true });
+    const retry = status();
+    expect(retry.status, retry.stderr).toBe(0);
+    expect(launchFiles("lostmanifest").filter((file) => file.startsWith(before.launchId))).toEqual([]);
+    expect(recorded("lostmanifest")).not.toHaveProperty("pendingPredecessor");
+  });
+
+  it("a delivered root line without a receipt fails before any side write; a retry restarts and removes the stuck files", () => {
+    const before = restore("phi");
+    writeState({ ...readState(), swallow: before.rex.rootBlockId });
+    const first = summon("phi");
+    expect(first.status, first.stderr).toBe(1);
+    expect(first.stderr).toContain("the root pane of [phi] did not run the restart line within 8 s");
+    expect(readState().writes?.map((write) => write.block)).toEqual([before.rex.rootBlockId]);
+    expect(recorded("phi").launchId).toBe(before.launchId);
+    const stuck = launchFiles("phi").find((name) => name.endsWith(".json") && !name.startsWith(before.launchId))!.slice(0, -5);
+    const rootSetup = join(statusDir, "phi.launches", `${stuck}.setup.editor`);
     const old = new Date(Date.now() - 60_000);
     utimesSync(rootSetup, old, old);
     expect(status().stdout.split("\n").find((line) => line.includes("phi"))).toContain("restored");
+    writeState({ ...readState(), swallow: undefined });
     const retry = summon("phi");
     expect(retry.status, retry.stderr).toBe(0);
     expect(retry.stdout).toContain("Workspace [phi] restarted in its restored Rex session.");
-    expect(recorded("phi").launchId).not.toBe(stuck.launchId);
-    expect(recorded("phi").rex.sessionId).toBe(stuck.rex.sessionId);
-    // The stuck launch's files go, its setup files (which hold the environment) included.
-    expect(launchFiles("phi").filter((name) => name.startsWith(stuck.launchId))).toEqual([]);
+    expect(recorded("phi").launchId).not.toBe(before.launchId);
+    expect(recorded("phi").rex.sessionId).toBe(before.rex.sessionId);
+    expect(launchFiles("phi").filter((name) => name.startsWith(stuck))).toEqual([]);
+    expect(retry.stderr).toContain(`removed the files of an earlier restart ${stuck} that never ran`);
+    expect(retry.stderr).not.toContain("never confirmed its session");
+    expect(status().stdout.split("\n").find((line) => line.includes("phi"))).toContain("active");
   });
 
   it("refuses with exit 2 when the root pane runs a program, and types nothing", () => {
-    const before = restore("mu", { editor: { pid: 4243, name: "claude" } });
+    const before = restore("mu", { editor: program(4243) });
     const run = summon("mu");
     expect(run.status, run.stderr).toBe(2);
     expect(run.stderr).toContain("Workspace [mu] was restored by Rex, but its root pane runs claude. Close that program and retry, or run summon mu --new-window.");
@@ -758,7 +867,7 @@ describe("relaunch of a session Rex restored (D6, plan R3-R7)", () => {
   });
 
   it("leaves a pane that runs a program as it is and names it", () => {
-    const before = restore("nu", { sidebar: { pid: 4244, name: "claude" } });
+    const before = restore("nu", { sidebar: program(4244) });
     const run = summon("nu");
     expect(run.status, run.stderr).toBe(0);
     expect(run.stderr).toContain("left as is: sidebar runs claude");
@@ -827,6 +936,8 @@ describe("relaunch of a session Rex restored (D6, plan R3-R7)", () => {
     // V12: the unconfirmed launch's files (its setup files hold the environment) do not outlive the retry.
     const unconfirmed = kept.find((name) => name.endsWith(".json"))!.slice(0, -".json".length);
     expect(launchFiles("upsilon").filter((name) => name.startsWith(unconfirmed))).toEqual([]);
+    expect(retry.stderr).toContain(`removed the files of an earlier restart ${unconfirmed} that never ran`);
+    expect(retry.stderr).not.toContain("never confirmed its session");
   });
 
   it("interrupted after the root write: the next status read adopts the new launch once its root shell ran the line", () => {
@@ -848,6 +959,8 @@ describe("relaunch of a session Rex restored (D6, plan R3-R7)", () => {
     expect(recorded("omicron").launchId).toBe(next);
     expect(recorded("omicron").rex.sessionId).toBe(before.rex.sessionId);
     expect(adopted.stdout.split("\n").find((line) => line.includes("omicron"))).toContain("active");
+    expect(launchFiles("omicron")).not.toContain(`${next}.setup.sidebar`);
+    expect(launchFiles("omicron").filter((name) => name.startsWith(before.launchId))).toEqual([]);
     // The earlier launch of the same session is a leftover now, never an extra session to kill.
     const later = status();
     expect(later.stdout + later.stderr).not.toContain("rex kill");
@@ -855,7 +968,7 @@ describe("relaunch of a session Rex restored (D6, plan R3-R7)", () => {
   });
 
   it("summon open <p> on a restored row relaunches; the dry run previews the restart and writes nothing", () => {
-    const before = restore("pi", { sidebar: { pid: 4245, name: "claude" } });
+    const before = restore("pi", { sidebar: program(4245) });
     const flags = ["--editor", "sleep 300", "--sidebar", "sleep 300", "--layout", "minimal"];
     const cli = (...args: string[]) => spawnSync(process.execPath, [cliBuild("production"), ...args], { cwd: home, env: env(), encoding: "utf8", input: "", timeout: 30_000 });
     const open = (...args: string[]) => cli("open", "pi", ...flags, ...args);

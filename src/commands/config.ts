@@ -137,8 +137,10 @@ export async function handleConfigCommand({ args }: CommandContext): Promise<voi
   console.log("Machine config:");
   for (const [key, value] of config) {
     let suffix = "";
+    const invalidName = invalidEnvName(key);
     if (key.startsWith("env.")) {
       if (isDenylistedEnvKey(key.slice(4))) suffix = "  (denylisted — every launch ignores it)";
+      else if (invalidName) suffix = "  (invalid name — every launch ignores it)";
     } else if (!VALID_KEYS.includes(key)) {
       suffix = "  (unknown key — will be ignored)";
     }
@@ -149,7 +151,7 @@ export async function handleConfigCommand({ args }: CommandContext): Promise<voi
     console.log(`  ${shownKey} → ${shownValue}${suffix}`);
     if (suffix) {
       // V7a: a key shown escaped names a different key than the stored one, so the hint points to the file (as export does).
-      const fileOnly = invalidEnvName(key) || shownKey !== key;
+      const fileOnly = invalidName || shownKey !== key;
       console.log(fileOnly ? `    ${REMOVE_FROM_FILE}` : `    Remove with: summon set ${shownKey}`);
     }
   }

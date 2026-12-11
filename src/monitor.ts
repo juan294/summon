@@ -308,7 +308,7 @@ export function classifyState(status: ResolvedStatus): ProjectState {
   return "active";
 }
 
-function statusToRow(name: string, directory: string, status: ResolvedStatus): ProjectRow {
+function statusToRow(name: string, directory: string, status: ResolvedStatus, notices = status.notices): ProjectRow {
   const state = classifyState(status);
   const isActive = status.state === "active" || status.state === "partial";
   let gitBranch: string;
@@ -327,7 +327,7 @@ function statusToRow(name: string, directory: string, status: ResolvedStatus): P
     gitBranch,
     recordedStatus: status,
     ...(status.reason ? { reason: status.reason } : {}),
-    ...(status.notices && status.notices.length > 0 ? { notices: status.notices } : {}),
+    ...(notices?.length ? { notices } : {}),
     ...(status.programStatus ? { programStatus: status.programStatus.state } : {}),
     ...(state === "unknown" && status.cause ? { cause: status.cause } : {}),
   };
@@ -367,8 +367,11 @@ export function loadProjectRows(options: ReadOptions = {}): ProjectRow[] {
 export function rowsFromStatuses(statuses: ResolvedStatus[]): ProjectRow[] {
   const projects = listProjects();
   const statusMap = new Map<string, ResolvedStatus>();
+  const projectNotices = new Map<string, string[]>();
   for (const s of statuses) {
     statusMap.set(s.project, s);
+    // A registered project keeps the last row's metadata. Its launch notices belong to the whole project.
+    if (s.notices?.length) projectNotices.set(s.project, s.notices);
   }
 
   const rows: ProjectRow[] = [];
@@ -377,7 +380,7 @@ export function rowsFromStatuses(statuses: ResolvedStatus[]): ProjectRow[] {
   for (const [name, directory] of projects) {
     seen.add(name);
     const status = statusMap.get(name);
-    rows.push(status ? statusToRow(name, directory, status) : neverLaunchedRow(name, directory));
+    rows.push(status ? statusToRow(name, directory, status, projectNotices.get(name)) : neverLaunchedRow(name, directory));
   }
 
   for (const status of statuses) {
@@ -769,11 +772,11 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
         const result = focusWorkspace(selected.name, undefined, selected.directory);
         if (result.kind !== "focused") throw new Error(result.reason);
       } else {
-        const { launch } = await import("./launcher.js");
+        const { prepareLaunch } = await import("./launcher.js");
         const { withTrustPrompt } = await import("./trust.js");
         // UX-M4: a new or changed `.summon` is shown and offered for trust here, on the normal screen.
         // UX-M1: an unregistered recorded row launches under its recorded name (a registered directory keeps its own).
-        await withTrustPrompt(() => launch(selected.directory, undefined, { projectName: selected.name }));
+        await withTrustPrompt(prepareLaunch(selected.directory, undefined, { projectName: selected.name }));
       }
       finish();
     } catch (error) {

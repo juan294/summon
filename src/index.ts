@@ -272,10 +272,10 @@ async function main(): Promise<void> {
  */
 async function launchOrExit(targetDir: string, overrides: CLIOverrides): Promise<void> {
   // PE-M1 (#474): launch and trust load only when a launch happens, not at startup.
-  const { launch } = await import("./launcher.js");
+  const { prepareLaunch } = await import("./launcher.js");
   const { SummonError, withTrustPrompt } = await import("./trust.js");
   try {
-    await withTrustPrompt(() => launch(targetDir, overrides));
+    await withTrustPrompt(prepareLaunch(targetDir, overrides));
   } catch (error) {
     if (!(error instanceof SummonError)) throw error;
     const { fail } = await import("./ui/output.js");

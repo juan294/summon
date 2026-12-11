@@ -114,7 +114,7 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
   const total = projects.length;
   // Every project that succeeded (launched, switched to, or printed as a dry run), in order: under Rex the first is shown again at the end.
   const launched: string[] = [];
-  const counts = { launched: 0, switched: 0, unshown: 0, "dry-run": 0 };
+  const counts = { launched: 0, restarted: 0, switched: 0, unshown: 0, "dry-run": 0 };
   const skipped: Record<SkipReason, string[]> = { untrusted: [], refused: [] };
   const failedTab: string[] = [];
   // Treat first-launch placement the same regardless of whether earlier
@@ -140,7 +140,7 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
     try {
       const outcome = await spinWhile(`[${i + 1}/${total}] Summoning ${proj}...`, () => launch(dir, overrides));
       const step = `[${i + 1}/${total}]`;
-      const labels = { launched: "Launched", switched: "Switched to", unshown: "Already running, could not show", "dry-run": "Dry run printed for" };
+      const labels = { launched: "Launched", restarted: "Restarted", switched: "Switched to", unshown: "Already running, could not show", "dry-run": "Dry run printed for" };
       console.log(`${step} ${labels[outcome]} ${proj}`);
       counts[outcome]++;
       if (outcome !== "unshown") {
@@ -184,6 +184,7 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
 
   const parts: string[] = [];
   if (counts.launched > 0 || launched.length === 0) parts.push(`${counts.launched} launched`);
+  if (counts.restarted > 0) parts.push(`${counts.restarted} restarted`);
   if (counts.switched > 0) parts.push(`${counts.switched} switched`);
   if (counts.unshown > 0) parts.push(`${counts.unshown} already running but not shown`);
   if (counts["dry-run"] > 0) parts.push(`${counts["dry-run"]} dry run${counts["dry-run"] === 1 ? "" : "s"} printed`);

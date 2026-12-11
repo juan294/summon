@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.3] - 2026-12-11
+
+This patch fixes the 12 known issues recorded for 2.3.2.
+
+### Fixed
+
+- A restored Rex workspace and its dry run now name the same panes for restart. They explain which panes the current layout omits and which panes lack a recorded block.
+- Summon checks the foreground process ancestry before typing into a restored pane. If its root shell does not run the restart line within eight seconds, Summon stops before typing into another pane and explains how to retry.
+- A launch switches to a running Rex restart that is waiting for adoption. A retry reports the unused restart files it removed. When status adopts an interrupted restart, it removes the previous launch's files and unused pane setup files in the same read.
+- `summon session` reports a workspace restarted in place as `Restarted` and counts it separately in the session total.
+- On case-insensitive volumes, `summon focus`, `summon inspect` and `summon title` accept another spelling of the same name, such as `ARCHY` for `archy`.
+- After a project trust prompt, Summon checks the launch lock again and prints backend detection notices and project-name warnings only once.
+- A long Rex restart renews its launch lock as it makes progress. A launcher that loses the lock checks ownership before it can replace or discard a newer status record.
+- An unreadable Rex launch lock now stops the launch before the project trust question, other launch prompts and `on-start`.
+- `summon config` shows how to remove an `env.*` entry with an invalid variable name.
+- On a narrow terminal, Ghostty's progress label fits the available width and its ready message starts on a cleared line.
+- `summon status --once` prints each project notice once when several launches lack a record.
+
+### Known issues
+
+- (S4) If a slow Rex launch is still making progress, a second `summon <project>` for the same project can time out after 5 minutes 30 seconds and exit 1. The first launch continues. Retry the command after it finishes.
+- (S4) If the Mac sleeps for more than five minutes during a Rex call, Summon can report an expired launch lock even if Rex created the session. Run `summon status` after waking the Mac so Summon can recover the session before you retry.
+
 ## [2.3.2] - 2026-12-10
 
 This release restarts a workspace that Rex restored after a server restart, and fixes the six known issues listed for 2.3.1.
@@ -18,7 +41,7 @@ This release restarts a workspace that Rex restored after a server restart, and 
 
 ### Fixed
 
-- With an unreadable Rex launch lock, a real launch now refuses before any prompt and before the `on-start` hook runs. `summon doctor` shows the same fix as the launch, and for a config or status directory it cannot list it asks only for a permissions fix.
+- With an unreadable Rex launch lock, a real launch now refuses before the `on-start` hook runs and before any Rex call, and before the layout and editor prompts. The `.summon` trust question and the first-run setup can still come first. `summon doctor` shows the same fix as the launch, and for a config or status directory it cannot list it asks only for a permissions fix.
 - A dry run made while another launch holds the project's launch lock says that a real run waits for that launch, then switches to it or launches.
 - `summon ports` and `summon doctor` name a project once in the "live ports incomplete" note, with a count when the same note applies to several of its launches.
 - The launch spinner and progress lines fit the terminal width, so a narrow terminal keeps no wrapped lines. The warning about commands with shell metacharacters no longer joins a spinner frame.
@@ -30,6 +53,23 @@ This release restarts a workspace that Rex restored after a server restart, and 
 - The user manual says that Ctrl+D cancels a yes/no prompt, like Escape and Ctrl+C.
 - The dry-run line for a workspace no app can show ends with `, or run summon open <project>`, after the reason no app can show it.
 - `summon set layout ""` says `layout needs a layout name.` and points to `summon set --help`.
+
+### Known issues
+
+Found by the release charters and validation on this candidate. None loses data, breaks a security boundary or blocks normal use. Each is planned for a later release.
+
+- (S3) The `--dry-run` restart line for a restored Rex workspace also names restored panes that the current layout does not have. The real run leaves those panes at their shell, prints no note and drops them from the record. Use the same layout as the original launch to restart every pane.
+- (S3) When the root pane of a restored workspace sits at a shell continuation prompt (for example after an unclosed quote), the restart line is absorbed. Each run reports success, and after 10 seconds the workspace reads `restored` again. Press Ctrl+C in the root pane, then run `summon <project>` again.
+- (S3) A pane running a shell script (`bash` or `sh` by process name) counts as a shell prompt, so a restart can type its line into that script. Panes of a freshly restored session hold only shells, so this needs a script started by hand after the restore.
+- (S4) A restart whose root line ran but whose adoption was never settled can be restarted again only when its root pane is back at a shell prompt.
+- (S4) A retry after an undelivered restart says the earlier launch never confirmed its session and that `summon clean --orphans` names it, then removes that launch's files in the same run, so `clean --orphans` finds nothing.
+- (S4) After an interrupted restart, the first status read adopts the new launch and only the second read removes the earlier launch's files. `docs/rex.md` says the next read does both.
+- (S4) When a pane is dropped from the record, later restarts call it "not in the restored session" while `rex block ls` still lists it, and the dry run omits that note.
+- (S4) `summon session` prints `Launched` for a workspace that it restarted in place.
+- (S4) The `.summon` trust question and the first-run setup still come before the unreadable-lock refusal. The `on-start` hook does not run and Rex gets no call. The 2.3.2 changelog line says "before any prompt".
+- (S4) `summon config` shows no removal hint for an `env.*` key whose name has a control character. Every launch warns about the key. Same in 2.3.1.
+- (S4) On the Ghostty path in a narrow terminal, the ready line follows the last spinner frame on the same line and wraps. Same in 2.3.1.
+- (S4) `summon status --once` repeats a project's launch notes under each of its rows. Same in 2.3.1.
 
 ## [2.3.1] - 2026-12-10
 
@@ -1104,7 +1144,8 @@ Found by the release charters on this candidate. None loses data or blocks norma
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.2...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.3.3...develop
+[2.3.3]: https://github.com/juan294/summon/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/juan294/summon/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/juan294/summon/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/juan294/summon/compare/v2.2.2...v2.3.0

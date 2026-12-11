@@ -203,7 +203,7 @@ vi.mock("./backends/ghostty/script.js", () => ({
 
 // Import after mocks are set up
 const mockedFs = await import("node:fs");
-const { launch, resolveProjectName, layoutOptsToTreePlanOpts } = await import("./launcher.js");
+const { launch, prepareLaunch, resolveProjectName, layoutOptsToTreePlanOpts } = await import("./launcher.js");
 const { probePaneCount, decideCleanRestoredPanes } = await import("./backends/ghostty/backend.js");
 const { readTrustedSummonFile, resolveConfig } = await import("./config-resolve.js");
 const { closeCreatedContainer, withLaunchSpinner, GhosttyBackend, ghosttyCommandEntries } = await import("./backends/ghostty/backend.js");
@@ -4265,6 +4265,59 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
     expect(mockCloseLauncherTab).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])("lock preflight refuses before reading an untrusted .summon (dry run %s)", async (dryRun) => {
+    const { SummonError } = await import("./trust.js");
+    const reason = "launch lock unreadable: lock (EACCES). Fix its permissions or remove it, then retry.";
+    const backendFactory = mockCreateRexBackend.getMockImplementation()!;
+    const preflight = vi.fn((): { kind: "refused"; reason: string } | undefined => undefined)
+      .mockReturnValueOnce({ kind: "refused", reason });
+    mockCreateRexBackend
+      .mockImplementationOnce((context, deps) => ({ ...backendFactory(context, deps), preflight }))
+      .mockImplementationOnce((context, deps) => ({ ...backendFactory(context, deps), preflight }));
+    mockAssertTrustedContent.mockImplementation(() => { throw new SummonError("untrusted file"); });
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    const exit = vi.spyOn(process, "exit").mockImplementation((code) => { throw new Error(`exit:${code}`); });
+    try {
+      await expect(launch("/tmp/workspace", { dryRun })).rejects.toThrow("exit:2");
+      expect(preflight).toHaveBeenCalledWith("workspace", { dryRun });
+      expect(mockAssertTrustedContent).not.toHaveBeenCalled();
+      expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
+      if (dryRun) {
+        expect(output).toHaveBeenCalledWith(`-- summon dry-run: a real run refuses: ${reason}`);
+        expect(stderrText).toBe("");
+      } else {
+        expect(stderrText).toContain(`summon: error: ${reason}`);
+      }
+      await expect(launch("/tmp/workspace", { dryRun })).rejects.toThrow("untrusted file");
+      expect(preflight).toHaveBeenCalledTimes(2);
+      expect(mockAssertTrustedContent).toHaveBeenCalledOnce();
+    } finally {
+      exit.mockRestore();
+      output.mockRestore();
+    }
+  });
+
+  it("reports detection once and rechecks the lock when trust retries a prepared launch", async () => {
+    const { SummonError } = await import("./trust.js");
+    mockResolveBackendForLaunch.mockReturnValue({ ...REX_CONTEXT, notices: ["terminal detection notice"] });
+    mockAssertTrustedContent.mockImplementationOnce(() => { throw new SummonError("untrusted"); });
+    const factory = mockCreateRexBackend.getMockImplementation()!;
+    const preflight = vi.fn((): { kind: "refused"; reason: string } | undefined => undefined)
+      .mockReturnValueOnce(undefined).mockReturnValueOnce({ kind: "refused", reason: "lock changed during trust" });
+    mockCreateRexBackend
+      .mockImplementationOnce((context, deps) => ({ ...factory(context, deps), preflight }))
+      .mockImplementationOnce((context, deps) => ({ ...factory(context, deps), preflight }));
+    const attempt = prepareLaunch("/tmp/workspace");
+    await expect(attempt()).rejects.toThrow("untrusted");
+    const exit = vi.spyOn(process, "exit").mockImplementation((code) => { throw new Error(`exit:${code}`); });
+    try { await expect(attempt()).rejects.toThrow("exit:2"); } finally { exit.mockRestore(); }
+    expect(preflight).toHaveBeenCalledTimes(2);
+    expect(mockAssertTrustedContent).toHaveBeenCalledOnce();
+    expect(mockResolveBackendForLaunch).toHaveBeenCalledOnce();
+    expect(stderrText.split("terminal detection notice")).toHaveLength(2);
+    expect(stderrText).toContain("lock changed during trust");
+  });
+
   it("refuses with exit 2 when the recorded workspace cannot be verified", async () => {
     mockMaybeSwitch.mockReturnValue({ kind: "refused", reason: "workspace is recorded in Rex but could not be verified" });
     const exitSpy = vi.spyOn(process, "exit").mockImplementation(((code: number) => { throw new Error(`exit:${code}`); }) as never);
@@ -4289,6 +4342,15 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
   it("passes --new-window to the switch decision", async () => {
     await launch("/tmp/workspace", { "new-window": "true" });
     expect(mockMaybeSwitch).toHaveBeenCalledWith("workspace", true, expect.anything());
+  });
+
+  it("returns restarted when Rex restarted a restored session", async () => {
+    const backendFactory = mockCreateRexBackend.getMockImplementation()!;
+    mockCreateRexBackend.mockImplementationOnce((context, deps) => ({
+      ...backendFactory(context, deps),
+      async launch() { return { backend: "rex" as const, rex: REX_IDENTITY, restarted: true as const }; },
+    }));
+    expect(await launch("/tmp/workspace", { layout: "full" })).toBe("restarted");
   });
 
   it("publishes the Rex identity with the display-order panes and the layout label", async () => {
@@ -4482,7 +4544,7 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
 });
 
 describe("AR-M1: launches dispatch through the backend port", () => {
-  it("keeps the Ghostty order: trust, config, detection, the other-backend note, the wizard (and the SE-M1 re-read), the pane probe, on-start, then the script", async () => {
+  it("keeps the Ghostty order after preflight: detection, trust, config, the other-backend note, the wizard (and the SE-M1 re-read), the pane probe, on-start, then the script", async () => {
     const order: string[] = [];
     mockAssertTrustedContent.mockImplementation(() => { order.push("trust"); });
     let configReads = 0;
@@ -4514,7 +4576,7 @@ describe("AR-M1: launches dispatch through the backend port", () => {
       Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });
       errSpy.mockRestore();
     }
-    expect(order).toEqual(["trust", "config", "detect", "rex-state", "setup", "trust", "probe", "on-start", "script"]);
+    expect(order).toEqual(["detect", "trust", "config", "rex-state", "setup", "trust", "probe", "on-start", "script"]);
     expect(mockRunSetup).toHaveBeenCalledWith({ backend: "ghostty" });
     expect(mockCreateRexBackend).not.toHaveBeenCalled();
     expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
@@ -4552,6 +4614,22 @@ describe("BE-L1: one Rex launch at a time per project", () => {
     errSpy.mockRestore();
     vi.mocked(statusModule.publishStatus).mockImplementation(() => "published");
     mockReadStatusRecord.mockImplementation(() => null);
+  });
+
+  it("checks the Rex launch lock at publication and keeps the launcher open if it was lost", async () => {
+    const verifyOwnership = vi.fn(() => { throw new Error("lost Rex launch lock"); });
+    const factory = mockCreateRexBackend.getMockImplementation()!;
+    mockCreateRexBackend.mockImplementationOnce((context, deps) => ({
+      ...factory(context, deps),
+      exclusiveLaunch: async (_project: string, _directory: string, create: (verify: () => void) => Promise<void>) => {
+        await create(verifyOwnership);
+        return { kind: "proceed" };
+      },
+    }));
+    vi.mocked(statusModule.publishStatus).mockImplementation((_status, verify) => { verify?.(); return "published"; });
+    await expect(launch("/tmp/workspace")).rejects.toThrow("lost Rex launch lock");
+    expect(verifyOwnership).toHaveBeenCalledOnce();
+    expect(mockCloseLauncherTab).not.toHaveBeenCalled();
   });
 
   it("takes the lock after the prompts and on-start, and creates and publishes inside it; an unchanged record is not decided again", async () => {

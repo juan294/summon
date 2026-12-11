@@ -1,12 +1,25 @@
-import { existsSync, writeFileSync, renameSync, unlinkSync, statSync, accessSync, constants as fsConstants } from "node:fs";
+import { existsSync, lstatSync, realpathSync, writeFileSync, renameSync, unlinkSync, statSync, accessSync, constants as fsConstants } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { homedir, availableParallelism } from "node:os";
 import { randomBytes } from "node:crypto";
 import { supportsColor } from "./ui/color-support.js";
 import { holdProgress } from "./ui/progress.js";
 
 export { supportsColor };
+
+/** A case variant may read a project's artifact only if the filesystem opens the entry under its stored spelling. */
+export function matchesProjectEntry(requested: string, stored: string, entry: string, suffix: string): boolean {
+  if (requested === stored) return true;
+  if (requested.toLowerCase() !== stored.toLowerCase()) return false;
+  try {
+    const storedEntry = join(dirname(entry), stored + suffix);
+    return !lstatSync(entry).isSymbolicLink() && !lstatSync(storedEntry).isSymbolicLink()
+      && realpathSync.native(entry) === realpathSync.native(storedEntry);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Regex for safe bare command names — only letters, digits, hyphens, dots, underscores, plus signs.
@@ -21,7 +34,7 @@ export const SAFE_COMMAND_RE = /^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$/;
  *
  * Accepts the same optional options as `writeFileSync` (mode, encoding, etc.).
  */
-export function atomicWrite(path: string, content: string, options?: Parameters<typeof writeFileSync>[2]): void {
+export function atomicWrite(path: string, content: string, options?: Parameters<typeof writeFileSync>[2], beforeRename?: () => void): void {
   const tmpPath = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   // SE-L4 #574: default mode 0o600 (defense-in-depth — a tmp/file must never land
   // with a umask-wide mode if the caller forgets to specify one).
@@ -29,6 +42,7 @@ export function atomicWrite(path: string, content: string, options?: Parameters<
     options == null ? { mode: 0o600 } : options;
   writeFileSync(tmpPath, content, resolvedOptions);
   try {
+    beforeRename?.();
     renameSync(tmpPath, path);
   } catch (err) {
     // BE-M4 #605: clean up orphaned temp file on rename failure (best-effort)

@@ -1008,6 +1008,20 @@ describe("session launch reports what each project did (F19)", () => {
     logSpy.mockRestore();
   });
 
+  it("reports a restarted workspace in the project line and session total", async () => {
+    const logSpy = setup();
+    mockReadSession.mockReturnValue(["api"]);
+    mockLaunch.mockResolvedValueOnce("restarted");
+    try {
+      await handleSessionCommand(makeContext({ args: ["myteam"] }));
+      const lines = logSpy.mock.calls.map(([line]: unknown[]) => String(line));
+      expect(lines).toContain("[1/1] Restarted api");
+      expect(lines.join("\n")).toContain("Session complete: 1 restarted.");
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
   it("counts an unshown workspace and continues to the next project", async () => {
     const logSpy = setup();
     mockLaunch.mockResolvedValueOnce("unshown").mockResolvedValueOnce("launched");

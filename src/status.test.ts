@@ -1522,6 +1522,19 @@ describe("readAllStatuses discovery of unverified launches (plan P13 §6)", () =
     expect(readProjectStatus("nothing", RECONCILE)).toBeNull();
   });
 
+  it("attaches project notices only to the first visible launch, including a single-project read", () => {
+    const ids = [GEN_A, GEN_B, "cccccccc-cccc-4ccc-8ccc-cccccccccccc"];
+    const notes = ids.map((id) => `unconfirmed earlier launch ${id}`);
+    for (const [i, id] of ids.entries()) {
+      writeLaunchManifest({ ...manifest("orphan", id), startedAt: `2026-10-29T10:0${i}:00Z` });
+    }
+    rexMocks.adoptOrphans.mockReturnValueOnce(notes).mockReturnValueOnce(notes);
+    expect(readProjectStatus("orphan", RECONCILE)).toMatchObject({ launchId: GEN_A, notices: notes });
+    const rows = readAllStatuses(RECONCILE);
+    expect(rows.map((row) => row.launchId)).toEqual([...ids].reverse());
+    expect(rows.map((row) => row.notices ?? [])).toEqual([notes, [], []]);
+  });
+
   it("lists a manifest without a record as an unverified launch row", () => {
     mkdirSync(TEST_STATUS_DIR, { recursive: true });
     writeLaunchManifest(manifest("orphan", GEN_A));
@@ -1535,6 +1548,27 @@ describe("readAllStatuses discovery of unverified launches (plan P13 §6)", () =
     writeLaunchManifest(manifest("recorded", GEN_A));
     const rows = readAllStatuses(RECONCILE);
     expect(rows.map((r) => r.launchId)).toEqual([GEN_B]);
+  });
+
+  it("uses the filesystem spelling when matching a record to its launch directory", () => {
+    writeStatus(makeStatus({ project: "recorded", launchId: GEN_B }));
+    mkdirSync(launchDir("Recorded"));
+    const aliases = existsSync(join(TEST_STATUS_DIR, "Recorded.json"));
+    const project = aliases ? "recorded" : "Recorded";
+    writeLaunchManifest({ ...manifest(project, GEN_A), backend: "ghostty" });
+    const rows = readAllStatuses({ reconcile: false });
+    expect(rows.filter((row) => row.launchId === GEN_B).map((row) => row.project)).toEqual(["recorded"]);
+    expect(rows.filter((row) => row.launchId === GEN_A).map((row) => row.project)).toEqual(aliases ? [] : ["Recorded"]);
+  });
+
+  it("keeps all orphan launches when their directory retained a different spelling", ({ skip }) => {
+    mkdirSync(launchDir("Orphan"), { recursive: true });
+    if (!existsSync(launchDir("orphan"))) skip();
+    writeLaunchManifest(manifest("orphan", GEN_A));
+    writeLaunchManifest(manifest("orphan", GEN_B));
+    const rows = readAllStatuses({ reconcile: false });
+    expect(rows.map((row) => row.launchId).sort()).toEqual([GEN_A, GEN_B]);
+    expect(rows.every((row) => row.reason === "unverified launch")).toBe(true);
   });
 
   // BE-L1 (#738): an unreadable record (here a newer Summon's) hides neither the project nor its launches.

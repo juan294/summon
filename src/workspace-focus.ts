@@ -43,7 +43,7 @@ export function previewRecorded(project: string, status: ResolvedStatus | undefi
 export function focusWorkspace(projectName: string, paneName?: string, directory?: string): FocusResult {
   if (!PROJECT_NAME_RE.test(projectName)) return workspaceBackendFor(undefined).focus(projectName, null, paneName);
   const file = readRecordFile(projectName);
-  if (file.kind === "record") return focusRecorded(projectName, file.record, paneName, directory);
+  if (file.kind === "record") return focusRecorded(file.record.project, file.record, paneName, directory);
   const unreadable = unreadableRecordMessage(projectName, file);
   return unreadable ? { kind: "unavailable", code: "unavailable", reason: unreadable } : { kind: "unavailable", code: "missing", reason: noRecordMessage(projectName) };
 }

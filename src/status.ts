@@ -8,7 +8,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { STATUS_DIR } from "./paths.js";
 import { gitOutput } from "./utils.js";
-import { listLaunchManifests } from "./launch-identity.js";
+import { listLaunchManifests, matchesLaunchProject } from "./launch-identity.js";
 import type { LaunchManifest } from "./launch-identity.js";
 import type { BackendId } from "./backend-detect.js";
 import type { ProgramStatus } from "./backends/rex/status.js";
@@ -102,7 +102,7 @@ type UnreadableRecord = Extract<RecordFile, { kind: "unreadable" }>;
 
 /** One `unknown` row per manifest of a launch that has no record. */
 function manifestRows(manifests: readonly LaunchManifest[], reasonOf: (manifest: LaunchManifest) => string, notices: string[]): ResolvedStatus[] {
-  return manifests.map((manifest) => {
+  return manifests.map((manifest, i) => {
     const row = {
       project: manifest.project,
       directory: manifest.directory,
@@ -115,7 +115,7 @@ function manifestRows(manifests: readonly LaunchManifest[], reasonOf: (manifest:
       launchId: manifest.launchId,
     };
     // The backend is the last key, as before; each branch is one member of the row union.
-    return unknownRow(manifest.backend === "rex" ? { ...row, backend: "rex" } : { ...row, backend: "ghostty" }, reasonOf(manifest), notices);
+    return unknownRow(manifest.backend === "rex" ? { ...row, backend: "rex" } : { ...row, backend: "ghostty" }, reasonOf(manifest), i === 0 ? notices : []);
   });
 }
 
@@ -148,34 +148,30 @@ function unreadableRows(projectName: string, file: UnreadableRecord, registered 
  * A reconciling read first tries adoption; either way they are surfaced so `summon status` can
  * list them and never hide a session Summon may have created.
  */
-function unverifiedLaunchRows(projects: Iterable<string>, recordedProjects: Set<string>, read: StatusRead): ResolvedStatus[] {
-  const rows: ResolvedStatus[] = [];
-  for (const projectName of projects) {
-    if (recordedProjects.has(projectName)) continue;
-    const manifests = manifestsOf(projectName);
-    if (manifests.length === 0) continue;
-    // Late adoption (P13, reconciling reads only) may publish a record for a launch whose outcome was unknown;
-    // each backend that wrote one of these manifests tries it once.
-    let attempted = false;
-    const notices: string[] = [];
-    // R2 K1: a read that writes nothing gets the record adoption would publish, in memory; a reconciling read reads it back.
-    let preview: WorkspaceStatus | undefined;
-    for (const backend of new Set(manifests.map((m) => m.backend))) {
-      const adoption = recordReaderFor(backend).adoptUnrecorded?.(projectName, read);
-      if (!adoption) continue;
-      attempted ||= adoption.attempted;
-      notices.push(...adoption.notices);
-      preview ??= adoption.record;
-    }
-    const adoptedRecord = preview ?? (attempted ? readStatusRecord(projectName) : null);
-    if (adoptedRecord) {
-      const adopted = read.resolveRecord(projectName, adoptedRecord, []);
-      rows.push({ ...adopted, ...(notices.length > 0 ? { notices: [...notices, ...(adopted.notices ?? [])] } : {}) });
-      continue;
-    }
-    rows.push(...manifestRows(manifests, () => UNVERIFIED_LAUNCH, notices));
+function unverifiedLaunchRows(projectName: string, read: StatusRead, firstOnly = false): ResolvedStatus[] {
+  const manifests = manifestsOf(projectName);
+  if (manifests.length === 0) return [];
+  // Late adoption (P13, reconciling reads only) may publish a record for a launch whose outcome was unknown;
+  // each backend that wrote one of these manifests tries it once.
+  let attempted = false;
+  const notices: string[] = [];
+  // R2 K1: a read that writes nothing gets the record adoption would publish, in memory; a reconciling read reads it back.
+  let preview: WorkspaceStatus | undefined;
+  for (const backend of new Set(manifests.map((m) => m.backend))) {
+    const adoption = recordReaderFor(backend).adoptUnrecorded?.(projectName, read);
+    if (!adoption) continue;
+    attempted ||= adoption.attempted;
+    notices.push(...adoption.notices);
+    preview ??= adoption.record;
   }
-  return rows;
+  const adoptedRecord = preview ?? (attempted ? readStatusRecord(projectName) : null);
+  if (adoptedRecord) {
+    const adopted = read.resolveRecord(projectName, adoptedRecord, []);
+    return [{ ...adopted, ...(notices.length > 0 ? { notices: [...notices, ...(adopted.notices ?? [])] } : {}) }];
+  }
+  // A one-project read selects the earliest launch. The full listing displays the newest first.
+  const visible = firstOnly ? manifests.slice(0, 1) : manifests.sort(newestFirst);
+  return manifestRows(visible, () => UNVERIFIED_LAUNCH, notices);
 }
 
 /**
@@ -183,19 +179,13 @@ function unverifiedLaunchRows(projects: Iterable<string>, recordedProjects: Set<
  * of a manifest without a record (after one late-adoption attempt when the read reconciles), or null when there is nothing.
  */
 export function readProjectStatus(projectName: string, options: ReadOptions = {}): ResolvedStatus | null {
-  return readProjectStatuses(projectName, options)[0] ?? null;
-}
-
-/**
- * Every row `readAllStatuses` would list for one project: its record, or one unverified-launch row per manifest, or
- * the `unknown` row of a record that does not parse (BE-L1).
- */
-function readProjectStatuses(projectName: string, options: ReadOptions = {}): ResolvedStatus[] {
   const read = newStatusRead(options);
   const file = readRecordFile(projectName);
-  if (file.kind === "record") return [read.resolveRecord(projectName, file.record, [])];
-  if (file.kind === "unreadable") return unreadableRows(projectName, file);
-  return unverifiedLaunchRows([projectName], new Set(), read);
+  if (file.kind === "record") return read.resolveRecord(projectName, file.record, []);
+  const rows = file.kind === "unreadable"
+    ? unreadableRows(projectName, file)
+    : unverifiedLaunchRows(projectName, read, true);
+  return rows[0] ?? null;
 }
 
 /** The projects with a record and the projects with a launches directory, from one listing of STATUS_DIR. */
@@ -247,19 +237,22 @@ export function readAllStatuses(options: ReadOptions = {}): ResolvedStatus[] {
   const read = newStatusRead(options);
   const registered = registryLookup();
 
-  const recordedProjects = new Set<string>();
-  // BE-L1: a record file that does not parse is listed (unknown, with the fix), never hidden with its launches.
-  const unreadable = new Map<string, UnreadableRecord>();
+  const exactNames = new Set<string>();
+  const namesByCase = new Map<string, string>();
   for (const projectName of recorded) {
     const file = readRecordFile(projectName);
-    if (file.kind === "unreadable") unreadable.set(projectName, file);
-    if (file.kind !== "record") continue;
-    recordedProjects.add(projectName);
-    statuses.push(read.resolveRecord(projectName, file.record, []));
+    if (file.kind === "absent") continue;
+    exactNames.add(projectName);
+    namesByCase.set(projectName.toLowerCase(), projectName);
+    if (file.kind === "record") statuses.push(read.resolveRecord(file.record.project, file.record, []));
+    else statuses.push(...unreadableRows(projectName, file, registered));
   }
-  for (const projectName of new Set([...launchDirProjects, ...unreadable.keys()])) {
-    const file = unreadable.get(projectName);
-    statuses.push(...(file ? unreadableRows(projectName, file, registered) : unverifiedLaunchRows([projectName], recordedProjects, read)));
+  for (const projectName of launchDirProjects) {
+    if (exactNames.has(projectName)) continue;
+    // The first launch's directory can retain a different case from the record on a case-insensitive volume.
+    const candidate = namesByCase.get(projectName.toLowerCase());
+    if (candidate && matchesLaunchProject(projectName, candidate)) continue;
+    statuses.push(...unverifiedLaunchRows(projectName, read));
   }
   return statuses.sort(compareStatuses);
 }
@@ -267,11 +260,14 @@ export function readAllStatuses(options: ReadOptions = {}): ResolvedStatus[] {
 /** D6: restored sorts after active and before partial; stopped and unknown tie (then newest first). */
 const STATE_RANK: Record<WorkspaceState, number> = { active: 0, restored: 1, partial: 2, stopped: 3, unknown: 3 };
 
+function newestFirst(a: { startedAt: string }, b: { startedAt: string }): number {
+  return Date.parse(b.startedAt) - Date.parse(a.startedAt);
+}
+
 /** The order of readAllStatuses: live first (active, then restored, then partial; newest first), then the rest (newest first). */
 export function compareStatuses(a: Pick<ResolvedStatus, "state" | "startedAt">, b: Pick<ResolvedStatus, "state" | "startedAt">): number {
   const byState = STATE_RANK[a.state] - STATE_RANK[b.state];
-  if (byState !== 0) return byState;
-  return Date.parse(b.startedAt) - Date.parse(a.startedAt);
+  return byState || newestFirst(a, b);
 }
 
 // --- Git ---

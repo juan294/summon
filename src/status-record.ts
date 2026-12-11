@@ -1,7 +1,7 @@
 import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR, STATUS_DIR } from "./paths.js";
-import { debugLog, atomicWrite, confinedPath } from "./utils.js";
+import { debugLog, atomicWrite, confinedPath, matchesProjectEntry } from "./utils.js";
 import { escapeControlChars, isDisplaySafe } from "./ui/sanitize.js";
 import { shellQuote } from "./shell-escape.js";
 import { withFileLock } from "./file-lock.js";
@@ -9,7 +9,7 @@ import { isLaunchId, isPaneNameList, launchArtifactPaths } from "./launch-identi
 import type { LaunchFileSet } from "./launch-identity.js";
 import { isBackendId } from "./backend-detect.js";
 import type { BackendId } from "./backend-detect.js";
-import { parseRexIdentity } from "./backends/rex/types.js";
+import { asRecord, parseRexIdentity } from "./backends/rex/types.js";
 import type { RexIdentity } from "./backends/rex/types.js";
 import { parseNativeMetadata } from "./backends/ghostty/pane-inventory.js";
 import type { NativeMetadata } from "./backends/ghostty/pane-inventory.js";
@@ -55,10 +55,18 @@ export interface GhosttyWorkspaceStatus extends WorkspaceStatusFields {
   rex?: undefined;
 }
 
+/** The verified predecessor's files, retained on its successor when a missing manifest cannot identify them on retry. */
+export interface PendingPredecessor {
+  project: string;
+  launchId: string;
+  paneOrder: string[];
+}
+
 /** A Rex record with its exact identity (plan P16). */
 export interface RexWorkspaceStatus extends WorkspaceStatusFields {
   backend: "rex";
   rex: RexIdentity;
+  pendingPredecessor?: PendingPredecessor;
   native?: undefined;
 }
 
@@ -224,6 +232,8 @@ export interface OwnedRecordResult {
 /** The record write itself failed (step B of the end-of-launch steps); other errors come from the lock or the action. */
 export class RecordWriteError extends Error {}
 
+class LaunchOwnershipError extends Error {}
+
 /** @internal test hook: runs just before the status lock is taken. */
 export const statusTestHooks: { beforeLock?: () => void; beforeWrite?: () => void; afterUnlock?: () => void } = {};
 
@@ -238,12 +248,10 @@ function statusFilePath(projectName: string): string {
 }
 
 /**
- * BE-L1: the stale bound of a launch lock. Its owner runs `rex` subprocesses synchronously (execFileSync), so its
- * token is not refreshed while it works. The worst case under the lock, summed from the call timeouts (each read 8 s
- * plus a 2 s grace, `session.create` 10 s, the token and app waits 8 s each), is about 2 minutes, plus the Rex
- * background-pane pass (`MINIMIZE_WORST_CASE_MS`, about 80 s; `minimize.test.ts` keeps the sum below this bound);
- * 5 minutes keeps a slow live launch its lock, and a hung or suspended (Ctrl-Z) owner is still taken over after that.
- * A dead owner is recovered at once.
+ * A restore probes all recorded panes, waits up to 8 s for the root receipt, then probes and writes each side pane.
+ * At up to 10 s per Rex call, total time grows with the layout and can exceed five minutes. The launch renews
+ * its own token around each bounded Rex call. This bound measures time without progress, not total launch time.
+ * A dead owner is recoverable immediately. A hung or suspended owner becomes recoverable after five minutes.
  */
 export const LAUNCH_LOCK_STALE_MS = 5 * 60_000;
 
@@ -303,7 +311,7 @@ export function readRecordFile(projectName: string): RecordFile {
     return unreadable();
   }
   const record = parseWorkspaceStatus(data, filePath);
-  return record ? { kind: "record", record } : unreadable(data);
+  return record && matchesProjectEntry(projectName, record.project, filePath, ".json") ? { kind: "record", record } : unreadable(data);
 }
 
 /** The record of a record file as `readRecordFile` gives it, or null when there is none or it does not parse. */
@@ -348,6 +356,7 @@ export function withOwnedRecord(
   action: (current: WorkspaceStatus | null) => WorkspaceStatus | null,
   afterWrite?: (outcome: "written" | "unchanged", record: WorkspaceStatus | null) => void,
   onWriteFailure?: () => void,
+  beforeRename?: () => void,
 ): OwnedRecordResult {
   const file = statusFilePath(projectName);
   mkdirSync(STATUS_DIR, { recursive: true, mode: 0o700 });
@@ -369,8 +378,9 @@ export function withOwnedRecord(
       } else {
         try {
           statusTestHooks.beforeWrite?.();
-          atomicWrite(file, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
+          atomicWrite(file, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 }, beforeRename);
         } catch (error) {
+          if (error instanceof LaunchOwnershipError) throw error;
           onWriteFailure?.();
           throw new RecordWriteError(error instanceof Error ? error.message : String(error));
         }
@@ -408,14 +418,27 @@ export type PublishOutcome = "published" | "discarded" | "unsaved";
  * `writeStatus` for the launcher: when the write itself fails, the record observed under the same
  * lock is discarded there (stale metadata must not target an older workspace, Phase 1), and a
  * record another launch publishes once the lock is released is never touched. `unsaved` means the
- * lock could not be taken or the discard failed: previous metadata may remain.
+ * lock could not be taken or the discard failed: previous metadata may remain. A lost Rex launch
+ * lock aborts publication before replacing or discarding a newer record.
  */
-export function publishStatus(status: WorkspaceStatus): PublishOutcome {
+export function publishStatus(status: WorkspaceStatus, verifyOwnership?: () => void): PublishOutcome {
+  const checkOwner = () => {
+    try {
+      verifyOwnership?.();
+    } catch (cause) {
+      throw new LaunchOwnershipError(`Could not confirm the launch lock for ${status.project}. Run summon status before retrying.`, { cause });
+    }
+  };
   let discarded = false;
   try {
-    withOwnedRecord(status.project, "replace", () => status, undefined, () => { discarded = unlinkIgnoringMissing(statusFilePath(status.project)); });
+    withOwnedRecord(status.project, "replace", () => status, undefined, () => {
+      checkOwner();
+      discarded = unlinkIgnoringMissing(statusFilePath(status.project));
+    }, checkOwner);
     return "published";
-  } catch {
+  } catch (error) {
+    if (error instanceof LaunchOwnershipError) throw error;
+    checkOwner();
     return discarded ? "discarded" : "unsaved";
   }
 }
@@ -459,6 +482,28 @@ export function removeLaunchFileSet(files: LaunchFileSet): LaunchRemoval {
     if (token.length > 0) return { failures: token, ...(files.manifest ? { stranded: files.token } : {}) };
   }
   return { failures: [] };
+}
+
+export type OwnedLaunchRemoval = { outcome: "superseded" } | ({ outcome: "removed"; recordNotice?: string } & LaunchRemoval);
+
+/** Remove only the supplied files, while the status record still belongs to the expected generation. */
+export function removeOwnedLaunchFiles(project: string, expected: RecordExpectation, files: LaunchFileSet, predecessorId?: string): OwnedLaunchRemoval {
+  let removal: LaunchRemoval = { failures: [] };
+  try {
+    const { outcome } = withOwnedRecord(project, expected, (current) => {
+      removal = removeLaunchFileSet(files);
+      if (removal.failures.length || !current?.rex || !current.pendingPredecessor || current.pendingPredecessor.launchId !== predecessorId) return null;
+      const { pendingPredecessor: _completed, ...updated } = current;
+      return updated;
+    });
+    if (outcome === "superseded") return { outcome };
+  } catch (error) {
+    if (error instanceof RecordWriteError && predecessorId) {
+      return { outcome: "removed", ...removal, recordNotice: `removed the files of earlier launch ${predecessorId}, but could not clear its pending cleanup in the status record: ${error.message}; summon status retries it` };
+    }
+    removal.failures.push(error instanceof Error ? error.message : String(error));
+  }
+  return { outcome: "removed", ...removal };
 }
 
 export function unlinkIgnoringMissing(path: string): boolean {
@@ -627,6 +672,12 @@ export function parseWorkspaceStatus(raw: unknown, file = "status record"): Work
   };
   const tail = { ...(launchId ? { launchId } : {}) };
   const ended = { ...(endedAt ? { endedAt } : {}) };
-  if (backend === "rex") return { ...fields, ...tail, backend, ...(rex ? { rex } : {}), ...ended };
+  if (backend === "rex") {
+    const pending = asRecord(d["pendingPredecessor"]);
+    const predecessor = rex && launchId && pending?.["project"] === fields.project && isLaunchId(pending["launchId"])
+      && pending["launchId"] !== launchId && isPaneNameList(pending["paneOrder"]) && pending["paneOrder"].length > 0
+      ? { project: fields.project, launchId: pending["launchId"], paneOrder: pending["paneOrder"] } : undefined;
+    return { ...fields, ...tail, backend, ...(rex ? { rex } : {}), ...(predecessor ? { pendingPredecessor: predecessor } : {}), ...ended };
+  }
   return { ...fields, ...(native ? { native } : {}), ...tail, ...(backend ? { backend } : {}), ...ended };
 }

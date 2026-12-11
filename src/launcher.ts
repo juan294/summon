@@ -188,7 +188,7 @@ function planWorkspace(
 /** The status record of a launch, in the key order on disk; each backend's record keeps only its own identity (AR-L2). */
 function launchRecord(fields: Pick<WorkspaceStatus, "project" | "directory" | "pid" | "startedAt" | "layout" | "panes">, launchId: string, launched: BackendLaunchResult): WorkspaceStatus {
   return launched.backend === "rex"
-    ? { ...fields, ...(launched.panes ? { panes: launched.panes } : {}), source: "summon", version: 1, launchId, backend: "rex", ...(launched.rex ? { rex: launched.rex } : {}) }
+    ? { ...fields, ...(launched.panes ? { panes: launched.panes } : {}), source: "summon", version: 1, launchId, backend: "rex", ...(launched.rex ? { rex: launched.rex } : {}), ...(launched.pendingPredecessor ? { pendingPredecessor: launched.pendingPredecessor } : {}) }
     : { ...fields, ...(launched.native ? { native: launched.native } : {}), source: "summon", version: 1, launchId, backend: "ghostty" };
 }
 
@@ -216,13 +216,35 @@ function resolveLaunchBackend(dryRun: boolean | undefined): LaunchContext {
   return { ok: true, backend: "ghostty", placement: "outside", notices: [...detection.notices, `${detection.reason} Dry run continues with the Ghostty script.`] };
 }
 
-/** What a launch did: created a workspace, tried to show a live Rex workspace, or printed a dry run. */
-export type LaunchOutcome = "launched" | "switched" | "unshown" | "dry-run";
+function refuseLaunch(reason: string, dryRun: boolean): never {
+  if (dryRun) printDryRunRefusal(reason);
+  else fail(reason);
+  process.exit(2);
+}
 
-/** `projectName`: the recorded name of an unregistered workspace (UX-M1); see resolveProjectName. */
+/** What a launch did: created a workspace, tried to show a live Rex workspace, or printed a dry run. */
+export type LaunchOutcome = "launched" | "restarted" | "switched" | "unshown" | "dry-run";
+
+/** Launch once. Named sessions use this entry point and skip projects that require trust. */
 export async function launch(targetDir: string, cliOverrides?: CLIOverrides, options: { projectName?: string } = {}): Promise<LaunchOutcome> {
-  // UX-L3: thrown errors are printed once, by the caller (reportError, `session --all`, the monitor).
+  const attempt = prepareLaunch(targetDir, cliOverrides, options);
+  return attempt();
+}
+
+/** Resolve terminal and project once. Each attempt rechecks the lock and reads the current .summon bytes. */
+export function prepareLaunch(targetDir: string, cliOverrides?: CLIOverrides, options: { projectName?: string } = {}): () => Promise<LaunchOutcome> {
   if (!existsSync(targetDir)) throw new Error(`Directory not found: ${targetDir}`);
+  const launchContext = resolveLaunchBackend(cliOverrides?.dryRun);
+  for (const notice of launchContext.notices) err(notice);
+  const projectName = resolveProjectName(targetDir, options.projectName);
+  return () => launchWorkspace(targetDir, projectName, launchContext, cliOverrides);
+}
+
+async function launchWorkspace(targetDir: string, projectName: string, launchContext: LaunchContext, cliOverrides?: CLIOverrides): Promise<LaunchOutcome> {
+  const dryRun = cliOverrides?.dryRun === true;
+  const backend: TerminalBackend = await createTerminalBackend(launchContext, { newWindow: cliOverrides?.["new-window"] === "true" });
+  const refusal = backend.preflight?.(projectName, { dryRun });
+  if (refusal) refuseLaunch(refusal.reason, dryRun);
 
   // Trust gate before any .summon value is used: one read, hashed and parsed from the same bytes.
   // SummonError is rethrown so callers (e.g. `session --all`) can choose to skip
@@ -230,27 +252,15 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
   // whole process. The top-level direct-launch entry catches SummonError and
   // converts it to a clean exit 1 with the user-facing message.
   let config = resolveConfig(targetDir, cliOverrides ?? {}, readTrustedSummonFile(targetDir, cliOverrides ?? {}));
-
-  // Backend seam (plan P15): resolve the backend right after config, before the wizard
-  // redirect, the pane-count probe and on-start. The launch id is the generation every
-  // per-launch artifact and the status record carry (P12).
-  const launchId = newLaunchId();
-  const dryRun = cliOverrides?.dryRun === true;
-  const launchContext = resolveLaunchBackend(dryRun);
-  for (const notice of launchContext.notices) err(notice);
   refuseRexPaneTabs(config, launchContext.backend);
-  const projectName = resolveProjectName(targetDir, options.projectName);
-  const backend: TerminalBackend = await createTerminalBackend(launchContext, { newWindow: cliOverrides?.["new-window"] === "true" });
+  const launchId = newLaunchId();
   // Rex: late adoption and the P2 switch, before the wizard, the pane probe and on-start, so a switch never reruns them.
   // R2 K2: a dry run takes the same decision read-only (adoption forecast, not run; no show; nothing written) and exits
   // as the real run would: a switch, or a running workspace no app can show (R2-S2), is previewed with exit 0, a
   // refusal exits 2, and only a launch goes on to the editor check.
   const before: LaunchDecision = backend.beforeLaunch?.(projectName, targetDir, { dryRun }) ?? { kind: "proceed" };
+  if (before.kind === "refused") refuseLaunch(before.reason, dryRun);
   if (dryRun) {
-    if (before.kind === "refused") {
-      printDryRunRefusal(before.reason);
-      process.exit(2);
-    }
     if (before.kind !== "proceed") {
       printDryRunSwitch(projectName, targetDir, backend, before);
       return "dry-run";
@@ -260,10 +270,6 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
     if (before.kind === "switched") {
       backend.afterSuccess?.();
       return "switched";
-    }
-    if (before.kind === "refused") {
-      fail(before.reason);
-      process.exit(2);
     }
     await noteOtherBackendStillRunning(projectName, backend.id);
   }
@@ -389,13 +395,15 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
     starshipPreset,
   };
   // The backend launch and the status publication. A dry run prints instead and publishes nothing.
-  const createAndPublish = async (): Promise<void> => {
+  let outcome: LaunchOutcome = "launched";
+  const createAndPublish = async (verifyOwnership?: () => void): Promise<void> => {
     const { layout, paneNames } = planWorkspace(treeLayout, opts, targetDir);
     if (dryRun) {
       printDryRun(layout, inputs);
       return;
     }
     const launched = await backend.launch(layout, inputs.ctx);
+    if (launched.backend === "rex" && launched.restarted) outcome = "restarted";
 
     // Write workspace status for monitoring features
     const fields = {
@@ -410,7 +418,7 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
 
     // A user-initiated launch always publishes (expectation "replace", plan P12); a failed write
     // discards only the record observed under the publication's own lock.
-    const published = publishStatus(status);
+    const published = verifyOwnership ? publishStatus(status, verifyOwnership) : publishStatus(status);
     if (published === "discarded") {
       warn("workspace launched, but status could not be saved; exact targeting is unavailable. Check config directory permissions and run summon doctor.");
     } else if (published === "unsaved") {
@@ -427,11 +435,8 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
   const decision: LaunchDecision = backend.exclusiveLaunch
     ? await backend.exclusiveLaunch(projectName, targetDir, createAndPublish, launchId)
     : (await createAndPublish(), { kind: "proceed" });
-  if (decision.kind === "refused") {
-    fail(decision.reason);
-    process.exit(2);
-  }
+  if (decision.kind === "refused") refuseLaunch(decision.reason, false);
   if (decision.kind === "unshown") return "unshown";
   backend.afterSuccess?.();
-  return decision.kind === "switched" ? "switched" : "launched";
+  return decision.kind === "switched" ? "switched" : outcome;
 }

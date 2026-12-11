@@ -16,7 +16,7 @@ import type { BackendId } from "../backend-detect.js";
 import type { CLIOverrides } from "../config-resolve.js";
 import type { NativeMetadata } from "./ghostty/pane-inventory.js";
 import type { RexIdentity } from "./rex/types.js";
-import type { WorkspaceStatus } from "../status-record.js";
+import type { PendingPredecessor, WorkspaceStatus } from "../status-record.js";
 import type { ReadOptions, ResolvedStatus } from "../status.js";
 
 /** Why a workspace command could not act on a recorded workspace (either backend). */
@@ -64,13 +64,22 @@ export interface BackendLaunchContext {
 /** Exact identity a backend captured, tagged with its backend: Ghostty's native metadata or the Rex identity, if any. */
 export type BackendLaunchResult =
   | { backend: "ghostty"; native?: NativeMetadata }
-  | { backend: "rex"; rex?: RexIdentity; /** The pane names to record, when they differ from the planned ones (a D6 relaunch). */ panes?: string[] };
+  | {
+      backend: "rex";
+      rex?: RexIdentity;
+      restarted?: true;
+      pendingPredecessor?: PendingPredecessor;
+      /** Pane names to record when a restart covers only part of the layout. */
+      panes?: string[];
+    };
+
+export interface LaunchRefusal { kind: "refused"; reason: string }
 
 /**
  * What a backend decides before a launch creates anything: go on, show the running workspace instead (P2), or refuse (exit 2).
  * A dry run's switch carries `preview`, the header lines naming what a real run would show (R2 K2).
  */
-export type LaunchDecision = { kind: "proceed" } | { kind: "switched"; preview?: string[] } | { kind: "unshown"; preview?: string[] } | { kind: "refused"; reason: string };
+export type LaunchDecision = { kind: "proceed" } | { kind: "switched"; preview?: string[] } | { kind: "unshown"; preview?: string[] } | LaunchRefusal;
 
 /** The launch options a backend may adjust or comment on, after the nested-workspace check. */
 export interface LaunchOptionsInput {
@@ -94,6 +103,8 @@ export interface TerminalBackend {
   readonly splitsCallerWindow: boolean;
   /** `summon session`: each project after the first opens as a new tab of the first one's window (Ghostty). */
   readonly opensSessionTabs: boolean;
+  /** Read-only checks before reading the project's .summon or asking for trust. */
+  preflight?(project: string, options: { dryRun: boolean }): LaunchRefusal | undefined;
   /**
    * After detection and before the wizard, the pane probe and on-start: may switch or refuse (Rex P13, P2). A dry run
    * (R2 K2) takes the same decision read-only: no writing backend command, no file written, no late adoption.
@@ -110,8 +121,9 @@ export interface TerminalBackend {
    * Real launches only, after every prompt and on-start: run `create` (the backend launch and the status publication)
    * exclusively per project (BE-L1). Without it `create` runs as is. Under its lock a backend may find that another
    * launch published meanwhile and switch to that workspace (or refuse) instead of calling `create`.
+   * A recoverable lock supplies an ownership check for the final status publication.
    */
-  exclusiveLaunch?(project: string, targetDir: string, create: () => Promise<void>, launchId?: string): Promise<LaunchDecision>;
+  exclusiveLaunch?(project: string, targetDir: string, create: (verifyOwnership?: () => void) => Promise<void>, launchId?: string): Promise<LaunchDecision>;
   /** Launch a planned layout of either kind. */
   launch(layout: PlannedLayout, ctx: BackendLaunchContext): Promise<BackendLaunchResult>;
   /** What a dry run prints for this backend (no terminal command runs). */

@@ -39,23 +39,23 @@ beforeEach(() => {
 describe("focusWorkspace", () => {
   const id="00000000-0000-4000-8000-000000000001";
   it.each(["rex", "ghostty", undefined])("refuses a different selected directory for backend %s", (backend) => {
-    mockReadStatus.mockReturnValue({ backend, state: "active", directory: "/other/api" });
+    mockReadStatus.mockReturnValue({ project: "api", backend, state: "active", directory: "/other/api" });
     expect(focusWorkspace("api", undefined, "/selected/api")).toMatchObject({
       kind: "unavailable", reason: expect.stringContaining("/other/api"),
     });
     expect(mockExecFileSync).not.toHaveBeenCalled();
   });
   it("returns focused only for confirmed UUID readback", () => {
-    mockReadStatus.mockReturnValue({native:{rootTerminalId:id,panes:[{name:"editor",terminalId:id}]}});
+    mockReadStatus.mockReturnValue({project:"api",native:{rootTerminalId:id,panes:[{name:"editor",terminalId:id}]}});
     mockExecFileSync.mockReturnValue(JSON.stringify({focused:true,terminalId:id}));
     expect(focusWorkspace("api")).toEqual({kind:"focused",terminalId:id});
     // AR-M3: focus reads with reconciliation (no read options), as every status read did before the reader split.
     expect(mockReadStatus).toHaveBeenCalledWith("api");
-    expect(mockResolve.mock.calls).toEqual([["api", { native: { rootTerminalId: id, panes: [{ name: "editor", terminalId: id }] } }]]);
+    expect(mockResolve.mock.calls).toEqual([["api", { project: "api", native: { rootTerminalId: id, panes: [{ name: "editor", terminalId: id }] } }]]);
   });
   it("returns unavailable when native identity or permission fails", () => {
     expect(focusWorkspace("api").kind).toBe("unavailable");
-    mockReadStatus.mockReturnValue({native:{rootTerminalId:id,panes:[{name:"editor",terminalId:id}]}});
+    mockReadStatus.mockReturnValue({project:"api",native:{rootTerminalId:id,panes:[{name:"editor",terminalId:id}]}});
     mockExecFileSync.mockImplementation(()=>{throw new Error("-1743");});
     expect(focusWorkspace("api")).toMatchObject({kind:"unavailable",code:"permission"});
   });
