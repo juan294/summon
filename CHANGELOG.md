@@ -7,15 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.3] - 2026-12-11
+
+This patch fixes the 12 known issues recorded for 2.3.2.
+
 ### Fixed
 
 - A restored Rex workspace and its dry run now name the same panes for restart. They explain which panes the current layout omits and which panes lack a recorded block.
 - Summon checks the foreground process ancestry before typing into a restored pane. If its root shell does not run the restart line within eight seconds, Summon stops before typing into another pane and explains how to retry.
 - A launch switches to a running Rex restart that is waiting for adoption. A retry reports the unused restart files it removed. When status adopts an interrupted restart, it removes the previous launch's files and unused pane setup files in the same read.
 - `summon session` reports a workspace restarted in place as `Restarted` and counts it separately in the session total.
+- On case-insensitive volumes, `summon focus`, `summon inspect` and `summon title` accept another spelling of the same name, such as `ARCHY` for `archy`.
+- After a project trust prompt, Summon checks the launch lock again and prints backend detection notices and project-name warnings only once.
+- A long Rex restart renews its launch lock as it makes progress. A launcher that loses the lock checks ownership before it can replace or discard a newer status record.
 - An unreadable Rex launch lock now stops the launch before the project trust question, other launch prompts and `on-start`.
 - `summon config` shows how to remove an `env.*` entry with an invalid variable name.
-- On a narrow terminal, Ghostty’s progress label fits the available width and its ready message starts on a cleared line.
+- On a narrow terminal, Ghostty's progress label fits the available width and its ready message starts on a cleared line.
 - `summon status --once` prints each project notice once when several launches lack a record.
 
 ### Known issues
@@ -1137,7 +1144,8 @@ Found by the release charters on this candidate. None loses data or blocks norma
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.2...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.3.3...develop
+[2.3.3]: https://github.com/juan294/summon/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/juan294/summon/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/juan294/summon/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/juan294/summon/compare/v2.2.2...v2.3.0
