@@ -64,7 +64,7 @@ export interface BackendLaunchContext {
 /** Exact identity a backend captured, tagged with its backend: Ghostty's native metadata or the Rex identity, if any. */
 export type BackendLaunchResult =
   | { backend: "ghostty"; native?: NativeMetadata }
-  | { backend: "rex"; rex?: RexIdentity };
+  | { backend: "rex"; rex?: RexIdentity; /** The pane names to record, when they differ from the planned ones (a D6 relaunch). */ panes?: string[] };
 
 /**
  * What a backend decides before a launch creates anything: go on, show the running workspace instead (P2), or refuse (exit 2).
@@ -99,6 +99,11 @@ export interface TerminalBackend {
    * (R2 K2) takes the same decision read-only: no writing backend command, no file written, no late adoption.
    */
   beforeLaunch?(project: string, targetDir: string, options?: { dryRun?: boolean }): LaunchDecision;
+  /**
+   * After the wizard, before every prompt and on-start: throws when the decided launch cannot use this layout (Rex D6:
+   * a restored session whose root pane is no longer the layout's first). `paneNames` plans the layout on demand.
+   */
+  checkLayout?(paneNames: () => string[]): void;
   /** After the nested-workspace check: adjust or comment on the launch options. */
   applyLaunchOptions(input: LaunchOptionsInput): void;
   /**
@@ -106,7 +111,7 @@ export interface TerminalBackend {
    * exclusively per project (BE-L1). Without it `create` runs as is. Under its lock a backend may find that another
    * launch published meanwhile and switch to that workspace (or refuse) instead of calling `create`.
    */
-  exclusiveLaunch?(project: string, targetDir: string, create: () => Promise<void>): Promise<LaunchDecision>;
+  exclusiveLaunch?(project: string, targetDir: string, create: () => Promise<void>, launchId?: string): Promise<LaunchDecision>;
   /** Launch a planned layout of either kind. */
   launch(layout: PlannedLayout, ctx: BackendLaunchContext): Promise<BackendLaunchResult>;
   /** What a dry run prints for this backend (no terminal command runs). */

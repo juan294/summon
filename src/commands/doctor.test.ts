@@ -521,6 +521,29 @@ describe("doctor lock files (BE-L2, QA-L1)", () => {
     expect(output()).not.toContain("No stale lock files");
   });
 
+  it("O2: names the fix a launch prints for a lock it cannot read, and only a permissions fix for a directory it cannot list", async () => {
+    const statusDir = join(summonDir(), "status");
+    const unreadable = join(statusDir, "p.launch.lock");
+    mkdirSync(statusDir, { recursive: true });
+    mkdirSync(unreadable, { mode: 0o000 });
+    try {
+      await expect(handleDoctorCommand(context())).rejects.toThrow("exit:2");
+      expect(output()).toContain(`Could not inspect lock ${unreadable}`);
+      expect(output()).toContain("    Fix its permissions or remove it, then retry.");
+      chmodSync(unreadable, 0o700);
+      chmodSync(statusDir, 0o000);
+      reportSpy.mockClear();
+      await expect(handleDoctorCommand(context())).rejects.toThrow("exit:2");
+      expect(output()).toContain(`Could not inspect lock directory ${statusDir}`);
+      // A config or status directory holds every record: never advise removing it.
+      expect(output()).toContain("    Fix its permissions, then retry.");
+      expect(output()).not.toContain("remove it");
+    } finally {
+      chmodSync(statusDir, 0o700);
+      chmodSync(unreadable, 0o700);
+    }
+  });
+
   it("--fix reports a stale lock it could not remove instead of claiming it removed it", async () => {
     const dead = lock(join(summonDir(), "config.lock"), [{ name: `${DEAD}-${uuid}.owner` }]);
     rmdirFault.path = dead;

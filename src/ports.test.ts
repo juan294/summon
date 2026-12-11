@@ -713,6 +713,15 @@ describe("live ports (plan 2026-11-19-rex-live-ports)", async () => {
     expect(report).toMatchObject({ live: [], liveWorkspaces: 0, readWorkspaces: 0 });
   });
 
+  it("D6: a restored Rex workspace is not read for live ports; a note says its commands are not running", async () => {
+    readAllStatuses.mockReturnValue([{ project: "back", state: "restored", backend: "rex", reason: "restored by Rex after a server restart; run summon back to restart its commands" }]);
+    const report = await detectAllPorts();
+    expect(livePorts).not.toHaveBeenCalled();
+    expect(report).toMatchObject({ live: [], liveWorkspaces: 0, readWorkspaces: 0 });
+    expect(report.notes).toEqual([{ project: "back", status: "unavailable", reason: "workspace restored; its commands are not running; run summon back" }]);
+    expect(liveNoteLines(report.notes)).toEqual(["live ports incomplete for back (workspace restored; its commands are not running; run summon back)"]);
+  });
+
   it("a backend read that throws becomes a note, never a failed command", async () => {
     readAllStatuses.mockReturnValue([{ project: "a", state: "active", backend: "rex" }]);
     livePorts.mockRejectedValue(new Error("spawn EAGAIN"));
@@ -731,5 +740,16 @@ describe("live ports (plan 2026-11-19-rex-live-ports)", async () => {
       "this Rex server has no live ports (needs API 16 or later)",
       "live ports incomplete for e (bad\\u001b[2Jreason)",
     ]);
+  });
+
+  it("names a project once per reason, with a count when several launches share it (N3)", () => {
+    const unverified = { status: "unavailable" as const, reason: "unverified launch" };
+    expect(liveNoteLines([
+      { project: "p", ...unverified },
+      { project: "p", ...unverified },
+      { project: "q", ...unverified },
+      { project: "p", ...unverified },
+      { project: "p", ...unverified },
+    ])).toEqual(["live ports incomplete for p ×4, q (unverified launch)"]);
   });
 });

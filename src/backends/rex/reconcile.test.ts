@@ -25,7 +25,8 @@ vi.mock("./status.js", async (original) => {
   listSessions: (...args: unknown[]) => rexMocks.listSessions(...args),
   // The read's per-server cache lists through the mocked `listSessions`, so its calls are counted.
   sessionListings: () => actual.sessionListings((cli) => rexMocks.listSessions(cli) as ReturnType<typeof actual.listSessions>),
-  sessionState: (...args: unknown[]) => rexMocks.sessionState(...args),
+  // The readers probe through recordedSessionState; these tests drive the P10 table through the `sessionState` mock.
+  recordedSessionState: (cli: unknown, record: { rex: unknown }, project: unknown, listed: unknown) => rexMocks.sessionState(cli, record.rex, project, listed),
   };
 });
 vi.mock("./launch.js", async (original) => ({

@@ -177,7 +177,7 @@ describe("handleSetCommand", () => {
 
     expect(mockValidateIntFlag).toHaveBeenNthCalledWith(1, "panes", "4", 1);
     expect(mockValidateIntFlag).toHaveBeenNthCalledWith(2, "editor-size", "70", 10, 90);
-    expect(mockValidateLayoutOrExit).toHaveBeenCalledWith("pair", "layout");
+    expect(mockValidateLayoutOrExit).toHaveBeenCalledWith("pair", "layout", "set");
     expect(mockValidateFloatFlag).toHaveBeenCalledWith("font-size", "14.5");
     const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join("\n");
     expect(allWrites).toContain('auto-resize must be "true" or "false", got "maybe".');
@@ -301,7 +301,9 @@ describe("handleConfigCommand", () => {
     expect(output).toContain("  editor → vi\\u001b]0;PWN\\u0007m");
     expect(output).toContain("  env.NAME → a\\u202eb");
     expect(output).toContain("  bad\\u001bkey → x\\u009b  (unknown key — will be ignored)");
-    expect(output).toContain("    Remove with: summon set bad\\u001bkey");
+    // V7a: the escaped key names a different key, so the hint points to the file.
+    expect(output).toContain("    Remove the entry from ~/.config/summon/config.");
+    expect(output).not.toContain("Remove with: summon set bad");
     // eslint-disable-next-line no-control-regex -- the point is to find raw control characters
     expect(output).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/);
   });

@@ -264,10 +264,12 @@ export function readAllStatuses(options: ReadOptions = {}): ResolvedStatus[] {
   return statuses.sort(compareStatuses);
 }
 
-/** The order of readAllStatuses: live first (active, then partial; newest first), then the rest (newest first). */
+/** D6: restored sorts after active and before partial; stopped and unknown tie (then newest first). */
+const STATE_RANK: Record<WorkspaceState, number> = { active: 0, restored: 1, partial: 2, stopped: 3, unknown: 3 };
+
+/** The order of readAllStatuses: live first (active, then restored, then partial; newest first), then the rest (newest first). */
 export function compareStatuses(a: Pick<ResolvedStatus, "state" | "startedAt">, b: Pick<ResolvedStatus, "state" | "startedAt">): number {
-  const rank = (state: WorkspaceState): number => (state === "active" ? 0 : state === "partial" ? 1 : 2);
-  const byState = rank(a.state) - rank(b.state);
+  const byState = STATE_RANK[a.state] - STATE_RANK[b.state];
   if (byState !== 0) return byState;
   return Date.parse(b.startedAt) - Date.parse(a.startedAt);
 }

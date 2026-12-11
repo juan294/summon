@@ -195,13 +195,13 @@ summon set new-window true             # always open in a new window
 summon set env.API_URL http://localhost:3000  # per-workspace env var
 ```
 
-`summon set` refuses a value that holds a control character, such as an escape sequence, exits 1 and stores nothing. The error shows the value escaped and says `Config values must be printable text on one line (a tab is allowed).` A newline is refused in a command too, because the config file keeps one value per line. It also refuses an `env.<KEY>` that every launch ignores (see [Per-Workspace Environment Variables](#per-workspace-environment-variables)) with `env var key "<KEY>" is denylisted: every launch ignores it, so it is not saved.` and exit 1. Without a value, `summon set env.<KEY>` still removes such a key.
+`summon set` refuses a value that holds a control character, such as an escape sequence, exits 1 and stores nothing. The error shows the value escaped and says `Config values must be printable text on one line (a tab is allowed).` A newline is refused in a command too, because the config file keeps one value per line. At launch, the rules differ by kind: an env value must be printable text on one line (a tab is allowed), and a command must be printable text (a tab or a line break is allowed). Under Rex, a pane command may not hold a tab either; that refusal has its own message (see [Summon under Rex](rex.md)). It also refuses an `env.<KEY>` that every launch ignores (see [Per-Workspace Environment Variables](#per-workspace-environment-variables)) with `env var key "<KEY>" is denylisted: every launch ignores it, so it is not saved.` and exit 1. Without a value, `summon set env.<KEY>` still removes such a key.
 
 A key that is not a config key is refused with the list of valid keys. The one exception is removal: when the config file holds an unknown key, `summon set <key>` without a value removes it, as `summon config` suggests.
 
 ### `summon config`
 
-Show current machine configuration. Keys and values are shown with control characters escaped. A key that is not a config key is marked `(unknown key — will be ignored)`, followed by `Remove with: summon set <key>`. `summon config` takes no arguments: with any, it exits 1 and points to `summon set <key> <value>`.
+Show current machine configuration. Keys and values are shown with control characters escaped. A key that is not a config key is marked `(unknown key — will be ignored)`, followed by `Remove with: summon set <key>`. When the key holds a control character, or is an `env.<KEY>` with an invalid name, the hint is `Remove the entry from ~/.config/summon/config.` instead, because the key shown escaped cannot be typed back. `summon config` takes no arguments: with any, it exits 1 and points to `summon set <key> <value>`.
 
 ```bash
 $ summon config
@@ -327,12 +327,13 @@ Layout names must start with a letter and contain only letters, digits, hyphens,
 
 Interactive workspace status dashboard showing all registered projects with real-time updates. Displays project name, state, uptime, and current git branch.
 
-A Ghostty workspace is `active` or `stopped` (or `unknown` when its status record file cannot be read). A Rex workspace has one of four states, with a reason when it is not `active`:
+A Ghostty workspace is `active` or `stopped` (or `unknown` when its status record file cannot be read). A Rex workspace has one of five states, with a reason when it is not `active`:
 
 | State | Meaning |
 |---|---|
 | `active` | The Rex session exists and the root pane's block is present (other recorded panes may be closed) |
 | `partial` | The session exists, but the root pane's block is gone while other recorded panes are alive (for example, after `exit` in the root shell) |
+| `restored` | Rex brought the session back after a server restart with fresh shells: the panes are there, but their commands are not running. The reason is `restored by Rex after a server restart; run summon <project> to restart its commands`. It is a live session, so Summon never opens a second session over it, but it is not counted as active; `summon ports` reads no live ports for it. `summon <project>` (or `summon open <project>`, or Enter in the monitor) restarts the commands in the panes that sit at a shell prompt and leaves panes that run a program as they are; it refuses with exit 2 when the root pane runs a program. See docs/rex.md |
 | `stopped` | The session no longer exists, or it exists with no live recorded pane (reason `empty Rex session remains; run summon clean <project>` or `no live panes`) |
 | `unknown` | Summon could not read the workspace's liveness: the Rex server did not answer, its answer had a shape Summon cannot read, the record's Rex identity could not be read, the `rex` CLI is missing, or the status record file itself cannot be read (any backend; for example, a newer Summon wrote it). Summon assumes nothing and never launches over it. For an unreadable record the reason gives the fix, `record unreadable; run summon '<directory>' to replace it`: a launch from that directory replaces the record. When the recorded directory is not an absolute path that can be shown safely, the reason names the project's registered directory instead; when that cannot be used either, the reason is `record unreadable; launch <project> again to replace it` |
 
@@ -345,7 +346,7 @@ summon status --once              # print status table once and exit
 
 The TUI refreshes every 3 seconds and supports keyboard navigation:
 - `↑`/`↓` or `j`/`k` — navigate projects (arrow keys also work when the terminal is in application cursor mode)
-- `Enter` — focus an active or partial workspace, or launch a stopped one (an `unknown` workspace is refused with the reason)
+- `Enter` — focus an active or partial workspace, restart a restored one, or launch a stopped one (an `unknown` workspace is refused with the reason)
 - `r` — force refresh
 - `?` — show the key bindings and the state legend (when the terminal cannot report that the monitor is hidden, the help also says that it refreshes every 3 seconds even then)
 - `q` — quit
@@ -478,7 +479,7 @@ Flags override both machine and per-project config for a single launch.
 | `--new-window` | Open workspace in a new Ghostty window. Under Rex, create a fresh session (shown in the current window) instead of switching to the running one |
 | `--new-tab` | Open workspace in a new Ghostty tab (no separate meaning under Rex) |
 | `--clean` | Auto-close stale panes from a prior Ghostty session (default: off; ignored under Rex) |
-| `--no-clean` | Skip auto-close of restored panes |
+| `--no-clean` | Skip auto-close of Ghostty-restored panes |
 | `--fullscreen` | Start workspace in fullscreen mode (ignored under Rex) |
 | `--maximize` | Start workspace maximized (ignored under Rex) |
 | `--float` | Float workspace window on top (ignored under Rex) |
@@ -1068,7 +1069,7 @@ All files use `key=value` format, one entry per line.
 | `0` | Success |
 | `1` | Usage error or configuration error (bad flag, invalid value, unknown project, etc.), or a launch failure (no supported terminal found, Accessibility permission denied, etc.) |
 | `2` | A guard failure or refusal, for example: commands with shell metacharacters that cannot be confirmed without a TTY, `summon doctor` found issues, a Rex workspace that cannot be verified (Rex server not answering, or a record whose Rex identity cannot be read), the `rex` CLI missing for a command that needs it, or `summon clean` refusing a session that still has panes |
-| `130` | User cancelled — Ctrl+C or EOF at a prompt (and Escape at a yes/no key prompt), `n` at a launch confirmation (nested workspace, install, dangerous commands), or `0` in the `summon open` picker (128 + SIGINT). Declining to save or overwrite a custom layout exits 0; declining "Save these settings?" in the wizard starts it over |
+| `130` | User cancelled — Ctrl+C or EOF at a prompt (and Escape or Ctrl+D at a yes/no key prompt), `n` at a launch confirmation (nested workspace, install, dangerous commands), or `0` in the `summon open` picker (128 + SIGINT). Declining to save or overwrite a custom layout exits 0; declining "Save these settings?" in the wizard starts it over |
 
 If you see an unexpected error, re-run with `SUMMON_DEBUG=1` for full diagnostics:
 
@@ -1144,7 +1145,7 @@ Trust this file and continue? [y/N]
 | Key | Direct launch, `--dry-run`, `summon open` and the picker | Enter in `summon status` |
 |-----|-----------------------------------------------------------|--------------------------|
 | `n` or Enter | Nothing more is printed; exit 130 | `Launch cancelled.` and `Trust declined. Nothing was trusted.`, then any key returns to the dashboard |
-| Escape or Ctrl+C | Nothing more is printed; exit 130 | `Launch cancelled.` and `Nothing was trusted.`, then any key returns to the dashboard |
+| Escape, Ctrl+C or Ctrl+D | Nothing more is printed; exit 130 | `Launch cancelled.` and `Nothing was trusted.`, then any key returns to the dashboard |
 
 Other keys are ignored until you answer. A `y` or `n` followed only by Enter in one read (a paste, or automation that sends both at once) counts as that key; longer text is ignored. The status monitor asks on the normal screen after it closes the dashboard. Without a terminal (scripts, CI) nothing is asked: the launch fails with exit 1, as before. `summon session` (a named session or `--all`) never asks; it skips the untrusted project and continues. You can also grant trust explicitly:
 
@@ -1157,7 +1158,7 @@ Trust is stored in `~/.config/summon/trust.json` and revoked automatically if th
 
 A `.summon` must be a regular file of at most 1 MiB. A symlink to such a file is fine (for example from a dotfiles repository). Summon refuses a `.summon` that is a directory, a FIFO, a device or a socket, or that is larger than 1 MiB, without reading it, and `summon trust` refuses it too. `summon session` skips such a project like an untrusted one and lists it as `skipped (refused .summon)`.
 
-Summon refuses a command or env value that contains a control character, from any source (flag, machine config, `.summon` or a layout), with an error that names the key and its source. A tab is allowed, except in a pane command under Rex (see [Summon under Rex](rex.md)). `summon set` refuses such a value before it stores it (see [`summon set`](#summon-set-key-value)).
+Summon refuses a command or env value that contains a control character, from any source (flag, machine config, `.summon` or a layout), with an error that names the key and its source and states the rule: an env value must be printable text on one line, and a command may also hold a line break. A tab is allowed in both, except in a pane command under Rex (see [Summon under Rex](rex.md)). `summon set` refuses such a value before it stores it (see [`summon set`](#summon-set-key-value)).
 
 ### Shell Metacharacter Detection
 

@@ -4,7 +4,7 @@ import type { LayoutNode, PlannedLayout } from "../../tree.js";
 import { formatTitle } from "../../layout.js";
 import { shellQuote } from "../../shell-escape.js";
 import { isBackgroundCommand } from "../../background-command.js";
-import { bootstrapLine, buildEnvVarsList, cleanupTrapLine, isFishShell, paneFileLine, resolveLoginShell } from "../../launch-identity.js";
+import { bootstrapLine, buildEnvVarsList, cleanupTrapLine, exportLine, isFishShell, launchArtifactPaths, paneFileLine, removeSetupLine, resolveLoginShell } from "../../launch-identity.js";
 
 /**
  * Pure builder of the `session.create` request for a Summon layout (plan D4, P1, P3, P4, P13).
@@ -150,19 +150,22 @@ function blockLabel(title: string): string {
   return characters.length <= BLOCK_LABEL_MAX ? title : `${characters.slice(0, BLOCK_LABEL_MAX - 1).join("")}…`;
 }
 
+/** A pane as its startup lines need it: name, working directory and command (empty for a bare shell). */
+export interface StartupPane {
+  name: string;
+  cwd: string;
+  command: string;
+}
+
 /**
- * Rex can deliver initial_input before the login shell leaves canonical tty mode. A long
- * line can be truncated there. Send the script as one literal argv element and type only
- * the fixed evaluator call. Discard the transport variable before invoking any pane code.
+ * The lines a pane runs once its login shell is up, after the transport variable is gone: the root pane writes the
+ * markers, its receipt and the cleanup trap; every other pane its receipt. Then the pane changes to its directory,
+ * clears the screen and runs its command. A launch evals them from an environment value (`blockOptions`); a relaunch
+ * of a restored session (D6) sources them from a setup file (`paneSetupScript`).
  */
-function blockOptions(input: SessionCreateInput, pane: Leaf, isRoot: boolean, loginShell: string, environment: string[]): RexBlockOptions {
-  const fish = isFishShell(loginShell);
+export function paneStartupLines(input: SessionCreateInput, pane: StartupPane, isRoot: boolean, fish: boolean): string[] {
   const receipt = paneFileLine(input.project, input.launchId, pane.name, fish);
-  // The UUID is validated when building the receipt. A per-launch key leaves normal
-  // user environment values intact, including ones named SUMMON_REX_STARTUP.
-  let key = "SUMMON_REX_STARTUP_" + input.launchId.replaceAll("-", "_");
-  while (input.envVars && Object.hasOwn(input.envVars, key)) key += "_";
-  const lines = [(fish ? "set -e " : "unset ") + key];
+  const lines: string[] = [];
   if (isRoot) {
     lines.push(`${bootstrapLine(input.project, input.launchId, fish)} && ${receipt}`);
     const trap = cleanupTrapLine(input.project, input.launchId, { onStop: input.onStop, targetDir: input.targetDir, layout: input.layoutLabel, fish });
@@ -175,6 +178,52 @@ function blockOptions(input: SessionCreateInput, pane: Leaf, isRoot: boolean, lo
   // receipt, and a failed cd must skip the entire command and retain its own exit status.
   if (pane.command) lines.push("eval " + shellQuote(pane.command, fish));
   lines.push(fish ? "end" : "}");
+  return lines;
+}
+
+/** `KEY=VALUE` pairs every Rex pane of a launch starts with (`buildEnvVarsList` and the launch id). */
+function workspaceEnvironment(input: SessionCreateInput): string[] {
+  return [...buildEnvVarsList(input.starshipConfigPath, input.envVars, input.project), `SUMMON_LAUNCH_ID=${input.launchId}`];
+}
+
+/**
+ * D6 (R4): a restored pane's setup script for a relaunch. Its first line removes the file; then the workspace
+ * environment as export lines (a restored pane is a fresh login shell without it), then the pane's startup lines.
+ * Summon types only `paneSetupInput`, so no value reaches the shell's history or the terminal's input queue.
+ */
+export function paneSetupScript(input: SessionCreateInput, pane: StartupPane, isRoot: boolean, fish: boolean): string {
+  const setup = launchArtifactPaths(input.project, input.launchId).paneSetup(pane.name);
+  return [
+    removeSetupLine(setup, fish),
+    ...workspaceEnvironment(input).map((envVar) => exportLine(envVar, fish)),
+    ...paneStartupLines(input, pane, isRoot, fish),
+    "",
+  ].join("\n");
+}
+
+/** D6: the layout's panes in the order a `session.create` assigns its blocks (`paneOrder`; the first is the root). */
+export function startupPanes(input: Pick<SessionCreateInput, "layout" | "targetDir">): StartupPane[] {
+  return leavesOf(layoutTree(input)).map(({ name, cwd, command }) => ({ name, cwd, command }));
+}
+
+function layoutTree(input: Pick<SessionCreateInput, "layout" | "targetDir">): Node {
+  return input.layout.kind === "traditional"
+    ? traditionalTree(input.layout.plan, input.targetDir)
+    : treeTree(input.layout.plan.tree, input.targetDir);
+}
+
+/**
+ * Rex can deliver initial_input before the login shell leaves canonical tty mode. A long
+ * line can be truncated there. Send the script as one literal argv element and type only
+ * the fixed evaluator call. Discard the transport variable before invoking any pane code.
+ */
+function blockOptions(input: SessionCreateInput, pane: Leaf, isRoot: boolean, loginShell: string, environment: string[]): RexBlockOptions {
+  const fish = isFishShell(loginShell);
+  // The UUID is validated when building the receipt. A per-launch key leaves normal
+  // user environment values intact, including ones named SUMMON_REX_STARTUP.
+  let key = "SUMMON_REX_STARTUP_" + input.launchId.replaceAll("-", "_");
+  while (input.envVars && Object.hasOwn(input.envVars, key)) key += "_";
+  const lines = [(fish ? "set -e " : "unset ") + key, ...paneStartupLines(input, pane, isRoot, fish)];
   return {
     shell: "none",
     cwd: pane.cwd,
@@ -189,10 +238,8 @@ function leavesOf(node: Node): Leaf[] {
 
 export function buildSessionCreateRequest(input: SessionCreateInput): SessionCreateBuild {
   const loginShell = input.loginShell ?? resolveLoginShell();
-  const environment = ["/usr/bin/env", ...buildEnvVarsList(input.starshipConfigPath, input.envVars, input.project), `SUMMON_LAUNCH_ID=${input.launchId}`];
-  const root = input.layout.kind === "traditional"
-    ? traditionalTree(input.layout.plan, input.targetDir)
-    : treeTree(input.layout.plan.tree, input.targetDir);
+  const environment = ["/usr/bin/env", ...workspaceEnvironment(input)];
+  const root = layoutTree(input);
   const { autoResize, editorSize } = input.layout.plan;
 
   // Which panes end up minimized. The first pane is the root: it holds the cleanup trap and a window must keep a visible pane.

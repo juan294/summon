@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import type { Socket } from "node:net";
 import { sym } from "./ui/symbols.js";
 import { readMaySpawn, readAllStatuses, rexBinaryPath, readProjectStatus, getGitBranch, statusesMaySpawn } from "./status.js";
-import { isLiveState as isLiveWorkspaceState, unverifiedMessage } from "./status-record.js";
+import { isLiveState as isLiveWorkspaceState, isRunningState as isRunningWorkspaceState, unverifiedMessage } from "./status-record.js";
+import { stateColor, stateDot } from "./ui/state-style.js";
 import type { UnknownCause } from "./status-record.js";
 import type { ProgramState } from "./backends/rex/status.js";
 import type { ReadOptions, ResolvedStatus } from "./status.js";
@@ -20,8 +21,11 @@ export { MONITOR_READ_ARG } from "./monitor-read.js";
 
 // --- Types ---
 
-/** `partial`: a Rex workspace whose root pane closed while other panes live; `unknown`: liveness could not be read (plan P10). */
-export type ProjectState = "active" | "active-long" | "partial" | "stopped" | "unknown";
+/**
+ * `partial`: a Rex workspace whose root pane closed while other panes live; `restored`: a Rex session brought back after a
+ * server restart, its commands not running (D6); `unknown`: liveness could not be read (plan P10).
+ */
+export type ProjectState = "active" | "active-long" | "partial" | "restored" | "stopped" | "unknown";
 
 export interface ProjectRow {
   name: string;
@@ -29,7 +33,7 @@ export interface ProjectRow {
   state: ProjectState;
   uptime: string;
   gitBranch: string;
-  /** Why the state is `unknown` or `partial`; shown in the detail column. */
+  /** Why the state is `unknown`, `partial` or `restored`; shown in the detail column. */
   reason?: string;
   /** Advisory lines (late adoption, pane-file refresh) printed under the row by `summon status --once`. */
   notices?: string[];
@@ -50,6 +54,11 @@ export function programGlyph(state: ProgramState | undefined): string {
     case "done": return green(sym.ok);
     default: return " ";
   }
+}
+
+/** Live rows whose commands run: what the "N active" counts count (D6: a restored row is live but not running). */
+export function isRunningState(state: ProjectState): boolean {
+  return isRunningWorkspaceState(state === "active-long" ? "active" : state);
 }
 
 /** States that have a live workspace to focus (`active-long` is `active` with a long uptime). */
@@ -107,25 +116,7 @@ export function formatUptime(ms: number): string {
   return remainHours > 0 ? `${days}d ${remainHours}h` : `${days}d`;
 }
 
-export function stateColor(state: ProjectState): (s: string) => string {
-  switch (state) {
-    case "active": return green;
-    case "active-long":
-    case "partial": return yellow;
-    case "stopped":
-    case "unknown": return dim;
-  }
-}
-
-export function stateDot(state: ProjectState): string {
-  switch (state) {
-    case "active":
-    case "active-long":
-    case "partial": return "\u25CF"; // ●
-    case "stopped":
-    case "unknown": return "\u25CB"; // ○
-  }
-}
+export { stateColor, stateDot } from "./ui/state-style.js";
 
 /**
  * Pad a string to at least `targetWidth` display columns using trailing spaces.
@@ -136,7 +127,7 @@ function displayPadEnd(str: string, targetWidth: number): string {
   return w < targetWidth ? str + " ".repeat(targetWidth - w) : str;
 }
 
-/** The reason a non-active row shows in its detail column (Rex: partial, stopped, unknown), if any; escaped (SE-M1). */
+/** The reason a non-active row shows in its detail column (Rex: partial, restored, stopped, unknown), if any; escaped (SE-M1). */
 function rowDetail(row: ProjectRow): string | undefined {
   return row.state !== "active" && row.state !== "active-long" && row.reason ? escapeControlChars(row.reason) : undefined;
 }
@@ -158,7 +149,7 @@ export function renderRow(row: ProjectRow, width: number, selected: boolean, { l
 
   const branchWidth = Math.max(0, width - pad.length - PREFIX_COLS);
   // For stopped/unknown workspaces, show the directory path (dimmed) instead of em dash;
-  // any non-active state with a reason (Rex: partial, stopped, unknown) shows the reason instead.
+  // any non-active state with a reason (Rex: partial, restored, stopped, unknown) shows the reason instead.
   const isStopped = row.state === "stopped" || row.state === "unknown";
   const detail = rowDetail(row);
   const rawBranchText = detail ?? escapeControlChars(isStopped ? row.directory : row.gitBranch);
@@ -208,7 +199,7 @@ export function renderScreen(rows: ProjectRow[], selectedIndex: number, width: n
     return `Terminal too short \u2014 enlarge to \u2265${MIN_ROWS} rows`;
   }
 
-  const activeCount = rows.filter(r => isLiveState(r.state)).length;
+  const activeCount = rows.filter(r => isRunningState(r.state)).length;
   const header = renderHeader(activeCount, rows.length, width, staleNote);
   const separator = dim("\u2500".repeat(width));
   const footer = renderFooter(width);
@@ -307,10 +298,11 @@ export function resetGitBranchCache(): void {
 
 // --- Data Loading ---
 
-/** The four workspace states map one to one; `active` splits by uptime (plan P10: `unknown` is never collapsed). */
+/** The workspace states map one to one; `active` splits by uptime (plan P10: `unknown` is never collapsed). */
 export function classifyState(status: ResolvedStatus): ProjectState {
   if (status.state === "unknown") return "unknown";
   if (status.state === "partial") return "partial";
+  if (status.state === "restored") return "restored";
   if (status.state === "stopped") return "stopped";
   if (status.uptime !== null && status.uptime > LONG_RUNNING_MS) return "active-long";
   return "active";
@@ -393,7 +385,7 @@ export function rowsFromStatuses(statuses: ResolvedStatus[]): ProjectRow[] {
     rows.push(statusToRow(status.project, status.directory, status));
   }
 
-  const stateOrder: Record<ProjectState, number> = { active: 0, "active-long": 1, partial: 2, stopped: 3, unknown: 4 };
+  const stateOrder: Record<ProjectState, number> = { active: 0, "active-long": 1, restored: 2, partial: 3, stopped: 4, unknown: 5 };
   return rows.sort((a, b) => stateOrder[a.state] - stateOrder[b.state]);
 }
 
@@ -479,7 +471,7 @@ export async function printStatusOnce(): Promise<void> {
     return;
   }
 
-  const activeCount = rows.filter(r => isLiveState(r.state)).length;
+  const activeCount = rows.filter(r => isRunningState(r.state)).length;
   console.log(`Workspace status (${activeCount} active / ${rows.length} total):\n`);
 
   const width = process.stdout.columns || 80;
@@ -573,8 +565,9 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
           `  ${bold("State legend:")}`,
           `  ${green("●")} ${dim("active")}    ${yellow("●")} ${dim("active* (running >4h)")}`,
           `  ${yellow("●")} ${dim("partial   Rex root pane closed, other panes live")}`,
+          `  ${yellow(sym.dotHalf)} ${dim("restored  Rex restarted; commands not running")}`,
           `  ${dim("○ stopped   ○ unknown (could not be read; not opened)")}`,
-          `  ${dim("color: green = active, yellow = >4h or partial,")}`,
+          `  ${dim("color: green = active, yellow = >4h, partial or restored,")}`,
           `  ${dim("dim = stopped or unknown")}`,
           "",
           `  ${bold("Program status (Rex, left of the dot):")}`,
@@ -766,7 +759,8 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
     cleanup();
     // On the normal screen, after leaving the alternate one, so it stays visible during the handoff (FE-L2).
     if (visible) process.stdout.write(`Opening ${escapeControlChars(selected.name)}...\n`);
-    const isActive = isLiveState(selected.state);
+    // D6: a restored workspace launches, so its commands restart in the restored session; it is never only focused.
+    const isActive = isRunningState(selected.state);
     try {
       // Plan P10: an unknown workspace is never launched over or focused; the reason is shown.
       if (selected.state === "unknown") throw new Error(unverifiedMessage(selected.name, selected.reason, selected.cause ?? "other"));

@@ -1638,7 +1638,7 @@ describe("UX-L1 (#616): narrow terminal renders single-line guard message", () =
 });
 
 describe("four-state rows (plan P10, Phase 4)", () => {
-  const { classifyState, renderRow, isLiveState } = monitorModule;
+  const { classifyState, renderRow, isLiveState, isRunningState } = monitorModule;
 
   it("classifyState keeps unknown and partial distinct and splits active by uptime", () => {
     expect(classifyState(makeResolvedStatus({ state: "unknown", uptime: null, reason: "server unreachable" }) as never)).toBe("unknown");
@@ -1663,6 +1663,18 @@ describe("four-state rows (plan P10, Phase 4)", () => {
     const stoppedWithReason = renderRow(makeRow({ state: "stopped", reason: "empty Rex session remains; run summon clean myapp" }), 80, false);
     expect(stoppedWithReason).toContain("empty Rex session remains");
     expect(stoppedWithReason).not.toContain("/tmp/myapp");
+  });
+
+  it("D6: a restored workspace keeps its own state, dot and hint, sorts after active, and counts as live (Enter restarts it)", () => {
+    expect(classifyState(makeResolvedStatus({ state: "restored", uptime: null, reason: "restored by Rex after a server restart; run summon myapp to restart its commands" }) as never)).toBe("restored");
+    expect(isLiveState("restored")).toBe(true);
+    expect(isRunningState("restored")).toBe(false);
+    expect(["active", "active-long", "partial"].every((s) => isRunningState(s as never))).toBe(true);
+    const row = renderRow(makeRow({ state: "restored", uptime: "\u2014", reason: "restored by Rex after a server restart; run summon myapp to restart its commands" }), 200, false);
+    expect(row).toContain("\u25D0 ");
+    expect(row).toContain("restored");
+    expect(row).toContain("run summon myapp to restart its commands");
+    expect(row).not.toContain("/tmp/myapp");
   });
 
   it("loadProjectRows carries reason and notices, counts partial as active and sorts live rows first", async () => {
@@ -1765,6 +1777,18 @@ describe("handoff on the four states (plan P10, Phase 4)", () => {
     expect(shown).toContain("Nothing was trusted.");
     expect(shown).not.toContain("Launch failed");
     expect(shown).not.toContain("Cancelled");
+  });
+
+  it("D6: Enter on a restored row launches it (the launch restarts its commands in place); it never only focuses it", async () => {
+    listProjects.mockReturnValue([["myapp", "/tmp/myapp"]]);
+    readAllStatuses.mockReturnValue([makeResolvedStatus({ project: "myapp", state: "restored", uptime: 1000, reason: "restored by Rex after a server restart; run summon myapp to restart its commands" })]);
+    mockLaunch.mockClear();
+    mockFocusWorkspace.mockClear();
+    const monitorPromise = runMonitor();
+    process.stdin.emit("data", Buffer.from("\r"));
+    await monitorPromise;
+    expect(mockLaunch).toHaveBeenCalledWith("/tmp/myapp", undefined, { projectName: "myapp" });
+    expect(mockFocusWorkspace).not.toHaveBeenCalled();
   });
 
   it("Enter on an unknown row shows the reason and neither launches nor focuses", async () => {

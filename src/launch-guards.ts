@@ -12,6 +12,7 @@ import { isGhosttyInstalled, isAccessibilityError, checkAccessibility, promptUse
 import { commandHasShellMeta } from "./command-spec.js";
 import { fail, err, warn } from "./ui/output.js";
 import { escapeControlChars } from "./ui/sanitize.js";
+import { holdProgress } from "./ui/progress.js";
 
 // Re-export for callers that previously imported these from utils via launcher
 export { isAccessibilityError };
@@ -93,21 +94,27 @@ export async function confirmDangerousCommands(
 
   // SE-L2: shown escaped, so the text being approved cannot move the cursor, clear lines or hide characters.
   const shown = ([key, value]: [string, string]): string => `  ${escapeControlChars(key)} = ${escapeControlChars(value)}`;
-  warn(`config contains commands with shell metacharacters:\n${dangerous.map(shown).join("\n")}`);
+  // V4: hold the progress line before the warning, so the warning never joins a spinner frame.
+  const release = holdProgress();
+  try {
+    warn(`config contains commands with shell metacharacters:\n${dangerous.map(shown).join("\n")}`);
 
-  // WB D5: the warning above lists each command; each question names its key only, so no entry is printed twice.
-  for (const [key] of dangerous) {
-    const answer = await promptLower(`Continue with ${escapeControlChars(key)}? [y/N/s(kip pane)] `);
-    if (answer === "s" || answer === "skip") {
-      skipped.add(key);
-    } else if (answer === "y" || answer === "yes") {
-      // explicit yes → proceed
-    } else {
-      // Empty Enter, "n", "no", or anything else → abort (N is the default). A decline is a
-      // user cancel: exit 130 like Ctrl+C, as the user manual's exit-code table says.
-      err("Aborted.");
-      process.exit(CANCELLED_EXIT_CODE);
+    // WB D5: the warning above lists each command; each question names its key only, so no entry is printed twice.
+    for (const [key] of dangerous) {
+      const answer = await promptLower(`Continue with ${escapeControlChars(key)}? [y/N/s(kip pane)] `);
+      if (answer === "s" || answer === "skip") {
+        skipped.add(key);
+      } else if (answer === "y" || answer === "yes") {
+        // explicit yes → proceed
+      } else {
+        // Empty Enter, "n", "no", or anything else → abort (N is the default). A decline is a
+        // user cancel: exit 130 like Ctrl+C, as the user manual's exit-code table says.
+        err("Aborted.");
+        process.exit(CANCELLED_EXIT_CODE);
+      }
     }
+  } finally {
+    release();
   }
 
   const confirmed = commands.filter(([key]) => !skipped.has(key));

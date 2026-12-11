@@ -6,7 +6,7 @@
 import { callerRexSession } from "../../backend.js";
 import { existsSync } from "node:fs";
 import { createRexCli, resolveBlockSession } from "./cli.js";
-import { SESSION_GONE, focusRex, inspectRex, sessionListings, sessionState, titleRex, viewBlockIds, viewSession } from "./status.js";
+import { SESSION_GONE, focusRex, inspectRex, recordedSessionState, sessionListings, titleRex, viewBlockIds, viewSession } from "./status.js";
 import type { SessionListings, SessionView } from "./status.js";
 import type { RexIdentity } from "./types.js";
 import { adoptDeps, adoptOrphans, earlierSessionFate, launchLockOnce, leftForLock, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, withRecoveryCommand } from "./launch.js";
@@ -14,7 +14,7 @@ import type { LaunchLockHold } from "./launch.js";
 import { endRexLaunch } from "./reconcile.js";
 import { requireRexBinary, rexBinaryPath, rexCommandGate } from "./read.js";
 import type { RexCommandGate } from "./read.js";
-import { isLiveState, unverifiedMessage } from "../../status-record.js";
+import { isLiveState, readStatusRecord, unverifiedMessage } from "../../status-record.js";
 import { launchArtifactFiles, launchArtifactPaths, launchFileList, listLaunchManifests } from "../../launch-identity.js";
 import type { LaunchManifest } from "../../launch-identity.js";
 import type { ResolvedStatus } from "../../status.js";
@@ -38,7 +38,8 @@ function inspectRexWorkspace(project: string, status: ResolvedStatus, json: bool
     ? inspectRex(gate.cli, gate.identity, status.panes, project, gate.liveBlocks)
     : { availability: "unavailable" as const, reason: gate.failure.reason, panes: [] };
   const available = inspected.availability === "available";
-  const reason = inspected.reason;
+  // D6: a restored workspace is inspectable; its hint says its commands are not running.
+  const reason = inspected.reason ?? (status.state === "restored" ? status.reason : undefined);
   const result = {
     project,
     state: status.state,
@@ -76,11 +77,11 @@ function liveNames(identity: RexIdentity, view: SessionView): { recorded: string
   return { recorded, unrecorded: present.size - recorded.length };
 }
 
-function refuseLive(project: string, sessionId: string, names: { recorded: string[]; unrecorded: number }): never {
+function refuseLive(project: string, sessionId: string, names: { recorded: string[]; unrecorded: number }, hint?: string): never {
   const parts: string[] = [];
   if (names.recorded.length > 0) parts.push(names.recorded.join(", "));
   if (names.unrecorded > 0) parts.push(`${names.unrecorded} unrecorded block${names.unrecorded === 1 ? "" : "s"}`);
-  fail(`[${project}] still has live panes (${parts.join("; ")}); not cleaned. Close them or run rex kill ${sessionId} yourself.`);
+  fail(`[${project}] still has live panes (${parts.join("; ")}); not cleaned. Close them or run rex kill ${sessionId} yourself.${hint ? ` It was ${hint}.` : ""}`);
   process.exit(2);
 }
 
@@ -96,7 +97,7 @@ function closeRex(project: string, record: Parameters<WorkspaceBackend["close"]>
   }
   const identity = record.rex;
   const cli = createRexCli(requireRexBinary(), identity.server);
-  const state = sessionState(cli, identity, project);
+  const state = recordedSessionState(cli, { rex: identity, launchId: record.launchId }, project);
   if (state.state === "unknown") {
     fail(unverifiedMessage(project, state.reason, "rex"));
     process.exit(2);
@@ -115,7 +116,7 @@ function closeRex(project: string, record: Parameters<WorkspaceBackend["close"]>
     process.exit(2);
   }
   const names = liveNames(identity, recheck.view);
-  if (names.recorded.length > 0 || names.unrecorded > 0) refuseLive(project, identity.sessionId, names);
+  if (names.recorded.length > 0 || names.unrecorded > 0) refuseLive(project, identity.sessionId, names, state.state === "restored" ? state.reason : undefined);
   if (!state.reason?.startsWith("empty Rex session")) {
     // The probe saw panes that closed before the recheck: not cleaned on this run; the next run sees an empty session.
     fail(`[${project}] was not empty when checked (${state.reason ?? state.state}); run summon clean ${project} again.`);
@@ -132,7 +133,7 @@ function closeRex(project: string, record: Parameters<WorkspaceBackend["close"]>
 }
 
 /** `--orphans`: what to say and do about one launch that is not the current record's (one `ls` per server). */
-function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | null, binary: string, listings: SessionListings, lock: () => LaunchLockHold): string {
+function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | null, binary: string, listings: SessionListings, lock: () => LaunchLockHold, recordedSession?: string): string {
   const id = manifest.launchId;
   const paths = launchArtifactPaths(project, id);
   const rootName = manifest.paneOrder[0];
@@ -170,6 +171,8 @@ function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | n
   if (fate.kind === "in-progress") return `${where}: ${leftForLock(`[${project}]`, fate.hold)}.`;
   if (fate.kind === "gone") return removed("its Rex session is gone");
   if (fate.kind === "unreadable") return `${where}: session could not be read (${fate.reason}); left in place.`;
+  // D6 (R3): the current record's session itself, restarted by a later launch: this launch's files are left over.
+  if (recordedSession === root.sessionId) return removed(`Summon restarted its Rex session ${root.sessionId} (now launch ${gen ?? "unknown"})`);
   const blocks = viewBlockIds(fate.view).size;
   if (blocks > 0) return `${where}: Rex session ${root.sessionId} still has ${blocks} block${blocks === 1 ? "" : "s"}; close it yourself with: rex -S ${shellQuote(manifest.server)} kill ${root.sessionId}`;
   const killed = cli.call("kill", ["kill", root.sessionId], { timeoutMs: 10_000 });
@@ -181,7 +184,10 @@ function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | n
 function focusWorkspacePane(project: string, status: ResolvedStatus | null, pane?: string, mode: "focus" | "preview" = "focus") {
   const gate = gateOf(project, status);
   if (!gate.ok) return gate.failure;
-  return focusRex(gate.cli, gate.identity, status?.panes ?? [], project, gate.liveBlocks, pane, callerRexSession(), mode);
+  const result = focusRex(gate.cli, gate.identity, status?.panes ?? [], project, gate.liveBlocks, pane, callerRexSession(), mode);
+  // D6 (R6): focus shows a restored workspace and never restarts it; the hint says how.
+  if (mode === "focus" && result.kind === "focused" && status?.state === "restored" && status.reason) note(`[${project}] ${status.reason}`);
+  return result;
 }
 
 export const RexWorkspace: WorkspaceBackend = {
@@ -213,9 +219,11 @@ export const RexWorkspace: WorkspaceBackend = {
     if (!record.rex) return undefined;
     const binary = rexBinaryPath();
     if (!binary) return undefined;
-    const state = sessionState(createRexCli(binary, record.rex.server), record.rex, project);
+    const state = recordedSessionState(createRexCli(binary, record.rex.server), { rex: record.rex, launchId: record.launchId }, project);
     if (!isLiveState(state.state)) return undefined;
-    return `Rex session [${project}] ${record.rex.sessionId} is still running; rex kill ${record.rex.sessionId} closes it`;
+    // D6: a restored session is still open, but its commands are not running.
+    const what = state.state === "restored" ? "is still open (restored by Rex after a server restart)" : "is still running";
+    return `Rex session [${project}] ${record.rex.sessionId} ${what}; rex kill ${record.rex.sessionId} closes it`;
   },
 
   close: closeRex,
@@ -234,10 +242,13 @@ export const RexWorkspace: WorkspaceBackend = {
     // WB L2 / BE-M1: the project's launch lock is read at most once for the whole review.
     const lock = launchLockOnce(project);
     let reviewed = 0;
+    // D6: the session the current record names; a launch of the same session is a leftover of a relaunch, never an extra session.
+    const record = readStatusRecord(project);
+    const recordedSession = record?.launchId === current ? record?.rex?.sessionId : undefined;
     for (const manifest of listLaunchManifests(project)) {
       if (manifest.launchId === current) continue;
       reviewed += 1;
-      out(reviewOrphan(project, manifest, current, binary, listings, lock));
+      out(reviewOrphan(project, manifest, current, binary, listings, lock, recordedSession));
     }
     return reviewed;
   },

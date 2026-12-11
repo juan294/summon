@@ -2,7 +2,6 @@ import { resolve } from "node:path";
 import { exitWithUsageHint } from "../utils.js";
 import { validateProjectNameOrExit } from "../validation.js";
 import type { CommandContext } from "./types.js";
-import { isLiveState } from "../status-record.js";
 import type { WorkspaceState } from "../status-record.js";
 import type { ContextSnapshot } from "../snapshot.js";
 import type { LivePortRow, PortsReport } from "../ports.js";
@@ -167,6 +166,7 @@ export async function handlePortsCommand({ values }: Pick<CommandContext, "value
   }
   const { green, dim, yellow, truncateLine } = await import("../ui/ansi.js");
   const { sym } = await import("../ui/symbols.js");
+  const { stateColor, styledDot } = await import("../ui/state-style.js");
   const { conflicts, projectCount } = report;
   const { rows, hidden } = portRows(report, holderLabel);
   const footer = (): void => {
@@ -199,9 +199,9 @@ export async function handlePortsCommand({ values }: Pick<CommandContext, "value
     const portStr = String(row.port).padEnd(6);
     const projectStr = truncateLine(row.project, 16).padEnd(16);
     const sourceStr = truncateLine(row.source, 18).padEnd(18);
-    const dot = isLiveState(row.state) ? (row.state === "active" ? green(sym.dotFilled) : yellow(sym.dotFilled)) : dim(sym.dotEmpty);
-    const stateStr = row.state === "active" ? green("active") : row.state === "partial" ? yellow("partial") : dim(row.state);
-    // Under STATE: the dot, a space, the state (7 wide at most) and 2 spaces; pad from the plain state, since colors lengthen stateStr.
+    const dot = styledDot(row.state);
+    const stateStr = stateColor(row.state)(row.state);
+    // Under STATE: the dot, a space, the state (8 wide at most) and at least 1 space; pad from the plain state, since colors lengthen stateStr.
     const detail = withDetail ? `${" ".repeat(9 - row.state.length)}${row.detail}` : "";
     const conflict = row.conflict
       ? truncateLine(yellow(" ← conflict"), conflictWidth)

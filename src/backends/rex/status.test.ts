@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { listSessions, viewSession, sessionState, parseSessionView, parseBlockLayers, blockLayers } from "./status.js";
+import { listSessions, viewSession, sessionState, recordedSessionState, RESTORED_REASON, parseSessionView, parseBlockLayers, blockLayers } from "./status.js";
 import type { RexCli } from "./cli.js";
 import type { RexIdentity, RexResult } from "./types.js";
 
@@ -143,6 +143,34 @@ describe("sessionState (plan P10 table)", () => {
 
 // --- Phase 4: focus / inspect / title adapters ---
 
+describe("recordedSessionState: a session Rex restored after a server restart (D6, plan R1)", () => {
+  const LAUNCH = "11111111-1111-4111-8111-111111111111";
+  const ls = () => ({ ok: true as const, op: "ls" as const, stdout: "", json: { sessions: [{ session_id: IDENTITY.sessionId, label: "chapa" }] } });
+  const liveView = () => ({ ok: true as const, op: "session-view" as const, stdout: "", json: view([IDENTITY.rootBlockId, "block:0000aaaa-0000-0000-0000-000000000012"]) });
+  const cli = () => fakeCli({ ls, "session-view": liveView });
+
+  it("reads restored when the launch says so, passing the root pane's name, with the hint", () => {
+    const asked: string[] = [];
+    const state = recordedSessionState(cli(), { rex: IDENTITY, launchId: LAUNCH }, "chapa", undefined, (project, launchId, root) => { asked.push(`${project} ${launchId} ${root}`); return true; });
+    expect(state).toEqual({ state: "restored", reason: RESTORED_REASON("chapa"), liveBlocks: ["editor", "shell"] });
+    expect(state.reason).toBe("restored by Rex after a server restart; run summon chapa to restart its commands");
+    expect(asked).toEqual([`chapa ${LAUNCH} editor`]);
+  });
+
+  it("stays active while the launch runs or is still starting", () => {
+    expect(recordedSessionState(cli(), { rex: IDENTITY, launchId: LAUNCH }, "chapa", undefined, () => false)).toEqual({ state: "active", liveBlocks: ["editor", "shell"] });
+  });
+
+  it("keeps the P10 state for a record with no launch id or no named root pane, and never asks for a state other than active", () => {
+    const never = (): boolean => { throw new Error("launch files read"); };
+    expect(recordedSessionState(cli(), { rex: IDENTITY }, "chapa", undefined, never)).toEqual({ state: "active", liveBlocks: ["editor", "shell"] });
+    const unnamedRoot = { ...IDENTITY, blocks: IDENTITY.blocks.filter((b) => b.blockId !== IDENTITY.rootBlockId) };
+    expect(recordedSessionState(cli(), { rex: unnamedRoot, launchId: LAUNCH }, "chapa", undefined, never)).toMatchObject({ state: "active" });
+    const gone = fakeCli({ ls: () => ({ ok: true, op: "ls", stdout: "", json: { sessions: [] } }) });
+    expect(recordedSessionState(gone, { rex: IDENTITY, launchId: LAUNCH }, "chapa", undefined, never)).toMatchObject({ state: "stopped" });
+  });
+});
+
 describe("focusRex", async () => {
   const { focusRex } = await import("./status.js");
   const PANES = ["editor", "sidebar", "editor-2", "shell"];
@@ -154,8 +182,8 @@ describe("focusRex", async () => {
     const result = focusRex(cli, IDENTITY, PANES, "chapa", live(["editor", "sidebar", "shell"]), "shell");
     expect(result).toEqual({ kind: "focused", terminalId: "block:0000aaaa-0000-0000-0000-000000000012" });
     expect(cli.calls.map((c) => [c.op, ...c.argv])).toEqual([
-      ["focus", "focus", "-s", IDENTITY.sessionId, "block:0000aaaa-0000-0000-0000-000000000012"],
       ["client-ls", "api", "call", "client.list", "-"],
+      ["focus", "focus", "-s", IDENTITY.sessionId, "block:0000aaaa-0000-0000-0000-000000000012"],
       ["do-select", "-C", "client:app", "do", "session.select", `session_id=${IDENTITY.sessionId}`, `window_id=${IDENTITY.windowId}`, "--json"],
     ]);
   });
@@ -190,11 +218,19 @@ describe("focusRex", async () => {
     expect(focusRex(cli, IDENTITY, PANES, "chapa", live(["editor"]))).toEqual({ kind: "failed", code: "unavailable", reason: "the Rex app clients cannot be listed (boom); run summon doctor" });
   });
 
-  it("reports a failed focus or a session that no app can show", () => {
-    const noFocus = fakeCli({ focus: () => failure("focus", "failed", "boom") });
+  it("reports a failed focus", () => {
+    const noFocus = fakeCli({ "client-ls": () => ({ ok: true, op: "client-ls", stdout: "", json: CLIENTS }), focus: () => failure("focus", "failed", "boom") });
     expect(focusRex(noFocus, IDENTITY, PANES, "chapa", live(["editor"]))).toEqual({ kind: "failed", code: "unavailable", reason: "boom" });
+    expect(noFocus.calls.map((call) => call.op)).toEqual(["client-ls", "focus"]);
+  });
+
+  it("lists the app clients before any focus, and sends no focus when no app can show the session (O1)", () => {
     const noApp = fakeCli({ focus: () => ({ ok: true, op: "focus", stdout: "" }), "client-ls": () => ({ ok: true, op: "client-ls", stdout: "", json: { clients: [] } }) });
     expect(focusRex(noApp, IDENTITY, PANES, "chapa", live(["editor"]))).toEqual({ kind: "failed", code: "unavailable", reason: "no Rex app is connected; open Rex and pick [chapa]" });
+    expect(noApp.calls.map((call) => call.op)).toEqual(["client-ls"]);
+    const listingFails = fakeCli({ focus: () => ({ ok: true, op: "focus", stdout: "" }), "client-ls": () => failure("client-ls", "failed", "Error: boom") });
+    expect(focusRex(listingFails, IDENTITY, PANES, "chapa", live(["editor"]))).toMatchObject({ kind: "failed", code: "unavailable" });
+    expect(listingFails.calls.map((call) => call.op)).toEqual(["client-ls"]);
   });
 });
 

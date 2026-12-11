@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -126,6 +126,26 @@ describe("summon clean --orphans review (BE-M1)", () => {
     expect(existsSync(paths(GEN2).manifest)).toBe(true);
     expect(existsSync(paths(GEN3).manifest)).toBe(true);
     rmSync(lock);
+  });
+
+  // V6b: a record that turned unreadable after clean read it (so no current launch id): each earlier launch is named,
+  // a gone one's files stay (the unreadable record supersedes the removal), and a live session is never touched.
+  it("over an unreadable record names each earlier launch and removes nothing", () => {
+    const recordFile = join(TEST_STATUS_DIR, "chapa.json");
+    writeFileSync(recordFile, "{");
+    writeLaunchManifest(manifest(GEN2));
+    writePane(GEN2, SESSION2);
+    writeLaunchManifest(manifest(GEN3, "2026-10-29T08:30:00.000Z"));
+    writePane(GEN3, SESSION3);
+    server({ [SESSION3]: [BLOCK] });
+    expect(RexWorkspace.reviewLaunches!("chapa", null)).toBe(2);
+    expect(stdout()).toContain(`${where(GEN2)}: its Rex session is gone; the current record is not this launch's, files left in place.`);
+    expect(stdout()).toContain(`${where(GEN3, "2026-10-29T08:30:00.000Z")}: Rex session ${SESSION3} still has 1 block; close it yourself with:`);
+    expect(existsSync(paths(GEN2).manifest)).toBe(true);
+    expect(existsSync(paths(GEN2).pane("editor").file)).toBe(true);
+    expect(existsSync(paths(GEN3).manifest)).toBe(true);
+    expect(readFileSync(recordFile, "utf8")).toBe("{");
+    expect(rex.calls.map((c) => c.op)).not.toContain("kill");
   });
 
   it("leaves a gone session's files while the project's launch lock is live, and removes them once it is released", () => {

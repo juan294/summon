@@ -170,6 +170,17 @@ describe("summon clean <project> (plan P17)", () => {
     expect(readStatusRecord("chapa")!.endedAt).toBeUndefined();
   });
 
+  it("D6: refuses a restored session (root present, its receipt kept, no launch markers) as live, with the hint, and changes nothing", async () => {
+    writeStatus(record());
+    writePane(GEN, SESSION);
+    server({ [SESSION]: [BLOCK] });
+    await expect(handleCleanCommand(context(["chapa"]))).rejects.toThrow("exit:2");
+    expect(stderr()).toContain("[chapa] still has live panes (editor); not cleaned.");
+    expect(stderr()).toContain("It was restored by Rex after a server restart; run summon chapa to restart its commands.");
+    expect(rex.calls.some((c) => c.op === "kill")).toBe(false);
+    expect(readStatusRecord("chapa")!.endedAt).toBeUndefined();
+  });
+
   it("refuses when the pre-destroy recheck finds a block that appeared after the first check", async () => {
     writeStatus(record());
     const sessions: Record<string, string[]> = { [SESSION]: [] };

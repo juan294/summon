@@ -6,8 +6,20 @@
  */
 
 import { supportsColor } from "./color-support.js";
+import { truncate } from "./width.js";
 
 const LAUNCH_SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
+
+/**
+ * N4: a frame wider than the terminal wraps, and "\r" with "\x1b[K" erase only its last row, so the rows above stay.
+ * The label is cut to the width at each draw (it follows a resize): the glyph and its space take 2 columns, and the
+ * last column stays free so the cursor never wraps.
+ */
+function frameText(glyph: string, label: string): string {
+  const width = process.stdout.columns || 80;
+  // Too narrow for the glyph, its space and one character: draw nothing rather than wrap.
+  return width < 4 ? "" : `${glyph} ${truncate(label, width - 3)}`;
+}
 
 /** Returns true when the spinner should run in static (non-animating) mode.
  *  Static: NO_COLOR set, SUMMON_NO_SPINNER set, or stdout is not a TTY. */
@@ -52,7 +64,9 @@ export async function spinWhile<T>(label: string, fn: () => Promise<T>): Promise
     holds: 0,
     resume() {
       timer = setInterval(() => {
-        process.stdout.write(`\r${LAUNCH_SPINNER_FRAMES[frame++ % LAUNCH_SPINNER_FRAMES.length]} ${label}`);
+        const text = frameText(LAUNCH_SPINNER_FRAMES[frame++ % LAUNCH_SPINNER_FRAMES.length]!, label);
+        if (!text) return;
+        process.stdout.write(`\r${text}`);
         shown = true;
       }, 80);
     },
@@ -87,8 +101,10 @@ export function transientLine(): TransientLine {
   return {
     show(label) {
       if (isStaticLaunchSpinner()) return;
-      process.stdout.write(`${shown ? "\r\x1b[K" : ""}${LAUNCH_SPINNER_FRAMES[0]} ${label}`);
-      shown = true;
+      const text = frameText(LAUNCH_SPINNER_FRAMES[0], label);
+      const erase = shown ? "\r\x1b[K" : "";
+      if (erase || text) process.stdout.write(erase + text);
+      shown = text !== "";
     },
     clear() {
       if (!shown) return;

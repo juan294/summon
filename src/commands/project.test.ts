@@ -68,12 +68,17 @@ vi.mock("../utils.js", async (importOriginal) => {
 });
 
 const mockLoadProjectRow = vi.fn();
-vi.mock("../monitor.js", () => ({
-  loadProjectRows: (...args: unknown[]) => mockLoadProjectRows(...args),
-  loadProjectRow: (...args: unknown[]) => mockLoadProjectRow(...args),
-  renderRow: (...args: unknown[]) => mockRenderRow(...args),
-  isLiveState: (state: string) => state === "active" || state === "active-long" || state === "partial",
-}));
+vi.mock("../monitor.js", async (original) => {
+  // The real state rules (D6 added `restored`), so this mock cannot drift from them.
+  const { isLiveState, isRunningState } = await original<typeof import("../monitor.js")>();
+  return {
+    loadProjectRows: (...args: unknown[]) => mockLoadProjectRows(...args),
+    loadProjectRow: (...args: unknown[]) => mockLoadProjectRow(...args),
+    renderRow: (...args: unknown[]) => mockRenderRow(...args),
+    isLiveState,
+    isRunningState,
+  };
+});
 
 const {
   handleAddCommand,
@@ -777,6 +782,13 @@ describe("summon open <project> (guide F1: the documented direct form)", () => {
     mockLoadProjectRow.mockReturnValue({ name: "api", directory: "/tmp/api", state: "stopped", uptime: "—", gitBranch: "—" });
     await handleOpenCommand(makeContext({ args: ["api"], overrides: { layout: "minimal" } }));
     expect(mockLaunch).toHaveBeenCalledWith("/tmp/api", { layout: "minimal" }, { projectName: "api" });
+    expect(mockFocusWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("D6: launches a workspace Rex restored, so the launch restarts its commands; it never focuses it", async () => {
+    mockLoadProjectRow.mockReturnValue({ name: "api", directory: "/tmp/api", state: "restored", uptime: "—", gitBranch: "main", reason: "restored by Rex after a server restart; run summon api to restart its commands" });
+    await handleOpenCommand(makeContext({ args: ["api"] }));
+    expect(mockLaunch).toHaveBeenCalledWith("/tmp/api", {}, { projectName: "api" });
     expect(mockFocusWorkspace).not.toHaveBeenCalled();
   });
 

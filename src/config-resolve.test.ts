@@ -1081,7 +1081,15 @@ describe("control characters in commands and env values (SE-L2)", () => {
   it("refuses a control character in a .summon command, naming the key and the source", () => {
     mockReadKVFile.mockReturnValue(new Map([["editor", "vim\u001b[2K"]]));
     expect(() => resolveConfigWithMockedSummon("/tmp/workspace", {})).toThrow(
-      "editor from .summon contains the control character \\u001b. Commands and env values must be printable text (a tab is allowed).",
+      "editor from .summon contains the control character \\u001b. Commands must be printable text (a tab or a line break is allowed).",
+    );
+  });
+
+  // N5: each refusal states the rule that refused it. An env value may not hold a line break; a command may.
+  it("states the env value rule for an env value", () => {
+    vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"], ["env.TOKEN", "a\nb"]]));
+    expect(() => resolveConfigWithMockedSummon("/tmp/workspace", {})).toThrow(
+      "env.TOKEN from machine config contains the control character \\u000a. Env values must be printable text on one line (a tab is allowed).",
     );
   });
 

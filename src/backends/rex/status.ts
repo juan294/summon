@@ -3,6 +3,7 @@ import type { RexCli } from "./cli.js";
 import { classifyRexFailure } from "./errors.js";
 import { appUnavailable, pickAppClient, selectInApp } from "./app.js";
 import { asRecord } from "./types.js";
+import { launchRestored } from "../../status-record.js";
 import { isDisplaySafe } from "../../ui/sanitize.js";
 import type { RexFailure, RexIdentity, RexResult } from "./types.js";
 // The workspace commands print one way for both backends (the port's result types).
@@ -36,7 +37,8 @@ export interface SessionView {
   windows: SessionWindowView[];
 }
 
-export type RexWorkspaceState = "active" | "partial" | "stopped" | "unknown";
+/** `restored` (D6): the root block is present but its launch's markers are gone, so Rex brought the session back after a server restart with fresh shells. */
+export type RexWorkspaceState = "active" | "partial" | "restored" | "stopped" | "unknown";
 
 /** The `stopped` reason that confirms the session is gone on the record's server. */
 export const SESSION_GONE = "Rex session no longer exists";
@@ -211,6 +213,30 @@ export function sessionListings(list: (cli: RexCli) => SessionListing = listSess
   };
 }
 
+/** The reason and hint of a `restored` workspace (D6). */
+export function RESTORED_REASON(project: string): string {
+  return `restored by Rex after a server restart; run summon ${project} to restart its commands`;
+}
+
+/**
+ * D6 (plan R1): the P10 state of a recorded launch. A Rex server restart can restore the session with the same ids but
+ * fresh login shells: the root block is present (`active` by the table), yet the launch's markers are gone (the cleanup
+ * trap removed them at the stop and no bootstrap ran since) while the root pane's receipt remains (`launchRestored`).
+ * A launch still starting has no receipt and stays `active`. A record with no launch id or no named root pane keeps the table.
+ */
+export function recordedSessionState(
+  cli: RexCli,
+  record: { rex: RexIdentity; launchId?: string | undefined },
+  project: string,
+  listed?: SessionListing,
+  restored: (project: string, launchId: string, rootPane: string) => boolean = launchRestored,
+): RexSessionState {
+  const base = sessionState(cli, record.rex, project, listed);
+  const root = record.rex.blocks.find((block) => block.blockId === record.rex.rootBlockId)?.name;
+  if (base.state !== "active" || !record.launchId || !root || !restored(project, record.launchId, root)) return base;
+  return { state: "restored", reason: RESTORED_REASON(project), liveBlocks: base.liveBlocks };
+}
+
 /**
  * The P10 state table over `ls` and `session.view`; `cli` must be bound to `identity.server`.
  * A caller that resolves several records on one server passes its own `listSessions` answer.
@@ -256,17 +282,18 @@ function focusTarget(identity: RexIdentity, panes: readonly string[], project: s
   return target ? { ok: true, ...target } : { ok: false, failure: { kind: "unavailable", code: "missing", reason: `no live pane to focus; run summon inspect ${project}` } };
 }
 
-/** A preview makes the same pane and app choices, skipping the two mutations in a real focus. */
+/**
+ * A preview makes the same pane and app choices, skipping the two mutations in a real focus.
+ * The app clients are listed first, so a refusal for want of an app sends no focus (O1).
+ */
 export function focusRex(cli: RexCli, identity: RexIdentity, panes: readonly string[], project: string, liveBlocks: readonly string[], paneName?: string, preferSession?: string, mode: "focus" | "preview" = "focus"): FocusResult {
   const target = focusTarget(identity, panes, project, liveBlocks, paneName);
   if (!target.ok) return target.failure;
-  if (mode === "focus") {
-    const focused = cli.call("focus", ["focus", "-s", identity.sessionId, target.blockId]);
-    if (!focused.ok) return failed(focused);
-  }
   const pick = pickAppClient(cli, preferSession);
   if (pick.kind !== "chosen") return { kind: "failed", code: "unavailable", reason: appUnavailable(pick, project) };
   if (mode === "focus") {
+    const focused = cli.call("focus", ["focus", "-s", identity.sessionId, target.blockId]);
+    if (!focused.ok) return failed(focused);
     const selected = selectInApp(cli, pick.choice.chosen.clientId, identity.sessionId, identity.windowId);
     if (!selected.ok) return failed(selected);
   }
@@ -312,12 +339,12 @@ function blockLabels(cli: RexCli, sessionId: string): { ok: true; labels: Map<st
 }
 
 /** `block call <method>` for one block; `timeoutMs` replaces the CLI's default timeout. */
-function blockCall(cli: RexCli, sessionId: string, blockId: string, method: string, timeoutMs?: number): RexResult {
+export function blockCall(cli: RexCli, sessionId: string, blockId: string, method: string, timeoutMs?: number): RexResult {
   return cli.call("block-call", ["block", "call", "-s", sessionId, "-b", blockId, method], timeoutMs === undefined ? undefined : { timeoutMs });
 }
 
 /** The JSON object of an answered call; undefined for a failure or a call not made. */
-function answer(result: RexResult | undefined): Record<string, unknown> | undefined {
+export function answer(result: RexResult | undefined): Record<string, unknown> | undefined {
   return result?.ok ? asRecord(result.json) : undefined;
 }
 

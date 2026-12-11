@@ -163,7 +163,7 @@ describe("a launch dry run on a running Rex workspace (R2 K2)", () => {
       "-- Backend: rex",
       `-- Server: ${SERVER}`,
       `-- Session: ${SESSION} (use --new-window for a fresh one)`,
-      `-- Not shown: ${reason}; run summon open proj`,
+      `-- Not shown: ${reason}, or run summon open proj`,
       "",
     ]);
     expect(rexOps()).toEqual(["ls --json", "api call session.view", "api call client.list"]);
@@ -197,6 +197,9 @@ describe("a launch dry run over a lost answer the real run adopts (R2-S2)", () =
       blockLabels: { editor: "editor · vim" }, backend: "rex", server: SERVER, startedAt: new Date(Date.now() - 30_000).toISOString(),
     }));
     writeFileSync(join(launches, `${LOST}.pane.editor`), `${SESSION}\n${ROOT_BLOCK}\n`);
+    // The root shell runs (D6): its bootstrap wrote the markers before the receipt; this test process stands in for it.
+    writeFileSync(join(launches, `${LOST}.pid`), `${process.pid}\n`);
+    writeFileSync(join(launches, `${LOST}.active`), `${LOST}\n`);
   });
 
   it("previews the switch the real run makes after adopting, reports the adoption as a real run's note, and writes nothing", () => {

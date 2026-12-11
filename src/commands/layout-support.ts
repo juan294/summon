@@ -58,12 +58,19 @@ export function validateLayoutNameOrExit(name: string): void {
   }
 }
 
-export function validateLayoutOrExit(value: string, label: string): void {
+/**
+ * Exit with a usage error unless `value` names a preset or custom layout. `label` names the value in messages (`--layout`
+ * for the flag, `layout` for `summon set`); `command` is the subcommand whose help the hint points to (P5).
+ */
+export function validateLayoutOrExit(value: string, label: string, command?: string): void {
+  if (value === "") {
+    exitWithUsageHint(`${label.startsWith("-") ? `Flag '${label}'` : label} needs a layout name.`, command);
+  }
   let customMatch = false;
   try {
     customMatch = isCustomLayout(value);
   } catch {
-    exitWithUsageHint(`${label} is not a valid layout name.`);
+    exitWithUsageHint(`${label} is not a valid layout name.`, command);
   }
   if (!isPresetName(value) && !customMatch) {
     fail(`${label} must be a valid preset or custom layout name, got "${value}".`);
@@ -72,7 +79,7 @@ export function validateLayoutOrExit(value: string, label: string): void {
     if (custom.length > 0) {
       err(`Custom layouts: ${custom.join(", ")}`);
     }
-    exitWithUsageHint();
+    exitWithUsageHint(undefined, command);
   }
 }
 

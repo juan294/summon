@@ -89,8 +89,9 @@ src/
       layout.ts         buildSessionCreateRequest: LayoutPlan/TreeLayoutPlan -> session.create request, pane order, block labels, the panes to minimize (pure)
       app.ts            App client listing and choice (P7), selectInApp, waitForAppClient, openRexApp
       launch.ts         createWorkspace (manifest first, token wait, adoption), adoptOrphans (P13), showWorkspace, maybeSwitchToExisting (P2)
+      relaunch.ts       D6: restart a restored session in place (planRelaunch R5 check, relaunchRestored: setup files + one typed line per shell pane, layoutRootMismatch, endPreviousLaunch, dry-run preview)
       minimize.ts       The background-pane pass: minimizePanes (float_block, set_layer_state; view as truth, bounded, never fails a launch), floatBounds; re-exported by launch.ts
-      status.ts         sessionState (four-state table P10), focusRex, inspectRex, titleRex, program status (OSC 7501)
+      status.ts         sessionState (four-state table P10), recordedSessionState (restored, D6), focusRex, inspectRex, titleRex, program status (OSC 7501)
       read.ts           The Rex half of a status read: resolveRexStatus, adoptUnrecordedRex, rex binary memo, rexCommandGate
       reconcile.ts      The writing steps of a reconciling read: adoptOnce, refreshUnverifiedPanes, reconcileStoppedLaunch, endRexLaunch
       workspace.ts      RexWorkspace record port: focus, inspect, title, stillRunningNotice, close (clean, P17) and the --orphans review
@@ -128,11 +129,13 @@ src/
     width.ts            Display-width primitives for CJK/emoji-safe truncation (isWideCodePoint, getDisplayWidth, truncate)
     layout-preview.ts   Layout preview renderer for the setup wizard
     symbols.ts          Canonical glyph vocabulary (sym.ok, sym.warn, sym.fail, sym.info, sym.bullet)
+    state-style.ts      Workspace state colors and dots (stateColor, stateDot, styledDot) shared by summon status, the monitor and the briefing
   e2e/
     rex-harness.ts      Rex E2E gate (SUMMON_REX_E2E advisory, SUMMON_REX_E2E_REQUIRED), prerequisites, polling helpers (coverage-excluded)
     rex-native.test.ts  Rex launch/adopt/switch E2E against a real server (run the two Rex E2E files one at a time)
     rex-lifecycle.test.ts Observed Rex lifecycle table (which actions fire the cleanup trap)
     rex-cli.test.ts     Rex CLI E2E: the built CLI as a child process under a sandbox home (docs/release/rex-e2e-guide.md)
+    rex-restore.test.ts D6 E2E: a private `rex server run --restore=true`, restarted, then summon restarts the restored session
   fixtures/
     fake-rex.ts         writeFakeRex: writes an executable fake `rex` (a Node script; each suite supplies its body)
     build-cli.ts        Bundles the CLI into a private directory for subprocess suites (never races the shared dist/)
