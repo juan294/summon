@@ -894,6 +894,19 @@ describe("printStatusOnce", () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
   });
 
+  it.each([true, false])("prints each project notice once when a lost launch has several rows (registered %s)", async (registered) => {
+    const notices = ["launch a did not confirm", "launch b did not confirm", "launch c did not confirm"];
+    const dates = ["2026-12-11T12:00:00Z", "2026-12-11T11:00:00Z", "2026-12-11T10:00:00Z"];
+    listProjects.mockReturnValue(registered ? [["myapp", "/registered"]] : []);
+    readAllStatuses.mockReturnValue(dates.map((startedAt, i) => makeResolvedStatus({ state: "unknown", startedAt, notices: i === 0 ? notices : undefined })));
+    const rows = loadProjectRows();
+    expect(rows.map((row) => row.recordedStatus?.startedAt)).toEqual(registered ? dates.slice(-1) : dates);
+    expect(rows.map((row) => row.notices ?? [])).toEqual(registered ? [notices] : [notices, [], []]);
+    await printStatusOnce();
+    const output = vi.mocked(console.log).mock.calls.flat().join("\n");
+    for (const notice of notices) expect(output.split(notice)).toHaveLength(2);
+  });
+
   it("prints empty message when no projects", async () => {
     await printStatusOnce();
     const output = vi.mocked(console.log).mock.calls.flat().join("\n");

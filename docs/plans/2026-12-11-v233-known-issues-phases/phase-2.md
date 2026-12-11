@@ -63,3 +63,8 @@ Native: pty replays at 30 columns with a fake `osascript` (Ghostty path, KI-11) 
 Manual: none. Real Ghostty A9 runs in the release gate.
 
 Next: `/rpi-validate`, then 2.3.3 through `/rpi-release` with its own authorization.
+
+Implementation checklist
+
+- [x] 2A, 2B, 2C and 2D completed and independently reviewed.
+- [x] Local and native acceptance gates passed, including the combined PTY replays.

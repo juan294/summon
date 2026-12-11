@@ -308,6 +308,19 @@ describe("handleConfigCommand", () => {
     expect(output).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/);
   });
 
+  it("shows a file removal hint for each invalid env name and a command for a valid denylisted name", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockListConfig.mockReturnValue(new Map([
+      ["env.K\x1bEY", "v"], ["env.T\tAB", "v"], ["env.REX_SERVER", "v"],
+    ]));
+    await handleConfigCommand(makeContext({ subcommand: "config" }));
+    const lines = log.mock.calls.map(([line]) => String(line)).join("\n");
+    for (const name of ["env.K\\u001bEY", "env.T\\u0009AB"]) {
+      expect(lines).toContain(`  ${name} → v  (invalid name — every launch ignores it)\n    Remove the entry from ~/.config/summon/config.`);
+    }
+    expect(lines).toContain("  env.REX_SERVER → v  (denylisted — every launch ignores it)\n    Remove with: summon set env.REX_SERVER");
+  });
+
   it("prints an editing hint after stored config entries", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     mockListConfig.mockReturnValue(new Map([["panes", "4"]]));

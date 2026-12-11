@@ -216,6 +216,12 @@ function resolveLaunchBackend(dryRun: boolean | undefined): LaunchContext {
   return { ok: true, backend: "ghostty", placement: "outside", notices: [...detection.notices, `${detection.reason} Dry run continues with the Ghostty script.`] };
 }
 
+function refuseLaunch(reason: string, dryRun: boolean): never {
+  if (dryRun) printDryRunRefusal(reason);
+  else fail(reason);
+  process.exit(2);
+}
+
 /** What a launch did: created a workspace, tried to show a live Rex workspace, or printed a dry run. */
 export type LaunchOutcome = "launched" | "restarted" | "switched" | "unshown" | "dry-run";
 
@@ -224,33 +230,29 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
   // UX-L3: thrown errors are printed once, by the caller (reportError, `session --all`, the monitor).
   if (!existsSync(targetDir)) throw new Error(`Directory not found: ${targetDir}`);
 
+  const dryRun = cliOverrides?.dryRun === true;
+  const launchContext = resolveLaunchBackend(dryRun);
+  for (const notice of launchContext.notices) err(notice);
+  const projectName = resolveProjectName(targetDir, options.projectName);
+  const backend: TerminalBackend = await createTerminalBackend(launchContext, { newWindow: cliOverrides?.["new-window"] === "true" });
+  const refusal = backend.preflight?.(projectName, { dryRun });
+  if (refusal) refuseLaunch(refusal.reason, dryRun);
+
   // Trust gate before any .summon value is used: one read, hashed and parsed from the same bytes.
   // SummonError is rethrown so callers (e.g. `session --all`) can choose to skip
   // an untrusted project and continue with the rest, instead of terminating the
   // whole process. The top-level direct-launch entry catches SummonError and
   // converts it to a clean exit 1 with the user-facing message.
   let config = resolveConfig(targetDir, cliOverrides ?? {}, readTrustedSummonFile(targetDir, cliOverrides ?? {}));
-
-  // Backend seam (plan P15): resolve the backend right after config, before the wizard
-  // redirect, the pane-count probe and on-start. The launch id is the generation every
-  // per-launch artifact and the status record carry (P12).
-  const launchId = newLaunchId();
-  const dryRun = cliOverrides?.dryRun === true;
-  const launchContext = resolveLaunchBackend(dryRun);
-  for (const notice of launchContext.notices) err(notice);
   refuseRexPaneTabs(config, launchContext.backend);
-  const projectName = resolveProjectName(targetDir, options.projectName);
-  const backend: TerminalBackend = await createTerminalBackend(launchContext, { newWindow: cliOverrides?.["new-window"] === "true" });
+  const launchId = newLaunchId();
   // Rex: late adoption and the P2 switch, before the wizard, the pane probe and on-start, so a switch never reruns them.
   // R2 K2: a dry run takes the same decision read-only (adoption forecast, not run; no show; nothing written) and exits
   // as the real run would: a switch, or a running workspace no app can show (R2-S2), is previewed with exit 0, a
   // refusal exits 2, and only a launch goes on to the editor check.
   const before: LaunchDecision = backend.beforeLaunch?.(projectName, targetDir, { dryRun }) ?? { kind: "proceed" };
+  if (before.kind === "refused") refuseLaunch(before.reason, dryRun);
   if (dryRun) {
-    if (before.kind === "refused") {
-      printDryRunRefusal(before.reason);
-      process.exit(2);
-    }
     if (before.kind !== "proceed") {
       printDryRunSwitch(projectName, targetDir, backend, before);
       return "dry-run";
@@ -260,10 +262,6 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
     if (before.kind === "switched") {
       backend.afterSuccess?.();
       return "switched";
-    }
-    if (before.kind === "refused") {
-      fail(before.reason);
-      process.exit(2);
     }
     await noteOtherBackendStillRunning(projectName, backend.id);
   }
@@ -429,10 +427,7 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
   const decision: LaunchDecision = backend.exclusiveLaunch
     ? await backend.exclusiveLaunch(projectName, targetDir, createAndPublish, launchId)
     : (await createAndPublish(), { kind: "proceed" });
-  if (decision.kind === "refused") {
-    fail(decision.reason);
-    process.exit(2);
-  }
+  if (decision.kind === "refused") refuseLaunch(decision.reason, false);
   if (decision.kind === "unshown") return "unshown";
   backend.afterSuccess?.();
   return decision.kind === "switched" ? "switched" : outcome;

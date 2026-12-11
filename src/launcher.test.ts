@@ -4265,6 +4265,34 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
     expect(mockCloseLauncherTab).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])("lock preflight refuses before reading an untrusted .summon (dry run %s)", async (dryRun) => {
+    const { SummonError } = await import("./trust.js");
+    const reason = "launch lock unreadable: lock (EACCES). Fix its permissions or remove it, then retry.";
+    const backendFactory = mockCreateRexBackend.getMockImplementation()!;
+    const preflight = vi.fn(() => ({ kind: "refused" as const, reason }));
+    mockCreateRexBackend.mockImplementationOnce((context, deps) => ({ ...backendFactory(context, deps), preflight }));
+    mockAssertTrustedContent.mockImplementation(() => { throw new SummonError("untrusted file"); });
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    const exit = vi.spyOn(process, "exit").mockImplementation((code) => { throw new Error(`exit:${code}`); });
+    try {
+      await expect(launch("/tmp/workspace", { dryRun })).rejects.toThrow("exit:2");
+      expect(preflight).toHaveBeenCalledWith("workspace", { dryRun });
+      expect(mockAssertTrustedContent).not.toHaveBeenCalled();
+      expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
+      if (dryRun) {
+        expect(output).toHaveBeenCalledWith(`-- summon dry-run: a real run refuses: ${reason}`);
+        expect(stderrText).toBe("");
+      } else {
+        expect(stderrText).toContain(`summon: error: ${reason}`);
+      }
+      await expect(launch("/tmp/workspace", { dryRun })).rejects.toThrow("untrusted file");
+      expect(mockAssertTrustedContent).toHaveBeenCalledOnce();
+    } finally {
+      exit.mockRestore();
+      output.mockRestore();
+    }
+  });
+
   it("refuses with exit 2 when the recorded workspace cannot be verified", async () => {
     mockMaybeSwitch.mockReturnValue({ kind: "refused", reason: "workspace is recorded in Rex but could not be verified" });
     const exitSpy = vi.spyOn(process, "exit").mockImplementation(((code: number) => { throw new Error(`exit:${code}`); }) as never);
@@ -4491,7 +4519,7 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
 });
 
 describe("AR-M1: launches dispatch through the backend port", () => {
-  it("keeps the Ghostty order: trust, config, detection, the other-backend note, the wizard (and the SE-M1 re-read), the pane probe, on-start, then the script", async () => {
+  it("keeps the Ghostty order after preflight: detection, trust, config, the other-backend note, the wizard (and the SE-M1 re-read), the pane probe, on-start, then the script", async () => {
     const order: string[] = [];
     mockAssertTrustedContent.mockImplementation(() => { order.push("trust"); });
     let configReads = 0;
@@ -4523,7 +4551,7 @@ describe("AR-M1: launches dispatch through the backend port", () => {
       Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });
       errSpy.mockRestore();
     }
-    expect(order).toEqual(["trust", "config", "detect", "rex-state", "setup", "trust", "probe", "on-start", "script"]);
+    expect(order).toEqual(["detect", "trust", "config", "rex-state", "setup", "trust", "probe", "on-start", "script"]);
     expect(mockRunSetup).toHaveBeenCalledWith({ backend: "ghostty" });
     expect(mockCreateRexBackend).not.toHaveBeenCalled();
     expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();

@@ -474,6 +474,18 @@ describe("createRexBackend", () => {
       rmSync(tmpHome, { recursive: true, force: true });
     });
 
+    it("lock preflight refuses a mode-000 directory, allows a readable lock, and never contacts Rex", () => {
+      const cli = server({});
+      const { backend } = backendWith(cli);
+      mkdirSync(lockDir(), { mode: 0o000 });
+      expect(backend.preflight!("chapa", { dryRun: false })).toEqual({ kind: "refused", reason: `launch lock unreadable: ${lockDir()} (EACCES). Fix its permissions or remove it, then retry.` });
+      chmodSync(lockDir(), 0o700);
+      expect(backend.preflight!("chapa", { dryRun: true })).toBeUndefined();
+      rmSync(lockDir(), { recursive: true });
+      expect(backend.preflight!("chapa", { dryRun: false })).toBeUndefined();
+      expect(cli.ops).toEqual([]);
+    });
+
     it("N1: a real run refuses an unreadable launch lock in beforeLaunch, before the prompts and on-start", () => {
       const { backend } = backendWith(server({}));
       mkdirSync(lockDir(), { mode: 0o000 });

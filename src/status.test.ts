@@ -1522,6 +1522,19 @@ describe("readAllStatuses discovery of unverified launches (plan P13 §6)", () =
     expect(readProjectStatus("nothing", RECONCILE)).toBeNull();
   });
 
+  it("attaches project notices only to the first visible launch, including a single-project read", () => {
+    const ids = [GEN_A, GEN_B, "cccccccc-cccc-4ccc-8ccc-cccccccccccc"];
+    const notes = ids.map((id) => `unconfirmed earlier launch ${id}`);
+    for (const [i, id] of ids.entries()) {
+      writeLaunchManifest({ ...manifest("orphan", id), startedAt: `2026-10-29T10:0${i}:00Z` });
+    }
+    rexMocks.adoptOrphans.mockReturnValueOnce(notes).mockReturnValueOnce(notes);
+    expect(readProjectStatus("orphan", RECONCILE)).toMatchObject({ launchId: GEN_A, notices: notes });
+    const rows = readAllStatuses(RECONCILE);
+    expect(rows.map((row) => row.launchId)).toEqual([...ids].reverse());
+    expect(rows.map((row) => row.notices ?? [])).toEqual([notes, [], []]);
+  });
+
   it("lists a manifest without a record as an unverified launch row", () => {
     mkdirSync(TEST_STATUS_DIR, { recursive: true });
     writeLaunchManifest(manifest("orphan", GEN_A));

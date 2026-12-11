@@ -122,3 +122,8 @@ Real Ghostty A9 (25 cases) stays in the release gate.
 - Research: done in this session by the parent (no subagents). Evidence limits: KI-3's process shape is VERIFIED on Rex 1.0.1 (live, read-only); KI-2's 8 s budget and the "receipt in milliseconds" claim are INFERRED from the bootstrap order and the create path; the charter findings are the charters' own observations on `0c2714b`, not rerun here.
 - Entry condition for `/rpi-implement` Phase 1: owner acceptance of this plan; `develop` at `7688567` or a descendant that does not touch the listed files (`git log 7688567..develop -- <files>`).
 - Next after Phase 2: `/rpi-validate`, then 2.3.3 through `/rpi-release` when the owner authorizes it.
+
+Implementation checklist
+
+- [x] Phase 1 accepted.
+- [x] Phase 2 accepted. Both phase handoffs and their verification results are in 2026-12-11-v233-known-issues-notes.md.

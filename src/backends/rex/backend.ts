@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import { traditionalPaneNames } from "../../layout.js";
 import type { PlannedLayout } from "../../tree.js";
 import { transientLine } from "../../ui/progress.js";
-import type { BackendLaunchContext, BackendLaunchResult, LaunchDecision, TerminalBackend } from "../port.js";
+import type { BackendLaunchContext, BackendLaunchResult, LaunchDecision, LaunchRefusal, TerminalBackend } from "../port.js";
 import { REX_UNHONORED_FLAGS } from "../../backend.js";
 import type { LaunchContext } from "../../backend.js";
 import type { CLIOverrides } from "../../config-resolve.js";
@@ -56,7 +56,7 @@ export interface RexBackendDeps {
  */
 const LAUNCH_LOCK_TIMEOUT_MS = LAUNCH_LOCK_STALE_MS + 30_000;
 
-function permissionRefusal(path: string, code: string | undefined): LaunchDecision | undefined {
+function permissionRefusal(path: string, code: string | undefined): LaunchRefusal | undefined {
   const fix = lockPermissionFix(code);
   if (fix === undefined) return undefined;
   return { kind: "refused", reason: `launch lock unreadable: ${escapeControlChars(path)} (${code}). ${fix}` };
@@ -260,6 +260,11 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     // A Rex launch creates its own session and never splits the caller's pane (F14); every project of a session is its own session (P11).
     splitsCallerWindow: false,
     opensSessionTabs: false,
+
+    preflight(project) {
+      const hold = launchLockHold(project);
+      return hold.kind === "unreadable" ? permissionRefusal(hold.path, hold.code) : undefined;
+    },
 
     /**
      * P13 late adoption, then the P2 reuse decision: both before the wizard, the pane probe and on-start, so a switch

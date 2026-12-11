@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Summon checks the foreground process ancestry before typing into a restored pane. If its root shell does not run the restart line within eight seconds, Summon stops before typing into another pane and explains how to retry.
 - A launch switches to a running Rex restart that is waiting for adoption. A retry reports the unused restart files it removed. When status adopts an interrupted restart, it removes the previous launch's files and unused pane setup files in the same read.
 - `summon session` reports a workspace restarted in place as `Restarted` and counts it separately in the session total.
+- An unreadable Rex launch lock now stops the launch before the project trust question, other launch prompts and `on-start`.
+- `summon config` shows how to remove an `env.*` entry with an invalid variable name.
+- On a narrow terminal, Ghostty’s progress label fits the available width and its ready message starts on a cleared line.
+- `summon status --once` prints each project notice once when several launches lack a record.
 
 ## [2.3.2] - 2026-12-10
 

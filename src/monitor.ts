@@ -308,7 +308,7 @@ export function classifyState(status: ResolvedStatus): ProjectState {
   return "active";
 }
 
-function statusToRow(name: string, directory: string, status: ResolvedStatus): ProjectRow {
+function statusToRow(name: string, directory: string, status: ResolvedStatus, notices = status.notices): ProjectRow {
   const state = classifyState(status);
   const isActive = status.state === "active" || status.state === "partial";
   let gitBranch: string;
@@ -327,7 +327,7 @@ function statusToRow(name: string, directory: string, status: ResolvedStatus): P
     gitBranch,
     recordedStatus: status,
     ...(status.reason ? { reason: status.reason } : {}),
-    ...(status.notices && status.notices.length > 0 ? { notices: status.notices } : {}),
+    ...(notices?.length ? { notices } : {}),
     ...(status.programStatus ? { programStatus: status.programStatus.state } : {}),
     ...(state === "unknown" && status.cause ? { cause: status.cause } : {}),
   };
@@ -367,8 +367,11 @@ export function loadProjectRows(options: ReadOptions = {}): ProjectRow[] {
 export function rowsFromStatuses(statuses: ResolvedStatus[]): ProjectRow[] {
   const projects = listProjects();
   const statusMap = new Map<string, ResolvedStatus>();
+  const projectNotices = new Map<string, string[]>();
   for (const s of statuses) {
     statusMap.set(s.project, s);
+    // A registered project keeps the last row's metadata. Its launch notices belong to the whole project.
+    if (s.notices?.length) projectNotices.set(s.project, s.notices);
   }
 
   const rows: ProjectRow[] = [];
@@ -377,7 +380,7 @@ export function rowsFromStatuses(statuses: ResolvedStatus[]): ProjectRow[] {
   for (const [name, directory] of projects) {
     seen.add(name);
     const status = statusMap.get(name);
-    rows.push(status ? statusToRow(name, directory, status) : neverLaunchedRow(name, directory));
+    rows.push(status ? statusToRow(name, directory, status, projectNotices.get(name)) : neverLaunchedRow(name, directory));
   }
 
   for (const status of statuses) {

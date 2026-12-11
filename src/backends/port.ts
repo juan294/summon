@@ -73,11 +73,13 @@ export type BackendLaunchResult =
       panes?: string[];
     };
 
+export interface LaunchRefusal { kind: "refused"; reason: string }
+
 /**
  * What a backend decides before a launch creates anything: go on, show the running workspace instead (P2), or refuse (exit 2).
  * A dry run's switch carries `preview`, the header lines naming what a real run would show (R2 K2).
  */
-export type LaunchDecision = { kind: "proceed" } | { kind: "switched"; preview?: string[] } | { kind: "unshown"; preview?: string[] } | { kind: "refused"; reason: string };
+export type LaunchDecision = { kind: "proceed" } | { kind: "switched"; preview?: string[] } | { kind: "unshown"; preview?: string[] } | LaunchRefusal;
 
 /** The launch options a backend may adjust or comment on, after the nested-workspace check. */
 export interface LaunchOptionsInput {
@@ -101,6 +103,8 @@ export interface TerminalBackend {
   readonly splitsCallerWindow: boolean;
   /** `summon session`: each project after the first opens as a new tab of the first one's window (Ghostty). */
   readonly opensSessionTabs: boolean;
+  /** Read-only checks before reading the project's .summon or asking for trust. */
+  preflight?(project: string, options: { dryRun: boolean }): LaunchRefusal | undefined;
   /**
    * After detection and before the wizard, the pane probe and on-start: may switch or refuse (Rex P13, P2). A dry run
    * (R2 K2) takes the same decision read-only: no writing backend command, no file written, no late adoption.

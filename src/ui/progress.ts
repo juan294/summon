@@ -10,6 +10,11 @@ import { truncate } from "./width.js";
 
 const LAUNCH_SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
 
+/** Reserve the glyph, its space and the final column so a progress line cannot wrap. */
+export function fitProgressLabel(label: string, width: number): string {
+  return truncate(label, width - 3);
+}
+
 /**
  * N4: a frame wider than the terminal wraps, and "\r" with "\x1b[K" erase only its last row, so the rows above stay.
  * The label is cut to the width at each draw (it follows a resize): the glyph and its space take 2 columns, and the
@@ -18,7 +23,7 @@ const LAUNCH_SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", 
 function frameText(glyph: string, label: string): string {
   const width = process.stdout.columns || 80;
   // Too narrow for the glyph, its space and one character: draw nothing rather than wrap.
-  return width < 4 ? "" : `${glyph} ${truncate(label, width - 3)}`;
+  return width < 4 ? "" : `${glyph} ${fitProgressLabel(label, width)}`;
 }
 
 /** Returns true when the spinner should run in static (non-animating) mode.
