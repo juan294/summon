@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -57,19 +57,38 @@ function startServer(): ChildProcess {
     env: env(), stdio: ["ignore", "ignore", "ignore"], detached: true,
   });
   writeFileSync(join(root, "server.pid"), `${child.pid}\n`);
+  console.log(`rex-restore: private server pid=${child.pid} root=${root}`);
   return child;
 }
 
 async function stopServer(): Promise<void> {
-  if (!server || server.exitCode !== null) return;
-  const exited = new Promise<void>((resolve) => server!.once("exit", () => resolve()));
+  const child = server;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const pidFile = readFileSync(join(root, "server.pid"), "utf8").trim();
+  if (pidFile !== String(child.pid)) throw new Error(`private server identity changed; kept ${root}`);
+  const stopped = () => child.exitCode !== null || child.signalCode !== null;
   rexCall(["server", "stop"]);
-  await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 15_000))]);
-  if (server.exitCode === null) server.kill("SIGTERM");
+  try {
+    await waitFor(stopped, 15_000, "the private server to stop");
+  } catch {
+    child.kill("SIGTERM");
+    await waitFor(stopped, 5000, "the private server to exit after SIGTERM");
+  }
 }
 
 const record = () => JSON.parse(readFileSync(join(statusDir(), `${PROJECT}.json`), "utf8")) as { launchId: string; rex: { sessionId: string; rootBlockId: string; blocks: Array<{ name: string; blockId: string }> } };
-const capture = (sessionId: string, blockId: string) => rexCall(["capture", "-s", sessionId, "-b", blockId, "--trim"]).stdout;
+const capture = (sessionId: string, blockId: string) => rexCall(["capture", "-s", sessionId, "-b", blockId, "--trim"]);
+
+function paneContains(sessionId: string, blockId: string, text: string): boolean {
+  const result = capture(sessionId, blockId);
+  return result.status === 0 && result.stdout.includes(text);
+}
+
+function expectPaneToOmit(sessionId: string, blockId: string, text: string): void {
+  const result = capture(sessionId, blockId);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).not.toContain(text);
+}
 const foreground = (sessionId: string, blockId: string): string | undefined => {
   const answer = rexCall(["block", "call", "-s", sessionId, "-b", blockId, "process"]);
   if (answer.status !== 0) return undefined;
@@ -77,15 +96,15 @@ const foreground = (sessionId: string, blockId: string): string | undefined => {
 };
 const rowOf = (text: string) => text.split("\n").find((line) => line.includes(PROJECT)) ?? "";
 
-afterAll(async () => {
-  if (!root) return;
-  await stopServer();
-  if (!existsSync(join(root, "server.sock"))) rmSync(root, { recursive: true, force: true });
-  else console.log(`rex-restore e2e: the private server socket remains; kept ${root}`);
-});
+const writeTo = (sessionId: string, blockId: string, data: string) => {
+  const write = rexCall(["block", "call", "-s", sessionId, "-b", blockId, "write", JSON.stringify({ data })]);
+  expect(write.status, write.stderr).toBe(0);
+};
 
 describe("D6: a session Rex restored after a server restart is restarted in place (private server)", () => {
-  it("launch, stop and restart the server, read restored, summon <p> reruns each pane command in the same session", async (ctx) => {
+  let before: ReturnType<typeof record>;
+
+  beforeEach(async (ctx) => {
     if (mode === "off") return ctx.skip("SUMMON_REX_E2E not set");
     if (prereq && mode !== "required") return ctx.skip(prereq);
     if (prereq) throw new Error(`BLOCKED (SUMMON_REX_E2E_REQUIRED): ${prereq}`);
@@ -108,10 +127,10 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
 
     const first = summon(PROJECT, "--layout", "restore");
     expect(first.status, first.stderr).toBe(0);
-    const before = record();
+    before = record();
     const { sessionId } = before.rex;
     await waitFor(() => existsSync(join(launches(), `${before.launchId}.active`)), 20_000, "the first launch's markers");
-    for (const block of before.rex.blocks) await waitFor(() => capture(sessionId, block.blockId).includes(`summon-ran-${block.name}-${before.launchId}`), 20_000, `pane ${block.name} to run`);
+    for (const block of before.rex.blocks) await waitFor(() => paneContains(sessionId, block.blockId, `summon-ran-${block.name}-${before.launchId}`), 20_000, `pane ${block.name} to run`);
 
     // The restart: the trap removes the markers, the receipts stay; the session comes back with fresh shells.
     await stopServer();
@@ -121,9 +140,22 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
     for (const block of before.rex.blocks) await waitFor(() => foreground(sessionId, block.blockId) === "zsh", 20_000, `pane ${block.name} to be a shell again`);
     const restored = summon("status", "--once");
     expect(rowOf(restored.stdout), restored.stdout + restored.stderr).toContain("restored");
+  }, 180_000);
 
+  afterEach(async () => {
+    if (!root) return;
+    await stopServer();
+    if (existsSync(join(root, "server.sock"))) throw new Error(`rex-restore e2e: the private server socket remains; kept ${root}`);
+    rmSync(root, { recursive: true, force: true });
+    console.log(`rex-restore: removed private fixture ${root}`);
+    root = "";
+    server = undefined;
+  }, 50_000);
+
+  it("reruns both pane commands in the same session and clears a half-typed line", async () => {
+    const { sessionId } = before.rex;
     // A half-typed line in the root pane: the relaunch's Ctrl+U must clear it.
-    expect(rexCall(["block", "call", "-s", sessionId, "-b", before.rex.rootBlockId, "write", JSON.stringify({ data: "half typed" })]).status).toBe(0);
+    writeTo(sessionId, before.rex.rootBlockId, "half typed");
 
     const relaunch = summon(PROJECT, "--layout", "restore");
     expect(relaunch.status, relaunch.stderr).toBe(0);
@@ -132,8 +164,8 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
     expect(after.launchId).not.toBe(before.launchId);
     expect(after.rex.sessionId).toBe(sessionId);
     await waitFor(() => existsSync(join(launches(), `${after.launchId}.active`)), 20_000, "the relaunch's markers");
-    for (const block of after.rex.blocks) await waitFor(() => capture(sessionId, block.blockId).includes(`summon-ran-${block.name}-${after.launchId}`), 20_000, `pane ${block.name} to run again`);
-    expect(capture(sessionId, after.rex.rootBlockId)).not.toContain("command not found");
+    for (const block of after.rex.blocks) await waitFor(() => paneContains(sessionId, block.blockId, `summon-ran-${block.name}-${after.launchId}`), 20_000, `pane ${block.name} to run again`);
+    expectPaneToOmit(sessionId, after.rex.rootBlockId, "command not found");
     const running = summon("status", "--once");
     expect(rowOf(running.stdout), running.stdout + running.stderr).toContain("active");
     // One session, the restored one; the earlier launch's files are gone, no setup file is left.
@@ -143,4 +175,69 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
 
     expect(rexCall(["kill", sessionId]).status).toBe(0);
   }, 240_000);
+
+  it("times out at a continuation prompt without typing into side, then recovers after Ctrl+C", async () => {
+    const { sessionId, rootBlockId } = before.rex;
+    const side = before.rex.blocks.find((block) => block.name === "side")!;
+    writeTo(sessionId, rootBlockId, 'echo "unterminated\r');
+    await waitFor(() => paneContains(sessionId, rootBlockId, "unterminated"), 5000, "root to read the unclosed quote");
+
+    const failed = summon(PROJECT, "--layout", "restore");
+    expect(failed.status, failed.stderr + failed.stdout).toBe(1);
+    expect(failed.stderr).toContain("did not run the restart line within 8 s");
+    expect(failed.stderr).toContain("Press Ctrl+C");
+    expect(record().launchId).toBe(before.launchId);
+    const attempts = readdirSync(launches()).filter((name) => name.endsWith(".json") && name !== `${before.launchId}.json`);
+    expect(attempts).toHaveLength(1);
+    const attempt = attempts[0]!.slice(0, -".json".length);
+    expectPaneToOmit(sessionId, side.blockId, attempt);
+    expect(foreground(sessionId, side.blockId)).toBe("zsh");
+    expect(existsSync(join(launches(), `${attempt}.setup.editor`))).toBe(true);
+    expect(existsSync(join(launches(), `${attempt}.setup.side`))).toBe(true);
+
+    writeTo(sessionId, rootBlockId, "\u0003");
+    const retry = summon(PROJECT, "--layout", "restore");
+    expect(retry.status, retry.stderr).toBe(0);
+    const after = record();
+    expect(after.rex.sessionId).toBe(sessionId);
+    for (const block of before.rex.blocks) await waitFor(() => paneContains(sessionId, block.blockId, `summon-ran-${block.name}-${after.launchId}`), 20_000, `pane ${block.name} to recover`);
+    expect(readdirSync(launches()).some((name) => name.startsWith(attempt))).toBe(false);
+  }, 60_000);
+
+  it("refuses a root shell running a bash script and leaves that script waiting", async () => {
+    const { sessionId, rootBlockId } = before.rex;
+    const script = join(root, "waiting.sh");
+    // A shell builtin keeps bash in the foreground until the test interrupts it.
+    writeFileSync(script, "read -r line\n");
+    writeTo(sessionId, rootBlockId, `/bin/bash '${script}'\r`);
+    await waitFor(() => foreground(sessionId, rootBlockId) === "bash", 5000, "bash to read from the pane");
+    const files = readdirSync(launches());
+    const refused = summon(PROJECT, "--layout", "restore");
+    expect(refused.status, refused.stderr + refused.stdout).toBe(2);
+    expect(refused.stderr).toContain("its root pane runs bash");
+    expect(foreground(sessionId, rootBlockId)).toBe("bash");
+    expect(readdirSync(launches())).toEqual(files);
+    writeTo(sessionId, rootBlockId, "\u0003");
+    await waitFor(() => foreground(sessionId, rootBlockId) === "zsh", 5000, "the root shell after Ctrl+C");
+  }, 25_000);
+
+  it("previews and restarts only the smaller layout, naming the restored pane it leaves", async () => {
+    const { sessionId, rootBlockId } = before.rex;
+    const side = before.rex.blocks.find((block) => block.name === "side")!;
+    writeFileSync(join(root, ".config", "summon", "layouts", "solo"), `tree=editor\npane.editor=${join(root, "ran.sh")} editor\n`);
+    const args = [PROJECT, "--layout", "solo"];
+    const preview = summon(...args, "--dry-run");
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(preview.stdout.split("\n").find((line) => line.startsWith("-- Restart:"))).toMatch(/restarts editor$/);
+    expect(preview.stdout + preview.stderr).toContain("not in this layout: side");
+    const restart = summon(...args);
+    expect(restart.status, restart.stderr).toBe(0);
+    expect(restart.stdout + restart.stderr).toContain("not in this layout: side");
+    const after = record();
+    expect(after.rex.sessionId).toBe(sessionId);
+    expect(after.rex.blocks.map((block) => block.name)).toEqual(["editor"]);
+    await waitFor(() => paneContains(sessionId, rootBlockId, `summon-ran-editor-${after.launchId}`), 20_000, "editor to restart");
+    expect(foreground(sessionId, side.blockId)).toBe("zsh");
+    expectPaneToOmit(sessionId, side.blockId, after.launchId);
+  }, 40_000);
 });

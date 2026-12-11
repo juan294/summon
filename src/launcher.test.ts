@@ -4291,6 +4291,15 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
     expect(mockMaybeSwitch).toHaveBeenCalledWith("workspace", true, expect.anything());
   });
 
+  it("returns restarted when Rex restarted a restored session", async () => {
+    const backendFactory = mockCreateRexBackend.getMockImplementation()!;
+    mockCreateRexBackend.mockImplementationOnce((context, deps) => ({
+      ...backendFactory(context, deps),
+      async launch() { return { backend: "rex" as const, rex: REX_IDENTITY, restarted: true as const }; },
+    }));
+    expect(await launch("/tmp/workspace", { layout: "full" })).toBe("restarted");
+  });
+
   it("publishes the Rex identity with the display-order panes and the layout label", async () => {
     vi.stubEnv("REX_SESSION", "session:caller"); // a Rex pane that runs this suite exports its own caller
     try {

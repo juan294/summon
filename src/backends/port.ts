@@ -16,7 +16,7 @@ import type { BackendId } from "../backend-detect.js";
 import type { CLIOverrides } from "../config-resolve.js";
 import type { NativeMetadata } from "./ghostty/pane-inventory.js";
 import type { RexIdentity } from "./rex/types.js";
-import type { WorkspaceStatus } from "../status-record.js";
+import type { PendingPredecessor, WorkspaceStatus } from "../status-record.js";
 import type { ReadOptions, ResolvedStatus } from "../status.js";
 
 /** Why a workspace command could not act on a recorded workspace (either backend). */
@@ -64,7 +64,14 @@ export interface BackendLaunchContext {
 /** Exact identity a backend captured, tagged with its backend: Ghostty's native metadata or the Rex identity, if any. */
 export type BackendLaunchResult =
   | { backend: "ghostty"; native?: NativeMetadata }
-  | { backend: "rex"; rex?: RexIdentity; /** The pane names to record, when they differ from the planned ones (a D6 relaunch). */ panes?: string[] };
+  | {
+      backend: "rex";
+      rex?: RexIdentity;
+      restarted?: true;
+      pendingPredecessor?: PendingPredecessor;
+      /** Pane names to record when a restart covers only part of the layout. */
+      panes?: string[];
+    };
 
 /**
  * What a backend decides before a launch creates anything: go on, show the running workspace instead (P2), or refuse (exit 2).

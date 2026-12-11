@@ -9,7 +9,7 @@ import { isLaunchId, isPaneNameList, launchArtifactPaths } from "./launch-identi
 import type { LaunchFileSet } from "./launch-identity.js";
 import { isBackendId } from "./backend-detect.js";
 import type { BackendId } from "./backend-detect.js";
-import { parseRexIdentity } from "./backends/rex/types.js";
+import { asRecord, parseRexIdentity } from "./backends/rex/types.js";
 import type { RexIdentity } from "./backends/rex/types.js";
 import { parseNativeMetadata } from "./backends/ghostty/pane-inventory.js";
 import type { NativeMetadata } from "./backends/ghostty/pane-inventory.js";
@@ -55,10 +55,18 @@ export interface GhosttyWorkspaceStatus extends WorkspaceStatusFields {
   rex?: undefined;
 }
 
+/** The verified predecessor's files, retained on its successor when a missing manifest cannot identify them on retry. */
+export interface PendingPredecessor {
+  project: string;
+  launchId: string;
+  paneOrder: string[];
+}
+
 /** A Rex record with its exact identity (plan P16). */
 export interface RexWorkspaceStatus extends WorkspaceStatusFields {
   backend: "rex";
   rex: RexIdentity;
+  pendingPredecessor?: PendingPredecessor;
   native?: undefined;
 }
 
@@ -240,7 +248,8 @@ function statusFilePath(projectName: string): string {
 /**
  * BE-L1: the stale bound of a launch lock. Its owner runs `rex` subprocesses synchronously (execFileSync), so its
  * token is not refreshed while it works. The worst case under the lock, summed from the call timeouts (each read 8 s
- * plus a 2 s grace, `session.create` 10 s, the token and app waits 8 s each), is about 2 minutes, plus the Rex
+ * plus a 2 s grace, `session.create` 10 s, the token and app waits 8 s each, or 8 s for the root receipt on a restart),
+ * is about 2 minutes, plus the Rex
  * background-pane pass (`MINIMIZE_WORST_CASE_MS`, about 80 s; `minimize.test.ts` keeps the sum below this bound);
  * 5 minutes keeps a slow live launch its lock, and a hung or suspended (Ctrl-Z) owner is still taken over after that.
  * A dead owner is recovered at once.
@@ -303,7 +312,7 @@ export function readRecordFile(projectName: string): RecordFile {
     return unreadable();
   }
   const record = parseWorkspaceStatus(data, filePath);
-  return record ? { kind: "record", record } : unreadable(data);
+  return record && record.project === projectName ? { kind: "record", record } : unreadable(data);
 }
 
 /** The record of a record file as `readRecordFile` gives it, or null when there is none or it does not parse. */
@@ -459,6 +468,25 @@ export function removeLaunchFileSet(files: LaunchFileSet): LaunchRemoval {
     if (token.length > 0) return { failures: token, ...(files.manifest ? { stranded: files.token } : {}) };
   }
   return { failures: [] };
+}
+
+export type OwnedLaunchRemoval = { outcome: "superseded" } | ({ outcome: "removed" } & LaunchRemoval);
+
+/** Remove only the supplied files, while the status record still belongs to the expected generation. */
+export function removeOwnedLaunchFiles(project: string, expected: RecordExpectation, files: LaunchFileSet, predecessorId?: string): OwnedLaunchRemoval {
+  let removal: LaunchRemoval = { failures: [] };
+  try {
+    const { outcome } = withOwnedRecord(project, expected, (current) => {
+      removal = removeLaunchFileSet(files);
+      if (removal.failures.length || !current?.rex || !current.pendingPredecessor || current.pendingPredecessor.launchId !== predecessorId) return null;
+      const { pendingPredecessor: _completed, ...updated } = current;
+      return updated;
+    });
+    if (outcome === "superseded") return { outcome };
+  } catch (error) {
+    removal.failures.push(error instanceof Error ? error.message : String(error));
+  }
+  return { outcome: "removed", ...removal };
 }
 
 export function unlinkIgnoringMissing(path: string): boolean {
@@ -627,6 +655,12 @@ export function parseWorkspaceStatus(raw: unknown, file = "status record"): Work
   };
   const tail = { ...(launchId ? { launchId } : {}) };
   const ended = { ...(endedAt ? { endedAt } : {}) };
-  if (backend === "rex") return { ...fields, ...tail, backend, ...(rex ? { rex } : {}), ...ended };
+  if (backend === "rex") {
+    const pending = asRecord(d["pendingPredecessor"]);
+    const predecessor = rex && launchId && pending?.["project"] === fields.project && isLaunchId(pending["launchId"])
+      && pending["launchId"] !== launchId && isPaneNameList(pending["paneOrder"]) && pending["paneOrder"].length > 0
+      ? { project: fields.project, launchId: pending["launchId"], paneOrder: pending["paneOrder"] } : undefined;
+    return { ...fields, ...tail, backend, ...(rex ? { rex } : {}), ...(predecessor ? { pendingPredecessor: predecessor } : {}), ...ended };
+  }
   return { ...fields, ...(native ? { native } : {}), ...tail, ...(backend ? { backend } : {}), ...ended };
 }

@@ -188,7 +188,7 @@ function planWorkspace(
 /** The status record of a launch, in the key order on disk; each backend's record keeps only its own identity (AR-L2). */
 function launchRecord(fields: Pick<WorkspaceStatus, "project" | "directory" | "pid" | "startedAt" | "layout" | "panes">, launchId: string, launched: BackendLaunchResult): WorkspaceStatus {
   return launched.backend === "rex"
-    ? { ...fields, ...(launched.panes ? { panes: launched.panes } : {}), source: "summon", version: 1, launchId, backend: "rex", ...(launched.rex ? { rex: launched.rex } : {}) }
+    ? { ...fields, ...(launched.panes ? { panes: launched.panes } : {}), source: "summon", version: 1, launchId, backend: "rex", ...(launched.rex ? { rex: launched.rex } : {}), ...(launched.pendingPredecessor ? { pendingPredecessor: launched.pendingPredecessor } : {}) }
     : { ...fields, ...(launched.native ? { native: launched.native } : {}), source: "summon", version: 1, launchId, backend: "ghostty" };
 }
 
@@ -217,7 +217,7 @@ function resolveLaunchBackend(dryRun: boolean | undefined): LaunchContext {
 }
 
 /** What a launch did: created a workspace, tried to show a live Rex workspace, or printed a dry run. */
-export type LaunchOutcome = "launched" | "switched" | "unshown" | "dry-run";
+export type LaunchOutcome = "launched" | "restarted" | "switched" | "unshown" | "dry-run";
 
 /** `projectName`: the recorded name of an unregistered workspace (UX-M1); see resolveProjectName. */
 export async function launch(targetDir: string, cliOverrides?: CLIOverrides, options: { projectName?: string } = {}): Promise<LaunchOutcome> {
@@ -389,6 +389,7 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
     starshipPreset,
   };
   // The backend launch and the status publication. A dry run prints instead and publishes nothing.
+  let outcome: LaunchOutcome = "launched";
   const createAndPublish = async (): Promise<void> => {
     const { layout, paneNames } = planWorkspace(treeLayout, opts, targetDir);
     if (dryRun) {
@@ -396,6 +397,7 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
       return;
     }
     const launched = await backend.launch(layout, inputs.ctx);
+    if (launched.backend === "rex" && launched.restarted) outcome = "restarted";
 
     // Write workspace status for monitoring features
     const fields = {
@@ -433,5 +435,5 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
   }
   if (decision.kind === "unshown") return "unshown";
   backend.afterSuccess?.();
-  return decision.kind === "switched" ? "switched" : "launched";
+  return decision.kind === "switched" ? "switched" : outcome;
 }

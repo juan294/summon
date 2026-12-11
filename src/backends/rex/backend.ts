@@ -1,3 +1,4 @@
+import { readLaunchManifest } from "../../launch-identity.js";
 import { dirname, resolve } from "node:path";
 import { traditionalPaneNames } from "../../layout.js";
 import type { PlannedLayout } from "../../tree.js";
@@ -14,10 +15,11 @@ import { escapeControlChars } from "../../ui/sanitize.js";
 import { sym } from "../../ui/symbols.js";
 import { createRexCli, probeWhoami } from "./cli.js";
 import type { RexCli } from "./cli.js";
+import type { PollOptions } from "./app.js";
 import { discoverRexApp, openRexApp } from "./app.js";
 import { buildSessionCreateRequest } from "./layout.js";
 import { adoptDeps, adoptOrphansForLaunch, createWorkspace, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace, showWorkspace } from "./launch.js";
-import { endPreviousLaunch, layoutRootMismatch, paneSetupScriptsPreview, relaunchPreview, relaunchRestored } from "./relaunch.js";
+import { endPreviousLaunch, predecessorFiles, layoutRootMismatch, relaunchPreview, relaunchRestored } from "./relaunch.js";
 import type { RelaunchTarget } from "./relaunch.js";
 import type { CreateContext, LaunchOutcome, SwitchDecision } from "./launch.js";
 import { sessionListings } from "./status.js";
@@ -34,6 +36,7 @@ export interface RexBackendDeps {
   createWorkspace?: typeof createWorkspace;
   keptSession?: typeof keptSession;
   app?: CreateContext["app"];
+  receiptWait?: PollOptions;
   /** Session or block selector of the calling Rex terminal (P7). */
   callerSession?: string | undefined;
   /**
@@ -174,12 +177,14 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     for (const message of ctx.paneBackgroundWarnings ?? []) warn(message);
     const progress = transientLine();
     progress.show(`Summoning ${project}… restarting its restored Rex session`);
-    const result = await relaunchRestored(cli, target, requestInput(layout, ctx, ctx.resolveStarship()), panes).finally(() => progress.clear());
+    const result = await relaunchRestored(cli, target, requestInput(layout, ctx, ctx.resolveStarship()), panes, deps.receiptWait).finally(() => progress.clear());
     for (const line of result.notices) note(line);
     const shown = showWorkspace(cli, { ...target.record, rex: result.identity }, [], deps.callerSession);
     if (!shown.shown) note(`Restarted in Rex but could not show it (${shown.reason}); pick [${project}] in Rex or run summon open ${project}`);
     out(`${sym.ok} Workspace [${project}] restarted in its restored Rex session.`);
-    return { backend: "rex", rex: result.identity, panes: result.panes };
+    const previous = target.record;
+    const pendingPredecessor = previous.launchId && !readLaunchManifest(project, previous.launchId) ? predecessorFiles(previous, null) : undefined;
+    return { backend: "rex", rex: result.identity, panes: result.panes, restarted: true, ...(pendingPredecessor ? { pendingPredecessor } : {}) };
   }
 
   async function launchRex(layout: PlannedLayout, ctx: BackendLaunchContext): Promise<BackendLaunchResult> {
@@ -306,8 +311,9 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
         const restarted = relaunch;
         await create();
         if (restarted && launchId) {
-          const leftover = endPreviousLaunch(project, launchId, restarted.record);
-          if (leftover) note(leftover);
+          const cleanup = endPreviousLaunch(project, launchId, restarted.record);
+          for (const id of cleanup.removed) note(`removed the files of an earlier restart ${id} that never ran`, { routine: true });
+          if (cleanup.failure) note(cleanup.failure);
         }
         return { kind: "proceed" };
       });
@@ -333,8 +339,9 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     dryRun(layout, ctx, starshipConfigPath, headerLines) {
       // D6 (R6): a relaunch previews the restart and the setup scripts it would write; it types and writes nothing.
       if (relaunch) {
-        headerLines.push(...relaunchPreview(relaunch));
-        return { body: paneSetupScriptsPreview(relaunch, requestInput(layout, ctx, starshipConfigPath)), notes: [] };
+        const preview = relaunchPreview(relaunch, requestInput(layout, ctx, starshipConfigPath));
+        headerLines.push(...preview.headerLines);
+        return { body: preview.body, notes: preview.notes };
       }
       const { request, paneOrder, minimize, autodetected } = buildSessionCreateRequest(requestInput(layout, ctx, starshipConfigPath));
       headerLines.push(`-- Server: ${context.server}`);

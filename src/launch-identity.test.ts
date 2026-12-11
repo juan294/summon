@@ -226,6 +226,13 @@ describe("launch manifests", () => {
     expect(readFileSync(launchArtifactPaths("chapa", ID).manifest, "utf-8").endsWith("\n")).toBe(true);
   });
 
+  it("ignores a manifest filed under another project", () => {
+    writeLaunchManifest(manifest());
+    writeFileSync(launchArtifactPaths("chapa", ID).manifest, JSON.stringify(manifest({ project: "other" })));
+    expect(readLaunchManifest("chapa", ID)).toBeNull();
+    expect(listLaunchManifests("chapa")).toEqual([]);
+  });
+
   it("returns null for a missing, malformed or mismatching manifest", () => {
     expect(readLaunchManifest("chapa", ID)).toBeNull();
     mkdirSync(join(TEST_STATUS_DIR, "chapa.launches"), { recursive: true });

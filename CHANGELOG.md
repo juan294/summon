@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A restored Rex workspace and its dry run now name the same panes for restart. They explain which panes the current layout omits and which panes lack a recorded block.
+- Summon checks the foreground process ancestry before typing into a restored pane. If its root shell does not run the restart line within eight seconds, Summon stops before typing into another pane and explains how to retry.
+- A launch switches to a running Rex restart that is waiting for adoption. A retry reports the unused restart files it removed. When status adopts an interrupted restart, it removes the previous launch's files and unused pane setup files in the same read.
+- `summon session` reports a workspace restarted in place as `Restarted` and counts it separately in the session total.
+
 ## [2.3.2] - 2026-12-10
 
 This release restarts a workspace that Rex restored after a server restart, and fixes the six known issues listed for 2.3.1.

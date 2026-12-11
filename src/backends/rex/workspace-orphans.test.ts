@@ -83,6 +83,16 @@ const paths = (launchId: string) => launchArtifactPaths("chapa", launchId);
 const where = (launchId: string, startedAt = "2026-10-29T08:00:00.000Z") => `launch ${launchId} of [chapa] (started ${startedAt}, server ${SERVER})`;
 
 describe("summon clean --orphans review (BE-M1)", () => {
+  it("lists an undelivered restart of the recorded session and leaves its evidence", () => {
+    writeStatus(record());
+    writePane(GEN, SESSION);
+    writeLaunchManifest({ ...manifest(GEN2), restarts: SESSION });
+    server({ [SESSION]: [BLOCK] });
+    RexWorkspace.reviewLaunches!("chapa", GEN);
+    expect(stdout()).toContain(`${where(GEN2)}: never confirmed its session; left in place as evidence.`);
+    expect(existsSync(paths(GEN2).manifest)).toBe(true);
+  });
+
   it("never removes a launch whose session appeared after the shared listing was taken", () => {
     writeStatus(record());
     writeLaunchManifest(manifest(GEN2));

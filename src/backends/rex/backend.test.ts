@@ -486,7 +486,7 @@ describe("createRexBackend", () => {
       mkdirSync(launchArtifactPaths("chapa", ID).dir, { recursive: true });
       writeFileSync(launchArtifactPaths("chapa", ID).pane("editor").file, `${SESSION}\n${blockId(1)}\n`);
       const base = server({ [SESSION]: blockId(1) });
-      const cli: RexCli & { ops: string[] } = { ...base, call(op, argv, opts) { if (op === "block-call") return ok(op, { foreground: { pid: 7, name: "zsh" } }); return base.call(op, argv, opts); } };
+      const cli: RexCli & { ops: string[] } = { ...base, call(op, argv, opts) { if (op === "block-call") return ok(op, { foreground: { pid: 7, name: "zsh" }, child: { pid: 6, name: "login" }, ancestors: [{ pid: 6, name: "login" }] }); return base.call(op, argv, opts); } };
       const { backend } = backendWith(cli);
       mkdirSync(lockDir(), { mode: 0o000 });
       expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "refused", reason: `launch lock unreadable: ${lockDir()} (EACCES). Fix its permissions or remove it, then retry.` });

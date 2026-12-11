@@ -15,7 +15,7 @@ vi.mock("../../paths.js", () => ({
 
 const { buildSessionCreateRequest, paneSetupScript, paneStartupLines, startupPanes } = await import("./layout.js");
 const { launchArtifactPaths, paneSetupInput, readLaunchManifest, removePaneSetup, writeLaunchManifest, writePaneSetup } = await import("../../launch-identity.js");
-const { endPreviousLaunch, planRelaunch, relaunchRestored, paneSetupScriptsPreview } = await import("./relaunch.js");
+const { endPreviousLaunch, planRelaunch, relaunchRestored, relaunchPreview } = await import("./relaunch.js");
 const { planLayout, getPreset } = await import("../../layout.js");
 const { parseTreeDSL, resolveTreeCommands, buildTreePlan } = await import("../../tree.js");
 import type { SessionCreateInput, RexBlockNode, RexLayoutNode } from "./layout.js";
@@ -170,40 +170,81 @@ describe("D6 relaunch: the panes it types into and records", () => {
     };
   }
 
-  it("a pane the restored session lacks is named in a note and left out of the record, so the launch can still end", async () => {
-    const [root, other] = startupPanes(input()).map((pane) => pane.name);
-    const writes: string[] = [];
-    const cli = { binary: "/mock/rex", server: "unix:///tmp/rex.sock", call: (op: string, argv: string[]) => { writes.push(argv[argv.indexOf("-b") + 1]!); return { ok: true, op, stdout: "{}", json: {} }; } } as unknown as import("./cli.js").RexCli;
-    const result = await relaunchRestored(cli, target([root!]), input(), [root!, other!]);
-    expect(result.panes).toEqual([root]);
-    expect(result.identity.blocks.map((b) => b.name)).toEqual([root]);
-    expect(writes).toEqual([block(1)]);
-    expect(result.notices).toEqual([`not in the restored session: ${other}; summon chapa --new-window starts the full layout`]);
+  function treeInput(dsl: string): SessionCreateInput {
+    const commands = new Map([["editor", "vim"]]);
+    if (dsl.includes("side")) commands.set("side", "sleep 60");
+    const tree = resolveTreeCommands(parseTreeDSL(dsl), commands, new Map(), DIR);
+    return input({ layout: { kind: "tree", plan: buildTreePlan(tree, {}) } });
+  }
+
+  it("previews and types only layout panes, and both runs name the restored shell outside the layout", async () => {
+    const layout = treeInput("editor");
+    const restored = target(["editor", "side"]);
+    const preview = relaunchPreview(restored, layout);
+    expect(preview.headerLines).toContain(`-- Restart: Rex session ${SESSION} (restored); restarts editor`);
+    const cli = fakeCli({});
+    const result = await relaunchRestored(cli, restored, layout, ["editor"]);
+    expect(cli.written).toEqual([block(1)]);
+    expect(preview.notes).toEqual(["not in this layout: side; they stay at their shell prompt (summon chapa --new-window starts the new layout)"]);
+    expect(result.notices).toEqual(preview.notes);
+  });
+
+  it("both runs name a layout pane absent from the record, and the new record leaves it out", async () => {
+    const layout = treeInput("editor | side");
+    const restored = target(["editor"]);
+    const preview = relaunchPreview(restored, layout);
+    const cli = fakeCli({});
+    const result = await relaunchRestored(cli, restored, layout, ["editor", "side"]);
+    expect(result.panes).toEqual(["editor"]);
+    expect(result.identity.blocks.map((b) => b.name)).toEqual(["editor"]);
+    expect(cli.written).toEqual([block(1)]);
+    expect(result.notices).toEqual(["not recorded for the restored session: side; summon chapa --new-window starts the full layout"]);
+    expect(preview.notes).toEqual(result.notices);
   });
 
   it("a layout whose first pane is not the restored root cannot restart there: the dry run says so as the real run does", () => {
     const [root, other] = startupPanes(input()).map((pane) => pane.name);
     const swapped = target([other!, root!]);
-    expect(() => paneSetupScriptsPreview(swapped, input())).toThrow(`Workspace [chapa] was restored by Rex with root pane ${other}, but the layout now starts with ${root}. Run summon chapa --new-window for the new layout.`);
+    expect(() => relaunchPreview(swapped, input())).toThrow(`Workspace [chapa] was restored by Rex with root pane ${other}, but the layout now starts with ${root}. Run summon chapa --new-window for the new layout.`);
   });
 
   type Cli = import("./cli.js").RexCli;
   type Answer = { ok: true; json: unknown } | { ok: false; reason: string; outcome: "none" | "unknown" };
   /** A fake `RexCli`: `process` answers per block, `write` per block (default: written). */
-  function fakeCli(processes: Record<string, Answer>, writes: Record<string, Answer> = {}): Cli & { written: string[] } {
+  function fakeCli(processes: Record<string, Answer>, writes: Record<string, Answer> = {}, swallowRoot = false): Cli & { written: string[] } {
     const written: string[] = [];
     return {
       binary: "/mock/rex", server: "unix:///tmp/rex.sock", written,
       call(op: string, argv: string[]) {
         const blockId = argv[argv.indexOf("-b") + 1]!;
         const answer = op === "block-write" ? (writes[blockId] ?? { ok: true, json: {} }) : (processes[blockId] ?? { ok: true, json: { foreground: { pid: 7, name: "-zsh" } } });
-        if (op === "block-write" && answer.ok) written.push(blockId);
+        if (op === "block-write" && answer.ok) {
+          written.push(blockId);
+          if (blockId === block(1) && !swallowRoot) writeFileSync(launchArtifactPaths("chapa", ID).pane("editor").file, `${SESSION}\n${blockId}\n`);
+        }
         return answer.ok ? { ok: true, op, stdout: JSON.stringify(answer.json), json: answer.json } : { ok: false, op, kind: "rejected", outcome: answer.outcome, reason: answer.reason, raw: { code: 1, signal: null, timedOut: false, enoent: false, stdout: "", stderr: "" } };
       },
     } as unknown as Cli & { written: string[] };
   }
   const NEW_ID = ID;
   const names = () => startupPanes(input()).map((pane) => pane.name) as [string, string, ...string[]];
+
+  it("refuses a root shell running a script and leaves a side pane running one alone", async () => {
+    const layout = treeInput("editor | side");
+    const restored = target(["editor", "side"]);
+    const login = { pid: 3, name: "login" };
+    const foreground = { pid: 8, name: "bash" };
+    const script = { ok: true, json: { foreground, child: login, ancestors: [{ pid: 4, name: "zsh" }, login] } } as const;
+    expect(planRelaunch(fakeCli({ [block(1)]: script }), restored.record)).toMatchObject({ ok: false, reason: expect.stringContaining("its root pane runs bash") });
+    for (const ownShell of [{ foreground, child: login, ancestors: [login] }, { foreground, child: foreground, ancestors: [] }, { foreground }]) {
+      const cli = fakeCli({ [block(1)]: { ok: true, json: ownShell }, [block(2)]: script });
+      const decision = planRelaunch(cli, restored.record);
+      if (!decision.ok) throw new Error(decision.reason);
+      const result = await relaunchRestored(cli, decision.target, layout, ["editor", "side"]);
+      expect(cli.written).toEqual([block(1)]);
+      expect(result.notices).toEqual(["left as is: side runs bash"]);
+    }
+  });
 
   it("planRelaunch refuses a record without a root pane, and a root pane whose program cannot be read, naming the way on", () => {
     const [root, other] = names();
@@ -215,6 +256,42 @@ describe("D6 relaunch: the panes it types into and records", () => {
     // A non-root pane whose program cannot be read is planned as left, never typed into.
     const planned = planRelaunch(fakeCli({ [block(2)]: { ok: true, json: { foreground: {} } } }), target([root, other]).record, undefined);
     expect(planned.ok && planned.target.panes.map((pane) => [pane.block.name, pane.shell, pane.unreadable])).toEqual([[root, true, undefined], [other, false, "Rex named no foreground program"]]);
+  });
+
+  it("waits for the root receipt before writing any other pane and retains the files on timeout", async () => {
+    const layout = treeInput("editor | side");
+    const cli = fakeCli({}, {}, true);
+    let now = 0;
+    const clock = { now: () => now, sleep: async (ms: number) => { now += ms; } };
+    const paths = launchArtifactPaths("chapa", ID);
+    await expect(relaunchRestored(cli, target(["editor", "side"]), layout, ["editor", "side"], { clock, timeoutMs: 200, intervalMs: 100 })).rejects.toThrow("it may be at a continuation prompt");
+    expect(now).toBe(200);
+    expect(cli.written).toEqual([block(1)]);
+    for (const file of [paths.manifest, paths.paneSetup("editor"), paths.paneSetup("side")]) expect(existsSync(file)).toBe(true);
+  });
+
+  it.each([
+    ["vim", { ok: true, json: { foreground: { pid: 11, name: "vim" } } }, "side runs vim"],
+    ["fish", { ok: true, json: { foreground: { pid: 9, name: "fish" }, child: { pid: 9 }, ancestors: [] } }, "side runs fish"],
+    ["unreadable", { ok: false, reason: "timed out", outcome: "none" }, "side (its program could not be read)"],
+  ] as const)("leaves side untouched when its foreground becomes %s during the receipt wait", async (_label, current, expectedNote) => {
+    const panes = ["editor", "side"];
+    const processes: Record<string, Answer> = {};
+    const cli = fakeCli(processes, {}, true);
+    const paths = launchArtifactPaths("chapa", ID);
+    let now = 0;
+    const clock = {
+      now: () => now,
+      sleep: async (ms: number) => {
+        now += ms;
+        processes[block(2)] = current;
+        writeFileSync(paths.pane("editor").file, `${SESSION}\n${block(1)}\n`);
+      },
+    };
+    const result = await relaunchRestored(cli, target(panes), treeInput("editor | side"), panes, { clock, timeoutMs: 200, intervalMs: 100 });
+    expect(cli.written).toEqual([block(1)]);
+    expect(result.notices).toContain(`left as is: ${expectedNote}`);
+    expect(existsSync(paths.paneSetup("side"))).toBe(false);
   });
 
   it("a non-root write that fails is a note, its setup file goes, and the root restart stands; an unreadable pane is named", async () => {
@@ -255,17 +332,17 @@ describe("D6 relaunch: the panes it types into and records", () => {
     const recordFile = join(HOME, ".config", "summon", "status", "chapa.json");
     // The record still names the earlier launch: nothing is removed.
     writeFileSync(recordFile, JSON.stringify(previous));
-    expect(endPreviousLaunch("chapa", NEW_ID, previous)).toBeUndefined();
+    expect(endPreviousLaunch("chapa", NEW_ID, previous)).toEqual({ removed: [] });
     expect(receipts.every((file) => existsSync(file))).toBe(true);
     // The new launch is the record: the receipts go (paneOrder from the record's blocks, root first).
     writeFileSync(recordFile, JSON.stringify({ ...previous, launchId: NEW_ID }));
     chmodSync(prev.dir, 0o500);
     try {
-      expect(endPreviousLaunch("chapa", NEW_ID, previous)).toMatch(new RegExp(`^could not remove the files of the earlier launch ${previous.launchId} of \\[chapa\\]: .*EACCES.*; summon clean --orphans removes them$`));
+      expect(endPreviousLaunch("chapa", NEW_ID, previous).failure).toMatch(new RegExp(`^could not remove the files of the earlier launch ${previous.launchId} of \\[chapa\\]: .*EACCES.*; summon clean --orphans removes them$`));
     } finally {
       chmodSync(prev.dir, 0o700);
     }
-    expect(endPreviousLaunch("chapa", NEW_ID, previous)).toBeUndefined();
+    expect(endPreviousLaunch("chapa", NEW_ID, previous)).toEqual({ removed: [] });
     expect(receipts.some((file) => existsSync(file))).toBe(false);
   });
 
@@ -289,7 +366,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
     relaunch(elsewhere, "session:0000bbbb-0000-0000-0000-000000000001");
     relaunch(otherServer, SESSION, "unix:///tmp/other.sock");
     relaunch(NEW_ID, SESSION);
-    expect(endPreviousLaunch("chapa", NEW_ID, previous)).toBeUndefined();
+    expect(endPreviousLaunch("chapa", NEW_ID, previous)).toEqual({ removed: [stuck] });
     expect(readLaunchManifest("chapa", stuck)).toBeNull();
     expect(existsSync(launchArtifactPaths("chapa", stuck).paneSetup(root))).toBe(false);
     for (const kept of [ran, elsewhere, otherServer, NEW_ID]) expect(readLaunchManifest("chapa", kept)?.launchId).toBe(kept);
