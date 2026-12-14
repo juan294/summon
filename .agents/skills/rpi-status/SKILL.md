@@ -10,16 +10,13 @@ never repairs files, changes native settings, enables services or publishes work
 
 Open `.rpi/project/rpi-status.md` directly by that path (a file search or glob can skip the hidden `.rpi` directory). If it exists, read it completely before you start, together with the controlling instructions. It adds this project's procedure and checks and can make this workflow stricter. It cannot grant push, tag, merge, deployment or publication authority. It cannot relax a gate: a rule that blocks or permits a release, publication, merge, deployment or phase acceptance, or a safety or authorization rule. It can change other procedure detail only under a `## Declared overrides` heading that quotes the stock rule, gives the reason and names the owner decision. Name the overlay you read, and any declared override you applied, in the handoff.
 
-## Project orientation
+## Resume from current evidence
 
-Inspect the current branch, latest commits and working tree with read-only Git
-commands. Read the shared root instructions and current handoff for open items.
-If existing CI is relevant, inspect the exact branch and candidate SHA; report
-unavailable, missing, pending and completed results separately. Do not trigger
-hosted jobs.
+Inspect only the requested checkouts, defaulting to this one. Read the controlling instructions, current handoff, notes and active inline or linked phase. Use read-only Git operations to verify the actual path, branch or detached state, base, tip, recent commits and staged, unstaged and untracked changes. Preserve unrelated work. If the plan is missing, check the integration checkout and report any mismatch.
 
-Present a concise summary: branch, last commit, working tree, known CI state and
-open items. Do not infer a production branch from its name alone.
+For each objective give the worktree, branch and tip, pending changes, owner, approval boundary, last matching check and next available step. Label unknown ownership. After restart or compaction compare tested inputs, environment and candidate with current state. Mark stale or incomplete proof and name the check to repeat. Reuse a complete matching receipt. Where tasks overlap compare their combined diff and the evidence for that result. If no combined candidate exists, identify the overlap and integration owner. Never start a worker, merge or rerun a gate here.
+
+For existing CI distinguish missing, unavailable, pending and completed checks on the exact branch and SHA. Preserve the documented publication route. Never infer production from a branch name or trigger a job.
 
 ## Installation diagnostics
 
@@ -40,7 +37,7 @@ receipt and dependencies rather than inventing a cache path.
 Report these distinctions from the structured result:
 
 - Expected native skill roots/package versus filesystem candidates and supplied
-  native discovery; duplicates, legacy aliases, missing resources and drift.
+  native discovery, distinguishing plugin metadata from observed loading. Include duplicates, legacy aliases, missing resources and drift.
 - Codex's selected global and root-to-cwd instruction files, configured fallback
   names and byte limit; count complete file bytes including managed markers.
   Report the managed root's 8 KiB budget separately from the whole chain. The
@@ -54,11 +51,7 @@ Report these distinctions from the structured result:
   facts. An enabled untrusted hook is not enforcement. A changed or missing hash
   prevents an observed claim. Absent telemetry is unobserved, not zero violations.
 - Actual Git state, documented topology and available verification prerequisites.
-- `project_overlays`: one item per `.rpi/project/` file, never its text. `present`
-  is healthy; `stale` means the stock skill changed since the overlay was reviewed
-  (review it, then use the printed `header_line`); `inert` means an installed copy
-  lacks the overlay section (run `rpi-update`); `invalid` gives the reason and, when
-  known, the header line to use. An empty list is normal.
+- `project_overlays` reports each file without its text. Read `details` for every harness. `present` confirms a header match only. For `stale` review the changed procedure or authority. For `review` reconcile identities, drift and unknown or mixed declarations. For `unavailable` verify the native installation. For `inert` inspect the missing overlay section. For `invalid` report the reason. Preserve owner files. Offer `header_line` only after review when diagnosis supplies it. A zero count cannot rule out overrides.
 
 `--global-instruction` accepts repeated `claude=PATH` or `codex=PATH` selections;
 otherwise the diagnostic inspects conventional configured native homes. A supplied

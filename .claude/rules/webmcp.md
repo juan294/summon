@@ -8,29 +8,17 @@ paths:
 
 # WebMCP Rules
 
-`paths` above is a starting point, not a final answer -- `/bootstrap`,
-`/adopt`, and `/update` all instruct the installing agent to adapt `paths`
-to the project's actual structure, the same contract the other five rule
-templates carry.
+During `rpi-bootstrap`, `rpi-adopt` or `rpi-update` compare the path selectors with actual registrations and handlers. Preserve project-specific coverage.
 
-## Adapter Isolation
+## Adapter isolation (Rule 91)
 
-- The `document.modelContext` global is pre-standard and shipping behind
-  experimental browser implementations. Feature-detect it and confine every
-  reference to it to a single
-  adapter module.
-- Tool handlers import the adapter -- they never touch the global
-  directly. When the spec moves, the change is one file.
-- This is rule #91.
+Confine `document.modelContext` to one adapter. Handlers use the adapter. Feature-detect the required draft API in the target browser. Missing support leaves browser execution unverified. Distinguish it from a rejected registration or server denial.
 
-## Edit-Time Checklist
+## Tool contract
 
-- One function per tool -- no multi-purpose dispatch tools.
-- Name the tool by its effect, not its implementation.
-- Accept raw input -- never internal IDs the model cannot see.
-- Validate strictly in code, not by trusting the model's input.
-- Return errors as recovery instructions, not stack traces.
-- Register and unregister the tool with the view's lifecycle,
-  not once at load time.
+- Give each tool one function and name its effect. Distinguish opening a form from completing an action.
+- Accept raw values. Resolve IDs and dates in code. Validate input, authorize the actual caller on the server and verify the output shape before serialization. Give a safe recovery action on error.
+- Register only for the current view and identity. Abort on unmount and discard late results. Reject stale handles even after a same-name remount. Rediscover and confirm the intended target and authority before one retry. Stop on cancellation. Check prior effects before any retry of a write.
+- Exercise success, denial, malformed output, cancellation and remount. Keep simulations separate from actual browser evidence.
 
-For the full tool contract and worked examples, see the webmcp skill.
+See the `webmcp` skill for the adapter example and recovery checks.

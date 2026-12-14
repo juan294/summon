@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Track report discovery and checkpoints without processing or publishing reports.
+"""Discover reports, install a staged local summary and track triage checkpoints.
 
 Hashes and dispositions supplement scan-start timestamps. They are operational
 observations, never authorization or evidence that GitHub inventories succeeded.
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -18,17 +19,23 @@ import time
 INVENTORIES = ('reports', 'agent_failures', 'code_scanning', 'dependabot_alerts',
                'secret_scanning', 'dependency_prs')
 DISPOSITIONS = {'processed', 'failed', 'unprocessed'}
+SUMMARY = 'triage-report.md'
+OMITTED = object()
 
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def valid_digest(value):
+    return isinstance(value, str) and len(value) == 64 and all(c in '0123456789abcdef' for c in value)
+
+
 def bound(root, relative):
     if not isinstance(relative, str) or not relative:
         raise ValueError('report/state paths must be nonempty strings')
     path = Path(relative)
-    if path.is_absolute() or '..' in path.parts or path.as_posix() != relative:
+    if not path.parts or path.is_absolute() or '..' in path.parts or path.as_posix() != relative:
         raise ValueError('report/state paths must be canonical relative paths')
     current = root
     for index, part in enumerate(path.parts):
@@ -40,23 +47,24 @@ def bound(root, relative):
 
 def load_state(root):
     path = bound(root, '.rpi/local/triage-state.json')
-    raw = path.read_bytes() if path.exists() else None
+    raw = snapshot(path)[0] if path.exists() else None
     value = json.loads(raw) if raw is not None else {'schema_version': 1, 'root': str(root), 'checkpoint_ns': 0, 'records': {}}
     if (not isinstance(value, dict) or value.get('schema_version') != 1 or value.get('root') != str(root)
             or type(value.get('checkpoint_ns')) is not int or value['checkpoint_ns'] < 0
             or not isinstance(value.get('records'), dict)):
         raise ValueError('invalid or differently bound triage state')
+    if 'output_sha256' in value and not valid_digest(value['output_sha256']):
+        raise ValueError('invalid output_sha256 in ' + str(path))
     for name, record in value['records'].items():
         bound(root / 'docs/agents', name)
         if (not isinstance(record, dict) or record.get('disposition') not in DISPOSITIONS
                 or type(record.get('mtime_ns')) is not int or record['mtime_ns'] < 0
-                or not isinstance(record.get('sha256'), str) or len(record['sha256']) != 64
-                or any(character not in '0123456789abcdef' for character in record['sha256'])):
+                or not valid_digest(record.get('sha256'))):
             raise ValueError('invalid report disposition record')
     return value, digest(raw) if raw is not None else None
 
 
-def observe(path):
+def snapshot(path):
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, 'rb') as handle:
         before = os.fstat(handle.fileno())
@@ -64,13 +72,31 @@ def observe(path):
             raise ValueError('report is not a regular file')
         data = handle.read()
         after = os.fstat(handle.fileno())
-    if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
-        raise ValueError('report changed during discovery')
-    return {'sha256': digest(data), 'mtime_ns': after.st_mtime_ns}
+    if ((before.st_ctime_ns, before.st_mtime_ns, before.st_size) != (after.st_ctime_ns, after.st_mtime_ns, after.st_size)
+            or not os.path.samestat(after, path.lstat())):
+        raise ValueError('file changed while reading ' + str(path))
+    return data, {'sha256': digest(data), 'mtime_ns': after.st_mtime_ns}
+
+
+def needs_review(state, name, item):
+    record = state['records'].get(name)
+    if record and record['disposition'] != 'processed':
+        return True
+    if name == SUMMARY:
+        # A processed input is not proof of the bytes written after discovery.
+        return state.get('output_sha256') != item['sha256']
+    return not record or record['sha256'] != item['sha256'] or item['mtime_ns'] > record['mtime_ns']
+
+
+def project_root(root):
+    path = Path(root).resolve()
+    if not path.is_dir():
+        raise ValueError('missing or invalid project root: ' + str(path))
+    return path
 
 
 def scan(root, only=None, now_ns=None):
-    root = Path(root).resolve()
+    root = project_root(root)
     started = time.time_ns() if now_ns is None else now_ns
     if type(started) is not int or started < 0:
         raise ValueError('scan-start timestamp must be a nonnegative integer')
@@ -100,13 +126,13 @@ def scan(root, only=None, now_ns=None):
     inventory = {}
     for name in sorted(names):
         try:
-            inventory[name] = observe(bound(reports, name))
+            inventory[name] = snapshot(bound(reports, name))[1]
         except (OSError, ValueError):
             issues.append({'path': name, 'reason': 'report unavailable, redirected or changed during discovery'})
-    selected = [name for name, item in inventory.items()
-                if only is not None or state['records'].get(name, {}).get('disposition') != 'processed'
-                or state['records'][name]['sha256'] != item['sha256']
-                or item['mtime_ns'] > state['records'][name]['mtime_ns']]
+    had_summary = 'output_sha256' in state or SUMMARY in state['records']
+    if only is None and had_summary and SUMMARY not in names:
+        issues.append({'path': SUMMARY, 'reason': 'previous summary missing, reconcile carried items before replacing it'})
+    selected = [name for name, item in inventory.items() if only is not None or needs_review(state, name, item)]
     missing = sorted(name for name, record in state['records'].items()
                      if record['disposition'] != 'processed' and name not in inventory
                      and (only is None or name in names))
@@ -115,18 +141,38 @@ def scan(root, only=None, now_ns=None):
             'selected': selected, 'missing_retry': missing, 'issues': issues}
 
 
-def atomic(path, data):
+def atomic(path, data, check=None):
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.triage-', delete=False) as handle:
         temporary = Path(handle.name)
-        handle.write(data)
-    try:
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+        try:
+            handle.write(data)
+            handle.close()
+            if check:
+                check()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
-def checkpoint(root, observation, outcomes, inventories, reported=False):
-    root = Path(root).resolve()
+@contextmanager
+def writer_lock(root):
+    local = bound(root, '.rpi/local')
+    local.parent.mkdir(exist_ok=True)
+    local.mkdir(exist_ok=True)
+    lock = bound(root, '.rpi/local/triage.lock')
+    with os.fdopen(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb') as owned:
+        try:
+            ignore = bound(root, '.rpi/local/.gitignore')
+            previous = snapshot(ignore)[0] if ignore.exists() else b''
+            if b'*' not in previous.splitlines():
+                atomic(ignore, previous + (b'\n' if previous else b'') + b'*\n')
+            yield local
+        finally:
+            if os.path.samestat(os.fstat(owned.fileno()), lock.lstat()):
+                lock.unlink()
+
+
+def completion(root, observation, outcomes, inventories):
     state, state_hash = load_state(root)
     if (not isinstance(observation, dict) or observation.get('schema_version') != 1
             or observation.get('root') != str(root) or observation.get('state_sha256') != state_hash):
@@ -137,75 +183,124 @@ def checkpoint(root, observation, outcomes, inventories, reported=False):
             or not isinstance(observation.get('selected'), list)
             or not isinstance(observation.get('issues'), list)
             or not isinstance(observation.get('missing_retry'), list)
-            or not isinstance(outcomes, dict) or not isinstance(inventories, dict)
-            or type(reported) is not bool):
+            or not isinstance(outcomes, dict) or not isinstance(inventories, dict)):
         raise ValueError('invalid triage scan or completion shape')
-    selected = observation['selected']
-    if len(set(selected)) != len(selected) or set(outcomes) - set(selected):
+    selected = set(observation['selected'])
+    if len(selected) != len(observation['selected']) or set(outcomes) - selected:
         raise ValueError('outcomes must belong to the exact selected report inventory')
     records = dict(state['records'])
-    for name in selected:
+    expected = set()
+    for name, item in observation['inventory'].items():
         bound(root / 'docs/agents', name)
-        item = observation['inventory'].get(name)
-        disposition = outcomes.get(name, 'unprocessed')
-        if (not isinstance(item, dict) or not isinstance(item.get('sha256'), str)
-                or type(item.get('mtime_ns')) is not int or item['mtime_ns'] < 0
-                or len(item['sha256']) != 64 or any(c not in '0123456789abcdef' for c in item['sha256'])
-                or disposition not in DISPOSITIONS):
-            raise ValueError('invalid scanned hash or outcome disposition')
-        records[name] = {'sha256': item['sha256'], 'mtime_ns': item['mtime_ns'], 'disposition': disposition}
-    advanced = (observation['full_scope'] and reported and not observation['issues']
-                and not observation['missing_retry'] and set(inventories) == set(INVENTORIES)
-                and all(value == 'complete' for value in inventories.values()))
-    next_state = {**state, 'records': records,
-                  'checkpoint_ns': observation['scan_started_ns'] if advanced else state['checkpoint_ns']}
-    local = bound(root, '.rpi/local')
-    destination = bound(root, '.rpi/local/triage-state.json')
-    ignore = bound(root, '.rpi/local/.gitignore')
-    marker = bound(root, 'docs/agents/.last-triage')
-    if marker.exists() and not marker.is_file():
-        raise ValueError('triage checkpoint marker must be a regular file')
-    local.mkdir(parents=True, exist_ok=True)
-    lock = bound(root, '.rpi/local/triage.lock')
-    descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    os.close(descriptor)
-    try:
-        if load_state(root)[1] != state_hash:
-            raise ValueError('stale triage scan: state changed during checkpoint')
-        previous_ignore = ignore.read_bytes() if ignore.exists() else b''
-        if b'*' not in previous_ignore.splitlines():
-            atomic(ignore, previous_ignore + (b'\n' if previous_ignore else b'') + b'*\n')
-        atomic(destination, (json.dumps(next_state, indent=2, sort_keys=True) + '\n').encode())
+        if (not name.endswith('.md') or not isinstance(item, dict) or not valid_digest(item.get('sha256'))
+                or type(item.get('mtime_ns')) is not int or item['mtime_ns'] < 0):
+            raise ValueError('invalid scanned report: ' + name)
+        if not observation['full_scope'] or needs_review(state, name, item):
+            expected.add(name)
+            disposition = outcomes.get(name, 'unprocessed')
+            if disposition not in DISPOSITIONS:
+                raise ValueError('invalid outcome disposition: ' + name)
+            records[name] = {'sha256': item['sha256'], 'mtime_ns': item['mtime_ns'], 'disposition': disposition}
+    if selected != expected:
+        raise ValueError('selected reports do not match the scan inventory, rescan')
+    complete = (observation['full_scope'] and not observation['issues'] and not observation['missing_retry']
+                and set(inventories) == set(INVENTORIES) and all(value == 'complete' for value in inventories.values()))
+    return {**state, 'records': records}, complete
+
+
+def verify_output(path, expected):
+    if not valid_digest(expected) or snapshot(path)[1]['sha256'] != expected:
+        raise ValueError('output_sha256 does not match ' + str(path))
+
+
+def write_report(root, observation, outcomes, inventories, staged, output_sha256):
+    """Replace the complete report before presentation. Checkpoint its digest separately afterward."""
+    root = project_root(root)
+    with writer_lock(root) as local:
+        state, complete = completion(root, observation, outcomes, inventories)
+        if not complete:
+            raise ValueError('only complete full-scope discovery can replace ' + SUMMARY)
+        if state['records'].get(SUMMARY, {}).get('disposition', 'processed') != 'processed':
+            raise ValueError('resolve the input retry before replacing ' + SUMMARY)
+        stage = bound(local, staged)
+        data, draft = snapshot(stage)
+        if not data.strip() or stage.suffix != '.md' or draft['sha256'] != output_sha256:
+            raise ValueError('empty or mismatched output_sha256 for ' + str(stage))
+
+        report = bound(root, 'docs/agents/' + SUMMARY)
+        previous = observation['inventory'].get(SUMMARY)
+        recovery = None
+
+        def preimage():
+            current = bound(root, 'docs/agents/' + SUMMARY)
+            old, identity = snapshot(current) if current.exists() else (None, None)
+            if identity != previous:
+                raise ValueError('rescan and reconcile changed preimage: ' + str(report))
+            return old
+
+        old = preimage()
+        if old is not None:
+            recovery = bound(local, 'triage-previous-' + previous['sha256'] + '.md')
+            if not recovery.exists():
+                atomic(recovery, old)
+            if snapshot(recovery)[0] != old:
+                raise ValueError('conflicting recovery copy: ' + str(recovery))
+        report.parent.mkdir(parents=True, exist_ok=True)
+        atomic(report, data, check=preimage)
+        return {'output_sha256': output_sha256, 'recovery': str(recovery.relative_to(root)) if recovery else None}
+
+
+def checkpoint(root, observation, outcomes, inventories, reported=False, output_sha256=OMITTED):
+    root = project_root(root)
+    if type(reported) is not bool:
+        raise ValueError('invalid reporting status')
+    with writer_lock(root):
+        state, complete = completion(root, observation, outcomes, inventories)
+        advanced = complete and reported
+        if output_sha256 is not OMITTED:
+            verify_output(bound(root, 'docs/agents/' + SUMMARY), output_sha256)
+            if advanced and state['records'].get(SUMMARY, {}).get('disposition', 'processed') == 'processed':
+                state['output_sha256'] = output_sha256
+        destination = bound(root, '.rpi/local/triage-state.json')
+        marker = bound(root, 'docs/agents/.last-triage')
+        if marker.exists() and not marker.is_file():
+            raise ValueError('triage checkpoint marker must be a regular file')
         if advanced:
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            descriptor = os.open(marker, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            state['checkpoint_ns'] = observation['scan_started_ns']
+        payload = (json.dumps(state, indent=2, sort_keys=True) + '\n').encode()
+        atomic(destination, payload)
+        if advanced:
             try:
-                os.utime(descriptor, ns=(observation['scan_started_ns'], observation['scan_started_ns']))
-            finally:
-                os.close(descriptor)
-    finally:
-        lock.unlink()
-    return {'checkpoint_advanced': advanced, 'checkpoint_ns': next_state['checkpoint_ns'],
-            'retry': sorted(name for name, record in records.items() if record['disposition'] != 'processed')}
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                with os.fdopen(os.open(marker, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), 'rb+') as handle:
+                    os.utime(handle.fileno(), ns=(state['checkpoint_ns'], state['checkpoint_ns']))
+            except OSError as error:
+                raise OSError(f"{destination} saved at {state['checkpoint_ns']} ({digest(payload)}), {marker} failed: {error}") from error
+    return {'checkpoint_advanced': advanced, 'checkpoint_ns': state['checkpoint_ns'],
+            'retry': sorted(name for name, record in state['records'].items() if record['disposition'] != 'processed')}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('scan', 'checkpoint'))
+    parser.add_argument('operation', choices=('scan', 'write', 'checkpoint'))
     parser.add_argument('--root', type=Path, default=Path.cwd())
     parser.add_argument('--report', action='append')
     parser.add_argument('--scan', type=Path)
     parser.add_argument('--completion', type=Path)
+    parser.add_argument('--staged', help='Markdown draft relative to .rpi/local')
     args = parser.parse_args()
     try:
         if args.operation == 'scan':
             result = scan(args.root, args.report)
         else:
             if not args.scan or not args.completion:
-                raise ValueError('checkpoint requires --scan and --completion JSON artifacts')
-            completion = json.loads(args.completion.read_text())
-            result = checkpoint(args.root, json.loads(args.scan.read_text()), completion['outcomes'],
-                                completion['inventories'], completion.get('reported', False))
+                raise ValueError(args.operation + ' requires --scan and --completion JSON artifacts')
+            data = json.loads(args.completion.read_text())
+            inputs = args.root, json.loads(args.scan.read_text()), data['outcomes'], data['inventories']
+            if args.operation == 'write':
+                result = write_report(*inputs, args.staged, data['output_sha256'])
+            else:
+                result = checkpoint(*inputs, data.get('reported', False), data.get('output_sha256', OMITTED))
         print(json.dumps(result, sort_keys=True))
         return 0
     except (OSError, ValueError, KeyError, TypeError) as error:

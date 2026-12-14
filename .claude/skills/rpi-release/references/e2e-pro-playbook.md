@@ -1,63 +1,29 @@
 # E2E Pro Release Verification Playbook — Cross-Project Implementation Template
 
 > Template version: 1.0
->
-> Intended audience: implementation agents and maintainers adapting this quality system to
-> another repository, environment model, and technology stack.
 
-This is a cc-rpi blueprint template. Copy it into a target project and adapt it. It is
-intentionally comprehensive; the 200-line limit it prescribes applies to the *finished* project's
-day-to-day release procedure, not to this adoption-and-architecture template.
+Use this full blueprint during setup and to diagnose a missing or contradictory release profile. For ordinary releases read the project's adapted procedure, instructions and applicable overlay. Keep the operational procedure within 200 lines. Link to longer runbooks only for the selected obligations.
 
 ## Where This Fits in cc-rpi
 
-E2E Pro is the release-**verification** layer. It answers "did every required check actually run
-and pass against the exact artifact we are about to tag?" It does **not** replace the release
-machinery cc-rpi already ships — it plugs an evidence gate in front of the tag step and delegates
-to the existing commands:
+The adapted procedure defines what must run for the artifact being released. Evidence must show each required check ran and passed on that exact artifact. Keep permissions separate.
 
-- **`/release`** stays the single tagging and versioning authority. E2E Pro's release procedure
-  (Section 8) delegates the actual tag/publish step to `/release`; it does not restate a
-  divergent tag process. This is decision D01 applied to cc-rpi itself.
-- **`/pre-launch` + `/remediate`** remain the static code-quality audit. They inspect the code as
-  written; E2E Pro's exploratory charters (Wave B) exercise the *deployed candidate's behavior*.
-  The two are complementary, not duplicates.
-- **`methodology/testing.md`** defines the automated-over-manual hierarchy. E2E Pro's oracle model
-  (Section 7) is a superset for release evidence; follow testing.md for everyday test design.
-- The machine-readable requiredness contract and fail-closed analyzer (Wave A2) are the same
-  pattern as cc-rpi's contract layer (`validate-findings.py`, `verify-edit.sh`, the
-  `BLOCKED/WHY/FIX` convention). Reuse that convention and its telemetry rather than inventing a
-  second gate style.
-- **`/explore-release`** (blueprint command) runs Wave B charters when the project's release
-  profile selects them.
+- `rpi-release` prepares the chosen version, gathers evidence and executes only authorized publication steps. Section 8 supplies the sequence.
+- `rpi-pre-launch` audits the code and `rpi-remediate` tracks repairs and dispositions. Carry forward all unresolved and accepted issues with their verified decisions.
+- `rpi-explore-release` tests candidate behavior when the profile selects Wave B.
+- Use `methodology/testing.md` for everyday test design and section 7 for release evidence. Reuse existing validators and the `BLOCKED / WHY / FIX` convention.
 
-### Adoption scaling: Wave A is the floor, B–H are by risk
+Use the installed selector. For example, Claude uses `/rpi-release` or `/cc-rpi:rpi-release` and Codex uses `$rpi-release` or its skill selector.
 
-Do not cargo-cult the full program into a small project. The mandatory floor for **every** project
-is **Wave A** — a release gate that cannot lie (zero-pass fails, required skip/fail blocks,
-candidate identity is fixed, tag is last). It is cheap and mechanical.
+### Adoption scaling
 
-Wave B (fresh-context exploratory charters) is proportional. The project's adapted release
-profile selects it, for example for code that runs unattended or destructively on users'
-machines. Documentation-, template- and prose-only releases never need it. When selected, it runs
-one round on the candidate, and only S1/S2 findings block the release (see B4).
-
-Waves C–H (capability registry, combination engine, plan compiler, staging fidelity, model-based
-tests, TTL automation) are structural and expensive. Adopt them **by project risk**, not by
-default. Use the MUST/SHOULD/MAY language below and the "delete inapplicable sections and record
-why" rule to right-size each adoption.
+Run Wave A on every release. Select Wave B for unattended or destructive behavior or another documented profile risk. The stock profile exempts documentation-, template- and prose-only releases. Honor stricter checks. Choose structural Waves C–H by risk and record why omitted sections do not apply. Keep each selected obligation and any stricter project requirement.
 
 ## How to Use This Template
 
-1. Copy this document into the target repository.
-2. Replace every `<PLACEHOLDER>` with a verified project-specific value.
-3. Delete sections that are genuinely inapplicable and record why they are inapplicable.
-4. Create the machine-readable artifacts described here; this document alone is not the
-   finished system.
-5. Keep the hard invariants intact. Adapt commands, paths, tools, and environment tiers—not
-   the evidence standard.
-6. Create a project epic that tracks each implementation wave and links to the resulting
-   artifacts.
+1. Adapt the profile and procedure to verified project facts. Replace all placeholders.
+2. Keep the safety invariants and stricter existing requirements. Remove inapplicable sections with reasons. Resolve contradictions before dependent work.
+3. Implement the selected machine-readable checks. Link evidence and runbooks from the project's local plan. Publishing an external issue requires separate authority.
 
 Suggested destination:
 
@@ -77,7 +43,7 @@ quality/cadence.yaml
 quality/evidence/
 scripts/quality/compile-release-plan
 scripts/quality/analyze-release-run
-<AGENT_COMMAND_DIRECTORY>/explore-release.md
+.rpi/project/rpi-explore-release.md
 ```
 
 Paths are illustrative. Use the target repository's conventions.
@@ -155,20 +121,20 @@ The terms **MUST**, **MUST NOT**, **SHOULD**, and **MAY** are requirements:
 
 ## 4. Current Decision Ledger
 
-These decisions are the agreed baseline for all adaptations.
+Apply the shared gates to every release. Apply structural decisions D11–D18 to the waves the project selects.
 
 | ID | Decision |
 |---|---|
 | D01 | The release playbook is the single procedural source of truth. Commands and agent prompts delegate to it rather than restating a divergent process. |
-| D02 | The procedural playbook stays short—target 200 lines or fewer—and contains ordering, authorization gates, commands, rollback, and links. Feature detail belongs in runbooks and registries. |
+| D02 | Keep the adapted procedure within 200 lines where possible. Include sequence, authority, commands, rollback and links to detailed runbooks. |
 | D03 | A run with zero passing checks MUST fail. "0 passed, N skipped" is never a pass. |
 | D04 | A release-required check that fails or skips MUST block the release. Quarantine does not excuse a required miss. |
 | D05 | Requiredness is machine-readable, not inferred from prose or test names. |
 | D06 | The candidate artifact or commit is fixed before release evidence is collected. Evidence MUST identify the exact candidate. |
-| D07 | The release tag is created only after every mechanically required obligation has passed and all other automated probes, manual arcs, evidence checks, and production checks have passed or received an authorized, recorded exception. Exploratory findings block only at S1/S2; S3/S4 findings become owner-approved accepted known issues (D21). Required misses are not excepted at report time. |
+| D07 | Tag only after all required pre-tag obligations pass, including selected runtime, manual and production checks, and publication is authorized. Only optional checks may use authorized exceptions. Follow D21 for charter findings. |
 | D08 | Deterministic tests are the reproducible go/no-go foundation. Exploratory agents complement them; they do not replace them. |
 | D09 | Exploratory release charters run in fresh contexts, separate from the implementation agents, to reduce shared-assumption blindness. |
-| D10 | Every exploratory charter uses the same high-yield maneuver set and reports every maneuver as PASS, FAIL, or N/A with a reason. Silent omission is forbidden. |
+| D10 | Every required charter covers all eight maneuvers with observations and evidence or a justified N/A where permitted. |
 | D11 | Ordinary parameter space uses constrained pairwise coverage. Known-dangerous interactions receive explicit three-way scenarios. |
 | D12 | Capabilities are registered in a machine-readable inventory with implementation-independent invariants, transitions, factors, oracles, environment tiers, and cadence. |
 | D13 | Each release receives a generated execution plan derived from the diff between the last release and the fixed candidate. |
@@ -179,8 +145,8 @@ These decisions are the agreed baseline for all adaptations.
 | D18 | If staging cannot exercise the real integration, the gap is explicit. A deliberately disabled staging seam MUST NOT be represented as full-integration coverage. |
 | D19 | Test data is synthetic, run-scoped, identifiable, and cleaned up with residue evidence. Agents MUST NOT touch real user data. |
 | D20 | Production-affecting or outward-facing actions—live charges, email, messages, destructive writes, hardware actions—require the repository's explicit authorization boundary. |
-| D21 | Wave B is selected by the release profile, not required for every release. When selected, it runs one round on the candidate. Only S1/S2 findings block; S3/S4 findings are recorded as owner-approved accepted known issues in the release notes and fixed in a later release. Repairs are verified with targeted checks, not a new full round. |
-| D22 | A best-effort guardrail, such as a shell-text policy hook, is not a security boundary. A new spelling that slips past it is S3 at most and never blocks a release. |
+| D21 | Run one round of selected Wave B charters on the fixed candidate. Apply every B4 condition. After scoped repairs verify the affected behavior and rerun invalidated gates. |
+| D22 | Missing a spelling in a best-effort shell guard alone is at most S3. Check actual security boundary failures separately. B4 still applies. |
 
 ### Agreed sequencing
 
@@ -212,11 +178,10 @@ Complete this table using repository evidence before implementing anything.
 | Production branch | `<PRODUCTION_BRANCH>` |
 | Merge strategy | `<MERGE_COMMIT_SQUASH_REBASE_OTHER>` |
 | Release artifact | `<COMMIT_IMAGE_PACKAGE_BINARY_APP_BUNDLE_OTHER>` |
-| Deployment provider | `<DEPLOY_PROVIDER>` |
+| Deployment provider | `<DEPLOY_PROVIDER_OR_NONE>` |
 | Local test target | `<LOCAL_TARGET>` |
-| Preview target | `<PREVIEW_TARGET_OR_NONE>` |
 | Staging target | `<STAGING_TARGET_OR_NONE>` |
-| Production target | `<PRODUCTION_TARGET>` |
+| Production target | `<PRODUCTION_TARGET_OR_NONE>` |
 | Test runner(s) | `<TEST_RUNNERS>` |
 | Unit command | `<UNIT_TEST_COMMAND>` |
 | Integration command | `<INTEGRATION_TEST_COMMAND>` |
@@ -234,24 +199,24 @@ Complete this table using repository evidence before implementing anything.
 | Other external vendors | `<EXTERNAL_VENDORS_OR_NONE>` |
 | Observability | `<LOGS_TRACES_METRICS_ERROR_TRACKING>` |
 | Hardware/real-device surfaces | `<SURFACES_OR_NONE>` |
-| Agent command directory | `<AGENT_COMMAND_DIRECTORY>` |
+| Release procedure and skill selectors | `<VERIFIED_PROJECT_PATH_AND_SELECTORS>` |
 | Exploratory charters (Wave B) | `<SELECTED_OR_NOT_SELECTED_AND_REASON>` |
 | Structural waves selected (C–H) | `<SELECTED_WAVES_OR_NONE_AND_REASON>` |
 | Capability registry owner | `<TEAM_OR_ROLE>` |
 | Release approver | `<ROLE>` |
 | Rollback authority | `<ROLE>` |
+| Recovery | `<LAST_GOOD_ARTIFACT_AND_CURRENT_DATA_COMPATIBILITY_CHECK>` |
 
 ### Environment truth table
 
-Do not infer an environment's fidelity from its name.
+Record actual artifact identity, allowed operations and limitations. For a blueprint use extracted packages and applicable local consumers. Mark unsupported environments explicitly. Never create a Vercel Preview for verification.
 
 | Environment | Exact artifact? | Real auth? | Real datastore? | Real vendors? | Safe writes? | Main limitations |
 |---|---:|---:|---:|---:|---:|---|
 | Local | `<YES_NO>` | `<YES_NO>` | `<YES_NO>` | `<YES_NO>` | `<YES_NO>` | `<LIMITATIONS>` |
 | CI | `<YES_NO>` | `<YES_NO>` | `<YES_NO>` | `<YES_NO>` | `<YES_NO>` | `<LIMITATIONS>` |
-| Preview | `<YES_NO_NA>` | `<YES_NO_NA>` | `<YES_NO_NA>` | `<YES_NO_NA>` | `<YES_NO_NA>` | `<LIMITATIONS>` |
 | Staging | `<YES_NO_NA>` | `<YES_NO_NA>` | `<YES_NO_NA>` | `<YES_NO_NA>` | `<YES_NO_NA>` | `<LIMITATIONS>` |
-| Production | `<YES_NO>` | `<YES_NO>` | `<YES_NO>` | `<YES_NO>` | `<YES_NO>` | `<LIMITATIONS>` |
+| Production | `<YES_NO_NA>` | `<YES_NO_NA>` | `<YES_NO_NA>` | `<YES_NO_NA>` | `<YES_NO_NA>` | `<LIMITATIONS>` |
 
 If production is the first full-integration environment, record that as an open release risk and
 prioritize a safer full-fidelity environment or cost-bounded synthetic production probes.
@@ -270,7 +235,7 @@ every project adopts and every release enforces; Waves B–H are selected by pro
 Inventory:
 
 - the main release playbook;
-- slash commands and agent prompts;
+- installed skill selectors, project overlays and agent prompts;
 - CI/CD workflows;
 - package scripts and shell scripts;
 - branch-protection and deployment rules;
@@ -303,18 +268,19 @@ The release analyzer MUST implement this invariant:
 passed_count > 0
 ```
 
-Reference logic:
+This Wave A check reconciles results. Passing it leaves the other release gates and authorization outstanding.
 
 ```text
 required_misses =
-  results where result.required is true and result.status is not "passed"
+  required obligations without a passing result on the exact candidate and runtime
 
-blocking_failures =
-  results where result.status is "failed" and result is not an authorized non-required exception
+blocking_results =
+  required results with any status other than passed
+  plus optional failures or skips without a valid explicit exception
 
-release_ok =
-  passed_count > 0
-  and blocking_failures is empty
+wave_a_results_ok =
+  passed_count > 0 on the exact candidate and runtime
+  and blocking_results is empty
   and required_misses is empty
 ```
 
@@ -325,6 +291,8 @@ Required regression cases:
 | At least one pass, no blocking failures, no required misses | PASS |
 | Zero pass, all skipped | FAIL |
 | Required test skipped | FAIL |
+| Same required check passes once and skips once on the same candidate and runtime | FAIL |
+| Required test absent from otherwise green results | FAIL |
 | Required test failed but quarantined | FAIL |
 | Optional test skipped with valid reason and expiry | Policy-defined, never silently PASS |
 | Optional test failed | Follow the project's explicit exception policy |
@@ -341,7 +309,7 @@ or a framework-native equivalent.
 
 Choose the initial set by risk, not by convenience. It SHOULD cover:
 
-- deployed candidate identity or version;
+- extracted or deployed candidate identity;
 - public and authenticated health;
 - one critical read path;
 - one critical state-changing path;
@@ -350,7 +318,7 @@ Choose the initial set by risk, not by convenience. It SHOULD cover:
 - cleanup or rollback of synthetic data;
 - the most important external integration seam;
 - the highest-risk regression from recent production history;
-- for a project whose agent surface (WebMCP or MCP server tools) is a shipped feature, a smoke check that the declared tool set is actually registered on the deployed candidate. A project with no agent surface has no obligation here.
+- for a shipped agent surface, proof that the declared tool set registers on the actual candidate.
 
 Every required probe MUST:
 
@@ -362,30 +330,11 @@ Every required probe MUST:
 
 #### A4. Fix release ordering
 
-The release flow MUST:
-
-1. identify the candidate;
-2. run pre-deployment gates;
-3. deploy or promote that candidate;
-4. verify the deployed identity;
-5. run environment-appropriate required probes;
-6. run the exploratory and manual obligations the profile selects;
-7. check evidence completeness;
-8. obtain any required approval;
-9. create and push the release tag.
-
-Tagging before steps 1–8 is forbidden. In cc-rpi, steps 8–9 are performed by `/release` — this
-playbook feeds it a complete, verified evidence set; it does not re-implement tagging.
+Follow section 8. Freeze the integrated candidate and satisfy local prerequisites first. Verify the actual package or existing authorized deployment. If a probe requires a prior promotion or integration push, record the outstanding check, require that action's authority and verify the resulting identity before probing. Never use a tag to satisfy its own prerequisite. Escalate a circular dependency.
 
 ### Wave B — Add Independent Exploratory Release Charters
 
-Exploratory testing targets unknown and interaction failures that scripted assertions do not yet
-encode. In cc-rpi, this wave is executed by the `/explore-release` command.
-
-This wave is proportional. Select it in the Project Adaptation Profile when the product's code
-runs unattended or destructively on users' machines, or when another recorded risk justifies it.
-Documentation-, template- and prose-only releases never need it. When selected, it runs one round
-on the fixed candidate (see B4).
+Use `rpi-explore-release` for one round on a fixed candidate when the profile selects Wave B. Target untested interactions and recovery. A requested diagnostic may use fewer maneuvers by risk or static inspection. Label that limited result and keep it outside mandatory runtime coverage.
 
 #### B1. Charter generation
 
@@ -395,11 +344,11 @@ Generate charters from:
 <LAST_RELEASE_REF>..<CANDIDATE_SHA>
 ```
 
-Create:
+Meet the profile's required coverage. Otherwise size the set to the diff.
 
-- one charter for a tiny, isolated diff;
-- two to four charters for a normal release;
-- more only when justified by distinct high-risk capability groups.
+- One charter for a tiny isolated diff.
+- Two to four for a typical release.
+- More only for distinct high-risk capabilities.
 
 Do not pad the count. Each charter names:
 
@@ -456,24 +405,13 @@ For non-visual systems, adapt "viewport/device" to the relevant execution contex
 - tenant configuration;
 - input encoding.
 
-Each row MUST be reported as:
+Give each row an observation and evidence for `PASS`, a reproduction and evidence for `FAIL`, or a concrete reason for `N/A` where allowed. Preserve stricter validators, including any requirement for eight passes. A missing row invalidates the charter. Timeouts or unavailable access are gaps.
 
-- `PASS` with evidence;
-- `FAIL` with reproduction and evidence; or
-- `N/A` with a concrete reason.
-
-Omitted rows invalidate the charter.
+For an alternative permitted by the gate, verify owner approval, exact obligation, behavior, candidate, environment, current evidence and permission. A matching capability alone is insufficient. An overlay cannot waive a gate. Escalate unresolved conflicts.
 
 #### B4. Timebox and stopping rules
 
-Default timebox:
-
-```text
-<DEFAULT_CHARTER_MINUTES, recommended 30>
-```
-
-Agents work in highest-yield order and report where time expired. A timebox does not turn an
-untested high-risk area into a pass.
+Work in risk order. Allow 30 minutes per charter by default and record where time expired.
 
 Each finding receives one severity:
 
@@ -481,24 +419,12 @@ Each finding receives one severity:
 |---|---|---|
 | S1 | Data loss, a security boundary breach, or a broken core workflow | Blocks the release |
 | S2 | A normal-use defect with no workaround, including a guardrail that falsely blocks ordinary work | Blocks the release |
-| S3 | A defect with a workaround, or a gap outside normal use | Owner-approved accepted known issue |
-| S4 | A cosmetic, wording, or minor quality issue | Owner-approved accepted known issue |
+| S3 | A defect with a workaround or a gap outside normal use | Repair or obtain owner approval |
+| S4 | A cosmetic, wording or minor quality issue | Repair or obtain owner approval |
 
-A best-effort guardrail, such as a shell-text policy hook, is not a security boundary. A new
-spelling that slips past it is S3 at most and never blocks a release.
+Withhold acceptance for any missing or invalid charter, missing evidence or severity, high-risk skip, unverified cleanup or open S1/S2. An unresolved S3/S4 also blocks until the owner explicitly approves that ID and its severity and reason appear in release notes. Verify the decision, retain evidence and track the later repair. Apply D22 to best-effort guardrails.
 
-The release is blocked when:
-
-- any charter reports an unrepaired S1 or S2 finding;
-- a finding has no severity;
-- a high-risk maneuver or area was skipped;
-- cleanup evidence is missing;
-- an S3 or S4 finding is not recorded as an owner-approved accepted known issue, with its severity
-  and reason, in the release notes before tagging.
-
-Wave B runs one round per candidate. After repairs, verify only the repaired findings with
-targeted checks. A repair does not trigger a new full charter round. S3 and S4 findings are fixed
-in a later release.
+Preserve each original finding and result. Verify the repaired behavior on the new candidate and rerun invalidated gates. A scoped repair does not trigger a second full round.
 
 #### B5. Safety contract
 
@@ -506,12 +432,12 @@ Exploratory agents MUST:
 
 - use synthetic, run-scoped fixtures such as `<PROJECT_FIXTURE_PREFIX>-<RUN_ID>`;
 - operate only within the charter's authorization;
-- avoid real user data;
-- avoid live charges, email, messages, destructive mutations, or hardware actions without
-  explicit authorization;
-- clean up only their own fixtures;
-- record fixture identifiers and prove zero unexpected residue;
-- observe and report findings rather than opportunistically changing production or code.
+- never touch real user data;
+- require separate explicit authorization for charges, email, messages, destructive writes, hardware or production effects;
+- verify ownership and remove only authorized run-owned fixtures;
+- retain fixture IDs and prove zero unexpected residue with a readback;
+- report uncertain cleanup with remaining IDs, owner and next action until verified;
+- never repair code or change production configuration during a charter.
 
 ### Wave C — Build the Capability Registry
 
@@ -590,7 +516,7 @@ capabilities:
 
     tiers:
       pullRequest: [unit, integration]
-      release: [preview, production-smoke]
+      release: [staging, production-smoke]
       nightly: [real-vendor]
 
     cadence:
@@ -813,7 +739,7 @@ Compilation or final analysis fails when:
 - the candidate is missing or mutable;
 - an impacted path has no capability mapping;
 - no scenario is selected for an impacted critical capability;
-- a required environment is unavailable without an approved exception;
+- a required environment is unavailable and no authorized equivalent meets the exact obligation;
 - a critical TTL obligation is overdue;
 - a required result is missing, failed, or skipped;
 - evidence references another candidate;
@@ -832,7 +758,7 @@ can provide proof.
 | Unit/property | Pure rules, parsers, generators, state invariants | Assertions and reproducible inputs |
 | Component/service integration | Datastore, queue, filesystem, protocol boundaries | Request plus durable readback |
 | Local stub/emulator | Deterministic vendor shapes and fault injection | Success, timeout, malformed, rejection, retry |
-| Preview/staging E2E | Deployed artifact across application layers | Artifact identity plus multi-layer oracles |
+| Staging E2E | Deployed artifact across application layers | Artifact identity plus multi-layer oracles |
 | Production smoke | Public routing, real deployment, narrowly safe critical paths | Version, response, readback, cleanup |
 | Scheduled real-vendor | Credentials, contracts, quotas, provider behavior | Cost-bounded request and provider-side evidence |
 | Real device/hardware | Physical, OS, permission, media, or peripheral behavior | Timestamped device evidence |
@@ -970,7 +896,7 @@ schemaVersion: 1
 release:
   baseline: <LAST_RELEASE_REF>
   candidate: <CANDIDATE_SHA_OR_DIGEST>
-  deployedIdentity: <DEPLOYED_SHA_OR_DIGEST>
+  deployedIdentity: <DEPLOYED_SHA_OR_DIGEST_OR_NA>
   environment: <ENVIRONMENT>
 
 results:
@@ -1010,8 +936,10 @@ Exceptions are explicit release decisions, not analyzer tricks:
 - id: <EXCEPTION_ID>
   scenarioId: <OPTIONAL_SCENARIO_ID>
   reason: <CONCRETE_REASON>
-  risk: <LOW_MEDIUM_HIGH>
+  risk: <LOW_MEDIUM_HIGH_OR_S3_S4>
   approvedBy: <AUTHORIZED_ROLE_OR_ID>
+  evidence: <EVIDENCE_REFERENCE>
+  decision: <VERIFIED_APPROVAL_REFERENCE>
   createdAt: <UTC_TIMESTAMP>
   expiresAt: <UTC_TIMESTAMP>
   followUp: <ISSUE_OR_WORK_ITEM>
@@ -1023,28 +951,24 @@ Rules:
 - exceptions expire;
 - critical exceptions require the project's named authority;
 - an expired exception is absent;
-- an S3 or S4 accepted known issue uses this format with its severity as the risk and names the
-  later release that fixes it;
+- for accepted known issues, include the finding ID, severity S3/S4, reason, evidence, approval reference and later repair target;
 - the final report displays exceptions prominently.
 
 ---
 
 ## 8. Release Procedure Template
 
-Keep the operational version of this section at 200 lines or fewer. Link to capability runbooks
-instead of expanding it indefinitely. In cc-rpi, the tag/publish step (8) is executed by
-`/release`; this procedure produces the verified evidence that `/release` gates on.
+Keep the operational procedure within 200 lines. Include the project's actual commands for selected checks and links to longer runbooks. Use `rpi-release` for versioning and authorized publication.
 
 ### 1. Preflight
 
-- Confirm authorized release scope and approver.
-- Confirm the integration and production branches match `<BRANCH_POLICY>`.
-- Confirm the worktree is clean or that unrelated changes are isolated.
-- Reconcile CI and deployment status.
-- Determine `<LAST_RELEASE_REF>`.
-- Fix `<CANDIDATE_SHA_OR_DIGEST>`.
+- Verify request, version, scope, authority, baseline, target and operation. If the version is absent recommend one with reasons and ask once. A recommendation alone makes no edits.
+- Inspect branches, protection, deployment and CI triggers, current activity and applicable restrictions. Preserve unrelated work. Identify the last good artifact and prove compatibility with current data, accounting for migrations. Withhold an unsafe change until a compatible recovery is authorized.
+- Complete authorized preparation, review and local integration. Freeze the integrated commit and artifact digest.
 
-### 2. Compile obligations
+### 2. Identify obligations
+
+Compare the required inventory with the release diff. Use the compiler where selected.
 
 ```sh
 <COMPILE_RELEASE_PLAN_COMMAND> \
@@ -1070,28 +994,15 @@ instead of expanding it indefinitely. In cc-rpi, the tag/publish step (8) is exe
 
 Do not combine commands in a way that masks an earlier exit status.
 
-### 4. Verify a deployed candidate
+### 4. Verify the actual artifact
 
-- Deploy or promote the fixed candidate using `<DEPLOY_COMMAND>`.
-- Verify the deployed SHA, digest, or version.
-- Stop if deployed identity differs from the candidate.
-- Run the required environment probes.
+- For a local package, check the exact extracted artifact and consumers. Never invent deployment.
+- For a deployed check, verify the existing authorized target against the fixed candidate after local gates. If promotion or an integration push must happen first, record the outstanding check, require separate authority and follow step 8's branch controls for a push. Confirm resulting identity before running required probes.
+- Stop on mismatch or a circular dependency. No tag can satisfy its own prerequisite. Never create a Vercel Preview. Production effects require explicit authority.
 
-### 5. Run exploratory release charters (when the profile selects Wave B)
+### 5. Run selected Wave B charters
 
-```text
-<EXPLORE_RELEASE_COMMAND> <LAST_RELEASE_REF> <CANDIDATE_SHA_OR_DIGEST>
-```
-
-- Skip this step when the profile does not select Wave B, for example for a documentation-,
-  template- or prose-only release.
-- Run one round with fresh independent contexts.
-- Complete every maneuver table.
-- Give every finding a severity (S1–S4, see Wave B4).
-- Repair S1/S2 findings and verify only those repairs with targeted checks.
-- Record S3/S4 findings as owner-approved accepted known issues in the release notes.
-- Resolve skipped high-risk areas.
-- Verify fixture cleanup.
+Use `rpi-explore-release` with the verified previous release and immutable candidate. Require one round, an independent fresh context per charter, all eight maneuver rows and every B4 condition. Preserve original evidence. Check repaired behavior and repeat invalidated gates.
 
 ### 6. Complete cadence-bound arcs
 
@@ -1100,6 +1011,8 @@ Do not combine commands in a way that masks an earlier exit status.
 - Stop for overdue critical obligations.
 
 ### 7. Analyze evidence
+
+Compare the required inventory with actual results and evidence. Use the project's analyzer where available.
 
 ```sh
 <ANALYZE_RELEASE_COMMAND> \
@@ -1116,22 +1029,19 @@ The analyzer MUST fail for:
 - candidate/deployment mismatch;
 - unexplained unmapped impact;
 - overdue critical obligations;
-- when Wave B is selected: unrepaired S1/S2 exploratory findings, findings without a severity,
-  unrecorded S3/S4 findings, or skipped high-risk areas.
+- any unmet B4 condition when Wave B applies.
 
-### 8. Authorize and tag
+### 8. Authorize and publish
 
-- Present the complete report to `<RELEASE_APPROVER>`.
-- Obtain any explicit authorization required by repository policy.
-- Create the release tag only now (via `/release`).
-- Push the tag using `<TAG_COMMAND>`.
-- Record release, deployment, report, and rollback references.
+- Present the complete report. Verify explicit authority for each effect. Keep integration, production, tag, release and registry permissions distinct.
+- For a required branch action, check the actual destination, protection, frozen candidate, required security review and triggers immediately before the single authorized integration push. Never push working branches. Check existing tags and releases before acting. Never repeat a completed step 4 prerequisite.
+- Follow the `rpi-release` monitor procedure. Match all pages, expected events, workflow IDs, refs and SHAs. Unknown results block dependent actions. Never use hosted reruns or repeat pushes to debug.
+- After every prerequisite passes, recheck identity before the named annotated tag and each remaining action. Confirm the remote tag target, required tag checks, release and expected events. Keep evidence of partial success. Stop on conflicts and resume only missing authorized actions on an exact match.
+- Preserve the release, deployment, report and recovery references.
 
 ### 9. Rollback
 
-Trigger rollback on `<ROLLBACK_CONDITIONS>`.
-
-Use:
+On a documented rollback condition, confirm incident authority and compatibility with current data again. An older binary or backup alone cannot prove reversibility. If compatibility is uncertain, withhold restoration and obtain an authorized recovery path. Otherwise use the project's verified procedure.
 
 ```sh
 <ROLLBACK_COMMAND>
@@ -1142,7 +1052,7 @@ After rollback:
 - verify the restored artifact identity;
 - verify health and critical reads;
 - prevent the failed candidate from being retagged;
-- preserve evidence and open incident follow-up.
+- preserve evidence and record local incident follow-up.
 
 ---
 
@@ -1155,7 +1065,7 @@ After rollback:
 
 - Baseline: <LAST_RELEASE_REF>
 - Candidate: <CANDIDATE_SHA_OR_DIGEST>
-- Deployed identity: <DEPLOYED_SHA_OR_DIGEST>
+- Deployed identity: <DEPLOYED_SHA_OR_DIGEST_OR_NA>
 - Environments: <ENVIRONMENTS>
 - Generated: <UTC_TIMESTAMP>
 
@@ -1197,7 +1107,7 @@ After rollback:
 
 ## Accepted known issues
 
-<NONE_OR_S3_S4_FINDINGS_WITH_SEVERITY_REASON_APPROVER_AND_FIX_RELEASE>
+<NONE_OR_S3_S4_IDS_WITH_SEVERITY_REASON_EVIDENCE_APPROVAL_AND_REPAIR_TARGET>
 
 ## Tag authorization
 
@@ -1211,13 +1121,17 @@ After rollback:
 ```markdown
 # Exploratory Charter — <CHARTER_ID>
 
+- Baseline: <LAST_RELEASE_REF>
 - Candidate: <CANDIDATE_SHA_OR_DIGEST>
+- Obligation: <OBLIGATION_ID>
 - Capability: <CAPABILITY_ID>
 - Actors: <ACTORS>
 - Surfaces: <SURFACES>
-- Environment: <ENVIRONMENT>
-- Timebox: <MINUTES>
-- Executor context: <FRESH_CONTEXT_ID>
+- States and external dependencies: <STATES_AND_SEAMS>
+- Environment: <VERIFIED_IDENTITY_AND_ENVIRONMENT>
+- Permitted operations: <ACTIONS_AND_AUTHORITY>
+- Timebox: <MINUTES_AND_STOPPING_POINT>
+- Executor context: <INDEPENDENT_FRESH_CONTEXT_ID>
 
 ## Risk hypothesis
 
@@ -1225,7 +1139,7 @@ After rollback:
 
 ## Maneuvers
 
-| # | Maneuver | Result | Evidence or N/A reason |
+| # | Maneuver | Result | Observation and evidence or N/A reason |
 |---:|---|---|---|
 | 1 | Try the action twice | <PASS_FAIL_NA> | <EVIDENCE> |
 | 2 | Edit after every error | <PASS_FAIL_NA> | <EVIDENCE> |
@@ -1238,7 +1152,7 @@ After rollback:
 
 ## Findings
 
-<FINDING_REPRO_S1_TO_S4_SEVERITY_EVIDENCE_AND_ISSUE>
+<FINDING_ID_REPRO_SEVERITY_EVIDENCE_DISPOSITION_AND_APPROVAL_IF_REQUIRED>
 
 ## Skipped high-risk areas
 
@@ -1246,7 +1160,7 @@ After rollback:
 
 ## Fixtures and cleanup
 
-<FIXTURE_IDS_AND_ZERO_RESIDUE_EVIDENCE>
+<OWNED_FIXTURE_IDS_AND_RESIDUE_READBACK_OR_OPEN_CLEANUP_HANDOFF>
 
 ## Charter decision
 
@@ -1268,7 +1182,7 @@ Include:
 - multiple sessions and roles;
 - navigation, refresh, back, resume, and stale tabs;
 - client/server copy consistency;
-- preview/staging/production artifact identity;
+- identity of each authorized deployment under test;
 - tool registration and unregistration across navigation, for projects with an agent surface;
 - tool inventory matching the declared spec;
 - every tool error path returning actionable recovery text;
@@ -1402,10 +1316,9 @@ quality.
 - Using real customer data for release verification.
 - Cleaning broad shared data rather than run-owned fixtures.
 - Accepting exceptions with no owner, follow-up, or expiry.
-- Running Wave B on every release, including documentation-only ones, instead of by profile.
-- Repeating full charter rounds after targeted repairs.
-- Blocking a release on an S3/S4 finding, such as a new spelling that slips past a best-effort
-  guardrail.
+- Running Wave B without checking the profile or substituting a static diagnostic.
+- Repeating full charter rounds after scoped repairs or ignoring invalidated evidence.
+- Treating S3/S4 classification as owner approval.
 
 ---
 
@@ -1432,10 +1345,10 @@ cadence obligations, and tags only after the evidence is complete.
 - [ ] One short release source of truth; subordinate commands delegate to it
 - [ ] Zero-pass runs fail
 - [ ] Required skip/fail blocks; quarantine does not excuse it
-- [ ] Candidate identity is fixed and verified after deployment
-- [ ] Tag is the last release action after evidence and authorization
-- [ ] When selected, fresh-context exploratory charters run one round and use all eight maneuvers
-- [ ] Only S1/S2 findings block; S3/S4 become owner-approved accepted known issues
+- [ ] Verify the exact candidate identity on extraction or deployment
+- [ ] Tag only after all pre-tag gates and authority checks
+- [ ] When selected, run one round of independent fresh-context charters with all eight maneuvers
+- [ ] Enforce B4, including owner decisions on unresolved S3/S4 findings
 - [ ] Synthetic fixtures and cleanup evidence are mandatory
 - [ ] Capability invariants are implementation-independent
 - [ ] Pairwise ordinary coverage plus explicit dangerous triples
@@ -1457,8 +1370,9 @@ cadence obligations, and tags only after the evidence is complete.
 - [ ] Require all eight maneuver rows
 - [ ] Require findings, skipped-high-risk, and cleanup sections
 - [ ] Record in the release profile when Wave B is selected and why
-- [ ] Block tagging on unrepaired S1/S2 findings or skipped high-risk areas
-- [ ] Record S3/S4 findings as accepted known issues; verify repairs with targeted checks only
+- [ ] Block tagging on open S1/S2, missing evidence or severity, high-risk skips or unverified cleanup
+- [ ] Require verified owner approval and release notes with severity and reason for each unresolved S3/S4
+- [ ] Verify scoped repairs and rerun invalidated gates
 
 ## Wave C — Capability registry
 
@@ -1569,8 +1483,7 @@ is explicitly authorized.
 
 ## 15. Definition of Done
 
-The implementation is not complete because this template was copied or because a longer playbook
-exists. It is complete when:
+Apply these checks to the waves the project selected. Wave A always applies.
 
 - the project profile and environment truth table are verified;
 - release procedures no longer contradict each other;
@@ -1585,8 +1498,6 @@ exists. It is complete when:
 - vendor seams have deterministic fault coverage and appropriately scheduled real probes;
 - manual or hardware obligations have enforced TTLs;
 - high-risk stateful domains have a model-based coverage plan;
-- the final report identifies the exact tested and deployed artifact;
+- the final report identifies the exact tested artifact and any deployment;
 - tagging occurs only after the complete evidence and authorization gate;
 - a full rehearsal has demonstrated both a passing release and deliberate blocked cases.
-
-At that point, the playbook has become an executable quality system rather than a memory aid.

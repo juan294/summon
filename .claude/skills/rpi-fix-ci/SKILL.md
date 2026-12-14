@@ -9,59 +9,35 @@ The request is supplied as literal arguments: $ARGUMENTS
 
 # Repair Existing CI Failures
 
-Use the failed run/candidate and authorized repair scope in the request. Read
-controlling instructions, test contracts and the [durable handoff](references/handoff.md)
-completely. Revalidate the actual worktree, branch and failed commit before reusing
-prior diagnoses or check results. Keep repairs in an owned local branch/worktree.
+Read the request, controlling instructions, test contracts and [durable handoff](references/handoff.md) completely. Confirm the repository, failed commit, actual worktree, branch and permitted repair scope before reusing prior evidence. Keep changes in an owned local branch or worktree.
 
 ## Project overlay
 
 Open `.rpi/project/rpi-fix-ci.md` directly by that path (a file search or glob can skip the hidden `.rpi` directory). If it exists, read it completely before you start, together with the controlling instructions. It adds this project's procedure and checks and can make this workflow stricter. It cannot grant push, tag, merge, deployment or publication authority. It cannot relax a gate: a rule that blocks or permits a release, publication, merge, deployment or phase acceptance, or a safety or authorization rule. It can change other procedure detail only under a `## Declared overrides` heading that quotes the stock rule, gives the reason and names the owner decision. Name the overlay you read, and any declared override you applied, in the handoff.
 
-## Process
+## Establish what failed
 
-1. Identify the exact failed run and candidate. Inspect existing runs with
-   `gh run list --branch <branch> --commit <sha> --json databaseId,headSha,conclusion,status,name`.
-   Missing or pending checks are not passes. If there is no failure, report and stop.
-2. Read existing failure logs with `gh run view <run-id> --log-failed`. Locate the
-   failed command and enough surrounding output to explain it; a truncated tail
-   alone may omit the cause. Do not rerun hosted jobs to collect evidence.
-3. Inventory test, typecheck, lint and build failures, then group them by likely
-   root cause and affected file ownership. One cause breaking many tests is one
-   investigation, with every affected test retained in its verification scope.
-4. Keep narrow repairs with the parent. Delegate useful independent local work
-   only within the current authorized phase. Each assignment states objective,
-   permitted actions/files, evidence/output, resource constraints and completion
-   condition. Keep at most three simultaneous implementers; available slots and
-   tool contention may require fewer. One integration owner inspects every result;
-   a missing or failed assignment remains an explicit unresolved gap.
-5. Reproduce each cause locally. Read the failing test and relevant implementation
-   to the depth needed; reuse valid prior reads. For behavioral defects, first
-   confirm an existing regression fails or write and run a failing regression that
-   captures the invariant, then make the minimum correct fix. Executable CI/config
-   behavior needs a regression oracle too. Never weaken or delete a valid test to
-   obtain a pass. Use appropriate deterministic checks for non-behavioral edits.
-6. Run targeted checks sequentially after each fix. Preserve every command's
-   status. A flaky failure remains unresolved until evidence explains it; a local
-   pass alone cannot erase the reported CI failure.
-7. Obtain independent review of cause, changes, regression coverage and all known
-   failure dispositions. Inspect every required reviewer result; missing review
-   blocks acceptance. Repair confirmed findings, record false-positive evidence
-   and surface only unresolved architecture/new-scope decisions for a new decision.
-8. Run the native simplify pass or Codex simplify helper on changed files, then
-   the complete local CI-equivalent gate, including applicable tests, coverage,
-   typechecks, lint and build. Sequence resource-intensive checks and preserve all
-   exits. Repeat diagnosis for new failures while meaningful local progress is
-   possible; if an external dependency or new decision blocks progress, report the
-   concrete unresolved cause and next action instead of claiming completion.
-9. Save the durable handoff with every failure's disposition, changed scope and
-   exact check/candidate identity. Commit with a factual conventional message and
-   integrate the completed verified change locally. Verify branch identity first.
-   Inspect hosted triggers before any single authorized integration push; never
-   create Previews, publish working branches, rerun hosted jobs or use a fix-and-
-   repush debugging loop. Production publication needs its own explicit authority.
+Before monitoring, read the [release monitor](references/release-monitor.md) completely and follow it. Use its offline `scripts/rpi-runs.py` check on the supplied inventory. If a required resource or result is unavailable, stop dependent work, identify the gap and recover it. Monitoring is read-only. Never start automatic polling, rerun hosted jobs or push to diagnose.
 
-Complete implement -> independent review -> repair -> simplify -> verify within
-the authorized phase, then stop for its required acceptance unless continuation
-was already supplied. Preserve unresolved diagnostics and all owned artifacts
-before worktree cleanup. A local repair does not make an earlier remote run green.
+- Compare every page against the expected producer, event, workflow ID, ref and SHA. Preserve attempts separately. Unknown or incomplete results stop dependent work. A missing producer after complete discovery needs immediate diagnosis. For active progress use the observed change and job deadline to decide when to check again. Inspect existing logs on a stall or cancellation. Distinguish tool interruption, hosted cancellation and supersession. Pending or cancelled checks remain open.
+- For a failed run inspect the exact attempt and job. Use `gh run view "$run" --repo "$repo" --attempt "$attempt" --log-failed` and read surrounding logs back to the first failing command. Record its inputs, exit, expected result and actual symptom. Keep every failure visible. If every required result passed, report it and stop without editing. Never guess a repair from missing evidence.
+
+## Isolate the cause
+
+Find the first reproducible failure locally on matching inputs. Read the relevant test and implementation. Compare plausible causes with a check that distinguishes them.
+
+- **Source.** Test the same fixture on the failed and last good revision. Is the change in the implementation, test data or executable configuration?
+- **Environment.** Compare pinned dependencies, runtime, runner and available permissions. Reproduce the difference without changing hosted settings.
+- **Coordination.** Inspect the expected handoff and any configured cancellation. Give the routing owner the repository, source commit, run URL if present, expected event and failure. Leave routing and cadence unchanged.
+
+Group by cause and file ownership. One broken fixture affecting 20 tests needs one investigation and 20 rechecks. Keep a narrow repair with the parent. Delegate independent local work only within the approved phase. State objective, permitted actions and files, required evidence, resource limits and completion condition. Use at most three simultaneous implementers, fewer if slots or contention require it. One integration owner inspects every return. Missing or failed work stays open.
+
+## Repair and verify
+
+1. For each behavioral cause, including executable CI configuration, run a regression and confirm it fails for the expected reason. Write one first if needed. Make the smallest correct fix. Keep valid tests intact. Check nonbehavioral edits deterministically.
+2. Run affected checks sequentially after each fix and preserve every exit. Investigate flakes and new failures until explained. If blocked, record the remaining cause, evidence and next owner action. Continue independent work.
+3. Obtain independent review of cause, changes, regression coverage and every failure's disposition. Missing review blocks acceptance. Repair confirmed findings, document false positives with evidence and escalate unresolved architecture or scope decisions.
+4. Run native simplify or the Codex helper on changed files. Run the complete local CI equivalent, including applicable tests, coverage, typechecks, lint, build and deployment preflight. Verify branch identity, commit the verified change with a factual conventional message, integrate locally and verify the combined candidate.
+5. Update the handoff with each disposition, changed scope and exact candidate and check evidence. Preserve diagnostics and owned artifacts before cleanup. Stop at phase acceptance unless continuation is authorized.
+
+Report the earlier remote failure separately even when local checks pass. Inspect triggers before a single authorized integration push. Never publish working branches, create Previews or enter a fix-and-repush loop. Production requires separate explicit authorization.

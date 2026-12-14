@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "version": "2.2.1",
+  "version": "3.0.0",
   "managed_root_budget_bytes": 8192,
   "components": [
     {
@@ -231,6 +231,14 @@
       "dependencies": [],
       "resources": [
         {
+          "source": "templates/references/release-monitor.md",
+          "destination": "references/release-monitor.md"
+        },
+        {
+          "source": "templates/scripts/rpi-runs.py",
+          "destination": "scripts/rpi-runs.py"
+        },
+        {
           "source": "templates/references/handoff.md",
           "destination": "references/handoff.md"
         }
@@ -340,6 +348,10 @@
       "dependencies": [],
       "resources": [
         {
+          "source": "templates/references/audit-report.md",
+          "destination": "references/audit-report.md"
+        },
+        {
           "source": "templates/scripts/validate-findings.py",
           "destination": "scripts/validate-findings.py"
         },
@@ -383,6 +395,14 @@
       "dependencies": [],
       "resources": [
         {
+          "source": "templates/references/release-monitor.md",
+          "destination": "references/release-monitor.md"
+        },
+        {
+          "source": "templates/scripts/rpi-runs.py",
+          "destination": "scripts/rpi-runs.py"
+        },
+        {
           "source": "templates/e2e-pro-playbook-template.md",
           "destination": "references/e2e-pro-playbook.md"
         },
@@ -417,6 +437,10 @@
       "selection": "default",
       "dependencies": [],
       "resources": [
+        {
+          "source": "templates/references/audit-report.md",
+          "destination": "references/audit-report.md"
+        },
         {
           "source": "templates/scripts/validate-findings.py",
           "destination": "scripts/validate-findings.py"
@@ -818,7 +842,12 @@
       "scope": "project",
       "selection": "optional",
       "dependencies": [],
-      "resources": [],
+      "resources": [
+        {
+          "source": "templates/skills/macos-rules/references/launchd.md",
+          "destination": "references/launchd.md"
+        }
+      ],
       "former_paths": [
         ".claude/skills/macos-rules"
       ],
@@ -980,7 +1009,7 @@
       "kind": "skill",
       "category": "helper",
       "name": "codex-simplify",
-      "source": ".codex/skills/codex-simplify",
+      "source": "templates/skills/codex-simplify",
       "harnesses": [
         "codex"
       ],
@@ -1706,6 +1735,8 @@
     "templates/scripts/rpi-package.py",
     "templates/AGENTS.md.template",
     "templates/CLAUDE.md.template",
-    "templates/scripts/rpi-config.py"
-  ]
+    "templates/scripts/rpi-config.py",
+    "templates/references/project-overlay.md"
+  ],
+  "overlay_discovery_sha256": "c05948fbdaba920882133935c7fae8a11b54087033d2b1a03425467509671583"
 }

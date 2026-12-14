@@ -1,151 +1,42 @@
 ---
 name: "codex-simplify"
-description: "Review and simplify recently changed code after implementation, covering reuse, quality and efficiency while preserving behavior and verification evidence."
+description: "Simplify a completed local change for reuse, quality and efficiency while preserving behavior, diagnostics and verification evidence."
 ---
 
 # Codex Simplify
 
-Run a post-implementation cleanup pass over recently changed files.
+Use after implementation and review approval or for requested cleanup of an existing change. Keep implementation, independent plan review and validation separate. Claude Code retains native `/simplify`.
 
-This skill is the Codex approximation of Claude Code's bundled
-`/simplify` behavior. It intentionally lives outside `.claude/skills/`
-and uses the non-conflicting name `codex-simplify` so Claude Code keeps
-its native `/simplify` command.
+## Find the complete change
 
-Preserve the public contract:
-
-- target recently changed files
-- review for reuse, quality, and efficiency
-- use three independent review passes
-- aggregate findings
-- apply fixes
-
-Treat any user-supplied focus, such as memory efficiency, dead code,
-duplication, or readability, as extra weighting rather than a
-replacement for the core three review lenses.
-
-## When to use
-
-Use this skill when:
-
-- the code already exists
-- the implementation or bug fix is already done
-- the user wants a cleanup or refactoring pass rather than new feature
-  work
-- a workflow calls for a `/simplify`-style pass after review approval
-
-Do not use this skill as a substitute for initial implementation, plan
-compliance review, or full validation.
-
-## Target file selection
-
-Approximate "recently changed files" with this priority order:
-
-1. Tracked unstaged changes in the current worktree
-2. Tracked staged changes
-3. Untracked files clearly related to the current task
-4. If the tree is clean, files changed by the most recent commit
-
-Use git to discover the set. Prefer file lists equivalent to:
+Use the approved phase base and tip or the requested range. Verify both against the handoff and history. Include all in-scope commits and pending edits, even when the last commit contains only notes. From the repository root, with verified revisions in `base` and `tip`, inspect the union of these lists and their diffs.
 
 ```bash
-git diff --name-only --diff-filter=ACMR
-git diff --cached --name-only --diff-filter=ACMR
+git diff --name-status "$base" "$tip" --
+git diff --cached --name-status --
+git diff --name-status --
 git ls-files --others --exclude-standard
-git diff --name-only --diff-filter=ACMR HEAD~1..HEAD
 ```
 
-Deduplicate the list. Exclude generated artifacts, lockfiles, build
-output, and unrelated files unless the user explicitly asks for them.
+Include relevant untracked files. Check deletions and both sides of renames. Deduplicate paths. Exclude unrelated work, generated files, build output and lockfiles unless explicitly requested. Preserve other owners' edits.
 
-If there are no relevant changed files, stop and report that
-`codex-simplify` has nothing to do.
+For standalone cleanup without a range, use pending changes if they cover the whole task. On a clean tree use the last commit only if it represents the whole requested change. Reconstruct unclear boundaries from the request, notes and history. Report any fallback. If scope remains ambiguous, explain the missing boundary before editing. If no relevant changes exist, stop and say so.
 
-## Review workflow
+## Review before editing
 
-Run three independent review passes over the same target file set:
+Run three independent passes over the same change. Keep findings separate until all three finish. A user focus adds emphasis without dropping a pass.
 
-1. **Reuse pass**
-   Look for duplication, repeated logic, avoidable branching, and places
-   where a simpler shared helper or existing abstraction should be used.
-2. **Quality pass**
-   Look for confusing structure, dead code, weak naming, brittle
-   conditionals, unnecessary complexity, and maintainability problems.
-3. **Efficiency pass**
-   Look for avoidable work, redundant allocations, repeated I/O,
-   wasteful data transformations, and obvious performance footguns.
+1. **Reuse.** Check for repeated decisions and existing helpers. Remove duplication introduced by this change. Absorb a wrapper that only forwards a call. Keep a boundary if removing it spreads a rule across callers.
+2. **Quality.** Locate the business decision and the test that protects it. Remove dead branches. Improve confusing names or brittle logic where it helps the next change. Preserve diagnostics and independent tests.
+3. **Efficiency.** Find repeated I/O, unnecessary allocation, redundant transformations and avoidable hot-path work. Check that the change removes the cost.
 
-Choose staffing from the changed scope and available resources. The parent
-may perform all three passes locally, keeping their findings independent until
-aggregation. Delegate only useful bounded assignments with objective, permitted
-actions, files, evidence/output and terminal condition. Three review lenses do
-not require three agent instances; respect the project concurrency limit.
+The parent can perform all three passes. Delegate only useful independent work within available slots and project limits. Specify objective, permitted actions, files, evidence, resources and stop condition.
 
-Each pass should:
+## Apply and verify
 
-- stay inside the changed-file scope unless a tiny adjacent edit is
-  required for correctness
-- prefer concrete, behavior-preserving improvements over style-only
-  opinions
-- respect existing project patterns unless the changed code clearly
-  violates them
-- treat any user-supplied focus as extra weighting, not as permission to
-  ignore reuse, quality, or efficiency entirely
+Combine overlapping findings. Prefer the smallest low-risk local fix consistent with project patterns. Preserve public behavior, tests and plan intent. Skip style churn, speculative abstractions and unrelated rewrites. Limit adjacent edits to what correctness requires within scope. Add focused coverage before a risky simplification. Read-only assignments return findings without edits. Ask only for a necessary decision or missing authority.
 
-## Aggregation rules
+Report exact changed files and behaviors, reasons by pass, rejected findings with evidence and invalidated checks or receipts. Reuse proof only on unchanged tested inputs and check selection.
 
-After the three passes, combine findings into one action set:
-
-- deduplicate overlapping suggestions
-- prefer the smallest safe change that resolves the issue
-- reject churn that only restyles code without improving it
-- reject broad architectural rewrites unless they are clearly necessary
-  to remove duplication or complexity introduced by the recent change
-- preserve behavior, tests, and plan intent
-
-If two fixes conflict, prefer the version that is simpler, lower-risk,
-and more local to the changed code.
-
-## Applying fixes
-
-Apply behavior-preserving corrections within the existing authorized scope.
-A read-only review assignment returns findings without edits. Ask only when a
-necessary change introduces a decision or authority the user has not supplied.
-
-Default priorities:
-
-1. Remove duplication introduced by the recent change
-2. Delete dead code or unreachable branches
-3. Collapse unnecessary indirection
-4. Tighten inefficient hot-path logic
-5. Improve names or local structure where that meaningfully reduces
-   confusion
-
-Do not:
-
-- expand the task into unrelated refactors
-- rewrite stable untouched modules just because they could be cleaner
-- change public behavior intentionally
-- introduce speculative abstractions
-
-Add or adjust focused tests only when needed to preserve behavior during
-a non-trivial simplification.
-
-## Output contract
-
-At the end:
-
-- summarize what changed
-- group the rationale under reuse, quality, and efficiency
-- mention any fallback used to determine the target file set
-- report exact changed files and behavior areas, plus any rejected findings
-  and their evidence
-- identify which checks or receipts the edits invalidated
-
-In a standalone invocation, rerun all invalidated applicable checks before
-claiming completion and report results against the resulting candidate. Reuse
-prior passing evidence only when its tested inputs remain unchanged.
-
-When a parent workflow owns verification, hand back the exact changed scope,
-invalidated evidence and required reruns for its acceptance gate. Do not claim
-the parent gate passed or finish with an unspecified verification reminder.
+- **Standalone.** Rerun all invalidated applicable checks before claiming completion. Report results against the final candidate.
+- **Parent workflow.** Return the exact changed scope, invalidated evidence and required reruns to the gate owner. Leave the parent gate open for verification.
