@@ -303,9 +303,18 @@ function build(dir) {
   return join(dir, "dist", "index.js");
 }
 function verifyEntry(entry) {
+  const dir = dirname(entry);
+  assert(lstatSync(dir).isDirectory(), "Expected a real build directory");
   assert(lstatSync(entry).mode & 0o111, `Not executable: ${entry}`);
   assert(readFileSync(entry, "utf8").startsWith("#!/usr/bin/env node"));
-  return digest(dirname(entry));
+  // tsup preserves the empty Spotlight marker on macOS. A fresh build
+  // lacks it. Keep all other entries in the comparison, including dotfiles.
+  const files = readdirSync(dir).sort().filter(name => {
+    if (name !== ".metadata_never_index") return true;
+    const marker = lstatSync(join(dir, name));
+    return !marker.isFile() || marker.size !== 0;
+  });
+  return digest(dir, files);
 }
 function prepareBuilds() {
   const candidate = resolve(flags.entry ?? "dist/index.js");
@@ -318,7 +327,26 @@ function prepareBuilds() {
     rexDigest: digest(dirname(rex), [rex.split("/").at(-1)]), runner: digest(cwd, ["scripts/bench-rex-status.mjs"]),
   });
   const result = { candidate, source, production };
-  if (scenario === "smoke") return result;
+  if (scenario === "smoke") {
+    // Test build identity on an isolated copy. Never edit the caller's dist.
+    const dir = join(root, "marker-check");
+    const entry = join(dir, "index.js");
+    const marker = join(dir, ".metadata_never_index");
+    mkdirSync(dir);
+    cpSync(candidate, entry);
+    const clean = verifyEntry(entry);
+    writeFileSync(marker, "");
+    assert.equal(verifyEntry(entry), clean, "An empty Spotlight marker changed the build digest");
+    writeFileSync(marker, "changed");
+    assert.notEqual(verifyEntry(entry), clean, "A nonempty marker was ignored");
+    writeFileSync(marker, "");
+    writeFileSync(join(dir, ".unexpected"), "");
+    assert.notEqual(verifyEntry(entry), clean, "An unrelated hidden file was ignored");
+    const alias = join(root, "marker-alias");
+    symlinkSync(dir, alias, "dir");
+    assert.throws(() => verifyEntry(join(alias, "index.js")), /Expected a real build directory/);
+    return result;
+  }
   assert.equal(candidate, join(cwd, "dist/index.js"));
   assert.equal(git("rev-parse", `${BASE}^{commit}`), BASE);
   git("merge-base", "--is-ancestor", BASE, head);

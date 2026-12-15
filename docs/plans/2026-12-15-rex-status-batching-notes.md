@@ -72,9 +72,17 @@ The coordinator recomputed all medians from the samples and matched the source, 
 
 All fourteen server roots from the benchmark, probe and smoke runs across both phases were verified removed, including the early harness error and the interruption test. All four Phase 2 restore fixture roots were also verified removed. No task service remains. The next step is local integration and verification on `develop`, then preservation of evidence and removal of this task's worktree and branch.
 
+### Phase 2 integration check
+
+- [x] Local merge `fab902acd14866b189374e9dac540136749f3d2a` preserved both parent diffs exactly. The merged suite repeated the 4,792 passes, 26 opt-in skips, coverage percentages and 60 Lua passes. A second independent workflow update `ef0d53ae8b421a84a66c294e48e2305e21c91909` changed only three release overlays.
+- [x] An attempted timing run in the primary checkout rejected an empty macOS Spotlight marker before measurement. The rebuilt copy lacked that file. All 180 generated files matched byte for byte. `scripts/bench-rex-status.mjs:305-317` now excludes only a top-level empty regular `.metadata_never_index` when hashing the build. The marker stays in place. Source and fixture hashes keep all files.
+- [x] Carson independently reviewed the script-only correction from the merge to tree `dac15fa61a5763d3dc29046696cbeb99c268687a`. P2-F1 identified a lost directory check. The smoke case at `scripts/bench-rex-status.mjs:330-347` reproduced this and verified the repair. A symlinked root fails. A nonempty marker or another hidden file changes the digest. A disposable edit that ignored nonempty markers failed the intended assertion and passed after restoration. The required private status suite and the implementation dispatch check passed. The coordinator verified disposal of all added probes.
+- [x] The corrected script measured the same production build with the empty marker present. The current table improved 6.69×, the history table 17.65× and the history child 24.31×. Source and build digests match the Phase 2 proofs. All comparisons retain the same workload, baseline, thresholds, invocation limits and output checks. See `marker-identity.json`, `marker-native-results.json`, `marker-review.txt`, `marker-dispatch.json` and `marker-dispose.log` in the evidence directory.
+
 ## Deviations
 
 - An independent update moved `develop` to `75fd629ef4a511d7a4523b90deb41f377b38efc3` during implementation. It changed only cc-rpi files. Keep that update in the local merge and verify the combined checkout against the tested source and build. The performance comparison stays on the approved baseline.
+- The merged checkout exposed an additional build-identity case on macOS. The follow-up above changes the benchmark and its smoke checks. The production files and all ordinary suite, coverage, Lua and restore inputs were unchanged.
 - Phase 2 accepts an explicit empty array or empty Lua object when there is no lookup result. Mixed replies containing results and an unavailable flag are discarded. An unsupported lookup or insufficient live controls forces ordinary inspection for historical rows.
 - The initial protocol tests used an array method unavailable in the project's ES2022 target. The test now reverses a copy. A second test now selects the project by name because status rows sort by state and start time.
 - The owner authorized continuation across the phase boundaries and local integration. Each phase still has its own verification, review and commit.
