@@ -231,7 +231,13 @@ export function recordedSessionState(
   listed?: SessionListing,
   restored: (project: string, launchId: string, rootPane: string) => boolean = launchRestored,
 ): RexSessionState {
-  const base = sessionState(cli, record.rex, project, listed);
+  return checkRestored(sessionState(cli, record.rex, project, listed), record, project, restored);
+}
+
+export function checkRestored(
+  base: RexSessionState, record: { rex: RexIdentity; launchId?: string | undefined }, project: string,
+  restored = launchRestored,
+): RexSessionState {
   const root = record.rex.blocks.find((block) => block.blockId === record.rex.rootBlockId)?.name;
   if (base.state !== "active" || !record.launchId || !root || !restored(project, record.launchId, root)) return base;
   return { state: "restored", reason: RESTORED_REASON(project), liveBlocks: base.liveBlocks };
@@ -246,7 +252,11 @@ export function sessionState(cli: RexCli, identity: RexIdentity, project: string
   if (!listed.sessions.some((s) => s.sessionId === identity.sessionId)) return { state: "stopped", reason: SESSION_GONE, liveBlocks: [] };
   const viewed = viewSession(cli, identity.sessionId);
   if (!viewed.ok) return { state: "unknown", reason: viewed.reason, liveBlocks: [] };
-  const present = viewBlockIds(viewed.view);
+  return stateFromView(viewed.view, identity, project);
+}
+
+export function stateFromView(view: SessionView, identity: RexIdentity, project: string): RexSessionState {
+  const present = viewBlockIds(view);
   if (present.size === 0) return { state: "stopped", reason: `empty Rex session remains; run summon clean ${project}`, liveBlocks: [] };
   const liveBlocks = identity.blocks.filter((b) => present.has(b.blockId)).map((b) => b.name);
   if (present.has(identity.rootBlockId)) return { state: "active", liveBlocks };

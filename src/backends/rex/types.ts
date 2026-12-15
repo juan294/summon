@@ -89,6 +89,7 @@ export const REX_OPS = {
   "client-ls": { mutating: false, json: true },
   "session-create": { mutating: true, json: true, rollsBackOnReject: true },
   "session-view": { mutating: false, json: true },
+  "status-batch": { mutating: false },
   "session-inspect": { mutating: false },
   "block-ls": { mutating: false },
   "block-inspect": { mutating: false },

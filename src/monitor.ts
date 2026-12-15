@@ -468,7 +468,7 @@ function formatAge(ms: number): string {
 
 export async function printStatusOnce(): Promise<void> {
   // One-shot output cannot repaint: wait for the live rows' branches instead of printing the placeholder (D3).
-  const rows = await withGitBranches(loadProjectRows());
+  const rows = await withGitBranches(rowsFromStatuses(readAllStatuses({ ...MONITOR_READ_OPTIONS, batch: true })));
   if (rows.length === 0) {
     console.log("No projects registered. Run `summon add <name> <path>` or `summon setup` to get started.");
     return;

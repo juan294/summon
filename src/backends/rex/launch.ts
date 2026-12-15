@@ -197,6 +197,10 @@ function removeManifestFiles(manifest: LaunchManifest): LaunchRemoval {
 /** The end of a notice about files a launch left behind: the command that lists them. */
 const CLEAN_HINT = "summon clean --orphans names it";
 
+export function closedRootNotice(project: string, id: string): string {
+  return `earlier launch ${id} of ${project} has a closed root block without a recorded session; ${CLEAN_HINT}`;
+}
+
 /** Remove the files of a launch whose `session.create` definitely created nothing, under the status lock; a failure is returned as a notice. */
 function removeFailedLaunch(manifest: LaunchManifest): string | undefined {
   let failures: string[] = [];
@@ -687,7 +691,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     const sessionUnconfirmed = mapping === undefined || mapping.malformed.length > 0;
     const hold = sessionUnconfirmed || restartingRecorded ? lock() : undefined;
     if (hold && hold.kind !== "free") { report(`earlier launch ${id} of ${project}: ${leftForLock(project, hold)}`); continue; }
-    if (root === "block-gone") { report(`earlier launch ${id} of ${project} has a closed root block without a recorded session; ${CLEAN_HINT}`); continue; }
+    if (root === "block-gone") { report(closedRootNotice(project, id)); continue; }
     if (root === "absent") { report(`earlier launch ${id} of ${project} never confirmed its session; ${CLEAN_HINT}`); continue; }
     if (root === "malformed" || mapping === undefined) { report(`earlier launch ${id} of ${project} left an unreadable pane file (${rootName ?? "root"}); ${CLEAN_HINT}`); continue; }
     if (mapping.malformed.length > 0) { report(`earlier launch ${id} of ${project} left an unreadable pane file (${mapping.malformed.join(", ")}); ${CLEAN_HINT}`); continue; }

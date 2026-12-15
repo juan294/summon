@@ -1,0 +1,236 @@
+import { describe, expect, it, vi } from "vitest";
+import { createRexCli, type RexExec } from "./cli.js";
+import { batchStatus, serializeBatch } from "./status-batch.js";
+
+const binary = "/opt/rex";
+const server = "unix:///tmp/rex%20test/server.sock";
+
+function target(n: number) {
+  const suffix = n.toString().padStart(12, "0");
+  return { sid: `session:10000000-0000-4000-8000-${suffix}`, bid: `block:20000000-0000-4000-8000-${suffix}` };
+}
+
+const a = target(1);
+const b = target(2);
+const rows = [a, b];
+const absent = { ...b, absent: true };
+const windowId = "window:30000000-0000-4000-8000-000000000001";
+const secondary = target(3).bid;
+const view = {
+  session_id: a.sid, revision: 7,
+  windows: [{ window_id: windowId, layers: [
+    { blocks: [{ block_id: secondary }] },
+    { state: "minimized", blocks: [{ block_id: a.bid, host_id: "host-a" }] },
+  ] }],
+};
+const blocked = { state: "blocked", kind: "permission", app: "editor", title: "Save", msg: "Allow write?" };
+const live = { ...a, view, program: { records: [{ state: "working" }, blocked, { state: "error" }] } };
+
+function observe(...answers: unknown[]) {
+  return batchStatus(createRexCli(binary, server, () => JSON.stringify({ version: 1, rows: answers, results: [] })), rows);
+}
+
+describe("Rex status batch request", () => {
+  it("uses fixed Lua, sends IDs only on stdin and keeps the read bounded on the recorded server", () => {
+    const exec = vi.fn<RexExec>(() => "{}");
+    const cli = createRexCli(binary, server, exec);
+    batchStatus(cli, rows);
+    batchStatus(cli, [target(3), target(4)]);
+    expect(exec).toHaveBeenCalledTimes(2);
+    const [file, args, options] = exec.mock.calls[0]!;
+    expect(file).toBe(binary);
+    expect(args).toEqual(["--color", "never", "--timeout", "1s", "--autostart=false", "-S", server,
+      "do", "-e", expect.any(String), "--args", "-", "--json"]);
+    expect(exec.mock.calls[1]![1]).toEqual(args);
+    for (const { sid, bid } of rows) {
+      expect(args.join(" ")).not.toContain(sid);
+      expect(args.join(" ")).not.toContain(bid);
+    }
+    expect(options).toMatchObject({ timeout: 3000, maxBuffer: 1024 * 1024, killSignal: "SIGKILL" });
+    expect(options).not.toHaveProperty("shell");
+    expect(JSON.parse(String(options?.input))).toEqual({ rows });
+  });
+
+  it.each([2, 15, 64])("reads %i sessions in one process", (count) => {
+    const targets = Array.from({ length: count }, (_, i) => target(i + 1));
+    const exec = vi.fn<RexExec>(() => JSON.stringify({ version: 1, rows: targets.map((t) => ({ ...t, absent: true })), results: {} }));
+    const result = batchStatus(createRexCli(binary, server, exec), targets);
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(exec.mock.calls[0]![2]?.input)).rows).toEqual(targets);
+    expect(result.size).toBe(count);
+  });
+
+  it("skips a singleton, oversized group or repeated session or root", () => {
+    const exec = vi.fn<RexExec>(() => "{}");
+    const cli = createRexCli(binary, server, exec);
+    for (const group of [[a], Array.from({ length: 65 }, (_, i) => target(i + 1)), [a, { ...b, sid: a.sid }], [a, { ...b, bid: a.bid }]]) {
+      expect(batchStatus(cli, group).size).toBe(0);
+    }
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it("never sends a batch to a remote endpoint", () => {
+    const exec = vi.fn<RexExec>(() => "{}");
+    for (const endpoint of ["tcp://host:1234", "https://host"]) {
+      expect(batchStatus(createRexCli(binary, endpoint, exec), rows).size).toBe(0);
+    }
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it("limits the encoded JSON to 65,536 UTF-8 bytes including quotes", () => {
+    const exact = "é".repeat(32767);
+    expect(serializeBatch(exact)).toBe(JSON.stringify(exact));
+    expect(serializeBatch(exact + "x")).toBeUndefined();
+  });
+});
+
+describe("Rex status batch observations", () => {
+  it("matches by ID across reordered answers and ranks the programs on a root in a later layer", () => {
+    const result = observe(absent, live);
+    expect(result.get(b.sid)).toEqual({ view: null });
+    expect(result.get(a.sid)).toMatchObject({
+      view: { sessionId: a.sid, revision: 7, windows: [{ windowId, blockIds: [secondary, a.bid], hostIds: ["", "host-a"] }] },
+      program: blocked,
+    });
+    expect(result.get(a.sid)?.programFailed).not.toBe(true);
+  });
+
+  it("distinguishes a live empty session from a missing or contradictory answer", () => {
+    for (const windows of [null, []]) {
+      const result = observe({ ...a, view: { ...view, windows } });
+      expect(result.get(a.sid)?.view?.windows).toEqual([]);
+      expect(result.get(a.sid)?.programFailed).not.toBe(true);
+      expect(result.has(b.sid)).toBe(false);
+    }
+    expect(observe({ ...live, absent: true }).has(a.sid)).toBe(false);
+  });
+
+  it("never attributes a program to a root missing from the view", () => {
+    const windows = [{ window_id: windowId, layers: [{ blocks: [{ block_id: secondary }] }] }];
+    const observed = observe({ ...live, view: { ...view, windows } }).get(a.sid);
+    expect(observed?.view?.windows[0]?.blockIds).toEqual([secondary]);
+    expect(observed?.program).toBeUndefined();
+    expect(observed?.programFailed).not.toBe(true);
+  });
+
+  it("rejects the entire reply for an unknown session, wrong root, duplicate key or unkeyed row", () => {
+    for (const bad of [{ ...target(3), absent: true }, { ...absent, bid: a.bid }, live, null]) {
+      expect(observe(live, bad).size).toBe(0);
+    }
+    expect(observe(a, live, absent).size).toBe(0);
+  });
+
+  it("discards only the affected row for a missing, mismatched or malformed view", () => {
+    for (const badView of [undefined, { ...view, session_id: b.sid }, { ...view, windows: {} },
+      { ...view, windows: [{ window_id: windowId, layers: [{ blocks: {} }] }] }]) {
+      expect(observe({ ...live, view: badView }, absent)).toEqual(new Map([[b.sid, { view: null }]]));
+    }
+  });
+
+  it("keeps a valid view and requests a program retry only when the root report is uncertain", () => {
+    for (const report of [{}, { programFailed: true }, { program: { records: {} } }, { program: { records: [null] } },
+      { emptyProgram: true, program: live.program }]) {
+      const observed = observe({ ...a, view, ...report }).get(a.sid);
+      expect(observed).toMatchObject({ view: { sessionId: a.sid }, programFailed: true });
+      expect(observed?.program).toBeUndefined();
+    }
+    const empty = observe({ ...a, view, program: { records: [] } }).get(a.sid);
+    expect(empty?.view?.sessionId).toBe(a.sid);
+    expect(empty?.program).toBeUndefined();
+    expect(empty?.programFailed).not.toBe(true);
+  });
+
+  it("discards invalid JSON and incompatible envelopes", () => {
+    for (const reply of ["{", "null", JSON.stringify({ version: 2, rows: [live] }), '{"version":1,"rows":{}}']) {
+      expect(batchStatus(createRexCli(binary, server, () => reply), rows).size).toBe(0);
+    }
+  });
+
+  it("ignores even usable stdout on process failure and tries afresh on the next read", () => {
+    const stdout = JSON.stringify({ version: 1, rows: [live, absent], results: [] });
+    for (const fault of [{ code: "ENOENT" }, { status: 2 }, { status: 4 }, { code: "ETIMEDOUT" }, { code: "ENOBUFS" }]) {
+      const exec = vi.fn<RexExec>(() => stdout).mockImplementationOnce(() => {
+        throw Object.assign(new Error("rex failed"), { stdout, ...fault });
+      });
+      const cli = createRexCli(binary, server, exec);
+      expect(batchStatus(cli, rows).size).toBe(0);
+      expect(exec).toHaveBeenCalledTimes(1);
+      expect(batchStatus(cli, rows).get(a.sid)?.program).toEqual(blocked);
+      expect(exec).toHaveBeenCalledTimes(2);
+    }
+  });
+});
+
+describe("earlier root lookups", () => {
+  const c = target(3);
+  const old = target(4).bid;
+  const other = target(5).bid;
+  const current = [a, b, c].map(({ sid, bid }) => ({
+    sid, bid, emptyProgram: true,
+    view: { session_id: sid, revision: 1, windows: [{ window_id: windowId, layers: [{ blocks: [{ block_id: bid }] }] }] },
+  }));
+  const confirmed = (query: string) => ({ query, status: "not_found", reason: 'no open block has ID "' + query + '"' });
+  const control = ({ sid, bid }: typeof a) => ({ query: bid, status: "resolved", target: { kind: "session", session_id: sid } });
+  const results = [confirmed(old), confirmed(other), control(a), control(b)];
+  const requested = [{ ...a, history: [old] }, { ...b, history: [other] }, c];
+  function read(answers: unknown, replies: unknown[] = current, targets = requested) {
+    const raw = JSON.stringify({ version: 1, rows: replies, results: answers });
+    return batchStatus(createRexCli(binary, server, () => raw), targets);
+  }
+
+  it("uses two live controls in order and excludes only a project with an unconfirmed root", () => {
+    expect(read(results).size).toBe(3);
+    for (const answer of [{ ...confirmed(old), status: "ambiguous" }, { ...control(c), query: old },
+      { ...confirmed(old), reason: "invalid selector" }, { ...confirmed(old), target: control(a).target }]) {
+      expect([...read([answer, ...results.slice(1)]).keys()]).toEqual([b.sid, c.sid]);
+    }
+    // Both earlier manifests here belong to the same project.
+    const mixed = [{ ...a, history: [old, other] }, b, c];
+    expect(read([confirmed(old), { ...control(c), query: other }, control(a), control(b)], current, mixed).has(a.sid)).toBe(false);
+  });
+
+  it("does not accept every block as missing or a result confined to one session", () => {
+    for (const controls of [[confirmed(a.bid), confirmed(b.bid)], [control(a), confirmed(b.bid)],
+      [control(a), control({ ...b, sid: a.sid })], [control(a), { ...control(b), target: { kind: "block", session_id: b.sid } }]]) {
+      expect([...read([confirmed(old), confirmed(other), ...controls]).keys()]).toEqual([c.sid]);
+    }
+    expect(read(results, [current[0]!, absent, { ...c, absent: true }]).has(a.sid)).toBe(false);
+    expect(read(results).size).toBe(3);
+  });
+
+  it("discards the batch on attribution errors, including query mismatches at the same position", () => {
+    for (const bad of [[], {}, [null, ...results.slice(1)], [...results].reverse(), results.slice(1),
+      [confirmed(old), confirmed(other), confirmed(a.bid), control(c)],
+      [...results, confirmed(other)], [confirmed(other), ...results.slice(1)], [confirmed(target(9).bid), ...results.slice(1)]]) {
+      expect(read(bad).size).toBe(0);
+    }
+  });
+
+  it("requires an explicit empty result when the lookup is absent or unavailable", () => {
+    for (const answers of [undefined, results, { unknown: true }]) {
+      const raw = { version: 1, rows: current, results: answers };
+      expect(batchStatus(createRexCli(binary, server, () => JSON.stringify(raw)), [a, b, c]).size).toBe(0);
+      const unavailable = { ...raw, unavailable: true };
+      expect(batchStatus(createRexCli(binary, server, () => JSON.stringify(unavailable)), requested).size).toBe(0);
+    }
+    const empty = { version: 1, rows: current, results: {}, unavailable: true };
+    expect([...batchStatus(createRexCli(binary, server, () => JSON.stringify(empty)), requested).keys()]).toEqual([c.sid]);
+  });
+
+  it("never uses a missing answer for a block present in a verified view", () => {
+    const contradicted = [{ ...a, history: [c.bid] }, b, c];
+    expect(read([confirmed(c.bid), control(a), control(b)], current, contradicted).has(a.sid)).toBe(false);
+  });
+
+  it("sends at most 128 distinct canonical block queries, with no association data or duplicates on the wire", () => {
+    const exec = vi.fn<RexExec>(() => "{}");
+    const cli = createRexCli(binary, server, exec);
+    const ids = Array.from({ length: 128 }, (_, i) => target(i + 10).bid);
+    batchStatus(cli, [{ ...a, history: ids }, { ...b, history: [ids[0]!] }]);
+    expect(JSON.parse(String(exec.mock.calls[0]![2]?.input))).toEqual({ rows, queries: ids });
+    for (const bad of [[...ids, other], ["block:" + "0".repeat(36)], ["bogus"]]) {
+      batchStatus(cli, [{ ...a, history: bad }, b]);
+    }
+    expect(exec).toHaveBeenCalledTimes(1);
+  });
+});

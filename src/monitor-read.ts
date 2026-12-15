@@ -22,5 +22,5 @@ export async function writeMonitorRead(env: NodeJS.ProcessEnv = process.env): Pr
   const { readAllStatuses, seedRexBinaryPath } = await import("./status.js");
   const rexBinary = env[MONITOR_REX_BINARY_ENV];
   if (rexBinary) seedRexBinaryPath(rexBinary);
-  process.stdout.write(JSON.stringify(readAllStatuses(MONITOR_READ_OPTIONS)));
+  process.stdout.write(JSON.stringify(readAllStatuses({ ...MONITOR_READ_OPTIONS, batch: true })));
 }

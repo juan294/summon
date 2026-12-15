@@ -55,7 +55,7 @@ export function reconcileStoppedLaunch(projectName: string, record: WorkspaceSta
   const gen = record.launchId;
   if (state.state !== "stopped" || !gen || unverified > 0) return { kind: "current", record };
   const confirmedGone = state.reason === SESSION_GONE;
-  if (!needsReconciliation(record, () => removableLaunchFiles(projectName, record, gen, confirmedGone))) return { kind: "current", record };
+  if (!needsReconciliation(projectName, record, confirmedGone)) return { kind: "current", record };
   const notice = endRexLaunch(projectName, record, { confirmedGone });
   if (notice) notices.push(notice);
   const latest = readStatusRecord(projectName) ?? record;
@@ -75,10 +75,10 @@ function removableLaunchFiles(project: string, record: WorkspaceStatus, launchId
 }
 
 /** Rule 1 of the reconciliation: no `endedAt` yet, or `endedAt` with removable per-launch files left behind (the set is built only then). */
-function needsReconciliation(record: WorkspaceStatus, files: () => LaunchFileSet): boolean {
+export function needsReconciliation(project: string, record: WorkspaceStatus, confirmedGone: boolean): boolean {
   if (!record.launchId) return false;
   if (!record.endedAt) return true;
-  return launchFileList(files()).some((file) => existsSync(file));
+  return launchFileList(removableLaunchFiles(project, record, record.launchId, confirmedGone)).some((file) => existsSync(file));
 }
 
 export interface EndLaunchOptions {
