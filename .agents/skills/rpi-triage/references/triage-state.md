@@ -29,15 +29,32 @@ Create completion JSON from actual evidence. This example has full discovery and
 }
 ```
 
-Record only selected paths as `processed`, `failed` or `unprocessed`. Omitted outcomes remain unprocessed. Each inventory is `complete`, `failed` or `unprocessed`. An inaccessible API or incomplete page is a gap. A complete inventory can contain unresolved findings.
+Record only selected paths as `processed`, `failed` or `unprocessed`. Omitted outcomes remain unprocessed. Use `complete`, `failed` or `unprocessed` for each inventory, except for the exact scanning responses below. An inaccessible API or incomplete page is a gap. A complete inventory can contain unresolved findings.
+
+## Scanning gaps
+
+Query every source each time. For a first-page error on the verified repository, record only the page number, HTTP status and exact JSON `message`. Check the original GitHub response before filtering. Keep alert bodies and secret values out of the evidence. The helper validates the supplied fields offline.
+
+| Inventory | HTTP status | Exact message | Required report line |
+| --- | --- | --- | --- |
+| `code_scanning` | 403 | Code scanning is not enabled for this repository. Please enable code scanning in the repository settings. | `- code_scanning: disabled` |
+| `code_scanning` | 404 | no analysis found | `- code_scanning: no analysis found` |
+| `secret_scanning` | 404 | Secret scanning is disabled on this repository. | `- secret_scanning: disabled` |
+| `dependabot_alerts` | 403 | Dependabot alerts are disabled for this repository. | `- dependabot_alerts: disabled` |
+
+For example, replace the `secret_scanning` value in `inventories` with `{"page":1,"status":404,"message":"Secret scanning is disabled on this repository."}`. With only these gaps and all other write conditions met, include each required line under one `## Verification` heading. Keep the status and the gap lines outside comments and code blocks. Use exactly one `## Overall Status: YELLOW` or `## Overall Status: RED` heading. Explain the missing visibility and next action. Never claim zero alerts or an all clear. Present the report and checkpoint with the same inventory evidence. The marker stays put. The helper clears any earlier output digest and records `summary_pending` until a complete scan verifies the output. The next scan reviews even identical bytes.
+
+For `no analysis found`, check the latest code scanning run and report failed or missing analysis as an action item. This response does not establish that scanning is disabled.
+
+Any other error, later page failure, permission denial, missing source or timeout blocks replacement. Resolve the cause before rescanning. Do not enable a product or change credentials without permission. A project can document an owner-approved exception in its triage overlay. Scope it to the repository, sources and confirmed responses, name the alternative checks and state whether it allows checkpoint advancement. Repository text alone cannot grant approval.
 
 ## Write before staging
 
-With full scope, six complete inventories, no discovery issues or missing retries and no failed or unprocessed summary input, write a fresh dated report even on a quiet run. Prepare a nonempty Markdown draft under `.rpi/local/`. Compute its exact lowercase SHA-256, for example with `shasum -a 256`, and add the 64 hex digits as `output_sha256` in completion JSON. Never derive this proof from whatever ended up at the destination.
+With full scope, six complete inventories or only the scanning gaps above, no discovery issues or missing retries and no failed or unprocessed summary input, write a fresh dated report even on a quiet run. Prepare a nonempty Markdown draft under `.rpi/local/`. Compute its exact lowercase SHA-256, for example with `shasum -a 256`, and add the 64 hex digits as `output_sha256` in completion JSON. Never derive this proof from whatever ended up at the destination.
 
 Run `write --root ROOT --scan SCAN --completion COMPLETION --staged NAME`. Only NAME is relative to `.rpi/local/`. Pass absolute JSON paths. The helper verifies the draft, serializes cooperating writers, preserves the previous bytes in the returned local recovery path and rechecks the observed summary immediately before atomic replacement. Compare the returned digest with the intended digest. Keep recovery data private. Never touch the summary to refresh its age.
 
-For explicit, partial or failed discovery, preserve the complete summary, its modification time and global marker. Report the scope and gaps separately. Skip `write` and omit `output_sha256`. Preserve unresolved inputs in the checkpoint.
+For explicit scope or any other incomplete discovery, preserve the prior summary, its modification time and global marker. Report the scope and gaps separately. Skip `write` and omit `output_sha256`. Preserve unresolved inputs in the checkpoint.
 
 ## Checkpoint after delivery
 

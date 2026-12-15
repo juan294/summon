@@ -29,7 +29,7 @@ gh api --paginate 'repos/{owner}/{repo}/pulls?state=open&per_page=100' --jq '{co
 
 Check each exit and every page through the last. Count pages, raw rows and unique items per source. Deduplicate by repository, source and number, retaining the current head for PRs. Reconcile conflicting duplicates or partial data before marking complete. Check the 31st dependency PR when present. For each matching number, use `gh pr view NUMBER --json number,title,headRefName,headRefOid,mergeable,mergeStateStatus,statusCheckRollup,labels` and verify the same head. Never rely on the first page or a default list limit.
 
-Show inventory counts before processing. A failed, disabled or unavailable query, including a 403 or 404, is a discovery gap and an action item. Report gaps in logs, error tracking and audits too. Set status at least YELLOW. Never infer absence of vulnerabilities from missing visibility.
+Show inventory counts before processing. A failed, disabled or unavailable query is a discovery gap and an action item. On an alert API error, check the page, HTTP status and JSON message against the [documented responses](references/triage-state.md#scanning-gaps). Never classify by status alone. Report gaps in logs, error tracking and audits too. Set status at least YELLOW. Never infer absence of vulnerabilities from missing visibility.
 
 Only a complete full scan with zero selections, gaps, retries, failures, open alerts, dependency PRs and unresolved carried IDs permits “all clear”. In that case skip analysis and fixes, then complete reporting and checkpointing below.
 
@@ -54,7 +54,7 @@ Brief the user with new, changed, retryable and owner-blocked decisions first. G
 
 ## Write the report before staging
 
-Follow the checkpoint contract. A complete quiet scan still writes a fresh local `docs/agents/triage-report.md` with today's date, zero newly processed reports and every carried item. Use the helper's staged `write`, even for identical bytes. On partial or failed discovery, a missing retry or a failed summary input, preserve the last complete report and its age. Present the limited result separately.
+Follow the checkpoint contract. A complete quiet scan still writes a fresh local `docs/agents/triage-report.md` with today's date, zero newly processed reports and every carried item. Use the helper's staged `write`, even for identical bytes. A confirmed scanning gap permits a fresh report only under the checkpoint contract. Name each gap, keep the status YELLOW or RED and leave the last complete checkpoint unchanged. On any other partial or failed discovery, a missing retry or a failed summary input, preserve the previous report and its age. Present the limited result separately.
 
 Use the following structure with actual counts and one overall status. Put decisions first. Record every reviewed report, alert and PR and its disposition once. Include verified results, failures, tests, outstanding approvals and next actions. Keep completed work distinct from pending delivery and publication.
 

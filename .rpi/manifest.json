@@ -1642,7 +1642,7 @@
         "harness": "codex",
         "sha256": "f4710c2c7f104b3e1826c5442eab4cd81055f89339d0a4ad433c319a590b46e7"
       },
-      "base_hash": "12263deca541fb5f3adbebe53aa7ffad66dbcc7a136eafd30d403f9853aa3a61",
+      "base_hash": "b597a5bc862d89b5bac4c00db8ed54975ed6fb72fa4ba48d24bd42162397e604",
       "component_id": "skill:rpi-triage",
       "consumers": [
         "codex"
@@ -1651,15 +1651,15 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "authored_sha256": "5a642c3e0f5405f7b6ee735c96d681006ac6b28597c3f529ab0a507b098a6989",
+        "authored_sha256": "57dff18a3ae62572cc0d5660bf38fc47162a29443773302600ba71f00635f745",
         "authority_sha256": "fec8ec329b409bd243c1a95418c6a097435fe555781c9eec431016669c62c6e3",
         "fragment_sha256": "8074830f9651d98669da6b729054633b6abe8dea45535cb4f8af790d4cef2e7f",
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
         "overlay_version": 2,
-        "procedure_sha256": "c9840619dc9d6a8d60beef93acd3e289ce2a6939f6faa71d2a2fcda8750606ec",
-        "rendered_sha256": "12263deca541fb5f3adbebe53aa7ffad66dbcc7a136eafd30d403f9853aa3a61",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "procedure_sha256": "f55021954ca4ea9c097d9cd698f62de5ca6abf1f15904b78ca7c9432d41d89bf",
+        "rendered_sha256": "b597a5bc862d89b5bac4c00db8ed54975ed6fb72fa4ba48d24bd42162397e604",
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "clean"
     },
@@ -1710,7 +1710,7 @@
         "harness": "codex",
         "sha256": "f4710c2c7f104b3e1826c5442eab4cd81055f89339d0a4ad433c319a590b46e7"
       },
-      "base_hash": "42ca0365cf94ce0cd9880c0253bada923347d184fe09974f95f74c329c1ec1f1",
+      "base_hash": "c44d62aa226e7904a20381d130ad160c4d4d25e2e376f736b3fabcffe95a54fa",
       "component_id": "skill:rpi-triage",
       "consumers": [
         "codex"
@@ -1719,10 +1719,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
-        "rendered_sha256": "42ca0365cf94ce0cd9880c0253bada923347d184fe09974f95f74c329c1ec1f1",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
+        "rendered_sha256": "c44d62aa226e7904a20381d130ad160c4d4d25e2e376f736b3fabcffe95a54fa",
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "clean"
     },
@@ -1731,7 +1731,7 @@
         "harness": "codex",
         "sha256": "f4710c2c7f104b3e1826c5442eab4cd81055f89339d0a4ad433c319a590b46e7"
       },
-      "base_hash": "38f2c2e4354748b5f635a9c773e2af4ab35ba56a497d9a4099191c7e9d793c90",
+      "base_hash": "bb235d15e952132795fbcc2ae2d9bba5eed943c7dde38db5d7703994ab017ebd",
       "component_id": "skill:rpi-triage",
       "consumers": [
         "codex"
@@ -1740,10 +1740,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
-        "rendered_sha256": "38f2c2e4354748b5f635a9c773e2af4ab35ba56a497d9a4099191c7e9d793c90",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
+        "rendered_sha256": "bb235d15e952132795fbcc2ae2d9bba5eed943c7dde38db5d7703994ab017ebd",
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "clean"
     },
@@ -2156,10 +2156,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
         "rendered_sha256": "443197febb82bb4dc340958bf06e82fcc70dac82fcd0450120362f230fc66368",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "entry-owned"
     },
@@ -2183,10 +2183,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
         "rendered_sha256": "ab22c3e927f5185c036f149f6f533fd08cf37e1989d1ec8db0ee217356270922",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "entry-owned"
     },
@@ -2210,10 +2210,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
         "rendered_sha256": "57ff3f6102f7011ee71fd2285405dea2f44e685af9cfc07c6ab209586587405c",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "entry-owned"
     },
@@ -2237,10 +2237,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
         "rendered_sha256": "101226d16357512617b7f5b11a98686a5f83dcbda70e294904efb0f1ac69bbbe",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "entry-owned"
     },
@@ -2264,10 +2264,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
         "rendered_sha256": "c119ce4f91f437c6829b81123d2b245f6d912a81c3f73ab4a2dc2c222ce63fa1",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "entry-owned"
     },
@@ -2291,10 +2291,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
         "rendered_sha256": "a02de20d615fea28cc4be46800755b4ed0bc4899f13a1ba847be4b01ca18283b",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "entry-owned"
     },
@@ -2318,10 +2318,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
         "rendered_sha256": "8ca90edc265e92e7b6b5de5fee68a3b1e2cd2b7765142cc9d8a427c635c2d588",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "entry-owned"
     },
@@ -2345,10 +2345,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
         "rendered_sha256": "4dbfc989421270a35161a9c9f28b3ffa041f6cc242c07949c4c42481ff5257dc",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "entry-owned"
     },
@@ -2372,10 +2372,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
         "rendered_sha256": "6345ed00b010914b252aa84c2d1af3bd2efff3c743b2338e3efec1acdc7c9f9a",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "entry-owned"
     },
@@ -2399,10 +2399,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
         "rendered_sha256": "529596bcd5799f34a790283a882ea48a0e994444f33c163a91f7974639254e49",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "entry-owned"
     },
@@ -2434,10 +2434,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
         "rendered_sha256": "518388ccaf32cdccc3dd7d962e7d3cde7a21729662aa0baaad307f7b4747cd41",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "entry-owned"
     },
@@ -3610,7 +3610,7 @@
         "harness": "claude",
         "sha256": "bb6160eda79372660a247b14d7d2e3cb467fda5c0f67c3004e7efe1ef435cf38"
       },
-      "base_hash": "1e88448a87f33f884c807f87817bdf44640cc3ef719c3db0d5bd62b2e069d0c2",
+      "base_hash": "6697c7dee581710bbd852567323c5c66dff7db9eea73c87853bcd6c0495b2ced",
       "component_id": "skill:rpi-triage",
       "consumers": [
         "claude"
@@ -3619,15 +3619,15 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "authored_sha256": "5a642c3e0f5405f7b6ee735c96d681006ac6b28597c3f529ab0a507b098a6989",
+        "authored_sha256": "57dff18a3ae62572cc0d5660bf38fc47162a29443773302600ba71f00635f745",
         "authority_sha256": "fec8ec329b409bd243c1a95418c6a097435fe555781c9eec431016669c62c6e3",
         "fragment_sha256": "8074830f9651d98669da6b729054633b6abe8dea45535cb4f8af790d4cef2e7f",
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
         "overlay_version": 2,
-        "procedure_sha256": "c9840619dc9d6a8d60beef93acd3e289ce2a6939f6faa71d2a2fcda8750606ec",
-        "rendered_sha256": "1e88448a87f33f884c807f87817bdf44640cc3ef719c3db0d5bd62b2e069d0c2",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "procedure_sha256": "f55021954ca4ea9c097d9cd698f62de5ca6abf1f15904b78ca7c9432d41d89bf",
+        "rendered_sha256": "6697c7dee581710bbd852567323c5c66dff7db9eea73c87853bcd6c0495b2ced",
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "clean"
     },
@@ -3657,7 +3657,7 @@
         "harness": "claude",
         "sha256": "bb6160eda79372660a247b14d7d2e3cb467fda5c0f67c3004e7efe1ef435cf38"
       },
-      "base_hash": "42ca0365cf94ce0cd9880c0253bada923347d184fe09974f95f74c329c1ec1f1",
+      "base_hash": "c44d62aa226e7904a20381d130ad160c4d4d25e2e376f736b3fabcffe95a54fa",
       "component_id": "skill:rpi-triage",
       "consumers": [
         "claude"
@@ -3666,10 +3666,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
-        "rendered_sha256": "42ca0365cf94ce0cd9880c0253bada923347d184fe09974f95f74c329c1ec1f1",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
+        "rendered_sha256": "c44d62aa226e7904a20381d130ad160c4d4d25e2e376f736b3fabcffe95a54fa",
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "clean"
     },
@@ -3678,7 +3678,7 @@
         "harness": "claude",
         "sha256": "bb6160eda79372660a247b14d7d2e3cb467fda5c0f67c3004e7efe1ef435cf38"
       },
-      "base_hash": "38f2c2e4354748b5f635a9c773e2af4ab35ba56a497d9a4099191c7e9d793c90",
+      "base_hash": "bb235d15e952132795fbcc2ae2d9bba5eed943c7dde38db5d7703994ab017ebd",
       "component_id": "skill:rpi-triage",
       "consumers": [
         "claude"
@@ -3687,10 +3687,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
-        "rendered_sha256": "38f2c2e4354748b5f635a9c773e2af4ab35ba56a497d9a4099191c7e9d793c90",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
+        "rendered_sha256": "bb235d15e952132795fbcc2ae2d9bba5eed943c7dde38db5d7703994ab017ebd",
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "clean"
     },
@@ -3902,10 +3902,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
         "rendered_sha256": "97be956a74dbdad81681a1f19d054f9411209667c5faf93d7fe564e80d70a4dd",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "entry-owned"
     },
@@ -4023,7 +4023,7 @@
         "harness": "claude",
         "sha256": "bb6160eda79372660a247b14d7d2e3cb467fda5c0f67c3004e7efe1ef435cf38"
       },
-      "base_hash": "b2cd476c5d42fe33c3de570b045cc92a4120c3ec393f9644fa646ec59f9c9824",
+      "base_hash": "c0a77e10dc1146d9cece317ec5065bf486c89749035ff8db23482c6665aaba91",
       "component_id": "resource:distribution-manifest",
       "consumers": [
         "claude",
@@ -4033,10 +4033,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
-        "rendered_sha256": "b2cd476c5d42fe33c3de570b045cc92a4120c3ec393f9644fa646ec59f9c9824",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
+        "rendered_sha256": "c0a77e10dc1146d9cece317ec5065bf486c89749035ff8db23482c6665aaba91",
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "clean"
     },
@@ -4353,7 +4353,7 @@
         "harness": "claude",
         "sha256": "bb6160eda79372660a247b14d7d2e3cb467fda5c0f67c3004e7efe1ef435cf38"
       },
-      "base_hash": "052f6e23bf7fc60378f3fa5038291bad11e9380b1b479fc45dd03d57826a9928",
+      "base_hash": "15fc32cb9df6f858da51e580c3fd97cbd83042afb55ba1b1a2b6b0e91be29cf6",
       "component_id": "resource:policy-engine",
       "consumers": [
         "claude",
@@ -4363,10 +4363,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "01fe914ddf1bdba22abb13ae9ebdcfefa17a0c3297c15549b4cb0fcfe54bb428",
-        "rendered_sha256": "052f6e23bf7fc60378f3fa5038291bad11e9380b1b479fc45dd03d57826a9928",
-        "revision": "475f95aebe9a724c78cf2d9e00206b84577316dd",
-        "version": "2.1.0"
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
+        "rendered_sha256": "15fc32cb9df6f858da51e580c3fd97cbd83042afb55ba1b1a2b6b0e91be29cf6",
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "clean"
     },
@@ -4375,7 +4375,7 @@
         "harness": "claude",
         "sha256": "bb6160eda79372660a247b14d7d2e3cb467fda5c0f67c3004e7efe1ef435cf38"
       },
-      "base_hash": "b12d4f885fb3801e692c3264e03132af316bacab287e3026abe321ab146de0b0",
+      "base_hash": "606b2e993e0317cf5684b7a608c391120cdd865f984bbd7a8a5a77d9c5b6b255",
       "component_id": "resource:prepush-gate",
       "consumers": [
         "claude",
@@ -4385,10 +4385,10 @@
       "ownership": "cc-rpi",
       "root_id": "project",
       "source": {
-        "manifest_sha256": "01fe914ddf1bdba22abb13ae9ebdcfefa17a0c3297c15549b4cb0fcfe54bb428",
-        "rendered_sha256": "b12d4f885fb3801e692c3264e03132af316bacab287e3026abe321ab146de0b0",
-        "revision": "475f95aebe9a724c78cf2d9e00206b84577316dd",
-        "version": "2.1.0"
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
+        "rendered_sha256": "606b2e993e0317cf5684b7a608c391120cdd865f984bbd7a8a5a77d9c5b6b255",
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       },
       "status": "clean"
     },
@@ -4524,9 +4524,9 @@
       ],
       "route": "direct",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       }
     },
     "codex": {
@@ -4542,9 +4542,9 @@
       ],
       "route": "direct",
       "source": {
-        "manifest_sha256": "3fa6d84b3fd54a99f1da4a78af199a63cc10c2229d8c56bce2d5ef60172bb54a",
-        "revision": "36403548073f8e0cf95d50a7848290fcca144f97",
-        "version": "3.0.0"
+        "manifest_sha256": "783564937eb906c2b5cfa4601b1bf9aabc373aee1531907daf6f79831994eda1",
+        "revision": "e0d2fe86e491e128d0141a611a86f627f00dd754",
+        "version": "3.0.1"
       }
     }
   },

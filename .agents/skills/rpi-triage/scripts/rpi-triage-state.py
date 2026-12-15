@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import stat
 import sys
@@ -18,6 +19,14 @@ import time
 
 INVENTORIES = ('reports', 'agent_failures', 'code_scanning', 'dependabot_alerts',
                'secret_scanning', 'dependency_prs')
+# Only an exact first-page product response can explain a missing inventory.
+# Never apply this table to checkpoint advancement.
+SCAN_GAPS = {
+    ('code_scanning', 403, 'Code scanning is not enabled for this repository. Please enable code scanning in the repository settings.'): 'disabled',
+    ('code_scanning', 404, 'no analysis found'): 'no analysis found',
+    ('secret_scanning', 404, 'Secret scanning is disabled on this repository.'): 'disabled',
+    ('dependabot_alerts', 403, 'Dependabot alerts are disabled for this repository.'): 'disabled',
+}
 DISPOSITIONS = {'processed', 'failed', 'unprocessed'}
 SUMMARY = 'triage-report.md'
 OMITTED = object()
@@ -51,7 +60,7 @@ def load_state(root):
     value = json.loads(raw) if raw is not None else {'schema_version': 1, 'root': str(root), 'checkpoint_ns': 0, 'records': {}}
     if (not isinstance(value, dict) or value.get('schema_version') != 1 or value.get('root') != str(root)
             or type(value.get('checkpoint_ns')) is not int or value['checkpoint_ns'] < 0
-            or not isinstance(value.get('records'), dict)):
+            or type(value.get('summary_pending', False)) is not bool or not isinstance(value.get('records'), dict)):
         raise ValueError('invalid or differently bound triage state')
     if 'output_sha256' in value and not valid_digest(value['output_sha256']):
         raise ValueError('invalid output_sha256 in ' + str(path))
@@ -129,7 +138,7 @@ def scan(root, only=None, now_ns=None):
             inventory[name] = snapshot(bound(reports, name))[1]
         except (OSError, ValueError):
             issues.append({'path': name, 'reason': 'report unavailable, redirected or changed during discovery'})
-    had_summary = 'output_sha256' in state or SUMMARY in state['records']
+    had_summary = 'output_sha256' in state or SUMMARY in state['records'] or state.get('summary_pending')
     if only is None and had_summary and SUMMARY not in names:
         issues.append({'path': SUMMARY, 'reason': 'previous summary missing, reconcile carried items before replacing it'})
     selected = [name for name, item in inventory.items() if only is not None or needs_review(state, name, item)]
@@ -172,6 +181,38 @@ def writer_lock(root):
                 lock.unlink()
 
 
+def report_gaps(inventories):
+    gaps = []
+    for source, response in inventories.items():
+        if response == 'complete':
+            continue
+        if (isinstance(response, dict) and response.keys() == {'page', 'status', 'message'}
+                and type(response['page']) is int and response['page'] == 1
+                and type(response['status']) is int and isinstance(response['message'], str)):
+            reason = SCAN_GAPS.get((source, response['status'], response['message']))
+            if reason:
+                gaps.append(f'- {source}: {reason}')
+                continue
+        raise ValueError(f'incomplete inventory {source}: check access, pagination and the original response')
+    return gaps
+
+
+def report_lines(data):
+    """Match disclosures in report text, excluding comments and fenced examples."""
+    fence = None
+    for line in re.sub(r'<!--.*?(?:-->|\Z)', '', data.decode('utf-8'), flags=re.DOTALL).splitlines():
+        if fence:
+            marker = line.strip()
+            if marker.startswith(fence) and not marker.strip(fence[0]):
+                fence = None
+            continue
+        opening = re.match(r' {0,3}(`{3,}|~{3,})', line)
+        if opening:
+            fence = opening.group(1)
+            continue
+        yield re.sub(r'^ {1,3}(?=#)', '', line)
+
+
 def completion(root, observation, outcomes, inventories):
     state, state_hash = load_state(root)
     if (not isinstance(observation, dict) or observation.get('schema_version') != 1
@@ -203,9 +244,9 @@ def completion(root, observation, outcomes, inventories):
             records[name] = {'sha256': item['sha256'], 'mtime_ns': item['mtime_ns'], 'disposition': disposition}
     if selected != expected:
         raise ValueError('selected reports do not match the scan inventory, rescan')
-    complete = (observation['full_scope'] and not observation['issues'] and not observation['missing_retry']
-                and set(inventories) == set(INVENTORIES) and all(value == 'complete' for value in inventories.values()))
-    return {**state, 'records': records}, complete
+    full = (observation['full_scope'] and not observation['issues'] and not observation['missing_retry']
+            and set(inventories) == set(INVENTORIES))
+    return {**state, 'records': records}, full
 
 
 def verify_output(path, expected):
@@ -214,18 +255,34 @@ def verify_output(path, expected):
 
 
 def write_report(root, observation, outcomes, inventories, staged, output_sha256):
-    """Replace the complete report before presentation. Checkpoint its digest separately afterward."""
+    """Install a full-scope report. A visible gap never advances the checkpoint."""
     root = project_root(root)
     with writer_lock(root) as local:
-        state, complete = completion(root, observation, outcomes, inventories)
-        if not complete:
+        state, full = completion(root, observation, outcomes, inventories)
+        if not full:
             raise ValueError('only complete full-scope discovery can replace ' + SUMMARY)
+        gaps = report_gaps(inventories)
         if state['records'].get(SUMMARY, {}).get('disposition', 'processed') != 'processed':
             raise ValueError('resolve the input retry before replacing ' + SUMMARY)
         stage = bound(local, staged)
         data, draft = snapshot(stage)
         if not data.strip() or stage.suffix != '.md' or draft['sha256'] != output_sha256:
             raise ValueError('empty or mismatched output_sha256 for ' + str(stage))
+
+        if gaps:
+            lines = list(report_lines(data))
+            statuses = [line for line in lines if line.startswith('## Overall Status:')]
+            if statuses not in (['## Overall Status: YELLOW'], ['## Overall Status: RED']):
+                raise ValueError('scanning gaps require one YELLOW or RED status')
+            if lines.count('## Verification') != 1:
+                raise ValueError('scanning gaps require one Verification section')
+            missing = set(gaps)
+            for line in lines[lines.index('## Verification') + 1:]:
+                if line.startswith(('# ', '## ')):
+                    break
+                missing.discard(line)
+            if missing:
+                raise ValueError('missing scanning gaps under Verification: ' + ', '.join(sorted(missing)))
 
         report = bound(root, 'docs/agents/' + SUMMARY)
         previous = observation['inventory'].get(SUMMARY)
@@ -255,12 +312,17 @@ def checkpoint(root, observation, outcomes, inventories, reported=False, output_
     if type(reported) is not bool:
         raise ValueError('invalid reporting status')
     with writer_lock(root):
-        state, complete = completion(root, observation, outcomes, inventories)
-        advanced = complete and reported
+        state, full = completion(root, observation, outcomes, inventories)
+        advanced = full and reported and all(value == 'complete' for value in inventories.values())
         if output_sha256 is not OMITTED:
             verify_output(bound(root, 'docs/agents/' + SUMMARY), output_sha256)
             if advanced and state['records'].get(SUMMARY, {}).get('disposition', 'processed') == 'processed':
                 state['output_sha256'] = output_sha256
+                state.pop('summary_pending', None)
+            elif full and reported:
+                # A gap report may repeat earlier verified bytes. Keep missing-report detection too.
+                state.pop('output_sha256', None)
+                state['summary_pending'] = True
         destination = bound(root, '.rpi/local/triage-state.json')
         marker = bound(root, 'docs/agents/.last-triage')
         if marker.exists() and not marker.is_file():
