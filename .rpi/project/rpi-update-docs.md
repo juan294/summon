@@ -1,4 +1,4 @@
-<!-- rpi-overlay: skill=rpi-update-docs; written-against=b1bd71232ee3 -->
+<!-- rpi-overlay: skill=rpi-update-docs; written-against=v2-9c1215949536885225a3f74f760bba48fd358e402eafe32856e51b9756ceee7f -->
 # Project overlay for rpi-update-docs
 
 ## Procedure
