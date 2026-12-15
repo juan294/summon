@@ -144,17 +144,9 @@ A new remote action needs authorization after the complete local gates pass.
 
 ## Context Management
 
-- Each RPI phase should be its own conversation.
-  Preserve their acceptance boundaries unless the user explicitly authorizes
-  continuation; a continuation instruction does not remove verification.
-- Use `/clear` between unrelated tasks.
-  Use `/compact` when context is heavy but the task continues.
-- Handoffs record objective, approved scope, base/current commit and worktree,
-  findings, decisions, check evidence and tested identity, deviations, risks and
-  next phase. On resume, verify actual files, refs and evidence validity before
-  relying on the handoff; compaction never grants new authority.
-- Subagents are context control mechanisms --
-  they search/read in their window and return only distilled results.
+- Preserve phase gates. Explicit continuation still requires verification. Reset context between unrelated tasks.
+- Keep the handoff in the current record. Include objective, approval, worktree, base and tip, owners, decisions, findings, proof and tested identity, deviations, risks and next step. On resume or compaction recheck files, refs, permissions and evidence before acting.
+
 - Research and planning happen against the integration branch.
   Implementation happens in worktrees or temporary branches.
 
@@ -225,7 +217,7 @@ only for unchanged tested inputs, never as a substitute for an invalidated gate.
 ## Conditional rule access
 
 Before acting on a matching task/path, read the installed rule body below.
-The installation manifest records the selected components and exact mappings.
+The installation manifest records selected components and destinations. Use this table for tasks and installed rule frontmatter for paths.
 This root map applies even when a session starts at the repository root and
 later edits a nested directory; it is an instruction contract, not a native
 Codex glob loader. Sessions started inside a subproject also read their actual

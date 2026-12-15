@@ -33,7 +33,7 @@ sys.dont_write_bytecode = True
 
 ZERO = re.compile(r'0+')
 # A version tag, as the pre-action hook (rpi-policy.py) defines it; a test keeps the two patterns identical. Three shapes: v1, v1.0,
-# V3.0.0-rc.1 (a v and numbers); 2.0, 1.2.3 (numbers with at least one dot); release-v1, release-1.0.0 (a word and one of those).
+# V9.8.7-rc.1 (a v and numbers); 2.0, 1.2.3 (numbers with at least one dot); release-v1, release-1.0.0 (a word and one of those).
 # A bare number or word-number (1, issue-42, fix-123, feature-2, release-1) is a branch name, not a version. Every quantifier is
 # possessive and the suffix cannot start with a digit or a dot, so matching is linear: nothing backtracks.
 VERSION_TAG = re.compile(r'(?:[A-Za-z][A-Za-z0-9]*+[-_])?(?:[vV]\d++(?:\.\d++)*+|\d++(?:\.\d++)++)(?:[-+_A-Za-z][-+._0-9A-Za-z]*+)?')

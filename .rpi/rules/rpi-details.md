@@ -6,17 +6,9 @@ description: RPI workflow details -- phase rules, pre-release sequence, implemen
 
 ## Context Management
 
-- Each RPI phase should be its own conversation.
-  Preserve their acceptance boundaries unless the user explicitly authorizes
-  continuation; a continuation instruction does not remove verification.
-- Use `/clear` between unrelated tasks.
-  Use `/compact` when context is heavy but the task continues.
-- Handoffs record objective, approved scope, base/current commit and worktree,
-  findings, decisions, check evidence and tested identity, deviations, risks and
-  next phase. On resume, verify actual files, refs and evidence validity before
-  relying on the handoff; compaction never grants new authority.
-- Subagents are context control mechanisms --
-  they search/read in their window and return only distilled results.
+- Preserve phase gates. Explicit continuation still requires verification. Reset context between unrelated tasks.
+- Keep the handoff in the current record. Include objective, approval, worktree, base and tip, owners, decisions, findings, proof and tested identity, deviations, risks and next step. On resume or compaction recheck files, refs, permissions and evidence before acting.
+
 - Research and planning happen against the integration branch.
   Implementation happens in worktrees or temporary branches.
 

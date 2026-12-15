@@ -5,134 +5,54 @@ description: "gh CLI patterns, JSON field discovery, PR check interpretation, la
 
 # GitHub CLI
 
-## JSON Field Discovery
+Confirm host, account and repository. Use `gh repo list` and `gh issue list --search` to discover candidates, then verify the actual repository, branch and issue or PR number. A limited search cannot establish absence. Check each subcommand's `--help` for supported fields. Keep working branches local. A read grants no permission to mutate a target.
 
-Wrong -- guess field names:
+## PR checks
 
-```bash
-gh pr checks 42 --json conclusion  # Unknown field
-```
+For each existing PR, confirm its current head and the required checks for that event. Inspect `gh pr checks --help` before using `gh pr checks "$number" --repo "$repo" --json name,state,bucket,workflow`. Preserve the exit status and output.
 
-Right -- discover fields first:
+- Exit 8 means pending. For exit 1 distinguish a failed check from an invocation or access error. Inspect `pass`, `fail`, `pending`, `skipping` and `cancel` by workflow. A check called `review` can be required.
+- Reconcile the complete inventory with the current candidate before reporting success. Missing, skipped, cancelled or inaccessible requirements remain open. A PR check cannot stand in for a required push or tag run. See the [CLI manual](https://cli.github.com/manual/gh_pr_checks).
 
-```bash
-gh pr checks --help
-```
+## Labels
 
-## PR Check Interpretation
-
-Use the documented fields and preserve the command status:
+Use the verified `repo` and exact requested `label`. Check `gh api --help` for `--paginate --slurp`. Read every page. This Bash example only reports the lookup.
 
 ```bash
-gh pr checks 42 --json name,state,bucket,workflow
-# Or watch existing checks to completion:
-gh pr checks 42 --watch
+pages=$(gh api --paginate --slurp "repos/$repo/labels?per_page=100") &&
+jq -er --arg label "$label" '
+  if type != "array" or length == 0 or any(.[]; type != "array")
+     or any(.[][]; (.name | type) != "string" or .name == "")
+     or $label == "" then error("invalid label inventory or request")
+  elif any(.[][]; .name == $label) then "present"
+  elif any(.[][]; (.name | ascii_downcase) == ($label | ascii_downcase)) then "case conflict"
+  else "absent" end' <<<"$pages"
 ```
 
-Pending checks return exit **8**. Exit 1 can mean failed checks or another
-command error; inspect output. `bucket` distinguishes `pass`, `fail`,
-`pending`, `skipping`, and `cancel`. Do not discard a check merely because
-its name is `review`; inspect its workflow and the repository's requirements.
-An empty or incomplete check inventory is not evidence that required CI ran.
-These commands inspect existing checks; they do not authorize PR creation.
-See the [GitHub CLI manual](https://cli.github.com/manual/gh_pr_checks).
+Reuse an exact match. Resolve spelling or case conflicts before proceeding. Check non-ASCII case variants separately. Failed, truncated or incomplete discovery means unknown. Stop dependent actions and recover the missing pages or access. Only confirmed absence and explicit authorization permit creation. Read back the label before use. Process authorized issues sequentially and check what already exists before resuming after an error.
 
-## Release vs PR Flags
+## Rule 43. Projects (classic)
 
-Wrong -- --body is for pr/issue create, not release:
+For `GraphQL: Projects (classic) is being deprecated in favor of the new Projects experience, see: https://github.blog/changelog/2024-05-23-sunset-notice-projects-classic/. (repository.issue.projectCards)` or `(repository.pullRequest.projectCards)`, keep the exact failure.
+
+1. Record `gh --version`, command, endpoint, field and response without credentials. Inspect the affected command's help, for example `gh issue view --help`. A listed field cannot establish server support or prove an upgrade will help.
+2. On the same permitted target and identity, compare the failed projection with a read requesting only required fields. For example, use `gh issue view "$number" --repo "$repo" --json number,title` if those are sufficient. Never retry a mutation to diagnose it.
+3. A field-specific error with a working narrow read isolates the unsupported field. If the read omits required data, name the gap and leave it open. Check access errors against permissions and policy. Check an unavailable endpoint separately. Record unknowns where the response cannot distinguish them.
+4. Only verified client incompatibility justifies proposing a compatible update for owner approval. Do not install an upgrade during diagnosis. Confirm recovery with the original required read.
+
+## PR, merge and release authority
+
+Create or edit PRs only in an authorized release workflow for completed work. Before `gh pr create`, inspect all pages for the exact head repository, head branch and base, including closed or merged work. Reuse an existing PR and edit only when authorized. Never duplicate a PR on an uncertain result.
+
+Before `gh pr merge` inspect `gh api "repos/$repo" --jq '{allow_squash_merge,allow_merge_commit,allow_rebase_merge}'`, branch protections, current SHA and deployment effects. Use only a permitted method. For an authorized release verify the named tag's target and existing release first. `gh release create` uses `--verify-tag` and `--notes`. Reserve `--body` for PRs and issues.
+
+## Code scanning
+
+Check repository visibility, enabled security product and caller permissions before adding CodeQL or another scanner.
 
 ```bash
-gh release create v1.0.0 --body "notes"
+gh api "repos/$repo" --jq '{visibility, security_and_analysis}'
+gh api --include "repos/$repo/code-scanning/alerts"
 ```
 
-Right -- releases use --notes:
-
-```bash
-gh release create v1.0.0 --notes "notes"
-```
-
-## Label and Merge Settings
-
-Wrong -- assume labels exist and merge method is allowed:
-
-```bash
-gh issue create --label "chore" --title "Fix"  # label not found
-gh pr merge 42 --merge                         # method not allowed
-```
-
-Right -- check or create first:
-
-```bash
-gh label list && gh label create "chore" --color "ededed"
-gh api repos/{owner}/{repo} --jq '.allow_squash_merge, .allow_merge_commit'
-```
-
-When creating multiple issues, create them sequentially, not as parallel
-tool calls -- a batch of parallel `gh issue create` calls that all hit the
-same missing label fail together instead of surfacing once.
-
-## Deprecated Projects (Classic) API
-
-Wrong -- an older `gh` version queries a removed field and errors:
-
-```bash
-gh issue view 42 --json projectCards  # Projects (classic) is deprecated
-```
-
-Right -- upgrade `gh` first:
-
-```bash
-brew upgrade gh
-```
-
-## Code Scanning Availability
-
-Before adding a scanner, inspect repository visibility, the enabled security
-product, and the caller's permissions:
-
-```bash
-gh api repos/{owner}/{repo} --jq '{visibility, security_and_analysis}'
-gh api --include repos/{owner}/{repo}/code-scanning/alerts
-```
-
-A successful alerts request proves this caller can read that endpoint. A 403
-can mean missing permissions, policy restrictions, rate limits, or disabled
-code security; a 404 can hide a private resource. Neither means "enabled".
-Inspect the HTTP status, response message, and token permissions together.
-Code scanning is available for public repositories and eligible private or
-internal repositories with GitHub Code Security enabled. Do not enable a paid
-product or trigger a scanner without the owner's authorization. Read-only
-inspection of existing alerts is allowed. See [GitHub's code-scanning API](https://docs.github.com/en/rest/code-scanning/code-scanning).
-
-## Duplicate PR Prevention
-
-Apply mutation recipes only within an authorized completed release workflow.
-Working branches remain local; do not create feature PRs for implementation.
-
-Wrong -- create PR when one already exists for this branch:
-
-```bash
-gh pr create --title "feat: thing"
-```
-
-Right -- check first, edit if exists:
-
-```bash
-gh pr list --head <branch> --base <base>
-# Exists: gh pr edit <number>  |  New: gh pr create
-```
-
-## Identifier Discovery
-
-Wrong -- fabricate repo names or issue numbers:
-
-```bash
-gh issue view 42 --repo owner/MyProject
-```
-
-Right -- discover identifiers:
-
-```bash
-gh repo list owner --json name --limit 50
-gh issue list --search "bug in login"
-```
+Inspect each status and response. Success proves this caller can read the endpoint. A 403 can reflect permissions, policy, rate limits or disabled code security. A 404 can hide a private resource. Verify eligibility for public repositories or GitHub Code Security on eligible private or internal repositories. Read existing alerts within scope. Enabling a paid product or triggering a scan requires explicit approval. See [GitHub's code-scanning API](https://docs.github.com/en/rest/code-scanning/code-scanning).

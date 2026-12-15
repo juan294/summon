@@ -3,18 +3,23 @@
  * sidecar), late adoption and the other reconciling steps when the read asks for them, and the shared pre-flight of
  * the Rex workspace commands. The generic reader (status.ts) reaches it through the record port.
  */
+import { lstatSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import { launchArtifactPaths, listLaunchManifests } from "../../launch-identity.js";
+import type { LaunchManifest } from "../../launch-identity.js";
+import { batchStatus } from "./status-batch.js";
+import type { BatchObservation } from "./status-batch.js";
 import { createRexCli, discoverRex } from "./cli.js";
 import type { RexCli } from "./cli.js";
-import { NO_LIVE_PANES, programStatusOf, recordedSessionState, sessionListings } from "./status.js";
-import type { SessionListings } from "./status.js";
+import { checkRestored, SESSION_GONE, stateFromView, NO_LIVE_PANES, programStatusOf, recordedSessionState, sessionListings } from "./status.js";
+import type { ProgramStatus, RexSessionState, SessionListings } from "./status.js";
 import type { RexIdentity } from "./types.js";
-import { adoptOnce, reconcileStoppedLaunch, refreshUnverifiedPanes } from "./reconcile.js";
-import { adoptDeps, adoptionPreview, planAdoption } from "./launch.js";
+import { needsReconciliation, adoptOnce, reconcileStoppedLaunch, refreshUnverifiedPanes } from "./reconcile.js";
+import { launchLockHold, adoptDeps, adoptionPreview, closedRootNotice, planAdoption, readPaneFile } from "./launch.js";
 import { liveUptime, readStatusRecord, rexIdentityMissing, unknownRow, unverifiedMessage, unverifiedPanes } from "../../status-record.js";
-import type { WorkspaceStatus } from "../../status-record.js";
+import type { RexWorkspaceStatus, WorkspaceStatus } from "../../status-record.js";
 import type { ResolvedStatus } from "../../status.js";
-import type { NativeFailure } from "../port.js";
-import type { StatusRead } from "../port.js";
+import type { NativeFailure, StatusCandidate, StatusRead } from "../port.js";
 
 const REX_CLI_MISSING = "rex CLI not found; open the Rex app once or set REX_BIN_DIR.";
 
@@ -61,6 +66,128 @@ function rexState(read: StatusRead): RexReadState {
   return read.scratch<RexReadState>("rex", () => ({ listings: sessionListings(), adopted: new Set() }));
 }
 
+interface Candidate {
+  record: RexWorkspaceStatus;
+  manifests: LaunchManifest[];
+  receipts: string;
+  history: EarlierRoot[];
+}
+
+interface EarlierRoot {
+  launchId: string;
+  file: string;
+  bid: string;
+}
+
+/** The only history we can settle without the adoption planner is a list of
+ * block-only receipts whose roots the server later confirms are closed. */
+function earlierRoots(record: RexWorkspaceStatus, manifests: LaunchManifest[]): EarlierRoot[] | undefined {
+  const history: EarlierRoot[] = [];
+  for (const manifest of manifests) {
+    if (manifest.restarts !== undefined) return;
+    if (manifest.launchId === record.launchId) continue;
+    const root = manifest.paneOrder[0];
+    if (!root || manifest.backend !== "rex" || manifest.server !== record.rex.server) return;
+    const file = launchArtifactPaths(record.project, manifest.launchId).pane(root).file;
+    try {
+      if (!lstatSync(file).isFile()) return;
+    } catch { return; }
+    let bid: string | undefined;
+    const pane = readPaneFile(file, id => { bid = id; return undefined; });
+    // Validate UUIDs together in batchStatus. An invalid selector must
+    // invalidate this endpoint's lookup, even for the other projects.
+    if (pane !== "unresolved" || !bid) return;
+    history.push({ launchId: manifest.launchId, file, bid });
+  }
+  return history;
+}
+
+/** Detect replaced or edited receipts without opening a file that could be a FIFO.
+ * The ordinary reader still decides what the markers mean. */
+function receiptStamp(record: RexWorkspaceStatus, history: EarlierRoot[]): string | undefined {
+  const root = record.rex.blocks.find(b => b.blockId === record.rex.rootBlockId);
+  if (!record.launchId || !root) return;
+  const paths = launchArtifactPaths(record.project, record.launchId);
+  const files = [paths.pid, paths.active, paths.paneSetup(root.name), ...record.panes.map(name => paths.pane(name).file), ...history.map(h => h.file)];
+  const stamps: string[] = [];
+  try {
+    for (const path of files) {
+      const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      if (stat && !stat.isFile()) return;
+      stamps.push(stat ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : "");
+    }
+  } catch { return; }
+  return stamps.join("|");
+}
+
+/** Rows that need adoption, mapping repair or cleanup must go through the ordinary reader.
+ * Never share a speculative negative with the reconciliation or launch listing cache. */
+export function prepareRexStatuses(records: StatusCandidate[], read: StatusRead) {
+  // Even an ineligible record lets us detect publication after an ordinary listing.
+  const originals = new Map(records.map(({ name, record }) => [name, record]));
+  const groups = new Map<string, Candidate[]>();
+  const prepared = new Map<string, Candidate & { observation: BatchObservation; cli: RexCli }>();
+  for (const { record, warned } of records) {
+    if (warned || !record.rex || !record.launchId || record.pendingPredecessor || unverifiedPanes(record) !== 0) continue;
+    const { server } = record.rex;
+    if (!server.startsWith("unix://")) continue;
+    if (launchLockHold(record.project).kind !== "free") continue;
+    const manifests = listLaunchManifests(record.project);
+    const history = earlierRoots(record, manifests);
+    if (!history) continue;
+    const receipts = receiptStamp(record, history);
+    if (receipts === undefined) continue;
+    const group = groups.get(server) ?? [];
+    group.push({ record, manifests, receipts, history });
+    groups.set(server, group);
+  }
+
+  for (const [server, group] of groups) {
+    if (group.length < 2) continue;
+    const binary = rexBinaryPath();
+    if (!binary) break;
+    const targets = group.map(({ record: { rex }, history }) => ({
+      sid: rex.sessionId, bid: rex.rootBlockId, history: history.map(h => h.bid),
+    }));
+    const cli = createRexCli(binary, server);
+    const observations = batchStatus(cli, targets);
+    for (const candidate of group) {
+      const observation = observations.get(candidate.record.rex.sessionId);
+      if (observation) prepared.set(candidate.record.project, { ...candidate, observation, cli });
+    }
+  }
+
+  return ({ name, record: current, warned }: StatusCandidate): ResolvedStatus | undefined => {
+    if (!current.rex) return;
+    // Even when the batch failed, another fallback may have listed this server
+    // before a replacement session was published. Never end it on that evidence.
+    const project = current.project;
+    if (!isDeepStrictEqual(current, originals.get(name))) {
+      rexState(read).listings.forget(current.rex.server);
+      return;
+    }
+    const saved = prepared.get(project);
+    if (!saved || warned || saved.receipts !== receiptStamp(current, saved.history)) return;
+    if (!isDeepStrictEqual(saved.manifests, listLaunchManifests(project))) return;
+    // batchStatus retained this row only if every one of its historical IDs
+    // was confirmed closed. Rebind those answers to the original files.
+    for (const { file, bid } of saved.history) {
+      if (readPaneFile(file, id => id === bid ? null : undefined) !== "block-gone") return;
+    }
+    if (launchLockHold(project).kind !== "free") return;
+    const { view, program, programFailed } = saved.observation;
+    const state = view
+      ? checkRestored(stateFromView(view, current.rex, project), current, project)
+      : { state: "stopped" as const, reason: SESSION_GONE, liveBlocks: [] };
+    if (state.state === "stopped" && needsReconciliation(project, current, state.reason === SESSION_GONE)) return;
+    const notices = saved.history.map(h => closedRootNotice(project, h.launchId));
+    if (state.state !== "active") return statusRow(current, state, notices);
+    const { sessionId, rootBlockId } = current.rex;
+    const report = programFailed ? programStatusOf(saved.cli, sessionId, rootBlockId) : program;
+    return statusRow(current, state, notices, report);
+  };
+}
+
 /**
  * A Rex record's state: late adoption first when the read reconciles (P13), then one generation resolved at a time.
  * A re-read that shows another launch's generation (published while this one was refreshed or reconciled) resolves
@@ -76,8 +203,14 @@ export function resolveRexStatus(projectName: string, record: WorkspaceStatus, r
   let current: WorkspaceStatus = record;
   const notices = [...carried];
   if (read.options.reconcile) {
+    // A manifest-only project was already adopted by the discovery pass. Both
+    // that record and one adopted below can postdate this read's first listing.
+    const wasUnrecorded = state.adopted.has(projectName);
     notices.push(...adoptOnce(projectName, binary, state.adopted));
     if (notices.length > carried.length) current = readStatusRecord(projectName) ?? record;
+    if (current.rex && (wasUnrecorded || current.launchId !== record.launchId || current.rex.sessionId !== record.rex.sessionId)) {
+      state.listings.forget(current.rex.server);
+    }
   } else {
     // R2 K1: a read that writes nothing resolves the record late adoption would publish, in memory only.
     current = previewOnce(projectName, binary, state) ?? record;
@@ -125,18 +258,19 @@ function resolveRexGeneration(projectName: string, record: WorkspaceStatus, bina
   }
   // `active` is exactly "the root block is present" (state table); the program status is read on request only.
   const programStatus = read.options.programStatus && probed.state === "active" ? programStatusOf(cli, identity.sessionId, identity.rootBlockId) : undefined;
+  return { kind: "resolved", status: statusRow(current, probed, notices, programStatus, reason) };
+}
+
+function statusRow(current: WorkspaceStatus, probed: RexSessionState, notices: string[], programStatus?: ProgramStatus, reason = probed.reason): ResolvedStatus {
   return {
-    kind: "resolved",
-    status: {
-      ...current,
-      state: probed.state,
-      uptime: liveUptime(probed.state, current.startedAt),
-      ...(reason ? { reason } : {}),
-      ...(probed.state === "unknown" ? { cause: "rex" as const } : {}),
-      ...(notices.length > 0 ? { notices } : {}),
-      liveBlocks: probed.liveBlocks,
-      ...(programStatus ? { programStatus } : {}),
-    },
+    ...current,
+    state: probed.state,
+    uptime: liveUptime(probed.state, current.startedAt),
+    ...(reason ? { reason } : {}),
+    ...(probed.state === "unknown" ? { cause: "rex" as const } : {}),
+    ...(notices.length > 0 ? { notices } : {}),
+    liveBlocks: probed.liveBlocks,
+    ...(programStatus ? { programStatus } : {}),
   };
 }
 

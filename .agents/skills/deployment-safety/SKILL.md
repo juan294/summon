@@ -5,129 +5,52 @@ description: "Production deployment rules, rollback-first recovery, dependency b
 
 # Deployment Safety
 
-## Merging to Main
+## Confirm the target and effects
 
-Read the actual deployment topology: `main` may be canonical source, production,
-or both. A merge/push that deploys production requires explicit production
-authorization. A request to clean up dependency PRs is not release authorization.
+Read the actual topology. `main` may be canonical source, production or both. Treat merging or pushing to a production branch as deploying. Confirm repository, branch, candidate, version, environment, operation, authority and recovery before acting. A dependency cleanup request grants no release authority. Keep push, tag, release, registry and production permissions distinct.
 
-Keep working branches and worktrees local. Finish applicable tests, coverage,
-typechecks, lint, build and deployment preflight locally, resolve failures,
-and integrate completed work locally into the documented integration branch.
-Inspect workflow and deployment triggers before the single authorized push of
-that completed branch. Never create Vercel Preview deployments or publish
-working branches/PRs for experimentation. If an integration push would create a
-Preview, stop before pushing and use only a documented, non-destructive bypass.
-Production publication remains separately and explicitly authorized. Read-only
-inspection of existing runs and deployments is allowed.
+Count expected CI runs and deployments, including indirect workflows and report publication. Check existing activity and logs first. Confirm the need, cost, authority and way to verify each external action. Leave CI routing and cadence with their designated owner. Never change triggers, settings or permissions to get past a blocked release.
 
-## Dependency Batching
+Keep working branches and worktrees local. Run applicable tests, coverage, typechecks, lint, build and deployment preflight sequentially and preserve every exit. Resolve failures, integrate locally and verify the integrated candidate. Recheck protections, reviews, target and triggers immediately before the single authorized integration push. Never publish experimental PRs or create Vercel Previews. If a push would create a Preview, stop and use only a documented, non-destructive bypass.
 
-Inspect existing dependency PRs read-only. Apply the relevant updates together
-on one local task-owned branch based on the documented integration branch:
+Check each expected result against the published identity. Record partial outcomes and inspect existing logs. Never repeat successful effects. If a deployed check requires prior promotion, record the outstanding check and require explicit authority for the prerequisite. Stop on circular dependencies.
 
-```bash
-git switch -c chore/dependency-updates <integration-branch>
-# Apply reviewed updates and run the complete applicable local gate.
-```
+## Dependency and framework changes
 
-Integrate the verified result locally. Never merge dependency PRs one-by-one,
-push fixes to their branches, request remote rebases, or create a batch PR as a
-debugging loop. Closing/commenting on existing PRs needs authorization.
+Inspect dependency PRs read-only. Batch reviewed updates on one local task branch based on the documented integration branch. Verify the combined changes and follow the normal release path. Never merge dependency PRs individually, push to their branches, request hosted rebases or create a batch PR for debugging. Closing or commenting requires authorization.
 
-## CI Cost Awareness
+For framework upgrades, test local packaging, startup and a representative request in addition to the build. Run platform preflight and inspect existing configuration and logs. Record any untested hosted behavior in the release review.
 
-Run tests, coverage, typechecks, lint, build and deployment preflight locally
-when applicable. Use `&&` or explicit status aggregation so an early failing
-check cannot be hidden by later success. Inspect all trigger types before the
-single authorized integration push, including auxiliary workflows and report
-publication. Existing logs and statuses can be inspected without triggering runs.
+## Production incident recovery
 
-## Framework Upgrades
+Restore service first under the project's explicitly authorized incident procedure. Verify the exact last known-good artifact and target before rollback. Confirm it can read current data and handle writes after migrations. An earlier binary or backup alone cannot prove compatibility. If compatibility, target or rollback authority is uncertain, withhold restoration and give the incident owner the gap and safest available recovery option.
 
-A green build alone does not establish runtime compatibility. Exercise local
-runtime smoke tests, packaging and platform preflight, and inspect existing
-platform logs/configuration. Never create a Vercel Preview. Record any remaining
-platform-only uncertainty in the candidate's release review; do not claim local
-tests prove an unexercised hosted runtime works.
+Verify recovery on the authorized target. Investigate with existing logs and local reproductions. Never promote a broken build to collect logs or deploy to diagnose. Verify the fix locally and obtain explicit authority for production publication.
 
-## Production Incident Recovery
+## Make fallback visible
 
-Under the project's authorized incident procedure, restore the known-good
-release before investigating. Rollback is itself a production action and must
-be within the authorization already provided.
+Use a fallback only if serving the default is safe. Have health and consumers read the same active configuration. For example, with serialized refreshes, report degraded health until a remote load succeeds.
 
-```bash
-# Only under an authorized Vercel rollback procedure:
-vercel rollback
-# Read existing logs, reproduce locally, fix and fully verify locally.
-# Publish a completed production fix only with explicit authorization.
-```
-
-Never promote a broken deployment to gather logs or deploy repeatedly to diagnose.
-
-## Fallback Observability
-
-Wrong -- a fallback path activates silently, hiding a production bug:
-
-```typescript
-function getConfig() {
+```js
+let active
+async function refreshConfig() {
   try {
-    return loadFromRemote();
+    active = { value: await loadFromRemote(), degraded: false }
   } catch {
-    return DEFAULT_CONFIG;  // nobody is ever told this happened
+    active = { value: DEFAULT_CONFIG, degraded: true }
+    logger.error('[CONFIG_FALLBACK] using default config')
+    metrics.increment('fallback.config_default')
   }
 }
-```
-
-Right -- log at ERROR level, expose the degraded state in the health
-endpoint, and wire an alert:
-
-```typescript
-function getConfig() {
-  try {
-    return loadFromRemote();
-  } catch (error) {
-    logger.error('[CONFIG_FALLBACK] using default config', { error });
-    metrics.increment('fallback.config_default');  // feeds the alert
-    return DEFAULT_CONFIG;
-  }
-}
-
 app.get('/health', () => ({
-  status: usingFallback ? 'degraded' : 'healthy',
-}));
+  status: active?.degraded === false ? 'healthy' : 'degraded'
+}))
 ```
 
-A silent fallback is a silent production bug. Treat any degraded-mode branch
-as a first-class code path -- logging, health-endpoint coverage, and
-alerting -- not just a catch block that quietly saves the request.
+Wire the metric to an alert. Test the returned configuration, error log, health transition, alert signal and recovery.
 
-## Repo Settings Standardization
+## Repository settings
 
-Wrong -- bootstrap a repo and leave GitHub defaults in place, letting merge
-commits, stale branches, and disabled security updates drift in:
+Read current settings and compare with project policy. For explicitly authorized standardization, enable squash and auto-merge, disable merge commits and rebase merges, and delete merged branches automatically only where permanent integration branches are protected. Enable Dependabot alerts and security update PRs and restrict Production to protected branches within authorization. Read back the resulting settings.
 
-```bash
-gh repo create myorg/new-project --public
-# defaults: merge commits + rebase merges allowed, no auto-merge,
-# branches linger after merge, Dependabot alerts off
-```
-
-When repository-settings changes are explicitly authorized, the canonical configuration is:
-
-```bash
-gh api -X PATCH repos/{owner}/{repo} \
-  -f allow_squash_merge=true \
-  -f allow_merge_commit=false \
-  -f allow_rebase_merge=false \
-  -f delete_branch_on_merge=true \
-  -f allow_auto_merge=true
-```
-
-Also turn on Dependabot alerts and security update PRs, and restrict the
-Production deployment environment to protected branches only, when authorized.
-Preserve permanent integration branches. If a squash merge means ancestry cannot
-prove local integration, retain the source branch and document equivalent
-content; never default to force deletion. Do not alter settings to bypass a
-blocked publication or enable remote compute during a local implementation.
+Preserve permanent integration branches. If squash history obscures local integration, retain the source branch and document equivalent content. Never default to force deletion or enable remote compute during local implementation.

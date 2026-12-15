@@ -1,4 +1,4 @@
-<!-- rpi-overlay: skill=rpi-release; written-against=034673a9ed50 -->
+<!-- rpi-overlay: skill=rpi-release; written-against=v2-53bc7150449bee494329341c694d1f19e1e96363bfa95d3662422ef916fbe489 -->
 # Project overlay for rpi-release
 
 ## Procedure

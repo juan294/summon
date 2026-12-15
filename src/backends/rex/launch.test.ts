@@ -697,6 +697,8 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     writePane(ID, "editor", SESSION, blockId(1));
     const notices = adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { listings }));
     expect(notices.join(" ")).not.toContain("removed the files");
+    expect(notices).toEqual([`adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`]);
+    expect(readStatusRecord("chapa")).toMatchObject({ launchId: ID, rex: { sessionId: SESSION, rootBlockId: blockId(1) } });
     expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
     expect(existsSync(launchArtifactPaths("chapa", ID).pane("editor").file)).toBe(true);
     expect(cli.calls.filter((c) => c.op === "ls")).toHaveLength(2);
@@ -1213,6 +1215,42 @@ describe("adoptOrphans: background panes (plan D9, S6)", () => {
     expect(JSON.parse(cli.calls.find((c) => c.op === "block-float")!.input!)).toEqual({ session_id: SESSION, block_id: blockId(4), bounds: floatBounds(0) });
     expect(JSON.parse(cli.calls.find((c) => c.op === "layer-state")!.input!)).toEqual({ session_id: SESSION, layer_id: LAYER, state: "minimized" });
     expect(readStatusRecord("chapa")).toMatchObject({ launchId: ID, backend: "rex" });
+  });
+
+  it.each(["live", "gone"])("an unresolved block vetoes work on a %s orphan until a later read confirms closure", (session) => {
+    const ended = recordFor(randomUUID(), { panes: ["editor"], startedAt: "2026-10-29T11:00:00.000Z", endedAt: "2026-10-29T11:05:00.000Z" });
+    withOwnedRecord("chapa", "replace", () => ended);
+    writeLaunchManifest(manifestFor(ID2, { startedAt: "2026-10-29T09:30:00.000Z" }));
+    writePane(ID2, "editor", "", blockId(8));
+    orphan();
+    bootstrapped(ID);
+    const old = launchArtifactPaths("chapa", ID2);
+    const live = session === "live";
+    // A missing session selector alone cannot prove that the block closed.
+    let reason = "session scope: session not found";
+    const cli = server(layersView(ALL), {
+      ls: () => ok("ls", { sessions: live ? [{ session_id: SESSION, label: "chapa" }] : [] }),
+      "block-inspect": () => fail("block-inspect", "not-found", "none", reason),
+    });
+    const read = () => adoptOrphans("chapa", depsFor({ [SERVER]: cli }));
+    const files = () => readdirSync(old.dir).sort().map(name => ({ name, content: readFileSync(join(old.dir, name)) }));
+    const before = files();
+    expect(read()).toEqual([`earlier launch ${ID2} of chapa could not be verified on ${SERVER}: the root block could not be resolved; nothing adopted or removed`]);
+    expect(readStatusRecord("chapa")).toEqual(ended);
+    expect(files()).toEqual(before);
+    expect(ops(cli)).toEqual(["ls", "block-inspect", live ? "session-view" : "ls"]);
+
+    reason = `session scope: no open block has ID ${blockId(8)}`;
+    const closed = `earlier launch ${ID2} of chapa has a closed root block without a recorded session; summon clean --orphans names it`;
+    const recovery = live ? `adopted earlier launch ${ID} of chapa (Rex session ${SESSION})` : `removed the files of earlier launch ${ID} (its Rex session is gone)`;
+    expect(read()).toEqual([closed, recovery]);
+    expect(readStatusRecord("chapa")).toMatchObject(live ? { launchId: ID, rex: { sessionId: SESSION } } : ended);
+    const minimizeCalls = () => ops(cli).filter(op => ["api-describe", "block-float", "layer-state"].includes(op));
+    const expected = live ? ["api-describe", "block-float", "layer-state"] : [];
+    expect(minimizeCalls()).toEqual(expected);
+    expect(read()).toEqual([closed]);
+    expect(files()).toEqual(live ? before : before.filter(({ name }) => name.startsWith(ID2)));
+    expect(minimizeCalls()).toEqual(expected);
   });
 
   it.each([

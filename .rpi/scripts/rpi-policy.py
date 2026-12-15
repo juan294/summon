@@ -48,7 +48,7 @@ CURRENT_BRANCH_COMMANDS = {'git branch --show-current', 'git rev-parse --abbrev-
                            'git symbolic-ref --quiet --short HEAD'}
 MAX_DEPTH = 6
 # A version tag, as the receipt gate (rpi-prepush.py) defines it; a test keeps the two patterns identical. Three shapes: v1, v1.0,
-# V3.0.0-rc.1 (a v and numbers); 2.0, 1.2.3 (numbers with at least one dot); release-v1, release-1.0.0 (a word and one of those).
+# V9.8.7-rc.1 (a v and numbers); 2.0, 1.2.3 (numbers with at least one dot); release-v1, release-1.0.0 (a word and one of those).
 # A bare number or word-number (1, issue-42, release-1) is a branch name, not a version.
 VERSION_TAG = re.compile(r'(?:[A-Za-z][A-Za-z0-9]*+[-_])?(?:[vV]\d++(?:\.\d++)*+|\d++(?:\.\d++)++)(?:[-+_A-Za-z][-+._0-9A-Za-z]*+)?')
 VERSION_TAG_SAMPLES = ('v1', 'v1.0', 'v1.0.0', '1.0.0', 'V1.0', 'release-1.0', 'release-v1')

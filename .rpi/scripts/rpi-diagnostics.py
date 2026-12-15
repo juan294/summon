@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Read-only installation observations, never authorization or a repair operation.
 
-No native caches, global profiles, instruction files or telemetry are written.
+The diagnostic does not edit project files or global settings.
+Without a valid snapshot version for a client, it tries that client's
+--version command when available. The client may create temporary files.
 Native snapshots are caller-provided evidence with target/cwd/session/time binding;
 this utility cannot authenticate a caller's capture. It does not scan rollouts.
 """
@@ -249,6 +251,8 @@ def installation(root, source, issues):
         state = lifecycle.load_state(root / '.rpi')
         if state:
             for entry in state['entries']:
+                if not isinstance(entry.get('component_id'), str) or not isinstance(entry.get('adapter', {}), dict):
+                    raise ValueError('incomplete component identity')
                 if 'config_record' in entry:
                     configuration.validate_records([entry['config_record']])
                     if entry.get('adapter', {}).get('harness') not in HARNESSES:
@@ -348,7 +352,8 @@ def installation(root, source, issues):
         item = {'destination': name, 'status': 'clean'}
         try:
             path = lifecycle.bound_path(root, name)
-            baseline = read(lifecycle.bound_path(root / '.rpi', 'baselines/' + entry['base_hash']))
+            baseline_path = lifecycle.bound_path(root / '.rpi', 'baselines/' + entry['base_hash'])
+            baseline = None if baseline_path.is_symlink() else read(baseline_path)
             if baseline is None or sha(baseline) != entry['base_hash']:
                 item['status'] = 'missing or damaged baseline'
             if path.is_symlink():
@@ -534,7 +539,7 @@ def hooks(root, native, issues):
 
 
 def topology(root, issues):
-    result = {'git': 'unavailable', 'branch': None, 'commit': None, 'working_tree': 'unavailable'}
+    result = {'git': 'unavailable', 'head_state': 'unavailable', 'branch': None, 'commit': None, 'working_tree': 'unavailable'}
     policy = object_file(root / '.rpi/policy.json', issues)
     branch = policy.get('integration_branch')
     production = policy.get('production_branches')
@@ -544,15 +549,30 @@ def topology(root, issues):
     result['topology_source'] = '.rpi/policy.json; declarative, not authorization' if policy else 'unavailable; branch names alone do not establish production'
     if not shutil.which('git'):
         return result
-    for key, args in [('branch', ['branch', '--show-current']), ('commit', ['rev-parse', '--verify', 'HEAD']),
-                      ('working_tree', ['status', '--porcelain'])]:
+
+    def probe(*args):
         try:
-            process = subprocess.run(['git', '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-C', str(root), *args], capture_output=True, text=True, timeout=5)
-            if process.returncode == 0:
-                result['git'] = 'available'
-                result[key] = ('dirty' if process.stdout else 'clean') if key == 'working_tree' else process.stdout.strip() or 'unborn'
+            process = subprocess.run(['git', '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
+                                      '-C', str(root), *args], capture_output=True, text=True, timeout=5)
         except (OSError, subprocess.TimeoutExpired):
-            pass
+            return None
+        if process.returncode == 0:
+            result['git'] = 'available'
+            return process.stdout.strip()
+        return None
+
+    # "(detached)" in the porcelain header can also be the literal name of a branch.
+    name = probe('branch', '--show-current')
+    result['branch'] = name or None
+    result['commit'] = probe('rev-parse', '--verify', 'HEAD') or None
+    status = probe('status', '--porcelain=v2', '--branch', '--no-ahead-behind')
+    if status is not None:
+        lines = status.splitlines()
+        result['working_tree'] = 'dirty' if any(not line.startswith('# ') for line in lines) else 'clean'
+        if name and not result['commit'] and '# branch.oid (initial)' in lines:
+            result['head_state'] = 'unborn'
+    if result['commit'] and name is not None:
+        result['head_state'] = 'attached' if name else 'detached'
     return result
 
 
@@ -602,75 +622,181 @@ def duplicate_registrations(root, state, issues, source=None):
         issues.append({'id': 'plugin-settings-unreadable', 'path': notice['path'], 'status': notice['reason'], 'fix': notice['fix']})
 
 
-OVERLAY_HEADER = re.compile(r'<!-- rpi-overlay: skill=([a-z0-9-]+); written-against=([0-9a-f]{12}) -->')
+OVERLAY_HEADER = re.compile(r'<!-- rpi-overlay: skill=([a-z0-9-]+); written-against=([0-9a-f]{12}|v2-[0-9a-f]{64}) -->')
 SKILL_COPIES = (('claude', '.claude/skills'), ('codex', '.agents/skills'))
 OVERLAY_SECTION = re.compile(rb'(?m)^## Project overlay\r?$')
-
-
-def overlay_header(skill, written_against):
-    return '<!-- rpi-overlay: skill=' + skill + '; written-against=' + written_against + ' -->'
+OVERLAY_DIGESTS = ('procedure_sha256', 'authority_sha256', 'fragment_sha256')
 
 
 def declared_overrides(text):
-    """Count entries under the "## Declared overrides" heading; text elsewhere is never counted."""
-    count, inside = 0, False
+    """Recognize only complete declarations. Never infer permission from their content."""
+    fields = ('- Stock rule:', '  Override:', '  Reason:', '  Source:', '  Owner decision:')
+    count = pending = 0
+    inside = unknown = False
+    fence = None
     for line in text.splitlines():
-        if line.startswith('## '):
-            inside = line.strip() == '## Declared overrides'
-        elif inside and line.startswith('- Stock rule:'):
-            count += 1
-    return count
+        if fence:
+            if re.fullmatch(r' {0,3}' + fence[0] + '{' + str(len(fence)) + r',}\s*', line):
+                fence = None
+            continue
+        opening = re.match(r' {0,3}(`{3,}|~{3,})', line)
+        if opening:
+            fence = opening[1]
+            continue
+        heading = re.fullmatch(r' {0,3}(#{1,2})(?:[ \t]+(.*))?', line)
+        if heading:
+            unknown |= bool(pending)
+            pending = 0
+            title = (heading[2] or '').split()
+            if title and not title[-1].strip('#'):
+                title.pop()
+            inside = heading[1] == '##' and title == ['Declared', 'overrides']
+        elif inside and line.strip():
+            if line.startswith(fields[0]) and pending:
+                unknown = True
+                pending = 0
+            field = fields[pending]
+            if not line.startswith(field) or not line[len(field):].strip():
+                unknown = True
+                pending = 0
+            else:
+                pending += 1
+                if pending == len(fields):
+                    count += 1
+                    pending = 0
+    if unknown or pending:
+        return count, 'mixed' if count else 'unknown'
+    return count, 'recognized' if count else 'absent'
 
 
-def project_overlays(root, state):
-    """Status of each .rpi/project file: invalid, inert, stale or present. Never reports overlay text."""
+def overlay_target(skill, source, serialized):
+    """A legacy prefix cannot identify the authority text of a rendered fragment."""
+    if 'overlay_version' not in source and not any(k in source for k in OVERLAY_DIGESTS):
+        return source['authored_sha256'][:12]
+    if source.get('overlay_version') != 2 or not all(
+            isinstance(source.get(k), str) and re.fullmatch('[0-9a-f]{64}', source[k]) for k in OVERLAY_DIGESTS):
+        return None
+    return 'v2-' + sha(serialized([2, skill, source['procedure_sha256'], source['authority_sha256']]))
+
+
+def overlay_copies(root, skill, routes, entries, drift, serialized, conflicts):
+    """Use the installation check's baseline and file observations, never a native cache."""
+    details, current, targets, legacy = {}, {}, {}, set()
+    for harness, base in SKILL_COPIES:
+        route = routes.get(harness)
+        name = f'{base}/{skill}/SKILL.md'
+        entry = entries.get(name)
+        if route == 'plugin':
+            details[harness] = {'status': 'unavailable', 'reason': 'verify the installed skill in the native plugin'}
+            continue
+        data = read(root / name)
+        if data is None and not entry:
+            continue
+        source = (entry or {}).get('source')
+        source = source if isinstance(source, dict) else {}
+        authored = source.get('authored_sha256')
+        if isinstance(authored, str) and re.fullmatch('[0-9a-f]{64}', authored):
+            current[harness] = authored[:12]
+        if data is None:
+            details[harness] = {'status': 'unavailable', 'reason': 'installed workflow copy is missing or unreadable'}
+        elif not OVERLAY_SECTION.search(data):
+            details[harness] = {'status': 'inert', 'reason': 'installed workflow lacks the overlay section'}
+        elif (harness, skill) in conflicts or (harness, '*') in conflicts:
+            details[harness] = {'status': 'review', 'reason': 'multiple skill registrations'}
+        elif (route != 'direct' or not entry or entry.get('adapter', {}).get('harness') != harness
+              or name in drift or sha(data) != entry['base_hash'] or harness not in current):
+            details[harness] = {'status': 'review', 'reason': drift.get(name, 'unverified direct installation or provenance')}
+        else:
+            target = overlay_target(skill, source, serialized)
+            if target:
+                if not target.startswith('v2-'):
+                    legacy.add(authored)
+                targets[harness] = target
+                details[harness] = {'status': 'invalid', 'target': target}
+            else:
+                details[harness] = {'status': 'review', 'reason': 'incomplete overlay provenance'}
+    # A missing copy still matters once another copy or receipt identifies the workflow.
+    if details:
+        for harness, route in routes.items():
+            if route == 'direct' and harness not in details:
+                details[harness] = {'status': 'unavailable', 'reason': 'missing skill and installation entry'}
+    if len(legacy) > 1 and len(set(targets.values())) == 1:
+        for copy in details.values():
+            copy.update(status='review', reason='ambiguous legacy hash prefix')
+        targets.clear()
+    return details, current, targets
+
+
+def project_overlays(root, state, installed, conflicts):
+    """Describe each project file without returning owner text or modifying it."""
     directory = root / '.rpi/project'
+    if directory.parent.is_symlink() or directory.is_symlink():
+        return [{'file': '.rpi/project', 'skill': None, 'status': 'invalid', 'reason': 'symlinked overlay directory'}]
     if not directory.is_dir():
         return []
-    authored = {}  # skill -> {harness: first 12 hex of its recorded authored_sha256}
-    for entry in records((state or {}).get('entries')):
-        value = entry.get('source', {}).get('authored_sha256') if isinstance(entry.get('source'), dict) else None
-        if isinstance(value, str) and str(entry.get('component_id', '')).startswith('skill:'):
-            authored.setdefault(entry['component_id'][len('skill:'):], {})[entry.get('adapter', {}).get('harness')] = value[:12]
     try:
-        paths = sorted(path for path in directory.iterdir() if not path.name.startswith('.'))  # Finder and editor files.
+        paths = sorted(p for p in directory.iterdir() if not p.name.startswith('.'))
     except OSError as error:
         return [{'file': '.rpi/project', 'skill': None, 'status': 'invalid', 'reason': 'unreadable: ' + type(error).__name__}]
+    serialized = sibling('rpi-lifecycle').serialized
+    routes = {h: selection['route'] for h, selection in state.get('installations', {}).items()}
+    entries = {}
+    for entry in state.get('entries', []):
+        if entry['component_id'].startswith('skill:') and entry['destination'].endswith('/SKILL.md'):
+            entries.setdefault(entry['component_id'], {})[entry['destination']] = entry
+    # Incoming source changes are separate from drift of the installed bytes.
+    drift = {d['destination']: d['status'] for d in installed['drift'] if not d['status'].startswith('source-')}
     results = []
     for path in paths:
-        skill = path.stem if path.suffix == '.md' and path.stem.startswith('rpi-') and path.is_file() else None
-        copies = {harness: data for harness, base in SKILL_COPIES
-                  if skill and (data := read(root / base / skill / 'SKILL.md')) is not None}
-        current = authored.get(skill, {}) if copies else {}
-        hashes = set(current.values())
-        item = {'file': '.rpi/project/' + path.name, 'skill': skill if copies else None, 'status': 'present',
-                'harnesses': [], 'written_against': None, 'current': current, 'overrides': 0,
-                'header_line': overlay_header(skill, hashes.pop()) if len(hashes) == 1 else None}
+        skill = path.stem
+        item = {'file': '.rpi/project/' + path.name, 'skill': None, 'status': 'invalid',
+                'harnesses': [], 'written_against': None, 'current': {}, 'overrides': 0,
+                'override_format': 'unavailable', 'header_line': None, 'details': {}}
         results.append(item)
-
-        def invalid(reason):
-            item.update(status='invalid', reason=reason)
-
-        if not copies:
-            invalid('not an installed workflow skill; rename or remove the file')
+        if not re.fullmatch(r'rpi-[a-z0-9-]+\.md', path.name) or path.is_symlink() or not path.is_file():
+            item['reason'] = 'not an installed workflow skill or regular overlay file'
             continue
+        details, current, targets = overlay_copies(
+            root, skill, routes, entries.get('skill:' + skill, {}), drift, serialized, conflicts)
+        if not details:
+            item['reason'] = 'not an installed workflow skill'
+            continue
+        item.update(skill=skill, current=current, details=details)
+        if len(targets) == len(details) and len(set(targets.values())) == 1:
+            target = next(iter(targets.values()))
+            item['header_line'] = f'<!-- rpi-overlay: skill={skill}; written-against={target} -->'
         try:
             text = path.read_text(encoding='utf-8-sig')
         except (OSError, UnicodeError) as error:
-            invalid('unreadable: ' + type(error).__name__)
+            item['reason'] = 'unreadable: ' + type(error).__name__
             continue
+        item['overrides'], item['override_format'] = declared_overrides(text)
         header = OVERLAY_HEADER.fullmatch(text.partition('\n')[0].strip())
         if not header or header[1] != skill:
-            invalid('first line must be the rpi-overlay header for ' + skill)
+            item['reason'] = 'first line must be the rpi-overlay header for ' + skill
             continue
-        item.update(written_against=header[2], overrides=declared_overrides(text))
-        inert = [harness for harness, data in copies.items() if not OVERLAY_SECTION.search(data)]
-        stale = [harness for harness, value in current.items() if value != header[2]]
-        if inert:
-            item.update(status='inert', harnesses=inert, fix='run rpi-update so the installed skill reads the overlay')
-        elif stale:
-            item.update(status='stale', harnesses=stale,
-                        fix='review the overlay against the changed stock skill, then use header_line')
+        item['written_against'] = header[2]
+        for harness, target in targets.items():
+            if target == header[2]:
+                details[harness]['status'] = 'present'
+            elif target.startswith('v2-') and header[2].startswith('v2-'):
+                details[harness].update(status='stale', reason='procedure or authority changed')
+            else:
+                details[harness].update(status='review', reason='legacy hashes cannot prove procedure compatibility')
+        item['harnesses'] = [h for h, d in details.items() if d['status'] != 'present']
+        statuses = {d['status'] for d in details.values()}
+        if item['override_format'] in ('mixed', 'unknown'):
+            statuses.add('review')
+        item['status'] = 'present'
+        for status, fix in (
+                ('inert', 'review rpi-update for the copy missing its overlay section'),
+                ('unavailable', 'verify the named harness and its native installation'),
+                ('review', 'check the installation, declared overrides and stock procedure before changing the header'),
+                ('stale', 'review the overlay against the changed stock skill before using header_line'
+                 if item['header_line'] else 'reconcile the skill copies and repeat diagnosis')):
+            if status in statuses:
+                item.update(status=status, fix=fix)
+                break
     return results
 
 
@@ -714,9 +840,13 @@ def diagnose(root, cwd=None, globals_by_harness=None, native=None, model=None, s
             if isinstance(model.get(harness), dict):
                 models[harness]['requested_model_effort_source'] = model_helper.select_profile(harness, 'status', explicit=model[harness])
     duplicate_registrations(root, state, issues, source)
+    inventory = skills(root, state, clients)
+    conflicts = {(d['harness'], d['name']) for d in inventory['duplicates']}
+    if any(issue.get('id') == 'duplicate-registration' for issue in issues):
+        conflicts.add(('claude', '*'))
     streams = [p for p in (root / '.rpi/local/contract-events.jsonl', root / '.claude/metrics/contract-events.jsonl') if p.is_file()]
     return {'schema_version': 1, 'read_only': True, 'harnesses': versions, 'native_evidence': evidence,
-            'installation': installed, 'skills': skills(root, state, clients), 'project_overlays': project_overlays(root, state),
+            'installation': installed, 'skills': inventory, 'project_overlays': project_overlays(root, state, installed, conflicts),
             'instructions': instructions(root, cwd, globals_by_harness, max_instruction_bytes, issues),
             'hooks': hooks(root, clients, issues), 'model': models, 'topology': topology(root, issues),
             'python_runtime': {'version': '.'.join(map(str, sys.version_info[:3])), 'supported': sys.version_info >= (3, 11)},

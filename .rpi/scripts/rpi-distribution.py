@@ -25,7 +25,6 @@ if __name__ == "__main__" and sys.version_info < (3, 11):
     sys.exit(1)
 
 import argparse
-import fnmatch
 import hashlib
 import importlib.util
 import json
@@ -55,8 +54,9 @@ def safe_path(root, relative):
     return full
 
 
-def parse_skill(path):
-    content = path.read_bytes()
+def parse_skill(path, content=None):
+    if content is None:
+        content = path.read_bytes()
     if not content.startswith(b"---\n") or b"\n---\n" not in content[4:]:
         raise ValueError(f"{path}: missing portable frontmatter delimiters")
     header, body = content[4:].split(b"\n---\n", 1)
@@ -85,6 +85,67 @@ def parse_skill(path):
     if not body.strip() or len(body.splitlines()) > 500:
         raise ValueError(f"{path}: body must contain 1..500 lines")
     return metadata, body
+
+
+OVERLAY_FRAGMENT = "templates/references/project-overlay.md"
+OVERLAY_MARKER = b"<!-- rpi-overlay:"
+
+
+def overlay_block(root, manifest, name):
+    """Keep the path, read requirement and gates in the protected part of the inline rule."""
+    context = f"{name}: {OVERLAY_FRAGMENT}"
+    if OVERLAY_FRAGMENT not in manifest.get("runtime_sources", []):
+        raise ValueError(f"{context} missing from runtime_sources")
+    try:
+        fragment = safe_path(root, OVERLAY_FRAGMENT).read_bytes()
+    except (OSError, ValueError) as error:
+        raise ValueError(f"{context}: {error}") from error
+    parts = re.fullmatch(
+        rb"<!-- authority -->\n(## Project overlay\n\n.+?)<!-- discovery -->([^\n]+)<!-- /discovery -->(.+?)\n<!-- /authority -->\n",
+        fragment, re.DOTALL)
+    if not parts:
+        raise ValueError(f"{context}: expected one authority block with a delimited discovery explanation")
+    before, discovery, after = parts.groups()
+    if hashlib.sha256(discovery).hexdigest() != manifest.get("overlay_discovery_sha256"):
+        raise ValueError(f"{context}: review the discovery wording and update overlay_discovery_sha256")
+    block = before + discovery + after
+    if (b"`.rpi/project/{{skill}}.md`" not in before or block.count(b"{{skill}}") != 1
+            or b"<!--" in block or re.search(rb"\n {0,3}#{1,6}(?:[ \t]|$)", block)):
+        raise ValueError(f"{context}: expected one inline section with the literal overlay path")
+    rendered = block.replace(b"{{skill}}", name.encode())
+    if b"{{" in rendered or b"}}" in rendered:
+        raise ValueError(f"{context}: unresolved overlay token")
+    # Keep both boundaries. Only bytes inside the reviewed explanation can vary freely.
+    authority = fragment[:parts.start(2)] + fragment[parts.end(2):]
+    return rendered, {"authority_sha256": hashlib.sha256(authority).hexdigest(),
+                      "fragment_sha256": hashlib.sha256(fragment).hexdigest()}
+
+
+def read_skill(root, manifest, component):
+    """Validate the authored slot once for all callers, including offline package rendering."""
+    path = safe_path(root, component["source"] + "/SKILL.md")
+    raw = path.read_bytes()
+    metadata, body = parse_skill(path, raw)
+    name = metadata["name"]
+    declared = "overlay_discovery_sha256" in manifest or OVERLAY_FRAGMENT in manifest.get("runtime_sources", [])
+    if not declared or component.get("category") != "workflow" or component["scope"] != "project":
+        if OVERLAY_MARKER in raw:
+            raise ValueError(f"{path}: unexpected overlay marker without a declared project workflow fragment")
+        return metadata, body, {}
+    marker = f"<!-- rpi-overlay: .rpi/project/{name}.md from {OVERLAY_FRAGMENT} -->".encode()
+    lead, slot, rest = body.partition(marker)
+    if (not slot or raw.count(OVERLAY_MARKER) != 1 or not lead.endswith(b"\n\n")
+            or re.search(rb"(?m)^ {0,3}##[ \t]", lead) or not re.match(rb"\n\n## \S", rest)
+            or re.search(rb"(?m)^ {0,3}##[ \t]+Project overlay[ \t]*\r?$", rest)):
+        raise ValueError(f"{path}: expected one overlay marker before the first section: {marker.decode()}")
+    block, provenance = overlay_block(root, manifest, name)
+    expanded = lead + block + rest
+    if b"{{skill}}" in expanded:
+        raise ValueError(f"{path}: unresolved overlay token")
+    if len(expanded.splitlines()) > 500:
+        raise ValueError(f"{path}: expanded overlay exceeds the 500-line body limit")
+    provenance["procedure_sha256"] = hashlib.sha256(raw.replace(marker, b"")).hexdigest()
+    return metadata, expanded, provenance
 
 
 def strip_frontmatter(content):
@@ -144,8 +205,8 @@ def load_manifest(root):
         if not source.exists():
             raise ValueError(f"{cid}: missing source {source}")
         if component["kind"] == "skill":
-            entrypoint = safe_path(root, component["source"] + "/SKILL.md")
-            metadata, body = parse_skill(entrypoint)
+            entrypoint = source / "SKILL.md"
+            metadata, body, _ = read_skill(root, manifest, component)
             name = component.get("name")
             if name != metadata["name"] or name != source.name or name in names:
                 raise ValueError(f"{cid}: duplicate/mismatched skill identity")
@@ -185,8 +246,7 @@ def load_manifest(root):
         if not isinstance(component.get("dependencies"), list):
             raise ValueError(f"{cid}: dependencies must be explicit")
     components = {component["id"]: component for component in manifest["components"]}
-    authored_skills = {str(path.parent.relative_to(root)) for directory in ("templates/skills", ".codex/skills")
-                       for path in (root / directory).glob("*/SKILL.md")}
+    authored_skills = {str(path.parent.relative_to(root)) for path in (root / "templates/skills").glob("*/SKILL.md")}
     declared_skills = {c["source"] for c in components.values() if c["kind"] == "skill"}
     if authored_skills != declared_skills:
         raise ValueError("manifest skill coverage mismatch: " + str(authored_skills ^ declared_skills))
@@ -237,30 +297,6 @@ def load_adapter(root, harness):
     return adapter
 
 
-def classify_alias(name):
-    return "retired" if name in ("plan", "status") else "legacy-only"
-
-
-def validate_registrations(registrations):
-    seen = set()
-    for registration in registrations:
-        identity = (registration["id"], registration["harness"])
-        if identity in seen:
-            raise ValueError("duplicate plugin/direct or user/project registration: " + str(identity))
-        if registration.get("route") not in ("plugin", "direct") or registration.get("scope") not in ("user", "project"):
-            raise ValueError("invalid registration route/scope")
-        seen.add(identity)
-
-
-def applicable_rules(manifest, path, task=""):
-    return [component["id"] for component in manifest["components"]
-            if component["kind"] == "rule" and
-            (component["mapping"]["mode"] == "universal" or
-             any(fnmatch.fnmatch(path, pattern) or fnmatch.fnmatch(path, pattern.removeprefix("**/"))
-                 for pattern in component["mapping"]["paths"]) or
-             any(trigger.lower() in task.lower() for trigger in component["mapping"]["tasks"]))]
-
-
 def selected_components(manifest, domains=None):
     components = {c["id"]: c for c in manifest["components"]}
     known_domains = {c["name"] for c in components.values() if c.get("category") == "domain"}
@@ -296,8 +332,10 @@ def marked_block(cid, body):
 
 
 class RenderedTree(dict):
-    """Rendered output (name -> bytes) with its deterministic file modes (name -> 0o644 or 0o755)."""
+    """Output bytes and deterministic file modes by path, with shared skill provenance by component ID."""
     modes = None
+    provenance = None
+    adapters = None
 
 
 def file_mode(path):
@@ -311,7 +349,8 @@ def render_tree(root, harnesses=HARNESSES, domains=None, include_runtime=True):
     if not harnesses or set(harnesses) - set(HARNESSES):
         raise ValueError("nonempty supported harness selection required")
     components = selected_components(manifest, domains)
-    tree, modes = {}, {}
+    skills = {c["id"]: read_skill(root, manifest, c) for c in components if c["kind"] == "skill"}
+    tree, modes, adapters = {}, {}, {}
     def emit(name, data, source=None):
         safe_path(Path("/virtual-output"), name)
         if name in tree:
@@ -319,7 +358,7 @@ def render_tree(root, harnesses=HARNESSES, domains=None, include_runtime=True):
         tree[name] = data
         modes[name] = file_mode(source) if source is not None else 0o644
     for harness in harnesses:
-        adapter = load_adapter(root, harness)
+        adapter = adapters[harness] = load_adapter(root, harness)
         blocks = []
         for component in components:
             if harness not in component["harnesses"]:
@@ -327,7 +366,7 @@ def render_tree(root, harnesses=HARNESSES, domains=None, include_runtime=True):
             source = safe_path(root, component["source"])
             kind = component["kind"]
             if kind == "skill":
-                metadata, body = parse_skill(source / "SKILL.md")
+                metadata, body, _ = skills[component["id"]]
                 prefix = f"{harness}/skills/{component['name']}/"
                 emit(prefix + "SKILL.md", native_skill(metadata, body, adapter, component))
                 for resource, destination in resource_pairs(root, component):
@@ -363,7 +402,9 @@ def render_tree(root, harnesses=HARNESSES, domains=None, include_runtime=True):
             emit("codex/runtime/" + name, data)
             modes["codex/runtime/" + name] = bundle.modes.get(name, 0o644)
     rendered = RenderedTree(sorted(tree.items()))
+    rendered.adapters = adapters
     rendered.modes = {name: modes[name] for name in rendered}
+    rendered.provenance = {cid: provenance for cid, (_, _, provenance) in skills.items()}
     return rendered
 
 
@@ -496,6 +537,10 @@ def check_self(root, manifest):
         directory = root / (".claude/skills" if harness == "claude" else ".agents/skills")
         for component in managed:
             destination = directory / component["name"]
+            if harness == "codex" and "codex" in component["harnesses"]:
+                alternate = root / ".codex/skills" / component["name"] / "SKILL.md"
+                if alternate.is_file():
+                    raise ValueError("duplicate or unselected managed registration: " + str(alternate))
             expected = (route == "direct" and component["id"] in selected and
                         harness in component["harnesses"] and component["scope"] == "project")
             if not expected:

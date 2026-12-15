@@ -291,6 +291,20 @@ export type RecordFile =
 
 /** Read the record file as JSON only: no liveness, no probes, no side effects. */
 export function readRecordFile(projectName: string): RecordFile {
+  return loadRecord(projectName);
+}
+
+/** Only the second pass emits diagnostics. A warning on either pass requires ordinary resolution. */
+export function readBatchRecord(projectName: string, pass: "prepare" | "resolve") {
+  let warned = false;
+  const file = loadRecord(projectName, line => {
+    warned = true;
+    if (pass === "resolve") process.stderr.write(line);
+  });
+  return { file, warned };
+}
+
+function loadRecord(projectName: string, diagnostic?: (line: string) => void): RecordFile {
   const filePath = statusFilePath(projectName);
   const unreadable = (data?: unknown): RecordFile => {
     let modifiedAt = new Date(0).toISOString();
@@ -310,7 +324,7 @@ export function readRecordFile(projectName: string): RecordFile {
   } catch {
     return unreadable();
   }
-  const record = parseWorkspaceStatus(data, filePath);
+  const record = parseRecord(data, filePath, diagnostic);
   return record && matchesProjectEntry(projectName, record.project, filePath, ".json") ? { kind: "record", record } : unreadable(data);
 }
 
@@ -595,6 +609,10 @@ export function ghosttyLiveness(projectName: string, status: WorkspaceStatus): "
  * `file` is the record's path; every warning names it (BE-L3), escaped.
  */
 export function parseWorkspaceStatus(raw: unknown, file = "status record"): WorkspaceStatus | null {
+  return parseRecord(raw, file);
+}
+
+function parseRecord(raw: unknown, file: string, diagnostic: (line: string) => void = line => process.stderr.write(line)): WorkspaceStatus | null {
   if (typeof raw !== "object" || raw === null) return null;
 
   const d = raw as Record<string, unknown>;
@@ -602,7 +620,7 @@ export function parseWorkspaceStatus(raw: unknown, file = "status record"): Work
   // BE-M2 #491: gracefully handle future schema versions — warn and return null
   // BE-M5 #606: emit an unconditional stderr warning so users know to upgrade
   if (typeof d["version"] === "number" && d["version"] > 1) {
-    process.stderr.write(`summon: warning: ${escapeControlChars(file)} was written by a newer summon; upgrade to read it\n`);
+    diagnostic(`summon: warning: ${escapeControlChars(file)} was written by a newer summon; upgrade to read it\n`);
     debugLog(`parseWorkspaceStatus: unrecognised future schema version ${d["version"]}; returning null`);
     return null;
   }
@@ -620,7 +638,7 @@ export function parseWorkspaceStatus(raw: unknown, file = "status record"): Work
   const validPanes = isPaneNameList(d["panes"]) ? d["panes"] : [];
 
   // The path is escaped only when a warning is printed (BE-L3).
-  const warn = (message: string) => process.stderr.write(`summon: warning: ${escapeControlChars(file)}: ${message}\n`);
+  const warn = (message: string) => diagnostic(`summon: warning: ${escapeControlChars(file)}: ${message}\n`);
 
   let launchId: string | undefined;
   if (d["launchId"] !== undefined) {

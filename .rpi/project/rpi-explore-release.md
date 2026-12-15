@@ -1,4 +1,4 @@
-<!-- rpi-overlay: skill=rpi-explore-release; written-against=3afe71f9207b -->
+<!-- rpi-overlay: skill=rpi-explore-release; written-against=v2-f7f8994cfff992b1963e47eb74898da5cb733cf325c658e1b7370862a22dd7c3 -->
 # Project overlay for rpi-explore-release
 
 ## Procedure

@@ -56,25 +56,11 @@ changes. Where a mock is warranted, pin it to the real contract with at least
 one probe against the real provider. A permanent mock with no contract probe is
 an assumption, not a test.
 
-## Assertions Must Be Able to Fail
+## Prove the test can fail
 
-Before accepting a test, name the change to production code that would make it
-fail. If nothing would, the test measures nothing.
+For each promise, including “no change”, exercise the path a caller actually uses. A helper test can miss a route that never calls the helper. Assert a specific result from an independent expectation. Pair it with a nearby case that requires a different result.
 
-- **Tautological** -- asserts the implementation does what it does. Usually a
-  symptom of writing the test after the code.
-- **Disjunctive** -- `a or b or c` passes for the wrong reason. Assert the
-  specific outcome the case exists to pin.
-- **Registration-only** -- confirming a handler is imported, registered or
-  wired proves the symbol exists, not that it behaves. Fire something at it and
-  assert the result.
-- **Over-broad** -- comparing whole objects or snapshots pulls in fields the
-  invariant does not own (timestamps, access times, ordering) and fails for
-  reasons unrelated to the behavior. Assert the fields the invariant covers.
-
-Narrowing an assertion is a real change: say which invariant it still guards
-and why the dropped fields were noise. Never weaken a valid test to hide a
-defect.
+Run a plausible wrong edit on a disposable copy. Keep the command, failing assertion and output. Restore and run the same check again. Reuse an equivalent failure and recovery on the same inputs. A setup error or a green test on the wrong edit leaves the behavior unproved. Never weaken a valid test to make the suite pass. When narrowing a snapshot, state which behavior stays covered and why the removed fields vary independently.
 
 ## Coverage Is Evidence, Not a Target
 

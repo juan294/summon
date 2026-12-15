@@ -1,92 +1,27 @@
 ---
 name: "macos-rules"
-description: "macOS-specific patterns: launchd agent configuration, brew vs pip, zsh regex quirks, file descriptor limits."
+description: "Diagnose macOS launchd jobs that differ from a terminal, BSD grep flag errors and externally managed Python installations."
 ---
 
-# macOS Development
+# macOS development
 
-## pip on macOS
+## A scheduled job produces no output
 
-Respect externally managed Python environments (PEP 668). For a required CLI,
-prefer its verified Homebrew formula or use pipx for a verified Python app.
-For project libraries, use the project's virtual environment and declared
-requirements.
+1. Identify the process. A terminal uses its shell environment. A LaunchAgent runs in a user context. A LaunchDaemon runs in the system domain and may use a configured service account. Verify the actual label, domain, account and plist. Check syntax with `plutil -lint "$plist"`.
+2. Inspect `launchctl print "$target"` privately for the verified target, for example `gui/$(id -u)/$label` for the current graphical session or `system/$label` for a daemon. Check job state, executable paths, arguments, working directory, HOME, PATH, TERM and actual soft and hard descriptor limits. Compare with the failing process. Never dump credentials or assume interactive profiles load.
+3. Check supported non-interactive authentication for the installed client and job account. Existing credentials may suffice. `claude setup-token` is one setup route. Installing a job, starting it or running an inference probe needs explicit authorization.
+4. For an authorized scheduler test, use the project's procedure for the exact target. A successful `launchctl start` or a zero exit in `launchctl list` can coexist with a failed task. Require sanitized logs and fresh expected output from this run. A terminal success verifies only the terminal.
 
-Before installing, verify the exact package name and publisher against the
-intended tool's official documentation. Never install a literal placeholder
-from an example or infer a package name from a tool's display name. Use the
-approved private registry for internal packages.
+For a location-dependent `Unexpected` error, record macOS and client versions. Read the [historical launchd wrapper and limits](references/launchd.md) before considering the workaround. Restore a missing reference first. Compare direct and wrapped execution with identical inputs under the same authorized scheduler. The original report lacked a client version. Use the wrapper only for a reproduced failure and verify the original output again.
 
-## zsh Regex and Special Characters
+## grep rejects a flag
 
-Shell quoting and executable capabilities are separate. Single-quoted
-patterns pass literally to bash and zsh. macOS BSD grep does not support
-`-P`; wrapping it in `bash -c` does not add PCRE support.
-
-For JSON, parse JSON:
+Check the installed executable. macOS BSD grep lacks `-P`. Changing from zsh to Bash cannot add PCRE support. For plain text use `grep -E`, `rg` or Python `re` with a supported pattern. For JSON, parse JSON:
 
 ```bash
 python3 -c 'import json; print(json.load(open("package.json"))["version"])'
 ```
 
-For plain text use `rg`, a supported `grep -E` pattern, or Python `re`.
-Discover which executable is installed and check its help before using
-nonportable flags. Use a script for complex parsing.
+## pip reports an externally managed environment
 
-## launchd Agent Configuration
-
-Historical sessions reported a location-dependent Claude CLI failure under
-launchd, with an unrecorded client version. That observation does not establish
-that all direct script launches crash or that current clients need a wrapper.
-For a reproduced failure, capture client/macOS versions, arguments, cwd,
-resource limits and sanitized logs before selecting a workaround.
-
-The following is the historical wrapper recipe; choose limits and environment
-from the actual job requirements rather than treating these numbers as native
-minimums. Installing or starting a scheduled job is an explicit opt-in.
-
-Historical wrapper, resource-limit and environment example:
-
-```xml
-<key>ProgramArguments</key>
-<array>
-  <string>/bin/bash</string>
-  <string>-c</string>
-  <string>exec /bin/bash /project/scripts/agent.sh</string>
-</array>
-<key>HardResourceLimits</key>
-<dict><key>NumberOfFiles</key><integer>122880</integer></dict>
-<key>SoftResourceLimits</key>
-<dict><key>NumberOfFiles</key><integer>122880</integer></dict>
-<key>EnvironmentVariables</key>
-<dict>
-  <key>HOME</key><string>/Users/you</string>
-  <key>TERM</key><string>xterm-256color</string>
-  <key>PATH</key><string>/usr/local/bin:/usr/bin:/bin</string>
-</dict>
-```
-
-Scheduled jobs need authentication that works without interactive prompts.
-Inspect the installed client's supported authentication setup; a previously
-configured session may already work. `claude setup-token` is one supported
-setup route, not proof that every job must create a new token. Never print
-credentials or launch an inference probe without the relevant authorization.
-
-## launchd Testing
-
-Terminal execution alone does not verify the scheduler environment:
-
-```bash
-./scripts/agent.sh  # works in terminal, fails silently under launchd
-```
-
-For an explicitly authorized scheduled-job test, inspect launchctl and logs:
-
-```bash
-launchctl start com.yourorg.agent
-launchctl list | grep yourorg  # exit code shows 0 even on crash -- check logs, not just this
-```
-
-A historical failure returned zero despite an error. Check job logs and the
-expected output as well as status; a successful launch request is not evidence
-that the agent task completed.
+Keep project libraries in the declared virtual environment. For a CLI verify its exact package name and publisher against official documentation before any authorized installation. For a verified Homebrew formula use `brew install "$formula"`. For a Python application use `pipx install "$package"`. Use the approved private registry for internal packages. Never bypass PEP 668, guess a package name or install a placeholder.

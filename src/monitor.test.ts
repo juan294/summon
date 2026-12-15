@@ -2155,9 +2155,10 @@ describe("PE-H1: a slow status read never blocks the monitor", () => {
     let wire = "";
     tty.writeSpy.mockImplementation((data: unknown) => { wire += String(data); return true; });
     await monitorRead.writeMonitorRead({});
-    expect(readAllStatuses).toHaveBeenLastCalledWith({ programStatus: true });
+    expect(readAllStatuses).toHaveBeenLastCalledWith({ programStatus: true, batch: true });
     expect(seedRexBinaryPath).not.toHaveBeenCalled();
     expect(monitorModule.rowsFromStatuses(JSON.parse(wire))).toEqual(loadProjectRows());
+    expect(readAllStatuses).toHaveBeenLastCalledWith({ programStatus: true });
   });
 
   it("the child uses the rex binary its parent resolved, when the parent passed one", async () => {

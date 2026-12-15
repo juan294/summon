@@ -7,14 +7,14 @@
  */
 import { existsSync, readdirSync } from "node:fs";
 import { STATUS_DIR } from "./paths.js";
-import { gitOutput } from "./utils.js";
+import { gitOutput, isDebug } from "./utils.js";
 import { listLaunchManifests, matchesLaunchProject } from "./launch-identity.js";
 import type { LaunchManifest } from "./launch-identity.js";
 import type { BackendId } from "./backend-detect.js";
 import type { ProgramStatus } from "./backends/rex/status.js";
-import type { StatusRead } from "./backends/port.js";
+import type { RecordReader, StatusCandidate, StatusRead } from "./backends/port.js";
 import { recordReaderFor } from "./backends/read.js";
-import { readRecordFile, readStatusRecord, recordUnreadable, registryLookup, unknownRow } from "./status-record.js";
+import { readBatchRecord, readRecordFile, readStatusRecord, recordUnreadable, registryLookup, unknownRow } from "./status-record.js";
 import type { RecordFile, UnknownCause, WorkspaceState, WorkspaceStatus } from "./status-record.js";
 
 // The monitor passes the `rex` binary its parent resolved to its child read (PE-H1); the memo is the Rex reader's.
@@ -230,21 +230,46 @@ export function statusesMaySpawn(statuses: readonly ResolvedStatus[]): boolean {
   return statuses.some((status) => readSpawns(status.backend));
 }
 
+/** Prepare only the records a backend can read together. The authoritative scan below
+ * still owns warnings, record changes, missing files and ordinary reconciliation. */
+function prepareReads(names: string[], read: StatusRead) {
+  const groups = new Map<RecordReader, StatusCandidate[]>();
+  for (const name of names) {
+    const { file, warned } = readBatchRecord(name, "prepare");
+    if (file.kind !== "record") continue;
+    const { record } = file;
+    const reader = recordReaderFor(record.backend);
+    if (!reader.prepare) continue;
+    const records = groups.get(reader) ?? [];
+    records.push({ name, record, warned });
+    groups.set(reader, records);
+  }
+  const prepared = new Map([...groups].map(([reader, records]) => [reader, reader.prepare?.(records, read)]));
+  return (current: StatusCandidate) => {
+    const reader = recordReaderFor(current.record.backend);
+    // A backend can appear for the first time on the authoritative pass.
+    const lookup = prepared.get(reader) ?? reader.prepare?.([], read);
+    return lookup?.(current);
+  };
+}
+
 /** Every recorded workspace and unverified launch, live rows first; reconciles as `readStatus` does. */
-export function readAllStatuses(options: ReadOptions = {}): ResolvedStatus[] {
+export function readAllStatuses(options: ReadOptions & { batch?: boolean } = {}): ResolvedStatus[] {
   const { recorded, launchDirProjects } = scanStatusDir();
   const statuses: ResolvedStatus[] = [];
   const read = newStatusRead(options);
   const registered = registryLookup();
 
+  const prepared = options.batch && read.options.reconcile && read.options.programStatus && recorded.length > 1 && !isDebug()
+    ? prepareReads(recorded, read) : undefined;
   const exactNames = new Set<string>();
   const namesByCase = new Map<string, string>();
   for (const projectName of recorded) {
-    const file = readRecordFile(projectName);
+    const { file, warned } = prepared ? readBatchRecord(projectName, "resolve") : { file: readRecordFile(projectName), warned: false };
     if (file.kind === "absent") continue;
     exactNames.add(projectName);
     namesByCase.set(projectName.toLowerCase(), projectName);
-    if (file.kind === "record") statuses.push(read.resolveRecord(file.record.project, file.record, []));
+    if (file.kind === "record") statuses.push(prepared?.({ name: projectName, record: file.record, warned }) ?? read.resolveRecord(file.record.project, file.record, []));
     else statuses.push(...unreadableRows(projectName, file, registered));
   }
   for (const projectName of launchDirProjects) {

@@ -1,10 +1,6 @@
-# Error Catalog -- Full Index
+# Symptom index
 
-All 64 documented error patterns, one line each, grouped by domain. Read this
-when the Top 20 in `SKILL.md` did not resolve the issue -- it is a condensed
-index of every entry, not the full write-up. Full symptom/root-cause/solution
-detail for each error lives in `patterns/agent-errors.md` in the cc-rpi
-blueprint repository.
+All 63 documented error patterns use the permanent IDs from `patterns/agent-errors.md` in the blueprint. Search by symptom and confirm the cause before acting. The applicable project procedure controls permissions and recovery.
 
 ## Shell & Tools
 
@@ -12,7 +8,7 @@ blueprint repository.
 - **#2: Shell cwd resets to main repo in a worktree** -- use an observed absolute worktree path or explicit per-call workdir; verify branch.
 - **#8: Tilde in file paths** -- resolve absolute paths unless the specific file API promises expansion.
 - **#16: Dependencies not installed** -- run `pnpm install` / `uv sync` before build/test/lint.
-- **#17: jq syntax error from over-escaping** -- use single quotes; `!=` needs no escaping inside them.
+- **#17: jq INVALID_CHARACTER or Python SyntaxError: unexpected character after line continuation character** at `\!=`. Pass literal `!=` inside single quotes. See `shell-tools`.
 - **#22: `rm` fails on stale file list** -- Re-list and delete only known task-owned disposable files.
 - **#24: Cross-project `../` paths fail** -- always use absolute paths for cross-project operations.
 - **#36: Mega inline shell one-liner zsh can't parse** -- write multi-step logic to a temp script file instead.
@@ -27,7 +23,7 @@ blueprint repository.
 - **#15: `git branch -d` fails on worktree branches** -- Use -d after proving local integration; retain unmerged work.
 - **#18: Git commands fail with no commits yet** -- check for commits before `git log`/`diff`; handle the empty-repo case.
 - **#25: No upstream tracking** -- Keep working branches local; only authorized completed integration gets pushed.
-- **#33: `pull --rebase` fails on dirty tree** -- commit or stash before `git pull --rebase`.
+- **#33: `pull --rebase` fails on dirty tree** -- commit or stash only authorized changes before `git pull --rebase`. Preserve other owners’ work.
 - **#44: `push --tags` pushes ALL tags** -- Push only the explicitly named authorized release tag.
 - **#48: Commit/push to wrong branch** -- run `git branch --show-current` before every commit.
 - **#54: `git checkout --` fails on unmerged files** -- use `--ours`/`--theirs`, or abort the merge/rebase/cherry-pick.
@@ -43,9 +39,9 @@ blueprint repository.
 - **#31: Guessed CLI flags on unfamiliar tools** -- check `--help` before using a flag on a CLI you haven't verified.
 - **#32: `gh pr merge` fails (method/policy/auto-merge)** -- check repo settings via `gh api` before choosing a merge flag.
 - **#35: `gh pr checks` exit 0 with pending checks** -- Pending exits 8; inspect bucket and the expected check inventory.
-- **#39: "Projects (classic) deprecated" GraphQL error** -- `brew upgrade gh` / your package manager; it's a client version problem.
-- **#52: Assumed GitHub labels exist** -- `gh label list` first; create missing labels before using them.
-- **#53: `gh pr create` without checking for an existing PR** -- `gh pr list --head --base` first; edit if one already exists.
+- **#39: "Projects (classic) deprecated" GraphQL error** -- For `projectCards` use Rule 43 in `github-cli`. Record `gh --version`, command, endpoint and field. Check help and compare required reads on the same target. Separate field, permission and endpoint failures. Report missing data. Require proof and approval for an upgrade. Never retry a mutation to diagnose.
+- **#52: Assumed GitHub labels exist** -- Compare exact names across all pages. Resolve case conflicts. Failed lookup leaves presence unknown. Only create a confirmed missing label with authorization and verify it.
+- **#53: `gh pr create` without checking for an existing PR** -- Check `gh pr list --head "$head" --base "$base"` first. Edit an existing PR only when authorized.
 
 ## CI & Deployment
 
@@ -55,7 +51,7 @@ blueprint repository.
 - **#56: Merge to `main` without deployment topology** -- confirm whether `main` deploys to production before merging (e.g. Dependabot PRs).
 - **#57: Sequential merge cascade (O(n^2) rebase storm)** -- Batch verified changes in local integration, without a hosted merge loop.
 - **#58: Deploy without preview verification** -- Verify locally, including runtime and platform packaging; never create Previews.
-- **#59: Improvised production recovery** -- roll back immediately; investigate separately; never deploy to diagnose.
+- **#59: Improvised production recovery** -- Check incident authority and compatibility with current data before restoring. Verify service. Never deploy to diagnose.
 - **#60: All dependency updates treated as equal risk** -- classify risk by dep type/bump/scope before choosing verification depth.
 
 ## Python/macOS
@@ -66,18 +62,17 @@ blueprint repository.
 - **#37: Scheduled agent silently fails under launchd** -- inspect actual limits, environment and supported non-interactive auth; no universal four-fix requirement.
 - **#38: Claude CLI crashes ("Unexpected") from plist script** -- reproduce the version-bound failure before applying the historical exec wrapper.
 - **#40: `python3` used instead of `uv run python`** -- always invoke Python through the project's dependency manager.
-- **#41: Over-escaped `!=` as `\!=` in inline Python** -- use single-quoted shell strings; don't escape operators inside them.
 - **#42: Package-relative import fails without `-m`** -- run as a module (`python -m pkg.mod`) or install the package with `-e .`.
 
 ## Supabase
 
 - **#61: Silent fallback masks production data failure** -- add error-level logging, a real health check, and alerting to any fallback path.
-- **#62: Supabase migration pushed without local test** -- test grants/RLS with `supabase db reset --local`; remote application is separate.
+- **#62: Supabase migration pushed without local test** -- Verify ownership and finish procedure before any authorized disposable reset. Test grants and RLS separately.
 
 ## Multi-Agent
 
 - **#19: API content filter blocks parallel file creation** -- inspect each result and isolate an observed blocked write; no universal filename restriction.
-- **#49: Sub-agent git conflicts from parallel work** -- each sub-agent owns distinct files; only the main agent commits/pushes.
+- **#49: Conflicting worker changes**. Check assigned files. Only the coordinator commits shared work. Isolated owners may commit locally. One owner integrates and rechecks. See `multi-agent`.
 - **#63: Parallel agents exhaust local resources running full test suites** -- scope tests to changed files; keep at most three implementers in the current phase, with lower resource limits as needed.
 
 ## Process

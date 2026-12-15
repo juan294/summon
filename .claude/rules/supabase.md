@@ -8,37 +8,18 @@ paths:
 
 # Supabase Rules
 
-## Migration Rules
+## Before migration tests
 
-- Declare the intended access per table. SQL grants permit operations; RLS
-  policies constrain rows. Test both, including expected denials.
-- Preserve deliberate public-data and owner-only contracts. Do not add anon
-  SELECT to private tables or all future tables as a generic fix.
-- Default privileges apply to future objects created by the named owner.
-  Inspect global and per-schema defaults and existing table grants separately.
+1. Read `.rpi/rules/resource-lifecycle.md` and the project contract. Record the owner, disposable scope, authorized finish and teardown before allocation. Verify the local Docker daemon, workdir and unique effective Supabase `project_id`. An inherited ID or unknown owner blocks startup and reset. Preserve shared and recovery data.
+2. Use the documented lifecycle. After `supabase start` capture actual identities. Recheck ownership, mounts, consumers and holds before any destructive action. Only a verified task-owned disposable stack can undergo `supabase db reset --local`. Verify the local endpoint with `supabase status` without logging secrets.
+3. Finish on success, error or interruption. Recheck identities and verify disposal separately from tests. Ordinary stop can leave volumes. Never use `stop --no-backup` as a cleanup fallback. Preserve retained resources, workdir and receipt with an owner and next action.
 
-## Fallback Observability
+Local evidence cannot prove remote parity. Keep `supabase db push` separate. Inspect the target and obtain explicit authority before remote changes.
 
-- If a query fails and code falls back to defaults,
-  log `[TABLE_FALLBACK]` at ERROR -- not INFO.
-- Health endpoints must check actual data access,
-  not just connectivity.
-  Return `"degraded"` if primary tables are inaccessible.
+## Access and health
 
-## Migration Safety
+- Declare intended access per table. Test SQL grants separately from RLS row visibility. Exercise the application's real caller as anonymous, owner and nonowner. Verify service access separately. Include denied writes. A privileged read alone cannot prove RLS.
+- Preserve intentional public data and private overrides. Check inherited and existing grants plus global and schema defaults for the creating role. Test denial on a future private table. Never grant anonymous access broadly to repair a failed read.
+- Log safe fallbacks at ERROR with `[TABLE_FALLBACK]`. Check primary table access through the actual role and report `degraded` when it fails. Verify recovery after access returns.
 
-Test migrations on a disposable, task-owned local stack:
-
-First follow `.rpi/rules/resource-lifecycle.md` and the project's documented lifecycle command. Verify the effective Supabase project identity and Docker ownership before starting or resetting; a worktree can inherit the primary checkout's `project_id`. The sequence below describes verification steps, not permission to reset an existing database. Finish the owned lifecycle afterwards; `stop --no-backup` deletes data volumes and is never a generic cleanup fallback.
-
-1. `supabase start` (requires a local container runtime)
-2. `supabase db reset --local` (destructive to local data; preserve shared data)
-3. `supabase status` to discover the local database endpoint
-4. Run SQL tests as anon, authenticated owner, nonowner, and service role,
-   including expected denials and future-table exposure
-
-A postgres-only query cannot verify RLS. Local success does not prove remote
-parity. Remote `supabase db push` is a separate authorized action after target
-inspection; do not invoke it from the local test procedure.
-
-For full migration procedures, see the supabase skill.
+See the `supabase` skill for the migration and role checks.
