@@ -1,9 +1,11 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeFakeRex } from "./fixtures/fake-rex.js";
+import type { RexWorkspaceStatus } from "./status-record.js";
 
 /**
  * The stopped reader composed with the real snapshot writer over a real temporary git repository,
@@ -19,6 +21,7 @@ vi.mock("./paths.js", async (original) => ({ ...(await original<typeof import(".
 
 const { readStatus, readAllStatuses, readProjectStatus, resetRexBinaryMemo } = await import("./status.js");
 const { readStatusRecord, statusTestHooks, writeStatus } = await import("./status-record.js");
+const { readSnapshot } = await import("./snapshot.js");
 const { NO_LIVE_PANES, SESSION_GONE } = await import("./backends/rex/status.js");
 const { writeLaunchManifest, launchArtifactPaths } = await import("./launch-identity.js");
 const { gitSafeEnv } = await import("./utils.js");
@@ -66,8 +69,14 @@ beforeAll(() => {
     "const fs = require('node:fs');",
     `const d = JSON.parse(fs.readFileSync(${JSON.stringify(fixture)}, 'utf8'));`,
     "const a = process.argv.slice(2);",
-    `fs.appendFileSync(${JSON.stringify(callLog)}, a.join(' ') + '\\n');`,
-    "if (a.includes('ls')) console.log(JSON.stringify({ sessions: d.sessions }));",
+    "const targets = a.includes('do') ? JSON.parse(fs.readFileSync(0, 'utf8')).rows : null;",
+    "const call = targets ? 'do ' + targets.map(t => t.sid).sort().join(' ') : a.join(' ');",
+    `fs.appendFileSync(${JSON.stringify(callLog)}, call + '\\n');`,
+    "if (targets) {",
+    "  const rows = targets.map(({sid, bid}) => d.views[sid]",
+    "    ? {sid, bid, view: d.views[sid], emptyProgram: true} : {sid, bid, absent: true});",
+    "  console.log(JSON.stringify({version: 1, rows, results: []}));",
+    "} else if (a.includes('ls')) console.log(JSON.stringify({ sessions: d.sessions }));",
     "else if (a.includes('session.view')) console.log(JSON.stringify(d.view));",
     // The background-pane pass (plan Phase 2): the capability check, the float and the minimize.
     // Only a test that opts in (`layers: true` in the fixture) gets these answers; any other test still fails on an unexpected call.
@@ -121,14 +130,17 @@ describe("stopped reader with the real snapshot writer and a real repository", (
     expect(files()).toEqual({ pid: false, active: false, manifest: false, pane: false });
   });
 
-  it("a snapshot write failure changes nothing and says so; the next read completes every step", { timeout: 15_000 }, () => {
+  it.each(["single", "batch"])("preserves the launch after a snapshot write failure and retries on the next %s read", { timeout: 15_000 }, (mode) => {
     seed(["editor"], [["editor", EDITOR]]);
-    server([], []);
+    const read = mode === "batch" ? () => readBatch(SESSION, 1) : () => readStatus(PROJECT, { reconcile: true })!;
+    if (mode === "batch") seedControls();
+    else server([], []);
+    const before = configTree(STATUS_DIR);
     mkdirSync(SNAPSHOTS_DIR, { recursive: true });
     chmodSync(SNAPSHOTS_DIR, 0o500);
     let first;
     try {
-      first = readStatus(PROJECT, { reconcile: true })!;
+      first = read();
     } finally {
       chmodSync(SNAPSHOTS_DIR, 0o700);
     }
@@ -136,10 +148,11 @@ describe("stopped reader with the real snapshot writer and a real repository", (
     expect(first.notices).toHaveLength(1);
     expect(first.notices![0]).toMatch(/^workspace ended outside Summon; snapshot failed: .*; will retry on the next read$/);
     expect(existsSync(snapshotFile)).toBe(false);
+    expect(configTree(STATUS_DIR)).toEqual(before);
     expect(readStatusRecord(PROJECT)!.endedAt).toBeUndefined();
     expect(files()).toEqual({ pid: true, active: true, manifest: true, pane: true });
 
-    const second = readStatus(PROJECT, { reconcile: true })!;
+    const second = read();
     expect(second.notices![0]).toMatch(/^workspace ended outside Summon; snapshot saved /);
     expect(existsSync(snapshotFile)).toBe(true);
     expect(readStatusRecord(PROJECT)!.endedAt).toBeDefined();
@@ -195,6 +208,145 @@ function configTree(dir = CONFIG_DIR, prefix = ""): Map<string, string> {
   }
   return tree;
 }
+
+function singlePane(project: string): RexWorkspaceStatus & { launchId: string } {
+  const rootBlockId = "block:" + randomUUID();
+  return {
+    project, directory: repoDir, pid: process.pid, startedAt: STARTED, layout: "minimal", panes: ["editor"],
+    source: "summon", version: 1, launchId: randomUUID(), backend: "rex",
+    rex: { server: SERVER, hostId: "host-1", sessionId: "session:" + randomUUID(), windowId: "window:" + randomUUID(),
+      rootBlockId, blocks: [{ name: "editor", blockId: rootBlockId, label: "editor" }] },
+  };
+}
+
+const controls = [singlePane("control-a"), singlePane("control-b")];
+
+function batchServer(...alsoLive: RexWorkspaceStatus[]): void {
+  const live = [...controls, ...alsoLive];
+  const sessions = live.map(({ project, rex }) => ({ session_id: rex.sessionId, label: project }));
+  const views = Object.fromEntries(live.map(({ rex }) => [rex.sessionId, {
+    session_id: rex.sessionId, revision: 1,
+    windows: [{ window_id: rex.windowId, layers: [{ blocks: [{ block_id: rex.rootBlockId, host_id: rex.hostId }] }] }],
+  }]));
+  writeFileSync(fixture, JSON.stringify({ sessions, views }));
+}
+
+function seedControls(): void {
+  controls.forEach(writeStatus);
+  batchServer();
+}
+
+/** Require the subject in the batch even when its answer must be discarded for a fresh listing. */
+function readBatch(session: string, listings: number) {
+  writeFileSync(callLog, "");
+  const rows = readAllStatuses({ batch: true, programStatus: true });
+  const sessions = [session, ...controls.map(c => c.rex.sessionId)].sort();
+  expect(rexCalls()).toEqual(["do " + sessions.join(" "), ...Array.from({ length: listings }, () => expect.stringMatching(/ ls --json$/))]);
+  for (const control of controls) expect(rows.find(r => r.project === control.project)?.state).toBe("active");
+  return rows.find(r => r.project === PROJECT)!;
+}
+
+describe("reconciliation after a batched Rex read", () => {
+  beforeEach(seedControls);
+
+  it("checks a new stop with an ordinary listing before writing and skips completed work", { timeout: 15_000 }, () => {
+    seed(["editor"], [["editor", EDITOR]]);
+    const before = configTree();
+    const steps: unknown[] = [];
+    statusTestHooks.beforeLock = () => { steps.push({ calls: rexCalls(), tree: configTree() }); };
+    statusTestHooks.beforeWrite = () => { steps.push({ snapshot: readSnapshot(PROJECT), files: files() }); };
+    let row;
+    try {
+      row = readBatch(SESSION, 1);
+    } finally {
+      delete statusTestHooks.beforeLock;
+      delete statusTestHooks.beforeWrite;
+    }
+    const snapshot = readSnapshot(PROJECT)!;
+    expect(steps).toEqual([
+      { calls: rexCalls(), tree: before },
+      { snapshot, files: { pid: true, active: true, manifest: true, pane: true } },
+    ]);
+    expect(row).toMatchObject({ state: "stopped", reason: SESSION_GONE, launchId: GEN, endedAt: expect.any(String) });
+    expect(row.notices).toEqual([`workspace ended outside Summon; snapshot saved ${snapshot.timestamp}`]);
+    expect(readStatusRecord(PROJECT)!.endedAt).toBe(row.endedAt);
+    expect(files()).toEqual({ pid: false, active: false, manifest: false, pane: false });
+
+    const ended = configTree();
+    const again = readBatch(SESSION, 0);
+    expect(again).toMatchObject({ state: "stopped", reason: SESSION_GONE, endedAt: row.endedAt });
+    expect(again.notices).toBeUndefined();
+    expect(configTree()).toEqual(ended);
+  });
+
+  it("keeps the snapshot on record failure and snapshots the changed repository again on retry", { timeout: 15_000 }, () => {
+    seed(["editor"], [["editor", EDITOR]]);
+    const before = configTree(STATUS_DIR);
+    statusTestHooks.beforeWrite = () => { throw new Error("disk full"); };
+    let first;
+    try {
+      first = readBatch(SESSION, 1);
+    } finally {
+      delete statusTestHooks.beforeWrite;
+    }
+    const saved = readSnapshot(PROJECT)!;
+    expect(saved.git.dirty).toEqual([]);
+    expect(first.notices).toEqual([`workspace ended outside Summon; snapshot saved ${saved.timestamp}; record failed: disk full; will retry on the next read`]);
+    expect(first.endedAt).toBeUndefined();
+    expect(configTree(STATUS_DIR)).toEqual(before);
+
+    const tracked = join(repoDir, "tracked.txt");
+    try {
+      writeFileSync(tracked, "changed between reads\n");
+      const retry = readBatch(SESSION, 1);
+      const fresh = readSnapshot(PROJECT)!;
+      expect(fresh.git.dirty).toHaveLength(1);
+      expect(retry.notices).toEqual([`workspace ended outside Summon; snapshot saved ${fresh.timestamp}`]);
+      expect(readStatusRecord(PROJECT)!.endedAt).toBeDefined();
+      expect(files()).toEqual({ pid: false, active: false, manifest: false, pane: false });
+    } finally {
+      writeFileSync(tracked, "clean\n");
+    }
+  });
+
+  it("returns unknown after two replacements during ordinary recovery, then reads the latest live launch", { timeout: 15_000 }, () => {
+    const original = singlePane(PROJECT);
+    const middle = singlePane(PROJECT);
+    const latest = singlePane(PROJECT);
+    writeStatus(original);
+    const current = launchArtifactPaths(PROJECT, latest.launchId);
+    let published: Map<string, string> | undefined;
+    statusTestHooks.beforeLock = () => {
+      delete statusTestHooks.beforeLock;
+      writeStatus(middle);
+      statusTestHooks.beforeLock = () => {
+        delete statusTestHooks.beforeLock;
+        writeFileSync(current.active, latest.launchId + "\n");
+        writeFileSync(current.pid, process.pid + "\n");
+        writeFileSync(current.pane("editor").file, `${latest.rex.sessionId}\n${latest.rex.rootBlockId}\n`);
+        writeStatus(latest);
+        batchServer(latest);
+        published = configTree();
+      };
+    };
+    let first;
+    try {
+      first = readBatch(original.rex.sessionId, 2);
+    } finally {
+      delete statusTestHooks.beforeLock;
+    }
+    expect(first).toMatchObject({ ...latest, state: "unknown", cause: "rex", reason: "the record changed while it was read; retry" });
+    expect(first.notices).toBeUndefined();
+    expect(readStatusRecord(PROJECT)).toEqual(latest);
+    expect(existsSync(snapshotFile)).toBe(false);
+    expect(configTree()).toEqual(published);
+
+    const recovered = readBatch(latest.rex.sessionId, 0);
+    expect(recovered).toMatchObject({ ...latest, state: "active", liveBlocks: ["editor"] });
+    expect(recovered.notices).toBeUndefined();
+    expect(configTree()).toEqual(published);
+  });
+});
 
 /** A read that asks not to reconcile (reconciliation is the default). */
 const READ_ONLY = { reconcile: false } as const;

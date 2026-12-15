@@ -583,6 +583,40 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     }
   });
 
+  it.each(["held", "unreadable"])("status preserves a late receipt under a %s launch lock and adopts the session on retry", (kind) => {
+    const { run, status, earlier, file, sessionId, launches, adoption, homeTree } = earlierLaunchFixture("missing");
+    const lock = join(status, "repair.launch.lock");
+    const receipt = join(launches, earlier + ".pane.editor");
+    const server = readState();
+    writeState({ ...server, sessions: server.sessions.filter(s => s.session_id !== sessionId) });
+    renameSync(receipt, receipt + ".tmp");
+    if (kind === "held") {
+      mkdirSync(lock);
+      writeFileSync(join(lock, `${process.pid}-11111111-1111-4111-8111-111111111111.owner`), "");
+    } else writeFileSync(lock, "not a lock directory");
+    const pending = run("status", "--once");
+    expect(pending.status, pending.stderr).toBe(0);
+    const reason = kind === "held" ? "a launch of repair is in progress" : `launch lock unreadable: ${lock}`;
+    expect(pending.stdout).toContain(`earlier launch ${earlier} of repair: ${reason}; left in place`);
+
+    renameSync(receipt + ".tmp", receipt);
+    writeFileSync(logFile, "");
+    const before = homeTree();
+    const waiting = run("status", "--once");
+    expect(waiting.status, waiting.stderr).toBe(0);
+    expect(waiting.stdout).toContain("unverified launch");
+    expect(opsOf(rexCalls())).toEqual(["ls", "ls"]);
+    expect(homeTree()).toEqual(before);
+    rmSync(lock, { recursive: true });
+    writeState(server);
+    const recovered = run("status", "--once");
+    expect(recovered.status, recovered.stderr).toBe(0);
+    expect(recovered.stdout).toContain(adoption);
+    expect(recovered.stdout).toMatch(/repair.*active/);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ launchId: earlier, rex: { sessionId } });
+    expect(existsSync(receipt)).toBe(true);
+  });
+
   it("refuses an unreadable launch lock in the preview and real launch, then launches after repair", () => {
     const { run, launch, status, earlier, sessionId, launches } = earlierLaunchFixture("missing");
     writeState({ ...readState(), sessions: readState().sessions.filter(s => s.session_id !== sessionId) });

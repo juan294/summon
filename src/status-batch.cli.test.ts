@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliBuild } from "./fixtures/cli-builds.js";
@@ -23,10 +23,11 @@ const fs = require("node:fs");
 const args = process.argv.slice(2);
 const [cmd,sub,method] = args.slice(7);
 const {HOME,MODE} = process.env;
+const uncertainEndpoint=MODE==="different" && args[6]==="unix:///private/tmp/other.sock";
 const dir = HOME+"/.config/summon/status/";
 const records = fs.readdirSync(dir).filter(n=>n.endsWith(".json")).flatMap(n=>{
   try { return [JSON.parse(fs.readFileSync(dir+n))]; } catch { return []; }
-}).filter(r=>r.rex && !r.endedAt && r.rex.server===args[6]);
+}).filter(r=>r.rex && !r.endedAt && r.rex.server===args[6] && !(MODE==="orphan-stop" && r.project==="alpha"));
 if(fs.existsSync(HOME+"/new-session")) {
   const extra=JSON.parse(fs.readFileSync(HOME+"/new-session"));
   if(!records.some(r=>r.launchId===extra.launchId)) records.push(extra);
@@ -76,11 +77,47 @@ if(cmd==="do"){
   if(MODE==="broken-lock") fs.writeFileSync(dir+"alpha.launch.lock","broken");
   if(MODE==="partial") rows.splice(rows.indexOf(row),1);
   if(MODE==="over" || MODE==="exact"){
-    const raw=JSON.stringify({version:1,rows});
+    const raw=JSON.stringify({version:1,rows,results:[]});
     process.stdout.write(raw.padEnd(1048576+Number(MODE==="over")));
     return;
   }
-  answer({version:1,rows});
+  const queries=req.queries || [];
+  const missing=query=>({query,status:"not_found",reason:'no open block has ID "'+query+'"'});
+  const results=queries.map(missing);
+  if(queries.length) {
+    const controls=rows.filter(r=>r.view?.windows[0].layers[0].blocks.some(b=>b.block_id===r.bid) && !queries.includes(r.bid)).slice(0,2);
+    for(const c of controls) results.push({query:c.bid,status:"resolved",target:{kind:"session",session_id:c.sid}});
+    fs.appendFileSync(HOME+"/lookups",JSON.stringify(results.map(r=>r.query))+"\n");
+    if(MODE==="ambiguous" || MODE==="orphan-stop" || uncertainEndpoint) results[0].status="ambiguous";
+    if(MODE==="replacement" || MODE==="additional") {
+      const {record,prefix}=JSON.parse(fs.readFileSync(HOME+"/next"));
+      const last=record.rex.blocks.at(-1);
+      fs.writeFileSync(prefix+".pane."+last.name,record.rex.sessionId+"\n"+last.blockId+"\n");
+      fs.writeFileSync(path,JSON.stringify(record));
+    }
+    if(MODE==="scoped") results[results.length-1]=missing(results.at(-1).query);
+    if(MODE==="all-missing") results.forEach((r,i)=>results[i]=missing(r.query));
+    if(MODE==="reordered") results.reverse();
+    if(MODE==="changed-manifest" || MODE==="same-receipt") {
+      const {prefix, receipt}=JSON.parse(fs.readFileSync(HOME+"/earlier"));
+      if(MODE==="changed-manifest") {
+        const m=JSON.parse(fs.readFileSync(prefix+".json"));
+        fs.writeFileSync(prefix+".json",JSON.stringify({...m,layout:"other"}));
+      } else {
+        fs.renameSync(receipt,receipt+".bak");
+        fs.copyFileSync(receipt+".bak",receipt);
+      }
+    }
+    if(MODE==="late") {
+      const {record,prefix}=JSON.parse(fs.readFileSync(HOME+"/late"));
+      fs.writeFileSync(HOME+"/new-session",JSON.stringify(record));
+      for(const b of record.rex.blocks) fs.writeFileSync(prefix+".pane."+b.name,record.rex.sessionId+"\n"+b.blockId+"\n");
+      fs.writeFileSync(prefix+".pid",String(process.ppid));
+      fs.writeFileSync(prefix+".active",record.launchId);
+    }
+  }
+  const unavailable=!!queries.length && (results.length<queries.length+2 || MODE==="unsupported");
+  answer(unavailable ? {version:1,rows,results:{},unavailable:true} : {version:1,rows,results});
 } else if(cmd==="ls"){
   if(MODE==="adopt" && fs.existsSync(HOME+"/pending-session")) fs.renameSync(HOME+"/pending-session",HOME+"/new-session");
   if(MODE==="publish" && !fs.existsSync(HOME+"/published")) {
@@ -93,6 +130,14 @@ if(cmd==="do"){
   answer({sessions:records.map(r=>({session_id:r.rex.sessionId}))});
 }
 else if(method==="session.view") answer(view(input().session_id));
+else if(cmd==="block" && sub==="inspect") {
+  const bid=args.at(-2);
+  if(args.at(-3)!==bid) process.exit(2);
+  fs.appendFileSync(HOME+"/inspections",bid+"\n");
+  if(uncertainEndpoint || ["all-missing","scoped","orphan-stop"].includes(MODE)) process.exit(4);
+  console.error("Error: session scope: no open block has ID "+bid);
+  process.exit(3);
+}
 else if(cmd==="block" && args.at(-1)==="program_status") answer(program);
 else process.exit(2);
 `);
@@ -119,6 +164,15 @@ function manifest(r: ReturnType<typeof seed>) {
   writeFileSync(prefix + ".json", JSON.stringify({ ...r, paneOrder: r.panes,
     blockLabels: { editor: "editor", shell: "shell" }, server: r.rex.server }));
   return prefix;
+}
+
+function history(r: ReturnType<typeof seed>, bid = "block:" + randomUUID(), order = 0) {
+  const launchId = randomUUID();
+  const prefix = manifest({ ...r, launchId, startedAt: new Date(1700000000000 + order * 1000).toISOString() });
+  const receipt = prefix + ".pane.editor";
+  writeFileSync(receipt, "\n" + bid + "\n");
+  return { bid, receipt, prefix, launchId,
+    notice: "earlier launch " + launchId + " of " + r.project + " has a closed root block without a recorded session; summon clean --orphans names it" };
 }
 
 function calls() {
@@ -176,6 +230,239 @@ function readChild(mode = "") {
   const rows = JSON.parse(stdout) as ResolvedStatus[];
   return { rows, stderr, calls, ops: calls.map(line => line.split(" ")[0]) };
 }
+
+it("retains two closed roots and their notices in a single cross-session lookup", () => {
+  const a = seed("alpha");
+  const b = seed("bravo");
+  const first = history(a);
+  const second = history(b);
+  const result = readChild();
+  for (const [r, old] of [[a, first], [b, second]] as const) {
+    expect(result.rows.find(row => row.project === r.project)?.notices).toEqual([old.notice]);
+    expect(readFileSync(old.receipt, "utf8")).toBe("\n" + old.bid + "\n");
+    expect(existsSync(old.prefix + ".json")).toBe(true);
+  }
+  expect(result.ops).toEqual(["do"]);
+  expect(JSON.parse(readFileSync(join(home, "lookups"), "utf8"))).toEqual([first.bid, second.bid, a.rex.rootBlockId, b.rex.rootBlockId]);
+  const table = run(["status", "--once"]);
+  expect(table.calls).toEqual(["do " + endpoint]);
+  expect(table.stdout).toBe(run(["status", "--once"], "legacy").stdout);
+});
+
+it.each(["all-missing", "scoped", "ambiguous", "unsupported", "reordered", "over"])("rechecks every affected receipt after a %s response, then recovers", (mode) => {
+  const a = seed("alpha");
+  seed("bravo");
+  const old = history(a);
+  const result = readChild(mode);
+  expect(result.ops.filter(op => op === "do")).toHaveLength(1);
+  expect(result.ops).toContain("ls");
+  expect(readFileSync(join(home, "inspections"), "utf8")).toBe(old.bid + "\n");
+  const row = result.rows.find(r => r.project === "alpha");
+  expect(row?.state).toBe("active");
+  const uncertain = "earlier launch " + old.launchId + " of alpha could not be verified on " + endpoint
+    + ": the root block could not be resolved; nothing adopted or removed";
+  expect(row?.notices).toEqual(["all-missing", "scoped"].includes(mode) ? [uncertain] : [old.notice]);
+  expect(readFileSync(old.receipt, "utf8")).toBe("\n" + old.bid + "\n");
+  const retried = readChild();
+  expect(retried.ops).toEqual(["do"]);
+  expect(retried.rows.find(r => r.project === "alpha")?.notices).toEqual([old.notice]);
+});
+
+it("rechecks the historical receipt when there are fewer than two live controls", () => {
+  const old = history(seed("alpha"));
+  seed("beta"); // Only the second pane is present.
+  const first = readChild();
+  expect(first.ops[0]).toBe("do");
+  expect(first.rows.find(r => r.project === "alpha")?.notices).toEqual([old.notice]);
+  expect(readFileSync(join(home, "inspections"), "utf8")).toBe(old.bid + "\n");
+  seed("charlie");
+  expect(readChild().ops).toEqual(["do"]);
+});
+
+it.each(["changed-manifest", "same-receipt"])("rechecks a changed historical file (%s) even when the block id did not change", (mode) => {
+  const old = history(seed("alpha"));
+  seed("bravo");
+  writeFileSync(join(home, "earlier"), JSON.stringify(old));
+  const first = readChild(mode);
+  expect(first.ops.slice(0, 2)).toEqual(["do", "ls"]);
+  expect(first.rows.find(r => r.project === "alpha")?.notices).toEqual([old.notice]);
+  expect(readFileSync(join(home, "inspections"), "utf8")).toBe(old.bid + "\n");
+  expect(readChild().ops).toEqual(["do"]);
+});
+
+it.each(["current restart", "prior restart", "other endpoint", "invalid UUID", "unreadable", "missing", "session line", "symlink"])(
+  "leaves a mixed history with a %s to ordinary recovery", async (mode) => {
+    const r = seed("alpha");
+    seed("bravo");
+    const first = history(r);
+    const old = history(r, undefined, 1);
+    const prefix = mode === "current restart" ? manifest(r) : old.prefix;
+    const file = prefix + ".json";
+    const m = JSON.parse(readFileSync(file, "utf8"));
+    if (mode.endsWith("restart")) writeFileSync(file, JSON.stringify({ ...m, restarts: r.rex.sessionId }));
+    if (mode === "other endpoint") writeFileSync(file, JSON.stringify({ ...m, server: "unix:///private/tmp/other.sock" }));
+    if (mode === "invalid UUID") writeFileSync(old.receipt, "\nblock:" + "0".repeat(36) + "\n");
+    if (mode === "unreadable") writeFileSync(old.receipt, "invalid");
+    if (mode === "missing") rmSync(old.receipt);
+    if (mode === "session line") writeFileSync(old.receipt, r.rex.sessionId + "\n" + old.bid + "\n");
+    if (mode === "symlink") {
+      rmSync(old.receipt);
+      symlinkSync(first.receipt, old.receipt);
+    }
+    const read = await inProcessReader();
+    const rows = read({ batch: true, programStatus: true });
+    expect(calls()[0]).toBe("ls " + endpoint);
+    expect(rows.find(row => row.project === r.project)?.notices?.[0]).toBe(first.notice);
+    expect(readFileSync(first.receipt, "utf8")).toBe("\n" + first.bid + "\n");
+    expect(existsSync(old.prefix + ".json")).toBe(mode !== "session line");
+  },
+);
+
+it("rejects all historical shortcuts on a server with a noncanonical block selector", () => {
+  const first = history(seed("alpha"), "block:" + "0".repeat(36));
+  const valid = history(seed("bravo"));
+  seed("charlie");
+  const result = readChild();
+  expect(result.ops).not.toContain("do");
+  expect(readFileSync(join(home, "inspections"), "utf8").trim().split("\n")).toEqual([first.bid, valid.bid]);
+  expect(result.rows.find(row => row.project === "bravo")?.notices).toEqual([valid.notice]);
+  writeFileSync(first.receipt, "\nblock:" + randomUUID() + "\n");
+  expect(readChild().ops).toEqual(["do"]);
+});
+
+it("keeps all manifest associations in order while deduplicating only the lookup", () => {
+  const a = seed("alpha");
+  const b = seed("bravo");
+  const last = history(a, undefined, 2);
+  const first = history(a, last.bid, 0);
+  const middle = history(a, undefined, 1);
+  const same = history(b, last.bid);
+  const result = readChild();
+  expect(result.ops).toEqual(["do"]);
+  expect(result.rows.find(r => r.project === "alpha")?.notices).toEqual([first.notice, middle.notice, last.notice]);
+  expect(result.rows.find(r => r.project === "bravo")?.notices).toEqual([same.notice]);
+  expect(JSON.parse(readFileSync(join(home, "lookups"), "utf8"))).toEqual([first.bid, middle.bid, a.rex.rootBlockId, b.rex.rootBlockId]);
+});
+
+it("limits a server to 128 distinct historical blocks plus two controls in the production bundle", () => {
+  const a = seed("alpha");
+  seed("bravo");
+  const receipts = Array.from({ length: 128 }, (_, i) => history(a, undefined, i));
+  const max = readChild();
+  expect(max.ops).toEqual(["do"]);
+  expect(max.rows.find(r => r.project === "alpha")?.notices).toEqual(receipts.map(h => h.notice));
+  expect(JSON.parse(readFileSync(join(home, "lookups"), "utf8"))).toHaveLength(130);
+  history(a, undefined, 128);
+  const overflow = readChild("failure");
+  expect(overflow.ops).toEqual(["ls", "ls"]);
+  for (const h of receipts) expect(existsSync(h.receipt)).toBe(true);
+});
+
+it("isolates identical historical and live ids on different endpoints", () => {
+  const a = seed("alpha");
+  const b = seed("bravo");
+  const other = "unix:///private/tmp/other.sock";
+  const c = { ...a, project: "charlie", rex: { ...a.rex, server: other } };
+  const d = { ...b, project: "delta", rex: { ...b.rex, server: other } };
+  for (const r of [c,d]) writeFileSync(join(dir, r.project + ".json"), JSON.stringify(r));
+  const h1 = history(a);
+  const h2 = history(c, h1.bid);
+  const mixed = readChild("different");
+  expect(mixed.calls.filter(call => call.endsWith(endpoint))).toEqual(["do " + endpoint]);
+  expect(mixed.calls.filter(call => call.endsWith(other)).map(call => call.split(" ")[0])).toEqual(["do", "ls", "api", "block", "ls", "api", "block"]);
+  expect(readFileSync(join(home, "inspections"), "utf8")).toBe(h2.bid + "\n");
+  expect(mixed.rows.find(r => r.project === a.project)?.notices).toEqual([h1.notice]);
+  expect(mixed.rows.find(r => r.project === c.project)?.notices).toEqual([
+    "earlier launch " + h2.launchId + " of charlie could not be verified on " + other
+      + ": the root block could not be resolved; nothing adopted or removed",
+  ]);
+  for (const h of [h1, h2]) {
+    expect(readFileSync(h.receipt, "utf8")).toBe("\n" + h.bid + "\n");
+    expect(existsSync(h.prefix + ".json")).toBe(true);
+  }
+  const result = readChild();
+  expect(result.calls.sort()).toEqual([endpoint, other].map(s => "do " + s).sort());
+  expect(result.rows.find(r => r.project === a.project)?.notices).toEqual([h1.notice]);
+  expect(result.rows.find(r => r.project === c.project)?.notices).toEqual([h2.notice]);
+});
+
+it.each(["replacement", "additional"])("uses a %s Rex identity published during a valid historical batch", (mode) => {
+  const replacement = seed("alpha");
+  const previous = seed("alpha");
+  const control = seed("bravo");
+  const old = history(previous);
+  const extra = { name: "console", label: "console", blockId: "block:" + randomUUID() };
+  const record = mode === "replacement" ? replacement : {
+    ...previous, panes: [...previous.panes, extra.name], rex: { ...previous.rex, blocks: [...previous.rex.blocks, extra] },
+  };
+  const prefix = join(dir, "alpha.launches", record.launchId);
+  writeFileSync(join(home, "next"), JSON.stringify({ record, prefix }));
+  const result = readChild(mode);
+  expect(JSON.parse(readFileSync(join(home, "lookups"), "utf8"))).toEqual([old.bid, previous.rex.rootBlockId, control.rex.rootBlockId]);
+  expect(result.ops).toEqual(["do", "ls", "api", "block", "ls", "api", "block"]);
+  expect(readFileSync(join(home, "inspections"), "utf8")).toBe(old.bid + "\n");
+  expect(result.rows.find(row => row.project === "alpha")).toMatchObject({
+    backend: "rex", state: "active", launchId: record.launchId, rex: record.rex, liveBlocks: record.panes, notices: [old.notice],
+  });
+  const last = record.rex.blocks.at(-1)!;
+  expect(readFileSync(prefix + ".pane." + last.name, "utf8")).toBe(record.rex.sessionId + "\n" + last.blockId + "\n");
+  expect(readFileSync(old.receipt, "utf8")).toBe("\n" + old.bid + "\n");
+  expect(readFileSync(join(dir, "alpha.json"), "utf8")).toBe(JSON.stringify(record));
+  expect(existsSync(join(dir, "..", "snapshots", "alpha.json"))).toBe(false);
+  expect(readChild().ops).toEqual(["do"]);
+});
+
+it("keeps earlier files on inconclusive lookup while independently ending the stopped current launch", () => {
+  const a = seed("alpha");
+  seed("bravo");
+  seed("charlie");
+  const current = manifest(a);
+  const old = history(a);
+  const result = readChild("orphan-stop");
+  expect(result.ops).toEqual(["do", "ls", "block", "ls"]);
+  expect(result.rows.find(r => r.project === "alpha")).toMatchObject({
+    state: "stopped", endedAt: expect.any(String),
+    notices: [expect.stringContaining("nothing adopted or removed"), expect.stringContaining("workspace ended outside Summon")],
+  });
+  expect(existsSync(current + ".json")).toBe(false);
+  expect(existsSync(old.prefix + ".json")).toBe(true);
+  expect(readFileSync(old.receipt, "utf8")).toBe("\n" + old.bid + "\n");
+  const recovered = readChild();
+  expect(recovered.ops).toEqual(["do"]);
+  expect(recovered.rows.find(r => r.project === "alpha")?.notices).toEqual([old.notice]);
+});
+
+it("adopts a session that gains a session ID in its receipt after the batch listing without reporting the provisional closure", () => {
+  const next = seed("alpha");
+  const previous = seed("alpha");
+  writeFileSync(join(dir, "alpha.json"), JSON.stringify({ ...previous, endedAt: new Date().toISOString() }));
+  seed("bravo");
+  seed("charlie");
+  const old = history(previous, next.rex.rootBlockId);
+  writeFileSync(join(home, "late"), JSON.stringify({ record: { ...next, launchId: old.launchId }, prefix: old.prefix }));
+  const read = readChild("late");
+  expect(read.ops[0]).toBe("do");
+  expect(read.ops.filter(o => o === "ls")).toHaveLength(2);
+  expect(read.rows.find(r => r.project === "alpha")).toMatchObject({
+    state: "active", launchId: old.launchId, rex: next.rex, notices: [expect.stringContaining("adopted earlier launch")],
+  });
+  expect(readFileSync(old.receipt, "utf8")).toContain(next.rex.sessionId);
+});
+
+it.each(["held", "broken-lock"])("does not use a historical answer after a new %s lock", (mode) => {
+  const old = history(seed("alpha"));
+  seed("bravo");
+  const result = readChild(mode);
+  expect(result.ops[0]).toBe("do");
+  expect(result.rows.find(row => row.project === "alpha")?.notices).toEqual([
+    expect.stringContaining(mode === "held" ? "a launch of alpha is in progress" : "launch lock unreadable"),
+  ]);
+  expect(existsSync(old.receipt)).toBe(true);
+  rmSync(join(dir, "alpha.launch.lock"), { recursive: true });
+  const retried = readChild();
+  expect(retried.ops).toEqual(["do"]);
+  expect(retried.rows.find(row => row.project === "alpha")?.notices).toEqual([old.notice]);
+});
 
 it("keeps the selection visible in a real dashboard and restores the terminal on quit", () => {
   seed("alpha");
@@ -418,15 +705,35 @@ it("prints interleaved warnings once, in ordinary order", () => {
   expect(result.stderr.trim().split("\n").map(line => line.split("/").at(-1)?.split(".")[0])).toEqual(["a-future", "b-invalid", "c-future"]);
 });
 
-it("requires explicit opt-in, reconciliation, program data and debug off for each read", async () => {
-  seed("alpha");
-  seed("beta");
+async function inProcessReader() {
   vi.resetModules();
   vi.stubEnv("HOME", home);
   vi.stubEnv("PROGRAM", JSON.stringify(program));
   vi.stubEnv("MODE", "");
+  vi.stubEnv("SUMMON_DEBUG", "0");
   const { readAllStatuses, seedRexBinaryPath } = await import("./status.js");
   seedRexBinaryPath(join(home, "rex"));
+  return readAllStatuses;
+}
+
+it("confirms old blocks on each read and falls back without leaking notices on a failed control", async () => {
+  const old = history(seed("alpha"));
+  seed("bravo");
+  const read = await inProcessReader();
+  for (const mode of ["", "scoped", ""]) {
+    vi.stubEnv("MODE", mode);
+    writeFileSync(join(home, "calls"), "");
+    const rows = read({ batch: true, programStatus: true });
+    expect(rows.find(r => r.project === "alpha")?.notices).toEqual([mode ? expect.stringContaining("nothing adopted or removed") : old.notice]);
+    if (mode) expect(calls()).toContain("ls " + endpoint);
+    else expect(calls()).toEqual(["do " + endpoint]);
+  }
+});
+
+it("requires explicit opt-in, reconciliation, program data and debug off for each read", async () => {
+  seed("alpha");
+  seed("beta");
+  const readAllStatuses = await inProcessReader();
   const batch = { batch: true, programStatus: true };
   for (const opts of [{ programStatus: true }, { batch: true }, { ...batch, reconcile: false }, batch]) {
     vi.stubEnv("SUMMON_DEBUG", opts === batch ? "1" : "0");

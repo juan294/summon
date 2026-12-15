@@ -2,6 +2,8 @@
 
 The owner approved all phases of `2026-12-15-rex-status-batching.md` in order, local integration into `develop` and removal of the task worktree. No external publication was requested. The base is `d4fbe86b9ef3a58e8c34c57a02b9bd4f93a8557d` in `/Users/juan/code/summon`. The isolated worktree is `/Users/juan/code/summon/.worktrees/rex-speed` on `perf/rex-status-batch`. The optional overlay `.rpi/project/rpi-implement.md` was absent. No overrides applied.
 
+Source line numbers refer to the tested tree of each phase. Private verification records and raw timing samples are under `logs/rex-speed-20261215/` in the integration checkout.
+
 ## Phase 1. Current launches
 
 - [x] Opt in only at `src/monitor.ts:469-471` and `src/monitor-read.ts:21-25`. Preserve the picker, non-reconciling reads, targeting, debug diagnostics and Ghostty. The authoritative scan at `src/status.ts:257-284` owns ordinary resolution.
@@ -32,8 +34,49 @@ The required status target passed 379 tests in seven files, after an expanded di
 
 The task-owned servers used separate sockets, state, config and homes. All eight benchmark and probe roots and all thirteen restore fixtures were verified removed, including a deliberate interruption. The JSONL records contain the PIDs, ownership, consumers, stop and disposal evidence. No owner server or app session was used. Continue to Phase 2 under the owner's all-phase instruction. Verify the live and closed historical lookup before accepting any negative.
 
+## Phase 2. Earlier launches
+
+- [x] Compare real live and closed block selectors across sessions. A private Rex server returned the same session and confirmed absence as the ordinary reader after attachment. Both live controls resolved to their expected sessions. See `scripts/bench-rex-status.mjs:443-481` and `rex-status-probe-c595b761-b559-472e-a43d-28d13990c00b.jsonl`.
+- [x] Collect only block-only roots from eligible launches on the same local endpoint. Send up to 128 distinct historical selectors and two disjoint controls in the same process. Check result order, identity and the exact missing-block reason. Bind the results back to every original receipt. See `src/backends/rex/status-batch.ts:46-63,95-176` and `src/backends/rex/read.ts:84-103,125-187`.
+- [x] Recheck the full generation, pane map, manifests, receipts and lock. Leave every write to ordinary recovery. Use the same notice at `src/backends/rex/launch.ts:200-202,694`. Verify uncertain orphans, late adoption, cleanups, minimization, snapshot and record failures, two supersessions and retry. See `src/backends/rex/launch.test.ts:688-706,1220-1254`, `src/rex-hermetic.test.ts:586-618`, `src/status.reconcile.test.ts:133-160,252-348` and `src/status-batch.cli.test.ts:415-465`.
+
+### Review and repairs
+
+The phase started from `236a3deb6186aa1f96de56b8f53b68b486c51697`. The tested source tree before updating these notes was `039537945ccbb0e64db8d5b81db016f6eda5cc5d`. Franklin drafted the reconciliation cases and Averroes drafted the adoption and locking cases. The coordinator integrated both drafts, checked all nine files and ran the tests. Beauvoir reviewed the original tree `8966feaf5f7593548d05d7844ec4dab4627e52ea` and approved the repaired source tree subject to verification. The assignment records are in `logs/rex-speed-20261215/phase2-dispatch.json` in the integration checkout.
+
+| ID | Verified disposition on the Phase 2 source tree |
+| --- | --- |
+| P2-R1 | Resolved. A malformed block selector could be filtered before the endpoint check. A three-project regression reproduced this. Central validation now rejects the group until the selector is corrected. See `src/backends/rex/status-batch.ts:148-154` and `src/status-batch.cli.test.ts:321-331`. |
+| P2-R2 | Resolved. Two servers give conflicting answers for the same IDs. Only the uncertain server repeats inspection. Both keep their files and the next valid replies recover. See `src/status-batch.cli.test.ts:361-387`. |
+| P2-R3 | Resolved. A new launch or an added pane during a valid lookup discards the old results. The child returns the new identity and pane map, with the old receipt intact and no stale snapshot. See `src/status-batch.cli.test.ts:389-413`. |
+
+### Evidence
+
+The first production CLI regression observed eleven calls instead of one for two historical receipts. Additional failing cases identified contradictory replies, a mismatched second control after a first failure and a current restart entering the fast path. All now use the expected fallback. The reuse, quality and efficiency review retained the common pane parser and the two independent checks around the external call. On isolated copies, accepting a failed control lost the ordinary inspection and collapsing repeated notices lost two warnings. Both tests caught the errors and passed after restoration. See `p2-red.log`, `p2-hard-red.log`, `p2-history-hard-red2.log`, `p2-endpoint-red.log`, `p2-simplify.log`, `p2-mutation-final.log` and `p2-mutation-notices.log`.
+
+The required Phase 2 command passed 357 tests across eight files. Typecheck, lint, build and the ordinary suite passed. Vitest reported 4,792 passed and 26 opt-in skips across 126 files. Coverage repeated those counts and measured 97.29% statements, 93.49% branches, 98.12% functions and 98.91% lines. Lua 5.1 passed all 60 cases. Separate required runs passed all four private restore cases and the bundled private status case, with no skips. The zero-runtime-dependency check, diff checks and implementation dispatch validator passed.
+
+### Production measurements
+
+The harness at `scripts/bench-rex-status.mjs:483-528,557-644,708-722,788-822` rebuilt the baseline `d4fbe86b9ef3a58e8c34c57a02b9bd4f93a8557d` and confirmed the candidate build by rebuilding it independently. It timed fresh processes in alternating order with one private server per workload and separate identical homes. Both workloads had 34 projects, 32 records, 15 active sessions, 15 windows, 24 layers, nine minimized layers and 86 panes after calibration. Each table and child count used a separate forwarding process outside the timing series.
+
+| Workload | Pairs | Baseline median | Candidate median | Speedup | Required | Rex starts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Current table | 3 | 772.81 ms | 126.20 ms | 6.12× | 4× | 31 to 1 |
+| History table | 7 | 2,534.74 ms | 133.05 ms | 19.05× | 10× | 110 to 1 |
+| History monitor child | 5 | 3,044.96 ms | 101.99 ms | 29.86× | 10× | 110 to 1 |
+
+The current workload had one listing, 15 views and 15 program reads on each baseline entry point. The history workload spread 41 genuinely closed block IDs over 14 live and 10 ended records. Each baseline reader made 25 listings, 29 views, 41 inspections and 15 program reads. Each candidate issued one `do` call. Both single-workspace controls stayed at three calls. Reference and candidate replies measured 103,615 and 109,952 bytes for current launches, then 111,368 and 118,209 bytes with history. All 41 notices, program fields, table output and child records matched. Live uptime was checked independently against each run interval. Session state and file hashes stayed unchanged.
+
+The coordinator recomputed all medians from the samples and matched the source, production build and benchmark digests in `p2-identity.json`. See `rex-status-current-836a79b3-07d9-406e-9270-8cef0991c4f8.jsonl` and `rex-status-history-4761ff2a-08f9-4f74-b3fc-de67f365b4b7.jsonl` in the private evidence directory. These results apply to the calibrated local fixtures. Changing, incompatible and uncertain rows can incur one extra speculative call per eligible endpoint before ordinary reads.
+
+All fourteen server roots from the benchmark, probe and smoke runs across both phases were verified removed, including the early harness error and the interruption test. All four Phase 2 restore fixture roots were also verified removed. No task service remains. The next step is local integration and verification on `develop`, then preservation of evidence and removal of this task's worktree and branch.
+
 ## Deviations
 
+- An independent update moved `develop` to `75fd629ef4a511d7a4523b90deb41f377b38efc3` during implementation. It changed only cc-rpi files. Keep that update in the local merge and verify the combined checkout against the tested source and build. The performance comparison stays on the approved baseline.
+- Phase 2 accepts an explicit empty array or empty Lua object when there is no lookup result. Mixed replies containing results and an unavailable flag are discarded. An unsupported lookup or insufficient live controls forces ordinary inspection for historical rows.
+- The initial protocol tests used an array method unavailable in the project's ES2022 target. The test now reverses a copy. A second test now selects the project by name because status rows sort by state and start time.
 - The owner authorized continuation across the phase boundaries and local integration. Each phase still has its own verification, review and commit.
 - The offline dependency store lacked a tarball. The isolated tree used a private copy of the integration checkout's installed dependencies and generated hooks, with identical build settings and lockfile. No new dependency was installed.
 - Rex 1.0.1 serializes an empty Lua table as `{}`. The protocol explicitly signals empty program replies and falls back on uncertain data. The harness uses the production bundle and a real disposable server to check that behavior.

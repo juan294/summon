@@ -15,7 +15,7 @@ import { checkRestored, SESSION_GONE, stateFromView, NO_LIVE_PANES, programStatu
 import type { ProgramStatus, RexSessionState, SessionListings } from "./status.js";
 import type { RexIdentity } from "./types.js";
 import { needsReconciliation, adoptOnce, reconcileStoppedLaunch, refreshUnverifiedPanes } from "./reconcile.js";
-import { launchLockHold, adoptDeps, adoptionPreview, planAdoption } from "./launch.js";
+import { launchLockHold, adoptDeps, adoptionPreview, closedRootNotice, planAdoption, readPaneFile } from "./launch.js";
 import { liveUptime, readStatusRecord, rexIdentityMissing, unknownRow, unverifiedMessage, unverifiedPanes } from "../../status-record.js";
 import type { RexWorkspaceStatus, WorkspaceStatus } from "../../status-record.js";
 import type { ResolvedStatus } from "../../status.js";
@@ -70,15 +70,45 @@ interface Candidate {
   record: RexWorkspaceStatus;
   manifests: LaunchManifest[];
   receipts: string;
+  history: EarlierRoot[];
+}
+
+interface EarlierRoot {
+  launchId: string;
+  file: string;
+  bid: string;
+}
+
+/** The only history we can settle without the adoption planner is a list of
+ * block-only receipts whose roots the server later confirms are closed. */
+function earlierRoots(record: RexWorkspaceStatus, manifests: LaunchManifest[]): EarlierRoot[] | undefined {
+  const history: EarlierRoot[] = [];
+  for (const manifest of manifests) {
+    if (manifest.restarts !== undefined) return;
+    if (manifest.launchId === record.launchId) continue;
+    const root = manifest.paneOrder[0];
+    if (!root || manifest.backend !== "rex" || manifest.server !== record.rex.server) return;
+    const file = launchArtifactPaths(record.project, manifest.launchId).pane(root).file;
+    try {
+      if (!lstatSync(file).isFile()) return;
+    } catch { return; }
+    let bid: string | undefined;
+    const pane = readPaneFile(file, id => { bid = id; return undefined; });
+    // Validate UUIDs together in batchStatus. An invalid selector must
+    // invalidate this endpoint's lookup, even for the other projects.
+    if (pane !== "unresolved" || !bid) return;
+    history.push({ launchId: manifest.launchId, file, bid });
+  }
+  return history;
 }
 
 /** Detect replaced or edited receipts without opening a file that could be a FIFO.
  * The ordinary reader still decides what the markers mean. */
-function receiptStamp(record: RexWorkspaceStatus): string | undefined {
+function receiptStamp(record: RexWorkspaceStatus, history: EarlierRoot[]): string | undefined {
   const root = record.rex.blocks.find(b => b.blockId === record.rex.rootBlockId);
   if (!record.launchId || !root) return;
   const paths = launchArtifactPaths(record.project, record.launchId);
-  const files = [paths.pid, paths.active, paths.paneSetup(root.name), ...record.panes.map(name => paths.pane(name).file)];
+  const files = [paths.pid, paths.active, paths.paneSetup(root.name), ...record.panes.map(name => paths.pane(name).file), ...history.map(h => h.file)];
   const stamps: string[] = [];
   try {
     for (const path of files) {
@@ -103,11 +133,12 @@ export function prepareRexStatuses(records: StatusCandidate[], read: StatusRead)
     if (!server.startsWith("unix://")) continue;
     if (launchLockHold(record.project).kind !== "free") continue;
     const manifests = listLaunchManifests(record.project);
-    if (manifests.some(m => m.backend === "rex" && m.launchId !== record.launchId)) continue;
-    const receipts = receiptStamp(record);
+    const history = earlierRoots(record, manifests);
+    if (!history) continue;
+    const receipts = receiptStamp(record, history);
     if (receipts === undefined) continue;
     const group = groups.get(server) ?? [];
-    group.push({ record, manifests, receipts });
+    group.push({ record, manifests, receipts, history });
     groups.set(server, group);
   }
 
@@ -115,7 +146,9 @@ export function prepareRexStatuses(records: StatusCandidate[], read: StatusRead)
     if (group.length < 2) continue;
     const binary = rexBinaryPath();
     if (!binary) break;
-    const targets = group.map(({ record: { rex } }) => ({ sid: rex.sessionId, bid: rex.rootBlockId }));
+    const targets = group.map(({ record: { rex }, history }) => ({
+      sid: rex.sessionId, bid: rex.rootBlockId, history: history.map(h => h.bid),
+    }));
     const cli = createRexCli(binary, server);
     const observations = batchStatus(cli, targets);
     for (const candidate of group) {
@@ -134,17 +167,24 @@ export function prepareRexStatuses(records: StatusCandidate[], read: StatusRead)
       return;
     }
     const saved = prepared.get(project);
-    if (!saved || warned || saved.receipts !== receiptStamp(current)) return;
-    if (!isDeepStrictEqual(saved.manifests, listLaunchManifests(project)) || launchLockHold(project).kind !== "free") return;
+    if (!saved || warned || saved.receipts !== receiptStamp(current, saved.history)) return;
+    if (!isDeepStrictEqual(saved.manifests, listLaunchManifests(project))) return;
+    // batchStatus retained this row only if every one of its historical IDs
+    // was confirmed closed. Rebind those answers to the original files.
+    for (const { file, bid } of saved.history) {
+      if (readPaneFile(file, id => id === bid ? null : undefined) !== "block-gone") return;
+    }
+    if (launchLockHold(project).kind !== "free") return;
     const { view, program, programFailed } = saved.observation;
     const state = view
       ? checkRestored(stateFromView(view, current.rex, project), current, project)
       : { state: "stopped" as const, reason: SESSION_GONE, liveBlocks: [] };
     if (state.state === "stopped" && needsReconciliation(project, current, state.reason === SESSION_GONE)) return;
-    if (state.state !== "active") return statusRow(current, state, []);
+    const notices = saved.history.map(h => closedRootNotice(project, h.launchId));
+    if (state.state !== "active") return statusRow(current, state, notices);
     const { sessionId, rootBlockId } = current.rex;
     const report = programFailed ? programStatusOf(saved.cli, sessionId, rootBlockId) : program;
-    return statusRow(current, state, [], report);
+    return statusRow(current, state, notices, report);
   };
 }
 

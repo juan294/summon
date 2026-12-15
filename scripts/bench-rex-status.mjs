@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Run from the repository root. "probe" needs only Rex. "smoke" uses the Vitest
-// production build. "current" compares the checkout's dist with the frozen base.
+// Run from the repository root. "probe" and "smoke" use a production build.
+// Timing cases independently rebuild the frozen base and check the candidate.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -18,8 +18,9 @@ const { values: flags } = parseArgs({ options: Object.fromEntries(
   ["case", "base", "entry", "rex"].map(name => [name, { type: "string" }]),
 ) });
 const scenario = flags.case;
-assert(["probe", "smoke", "current"].includes(scenario), "Expected --case probe, smoke or current");
-if (scenario === "current" || flags.base) assert.equal(flags.base, BASE, "Use the full approved --base SHA");
+assert(["probe", "smoke", "current", "history"].includes(scenario), "Expected --case probe, smoke, current or history");
+const timed = scenario === "current" || scenario === "history";
+if (timed || flags.base) assert.equal(flags.base, BASE, "Use the full approved --base SHA");
 assert.equal(process.platform, "darwin");
 const id = randomUUID();
 const cwd = process.cwd();
@@ -108,16 +109,22 @@ async function start() {
   assert.deepEqual(attachments(), []);
 }
 
+function ownedSessions() {
+  assert.equal(identity(root), rootId);
+  assert.equal(identity(socket), socketId);
+  const command = execute("/bin/ps", ["-ww", "-p", String(server.pid), "-o", "command="]);
+  for (const token of [endpoint, stateDir, config]) assert(command.includes(token), "Private server identity changed");
+  const remaining = listed().map(s => s.session_id);
+  assert(remaining.every(s => sessions.has(s)), "Unknown session in disposable server");
+  assert.deepEqual(attachments(), [], "Another client is attached");
+  return remaining;
+}
+
 async function dispose() {
   if (!rootId) return;
   assert.equal(identity(root), rootId);
   if (server?.pid && !exited()) {
-    assert.equal(identity(socket), socketId);
-    const command = execute("/bin/ps", ["-ww", "-p", String(server.pid), "-o", "command="]);
-    for (const token of [endpoint, stateDir, config]) assert(command.includes(token), "Private server identity changed");
-    const remaining = listed().map(s => s.session_id);
-    assert(remaining.every(s => sessions.has(s)), "Unknown session in disposable server");
-    assert.deepEqual(attachments(), [], "Another client is attached");
+    const remaining = ownedSessions();
     record("stopping", { pid: server.pid, socketId, remaining });
     execute(rex, rexArgs(["server", "stop"]));
     await waitFor(exited, "private server exit", 15_000);
@@ -162,11 +169,13 @@ function createSession(project, directory, count, report) {
   return { sid, bid: ids[0], wid, ids, project, directory };
 }
 
-// Research control, retaining complete views, with the historical lookup omitted.
+// Research control, retaining complete views and the original lookup order.
 const reference = `
 local l=assert(rex.call("session.list"))
 local live,views,programs={},{},{}
 for _,s in ipairs(l.sessions) do live[s.session_id]=true end
+local results={}
+if #rex.args.queries>0 then results=assert(rex.call("target.resolve",{kinds={"session"},queries=rex.args.queries})).results end
 for _,r in ipairs(rex.args.rows) do
   if live[r.sid] then
     local attached=assert(rex.call("session.attach",{session_id=r.sid}))
@@ -185,10 +194,10 @@ for _,r in ipairs(rex.args.rows) do
     end
   end
 end
-return {listing=l,views=views,programs=programs,results={}}
+return {listing=l,views=views,programs=programs,results=results}
 `;
 const doArgs = ["do", "-e", reference, "--args", "-", "--json"];
-const inputOf = live => JSON.stringify({ rows: live.map(({ sid, bid }) => ({ sid, bid })) });
+const inputOf = (live, queries = []) => JSON.stringify({ rows: live.map(({ sid, bid }) => ({ sid, bid })), queries });
 function snapshot(live) {
   const rows = listed();
   assert.deepEqual(new Set(rows.map(s => s.session_id)), sessions);
@@ -204,9 +213,13 @@ function snapshot(live) {
       active: view.active_window_id, focus: view.windows.map(w => w.focused_block_id), blocks };
   });
 }
-function calibrate(live, context = {}) {
-  const raw = execute(rex, rexArgs(doArgs, 1), { env: { ...env, ...context }, input: inputOf(live), timeout: 3000 });
-  const { views, programs } = JSON.parse(raw);
+function calibrate(live, context = {}, queries = []) {
+  const raw = execute(rex, rexArgs(doArgs, 1), { env: { ...env, ...context }, input: inputOf(live, queries), timeout: 3000 });
+  const { views, programs, results } = JSON.parse(raw);
+  if (queries.length) {
+    assert.deepEqual(results.map(r => r.query), queries);
+    assert(results.every(r => r.status === "not_found"));
+  }
   assert.equal(Object.keys(views).length, live.length);
   for (const { sid, bid } of live) {
     assert.equal(views[sid].session_id, sid);
@@ -243,6 +256,10 @@ async function run() {
     if (scenario === "probe") {
       const live = [createSession("alpha", root, 3, true), createSession("beta", root, 3, false)];
       await probe(live);
+      const check = compareLookups(resolve(flags.entry ?? "dist/index.js"), live, installForwarder());
+      check(true);
+      await closeRoot(live[1]);
+      check(false);
     } else await benchmark();
     await checkpoint();
   } catch (error) {
@@ -383,8 +400,88 @@ function seed(home, live, full) {
   return { live, rows, projects: registry.map(line => line.split("=")[0]) };
 }
 
+function historyReceipt(home, row, bid, index) {
+  const launchId = randomUUID();
+  const dir = join(configDir(home), "status", row.project + ".launches");
+  mkdirSync(dir, { recursive: true });
+  const startedAt = new Date(Date.parse(row.startedAt) - (100 - index) * 3600000).toISOString();
+  json(join(dir, launchId + ".json"), { version: 1, launchId, project: row.project, directory: row.directory, layout: "minimal",
+    panes: ["editor"], paneOrder: ["editor"], blockLabels: { editor: "editor" }, startedAt, backend: "rex", server: endpoint });
+  writeFileSync(join(dir, launchId + ".pane.editor"), "\n" + bid + "\n");
+  const notice = `earlier launch ${launchId} of ${row.project} has a closed root block without a recorded session; summon clean --orphans names it`;
+  return { launchId, bid, project: row.project, notice };
+}
+
+async function closeRoot({ sid, bid }) {
+  await checkpoint();
+  assert(ownedSessions().includes(sid));
+  execute(rex, rexArgs(["block", "close", "-s", sid, bid]));
+}
+
+// Generate actual closed server IDs. Never end a session outside this creation set.
+async function closedBlocks() {
+  const prior = [];
+  for (let i = 0; i < 7; i++) {
+    await checkpoint();
+    prior.push(createSession("earlier-" + i, root, i === 6 ? 5 : 6, false));
+  }
+  const targets = prior.map(s => s.sid);
+  const ids = prior.flatMap(s => s.ids);
+  assert.equal(new Set(ids).size, 41);
+  const owned = ownedSessions();
+  assert(targets.every(id => owned.includes(id)));
+  record("closing-history", { targets, ids, pid: server.pid, socketId });
+  execute(rex, rexArgs(["kill", ...targets]));
+  await waitFor(() => !listed().some(s => targets.includes(s.session_id)), "private historical sessions to close");
+  for (const sid of targets) sessions.delete(sid);
+  record("closed-history", { targets, ids });
+  return ids;
+}
+
+// Keep one record so the production reader always exercises resolveBlockSession.
+// Compare the result with one unscoped lookup after attaching across sessions.
+function compareLookups(entry, [a, b], trace) {
+  const home = join(root, "lookup-home");
+  const [current] = seed(home, [a], false).rows;
+  const old = historyReceipt(home, current, b.bid, 0);
+  const before = digest(configDir(home));
+  const queries = [b.bid, a.bid, b.ids[1]];
+  const context = { ...env, HOME: home, REX_SESSION: a.sid, REX_BLOCK: a.ids[1] };
+  const lua = `
+for _,sid in ipairs(rex.args.sessions) do assert(rex.call("session.attach",{session_id=sid})) end
+return assert(rex.call("target.resolve",{kinds={"session"},queries=rex.args.queries})).results`;
+  return open => {
+    writeFileSync(join(trace, "calls"), "");
+    const [row] = JSON.parse(execute(entry, commands.child, { cwd: home, env: { ...context,
+      SUMMON_MONITOR_REX_BINARY: join(trace, "rex"), TRACE: trace, REX_REAL: rex } }));
+    const calls = readFileSync(join(trace, "calls"), "utf8").trim().split("\n");
+    const results = JSON.parse(execute(rex, rexArgs(["do", "-e", lua, "--args", "-", "--json"], 1), {
+      input: JSON.stringify({ sessions: [a.sid, b.sid], queries }), env: context,
+    }));
+    record("differential", { open, calls, results, notices: row.notices });
+    assert(!calls.includes("do") && calls.filter(op => op === "inspect").length === 1);
+    const live = `extra Rex session [${a.project}] ${b.sid} from earlier launch ${old.launchId}; rex kill ${b.sid} closes it`;
+    assert.deepEqual(row.notices, [open ? live : old.notice]);
+    assert.deepEqual(results.map(r => r.query), queries);
+    for (const [index, expected] of [open ? b.sid : null, a.sid, b.sid].entries()) {
+      const result = results[index];
+      if (expected) {
+        assert.equal(result.status, "resolved");
+        assert.equal(result.target.kind, "session");
+        assert.equal(result.target.session_id, expected);
+      } else {
+        assert.equal(result.status, "not_found");
+        assert.equal(result.target, undefined);
+        assert.equal(result.reason, `no open block has ID "${b.bid}"`);
+      }
+    }
+    assert.equal(digest(configDir(home)), before);
+    assert.deepEqual(attachments(), []);
+  };
+}
+
 async function population() {
-  const full = scenario === "current";
+  const full = timed;
   const live = [];
   const counts = full ? [...Array(9).fill(6), ...Array(5).fill(4), 3] : [6, 3];
   for (const [i, count] of counts.entries()) {
@@ -392,6 +489,7 @@ async function population() {
     const project = `live-${String(i).padStart(2, "0")}`;
     live.push(createSession(project, projectDir(project, true), count, i === 0));
   }
+  const prior = scenario === "history" ? await closedBlocks() : [];
   if (full) {
     assert.equal(live.flatMap(s => s.ids).length, 77);
     let bytes = calibrate(live);
@@ -410,10 +508,17 @@ async function population() {
       }
       bytes = calibrate(live);
     }
+    if (prior.length) bytes = calibrate(live, {}, prior);
     record("calibration", { counts, bytes, final: live.map(s => s.ids.length) });
   } else await probe(live);
   const candidate = join(root, "candidate-home");
   const fixture = seed(candidate, live, full);
+  if (prior.length) {
+    const projects = [...fixture.rows.slice(0, 14), ...fixture.rows.slice(15, 25)];
+    assert.equal(projects.filter(r => r.endedAt).length, 10);
+    fixture.history = prior.map((bid, i) => historyReceipt(candidate, projects[i % projects.length], bid, i));
+    assert.equal(new Set(fixture.history.map(h => h.project)).size, 24);
+  }
   const homes = { candidate };
   if (full) {
     homes.baseline = join(root, "baseline-home");
@@ -454,6 +559,10 @@ function validateTable(stdout, fixture) {
   assert.equal(lines[0], `Workspace status (${fixture.live.length} active / ${fixture.projects.length} total):`);
   const rows = lines.filter(line => /^ .. /u.test(line) && line.trim() && !line.startsWith("      "));
   assert.equal(rows.length, fixture.projects.length);
+  const notes = lines.filter(line => line.startsWith("      note: "));
+  const expected = fixture.projects.flatMap(project => (fixture.history ?? [])
+    .filter(h => h.project === project).map(h => "      note: " + h.notice));
+  assert.deepEqual(notes, expected);
   for (const [i, project] of fixture.projects.entries()) {
     const prefix = i === 0 ? " ⚠● " : i < fixture.live.length ? "  ● " : "  ○ ";
     assert(rows[i].startsWith(prefix + project + " "), `Wrong project, order or glyph: ${rows[i]}`);
@@ -473,6 +582,8 @@ function validateChild(stdout, fixture, start, end) {
     assert.equal(row.launchId, expected.launchId);
     assert.equal(row.startedAt, expected.startedAt);
     assert.equal(row.state, expected.endedAt ? "stopped" : "active");
+    const notices = (fixture.history ?? []).filter(h => h.project === row.project).map(h => h.notice);
+    assert.deepEqual(row.notices ?? [], notices);
     assert.deepEqual(row.programStatus, row.project === fixture.live[0].project ? blocked : undefined);
     if (expected.endedAt) {
       assert.equal(row.uptime, null);
@@ -493,7 +604,9 @@ function auditTrace(dir, fixture, reader, side) {
   for (const op of calls) counts[op] = (counts[op] ?? 0) + 1;
   record("trace", { reader, side, count: calls.length, counts, projects: fixture.projects.length });
   if (side === "baseline" || fixture.live.length === 1) {
-    assert.deepEqual(counts, { ls: 1, "session.view": fixture.live.length, program_status: fixture.live.length });
+    assert.deepEqual(counts, fixture.history
+      ? { ls: 25, "session.view": 29, inspect: 41, program_status: 15 }
+      : { ls: 1, "session.view": fixture.live.length, program_status: fixture.live.length });
     return;
   }
   assert.deepEqual(calls, ["do"], "The bundled reader must use exactly one batch without fallback");
@@ -501,9 +614,30 @@ function auditTrace(dir, fixture, reader, side) {
   const reply = readFileSync(join(dir, "reply"));
   record("candidate-envelope", { reader, inputBytes: request.length, outputBytes: reply.length });
   assert(request.length <= 65536 && reply.length <= 1048576);
-  const requested = JSON.parse(request).rows;
+  const { rows: requested, queries } = JSON.parse(request);
   const envelope = JSON.parse(reply);
   assert.equal(envelope.version, 1);
+  if (fixture.history) {
+    assert.deepEqual(queries.toSorted(), fixture.history.map(h => h.bid).sort());
+    const controls = requested.filter(r => sessions.has(r.sid)).slice(0, 2);
+    assert.equal(controls.length, 2);
+    assert.deepEqual(envelope.results.map(r => r.query), [...queries, ...controls.map(r => r.bid)]);
+    for (const result of envelope.results.slice(0, 41)) {
+      assert.equal(result.status, "not_found");
+      assert.equal(result.target, undefined);
+      assert.equal(result.reason, `no open block has ID "${result.query}"`);
+    }
+    for (const [i, control] of controls.entries()) {
+      const answer = envelope.results[41 + i];
+      assert.equal(answer.status, "resolved");
+      assert.equal(answer.target.kind, "session");
+      assert.equal(answer.target.session_id, control.sid);
+    }
+    record("history-verified", { reader, closed: queries.length, controls: controls.length });
+  } else {
+    assert.equal(queries, undefined);
+    assert.deepEqual(Object.keys(envelope.results), []);
+  }
   const targets = fixture.rows.filter(r => r.rex).map(r => [r.rex.sessionId, r.rex.rootBlockId]).sort();
   for (const rows of [requested, envelope.rows]) {
     assert.deepEqual(rows.map(r => [r.sid, r.bid]).sort(), targets);
@@ -630,11 +764,10 @@ async function transitions(builds, fixture, trace) {
   assert.equal(stale.uptime, null);
   assert(read("restored glyph", "table").includes(`  ◐ ${a.project} `));
 
-  await checkpoint();
-  const { sid, bid } = fixture.live[1];
-  assert(sessions.has(sid) && identity(socket) === socketId);
-  assert.deepEqual(attachments(), []);
-  execute(rex, rexArgs(["block", "close", "-s", sid, bid]));
+  const check = compareLookups(builds.candidate, fixture.live, trace);
+  check(true);
+  await closeRoot(fixture.live[1]);
+  check(false);
   const partial = read("root closed")[b.project];
   assert.equal(partial.state, "partial");
   assert.equal(partial.reason, "root pane closed");
@@ -662,10 +795,13 @@ async function benchmark() {
     await pair(builds, fixture, reader, "count", false, trace);
   }
   assert.deepEqual(checkFixture(fixture, "after counts"), initial);
-  if (scenario === "current") {
+  if (timed) {
     assert.equal(fixture.projects.length, 34);
     assert.equal(fixture.rows.length, 32);
-    await measure(builds, fixture, "table", 3, 4);
+    if (scenario === "history") {
+      await measure(builds, fixture, "table", 7, 10);
+      await measure(builds, fixture, "child", 5, 10);
+    } else await measure(builds, fixture, "table", 3, 4);
   }
   const homes = { candidate: join(root, "single-candidate") };
   const single = seed(homes.candidate, fixture.live.slice(0, 1), false);
