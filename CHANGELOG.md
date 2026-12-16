@@ -14,7 +14,7 @@ This patch fixes two cases where Summon could remove the launch files of a Rex w
 ### Fixed
 
 - `summon ports`, `summon briefing` and `SUMMON_DEBUG=1 summon status --once` no longer mark a Rex workspace as ended, or remove its launch files, when it starts while they run. Summon now lists the sessions again before it decides that a running workspace is gone. A workspace that an earlier version already marked stays affected: end its session with `rex kill` and launch it again.
-- `summon clean --orphans <project>` no longer removes the files of a restart that is still in progress. It now leaves them in place while `summon <project>` restarts a workspace that Rex restored.
+- `summon clean --orphans <project>` no longer removes the files of a restart that is still in progress, or of one that finished but is not recorded yet. While a launch of the project is in progress, it no longer closes a session that the launch may own, or suggests `rex kill` for it.
 
 ### Known issues
 
@@ -1190,7 +1190,9 @@ Found by the release charters on this candidate. None loses data or blocks norma
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.3...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.3.5...develop
+[2.3.5]: https://github.com/juan294/summon/compare/v2.3.4...v2.3.5
+[2.3.4]: https://github.com/juan294/summon/compare/v2.3.3...v2.3.4
 [2.3.3]: https://github.com/juan294/summon/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/juan294/summon/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/juan294/summon/compare/v2.3.0...v2.3.1

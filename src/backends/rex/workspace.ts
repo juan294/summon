@@ -6,7 +6,7 @@
 import { callerRexSession } from "../../backend.js";
 import { existsSync } from "node:fs";
 import { createRexCli, resolveBlockSession } from "./cli.js";
-import { SESSION_GONE, focusRex, inspectRex, recordedSessionState, sessionListings, titleRex, viewBlockIds, viewSession } from "./status.js";
+import { SESSION_GONE, checkRestored, focusRex, inspectRex, recordedSessionState, sessionListings, stateFromView, titleRex, viewBlockIds, viewSession } from "./status.js";
 import type { SessionListings, SessionView } from "./status.js";
 import type { RexIdentity } from "./types.js";
 import { adoptDeps, adoptOrphans, earlierSessionFate, launchLockOnce, leftForLock, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, withRecoveryCommand } from "./launch.js";
@@ -15,6 +15,7 @@ import { endRexLaunch } from "./reconcile.js";
 import { requireRexBinary, rexBinaryPath, rexCommandGate } from "./read.js";
 import type { RexCommandGate } from "./read.js";
 import { isLiveState, readStatusRecord, unverifiedMessage } from "../../status-record.js";
+import type { WorkspaceStatus } from "../../status-record.js";
 import { launchArtifactFiles, launchArtifactPaths, launchFileList, listLaunchManifests } from "../../launch-identity.js";
 import type { LaunchManifest } from "../../launch-identity.js";
 import type { ResolvedStatus } from "../../status.js";
@@ -132,22 +133,22 @@ function closeRex(project: string, record: Parameters<WorkspaceBackend["close"]>
   if (notice) note(notice);
 }
 
-/** `--orphans`: what to say and do about one launch that is not the current record's (one `ls` per server). */
-function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | null, binary: string, listings: SessionListings, lock: () => LaunchLockHold, recordedSession?: string): string {
+/** How `--orphans` names one launch. */
+const orphanLabel = (project: string, manifest: LaunchManifest): string =>
+  `launch ${manifest.launchId} of [${project}] (started ${manifest.startedAt}, server ${manifest.server ?? "none"})`;
+
+/** `--orphans`: what to say and do about one launch other than `record`, the project's current one (one `ls` per server). */
+function reviewOrphan(project: string, manifest: LaunchManifest, record: WorkspaceStatus | null, binary: string, listings: SessionListings, lock: () => LaunchLockHold): string {
   const id = manifest.launchId;
+  const gen = record?.launchId ?? null;
   const paths = launchArtifactPaths(project, id);
   const rootName = manifest.paneOrder[0];
   const cli = manifest.server ? createRexCli(binary, manifest.server) : undefined;
   const lookup = (blockId: string) => cli && resolveBlockSession(cli, blockId);
   const root = rootName === undefined ? "malformed" : readPaneFile(paths.pane(rootName).file, lookup);
-  const where = `launch ${id} of [${project}] (started ${manifest.startedAt}, server ${manifest.server ?? "none"})`;
+  const where = orphanLabel(project, manifest);
   if (root === "unresolved") return `${where}: the session owning the root block could not be verified; left in place.`;
   const unconfirmed = typeof root === "string" || readPaneMapping(manifest, root, lookup).malformed.length > 0;
-  // WB L2: a launch of the project holds its lock and may be this one: never offer to remove its files meanwhile (nor
-  // while the lock cannot be read, R2 K5). A restart of the recorded session confirms its root before it is published.
-  const restartsRecorded = typeof root !== "string" && root.sessionId === recordedSession;
-  const hold = unconfirmed || restartsRecorded ? lock() : undefined;
-  if (hold && hold.kind !== "free") return `${where}: ${leftForLock(`[${project}]`, hold)}.`;
   if (unconfirmed) {
     const files = launchArtifactFiles(project, id, manifest.paneOrder);
     const present = launchFileList(files).filter((file) => existsSync(file));
@@ -172,8 +173,12 @@ function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | n
   if (fate.kind === "in-progress") return `${where}: ${leftForLock(`[${project}]`, fate.hold)}.`;
   if (fate.kind === "gone") return removed("its Rex session is gone");
   if (fate.kind === "unreadable") return `${where}: session could not be read (${fate.reason}); left in place.`;
-  // D6 (R3): the current record's session itself, restarted by a later launch: this launch's files are left over.
-  if (restartsRecorded) return removed(`Summon restarted its Rex session ${root.sessionId} (now launch ${gen ?? "unknown"})`);
+  // D6 (R3): the current record's session itself. While the record still reads restored, this launch is its restart that
+  // adoption has yet to publish; otherwise a later launch restarted the session and this launch's files are left over.
+  if (record?.rex && record.rex.sessionId === root.sessionId) {
+    if (checkRestored(stateFromView(fate.view, record.rex, project), record, project).state === "restored") return `${where}: restarted Rex session ${root.sessionId} but is not adopted yet; left in place. Run summon status to adopt it or see why not.`;
+    return removed(`Summon restarted its Rex session ${root.sessionId} (now launch ${gen ?? "unknown"})`);
+  }
   const blocks = viewBlockIds(fate.view).size;
   if (blocks > 0) return `${where}: Rex session ${root.sessionId} still has ${blocks} block${blocks === 1 ? "" : "s"}; close it yourself with: rex -S ${shellQuote(manifest.server)} kill ${root.sessionId}`;
   const killed = cli.call("kill", ["kill", root.sessionId], { timeoutMs: 10_000 });
@@ -239,19 +244,24 @@ export const RexWorkspace: WorkspaceBackend = {
 
   reviewLaunches(project, current) {
     const binary = requireRexBinary();
-    const listings = sessionListings();
-    // WB L2 / BE-M1: the project's launch lock is read at most once for the whole review.
+    // WB L2 / BE-M1: a launch holds its lock from its manifest to its record. Read in that order (manifests, lock, record),
+    // a launch listed here still holds the lock, is already the record, or ended without publishing one.
+    const manifests = listLaunchManifests(project).filter((manifest) => manifest.launchId !== current);
+    if (manifests.length === 0) return 0;
     const lock = launchLockOnce(project);
-    let reviewed = 0;
-    // D6: the session the current record names; a launch of the same session is a leftover of a relaunch, never an extra session.
-    const record = readStatusRecord(project);
-    const recordedSession = record?.launchId === current ? record?.rex?.sessionId : undefined;
-    for (const manifest of listLaunchManifests(project)) {
-      if (manifest.launchId === current) continue;
-      reviewed += 1;
-      out(reviewOrphan(project, manifest, current, binary, listings, lock, recordedSession));
+    const hold = lock();
+    if (hold.kind !== "free") {
+      for (const manifest of manifests) out(`${orphanLabel(project, manifest)}: ${leftForLock(`[${project}]`, hold)}.`);
+      return manifests.length;
     }
-    return reviewed;
+    const record = readStatusRecord(project);
+    if ((record?.launchId ?? null) !== current) {
+      out(`The record of [${project}] changed during the review; no launch reviewed. Run summon clean ${project} --orphans again.`);
+      return 1;
+    }
+    const listings = sessionListings();
+    for (const manifest of manifests) out(reviewOrphan(project, manifest, record, binary, listings, lock));
+    return manifests.length;
   },
 };
 
