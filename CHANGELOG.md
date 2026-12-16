@@ -7,10 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.5] - 2026-12-16
+
+This patch fixes two cases where Summon could remove the launch files of a Rex workspace that was still starting or restarting.
+
 ### Fixed
 
-- `summon ports`, `summon briefing` and `SUMMON_DEBUG=1 summon status --once` no longer mark a Rex workspace as ended, or remove its launch files, when it starts while they run. Summon now lists the sessions again before it decides that a running workspace is gone.
+- `summon ports`, `summon briefing` and `SUMMON_DEBUG=1 summon status --once` no longer mark a Rex workspace as ended, or remove its launch files, when it starts while they run. Summon now lists the sessions again before it decides that a running workspace is gone. A workspace that an earlier version already marked stays affected: end its session with `rex kill` and launch it again.
 - `summon clean --orphans <project>` no longer removes the files of a restart that is still in progress. It now leaves them in place while `summon <project>` restarts a workspace that Rex restored.
+
+### Known issues
+
+All of these were present in 2.3.4 and stay open. Each is planned for a later release.
+
+- (S3) During a slow restart of a restored Rex workspace, starting a program in the root pane while Summon checks the other panes can send the restart line to that program. Leave the root at its shell prompt until the restart finishes, or use `--new-window`.
+- (S3) On a case-insensitive volume, two registered names that differ only in letter case can point to different directories but share a status record. Focusing one can select the other's running session. Give the projects names that differ by more than letter case.
+- (S3) When two Rex apps are connected, Summon shows the workspace in the one that connected last. If Remote Control is off in that app, Summon does not try the other one. The workspace still runs, and Summon prints the reason. Turn on Remote Control in that app's settings (under General), or pick the session in Rex.
+- (S4) If a slow Rex launch is still making progress, a second `summon <project>` for the same project can time out after 5 minutes 30 seconds and exit 1. The first launch continues. Retry the command after it finishes.
+- (S4) If the Mac sleeps for more than five minutes during a Rex call, Summon can report an expired launch lock even if Rex created the session. Run `summon status` after waking the Mac so Summon can recover the session before you retry.
+- (S4) With `NO_COLOR=1`, Ghostty prints the full static progress label on stdout. A long label can wrap in a narrow terminal. The launch still succeeds.
+- (S4) Summon uses separate calls for every workspace, at the speed of 2.3.3, when a Rex server has more than 64 recorded workspaces or more than 128 unconfirmed earlier launches with closed panes, or when a record holds a block ID in an unexpected form. `summon clean --orphans <project>` lists the earlier launches of a project.
+- (S4) When the Rex server is slow to answer, the combined read can add up to about three seconds before Summon uses separate calls.
+- (S4) A status read hangs if a launch's `.active` file in `~/.config/summon/status` is replaced by a named pipe. Summon never creates one. Remove the pipe to recover.
 
 ## [2.3.4] - 2026-12-15
 
