@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `summon ports`, `summon briefing` and `SUMMON_DEBUG=1 summon status --once` no longer mark a Rex workspace as ended, or remove its launch files, when it starts while they run. Summon now lists the sessions again before it decides that a running workspace is gone.
+- `summon clean --orphans <project>` no longer removes the files of a restart that is still in progress. It now leaves them in place while `summon <project>` restarts a workspace that Rex restored.
 
 ## [2.3.4] - 2026-12-15
 

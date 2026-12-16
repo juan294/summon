@@ -144,8 +144,9 @@ function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | n
   if (root === "unresolved") return `${where}: the session owning the root block could not be verified; left in place.`;
   const unconfirmed = typeof root === "string" || readPaneMapping(manifest, root, lookup).malformed.length > 0;
   // WB L2: a launch of the project holds its lock and may be this one: never offer to remove its files meanwhile (nor
-  // while the lock cannot be read, R2 K5).
-  const hold = unconfirmed ? lock() : undefined;
+  // while the lock cannot be read, R2 K5). A restart of the recorded session confirms its root before it is published.
+  const restartsRecorded = typeof root !== "string" && root.sessionId === recordedSession;
+  const hold = unconfirmed || restartsRecorded ? lock() : undefined;
   if (hold && hold.kind !== "free") return `${where}: ${leftForLock(`[${project}]`, hold)}.`;
   if (unconfirmed) {
     const files = launchArtifactFiles(project, id, manifest.paneOrder);
@@ -172,7 +173,7 @@ function reviewOrphan(project: string, manifest: LaunchManifest, gen: string | n
   if (fate.kind === "gone") return removed("its Rex session is gone");
   if (fate.kind === "unreadable") return `${where}: session could not be read (${fate.reason}); left in place.`;
   // D6 (R3): the current record's session itself, restarted by a later launch: this launch's files are left over.
-  if (recordedSession === root.sessionId) return removed(`Summon restarted its Rex session ${root.sessionId} (now launch ${gen ?? "unknown"})`);
+  if (restartsRecorded) return removed(`Summon restarted its Rex session ${root.sessionId} (now launch ${gen ?? "unknown"})`);
   const blocks = viewBlockIds(fate.view).size;
   if (blocks > 0) return `${where}: Rex session ${root.sessionId} still has ${blocks} block${blocks === 1 ? "" : "s"}; close it yourself with: rex -S ${shellQuote(manifest.server)} kill ${root.sessionId}`;
   const killed = cli.call("kill", ["kill", root.sessionId], { timeoutMs: 10_000 });

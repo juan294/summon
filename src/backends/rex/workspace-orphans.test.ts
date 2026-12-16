@@ -170,4 +170,21 @@ describe("summon clean --orphans review (BE-M1)", () => {
     expect(stdout()).toContain(`${where(GEN2)}: its Rex session is gone; files removed.`);
     expect(existsSync(paths(GEN2).manifest)).toBe(false);
   });
+
+  it("leaves a restart of the recorded session while the project's launch lock is live, and removes it once it is released", () => {
+    writeStatus(record());
+    writePane(GEN, SESSION);
+    // The restart's root pane has written its receipt; the launch has yet to publish its record.
+    writeLaunchManifest({ ...manifest(GEN2), restarts: SESSION });
+    writePane(GEN2, SESSION);
+    writeFileSync(paths(GEN2).active, GEN2);
+    const files = [paths(GEN2).manifest, paths(GEN2).active, paths(GEN2).pane("editor").file];
+    server({ [SESSION]: [BLOCK] });
+    withFileLock(launchLockFile("chapa"), "launch", () => RexWorkspace.reviewLaunches!("chapa", GEN));
+    expect(stdout()).toBe(`${where(GEN2)}: a launch of [chapa] is in progress; left in place.\n`);
+    expect(files.map((file) => existsSync(file))).toEqual([true, true, true]);
+    RexWorkspace.reviewLaunches!("chapa", GEN);
+    expect(stdout()).toContain(`${where(GEN2)}: Summon restarted its Rex session ${SESSION} (now launch ${GEN}); files removed.`);
+    expect(files.map((file) => existsSync(file))).toEqual([false, false, false]);
+  });
 });
