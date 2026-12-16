@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `summon ports`, `summon briefing` and `SUMMON_DEBUG=1 summon status --once` no longer mark a Rex workspace as ended, or remove its launch files, when it starts while they run. Summon now lists the sessions again before it decides that a running workspace is gone.
+
 ## [2.3.4] - 2026-12-15
 
 This patch makes status reads faster when you have several Rex workspaces.

@@ -1023,6 +1023,7 @@ describe("per-launch liveness (plan P12)", () => {
       writeStatus(makeStatus({ project: "ghost", startedAt: new Date().toISOString() }));
       writeFileSync(join(TEST_STATUS_DIR, "ghost.pid"), String(process.pid));
       writeFileSync(join(TEST_STATUS_DIR, "ghost.active"), "");
+      rexMocks.listSessions.mockReturnValue({ ok: true, sessions: ["rex-a", "rex-b"].map((name) => ({ sessionId: readStatusRecord(name)!.rex!.sessionId, label: name })) });
       rexMocks.sessionState.mockImplementation((_cli: unknown, _identity: unknown, project: unknown) => (project === "rex-b" ? { state: "partial", reason: "root pane closed", liveBlocks: ["editor"] } : { state: "unknown", reason: "boom", liveBlocks: [] }));
       const rows = readAllStatuses(RECONCILE);
       expect(rows.map((r) => [r.project, r.state])).toEqual([["ghost", "active"], ["rex-b", "partial"], ["rex-a", "unknown"]]);
