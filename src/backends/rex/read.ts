@@ -11,7 +11,7 @@ import { batchStatus } from "./status-batch.js";
 import type { BatchObservation } from "./status-batch.js";
 import { createRexCli, discoverRex } from "./cli.js";
 import type { RexCli } from "./cli.js";
-import { checkRestored, SESSION_GONE, stateFromView, NO_LIVE_PANES, programStatusOf, recordedSessionState, sessionListings } from "./status.js";
+import { checkRestored, SESSION_GONE, stateFromView, NO_LIVE_PANES, listingAfterRead, programStatusOf, recordedSessionState, sessionListings } from "./status.js";
 import type { ProgramStatus, RexSessionState, SessionListings } from "./status.js";
 import type { RexIdentity } from "./types.js";
 import { needsReconciliation, adoptOnce, reconcileStoppedLaunch, refreshUnverifiedPanes } from "./reconcile.js";
@@ -247,7 +247,10 @@ function resolveRexGeneration(projectName: string, record: WorkspaceStatus, bina
   if (!identity) return { kind: "resolved", status: unknownRow(current, rexIdentityMissing(projectName), notices) };
   const cli = createRexCli(binary, identity.server);
   // D6: a session Rex restored after a server restart reads `restored` (its launch markers are gone).
-  const probed = recordedSessionState(cli, { rex: identity, launchId: current.launchId }, projectName, state.listings.of(cli));
+  // A listing taken for an earlier row can predate this record: nothing is ended or removed on its word alone (F1).
+  const listed = state.listings.has(identity.server) && needsReconciliation(projectName, current, true)
+    ? listingAfterRead(state.listings, cli, identity.sessionId) : state.listings.of(cli);
+  const probed = recordedSessionState(cli, { rex: identity, launchId: current.launchId }, projectName, listed);
   // Blocks remain and a recorded pane is unverified: one of them may be ours, so the launch is not ended here (P13 next-read recovery).
   const unverified = probed.reason === NO_LIVE_PANES ? unverifiedPanes(current) : 0;
   const reason = unverified > 0 ? `${probed.reason}; ${unverified} pane${unverified === 1 ? "" : "s"} unverified` : probed.reason;

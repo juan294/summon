@@ -14,8 +14,8 @@ import { createRexCli, resolveBlockSession, whoamiOf } from "./cli.js";
 import type { RexCli } from "./cli.js";
 import { appUnavailable, pickAppClient, pollUntil, realClock, selectInApp, waitForAppClient } from "./app.js";
 import type { AppClientChoice, PollOptions } from "./app.js";
-import { NO_LIVE_PANES, listSessions, recordedSessionState, sessionListings, viewSession } from "./status.js";
-import type { SessionListing, SessionListings, SessionView } from "./status.js";
+import { NO_LIVE_PANES, listSessions, listingAfterRead, recordedSessionState, sessionListings, viewSession } from "./status.js";
+import type { SessionListings, SessionView } from "./status.js";
 import { isKindId } from "./types.js";
 import type { RexBlockIdentity, RexFailure } from "./types.js";
 import type { SessionCreateRequest } from "./layout.js";
@@ -448,20 +448,6 @@ export type Decision =
 type RemoveDecision = { kind: "remove"; manifest: Pick<LaunchManifest, "launchId" | "paneOrder">; restarted?: true };
 
 type AdoptDecision = { kind: "adopt"; manifest: LaunchManifest; record: WorkspaceStatus; sessionId: string; notRestarted?: string[]; previous?: RemoveDecision["manifest"] } & PendingMinimize;
-
-
-
-/**
- * BE-M1: the listing a "session gone" decision may use. A memoized listing can predate the pane-file read that named
- * the session (another launch creates its session, then its root pane writes the token), so a session absent from it
- * is listed once more. A present session costs nothing extra.
- */
-function listingAfterRead(listings: SessionListings, cli: RexCli, sessionId: string): SessionListing {
-  const listed = listings.of(cli);
-  if (!listed.ok || listed.sessions.some((s) => s.sessionId === sessionId)) return listed;
-  listings.forget(cli.server);
-  return listings.of(cli);
-}
 
 /** The project's launch lock as the BE-M1 rule reads it. `unreadable` (R2 K5) counts as held: nothing is removed. */
 export type LaunchLockHold = { kind: "free" } | { kind: "held" } | { kind: "unreadable"; path: string; code: string | undefined };

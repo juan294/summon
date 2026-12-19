@@ -190,6 +190,10 @@ export type SessionListing = ReturnType<typeof listSessions>;
 /** One `rex ls` answer per server, shared by the liveness probes of one launch (PE-L1) or of one status read. */
 export interface SessionListings {
   of(cli: RexCli): SessionListing;
+  /** The server was listed already: its answer is older than anything the caller reads from here on. */
+  has(server: string): boolean;
+  /** List the server again; a failed call answers only this caller and leaves the earlier answer for the others. */
+  refresh(cli: RexCli): SessionListing;
   /** Drop a server's answer, so its next `of` lists it again (a session created since must be seen). */
   forget(server: string): void;
 }
@@ -207,10 +211,27 @@ export function sessionListings(list: (cli: RexCli) => SessionListing = listSess
       if (!listed) { listed = list(cli); byServer.set(cli.server, listed); }
       return listed;
     },
+    has: (server) => byServer.has(server),
+    refresh(cli) {
+      const listed = list(cli);
+      if (listed.ok) byServer.set(cli.server, listed);
+      return listed;
+    },
     forget(server) {
       byServer.delete(server);
     },
   };
+}
+
+/**
+ * BE-M1: the listing a "session gone" decision may use. A memoized listing can predate the record or pane-file read
+ * that named the session (another launch creates its session, then publishes it), so a session absent from it is
+ * listed once more. A present session costs nothing extra.
+ */
+export function listingAfterRead(listings: SessionListings, cli: RexCli, sessionId: string): SessionListing {
+  const listed = listings.of(cli);
+  if (!listed.ok || listed.sessions.some((s) => s.sessionId === sessionId)) return listed;
+  return listings.refresh(cli);
 }
 
 /** The reason and hint of a `restored` workspace (D6). */

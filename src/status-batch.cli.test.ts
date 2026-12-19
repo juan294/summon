@@ -25,9 +25,10 @@ const [cmd,sub,method] = args.slice(7);
 const {HOME,MODE} = process.env;
 const uncertainEndpoint=MODE==="different" && args[6]==="unix:///private/tmp/other.sock";
 const dir = HOME+"/.config/summon/status/";
+const gone = fs.existsSync(HOME+"/gone") && fs.readFileSync(HOME+"/gone","utf8");
 const records = fs.readdirSync(dir).filter(n=>n.endsWith(".json")).flatMap(n=>{
   try { return [JSON.parse(fs.readFileSync(dir+n))]; } catch { return []; }
-}).filter(r=>r.rex && !r.endedAt && r.rex.server===args[6] && !(MODE==="orphan-stop" && r.project==="alpha"));
+}).filter(r=>r.rex && (!r.endedAt || r.endedAt.startsWith("2026-12-16T00:00:00")) && r.rex.sessionId!==gone && r.rex.server===args[6] && !(MODE==="orphan-stop" && r.project==="alpha"));
 if(fs.existsSync(HOME+"/new-session")) {
   const extra=JSON.parse(fs.readFileSync(HOME+"/new-session"));
   if(!records.some(r=>r.launchId===extra.launchId)) records.push(extra);
@@ -120,6 +121,15 @@ if(cmd==="do"){
   answer(unavailable ? {version:1,rows,results:{},unavailable:true} : {version:1,rows,results});
 } else if(cmd==="ls"){
   if(MODE==="adopt" && fs.existsSync(HOME+"/pending-session")) fs.renameSync(HOME+"/pending-session",HOME+"/new-session");
+  if(MODE==="relist-failure") {
+    if(fs.existsSync(HOME+"/listed")) process.exit(4);
+    fs.writeFileSync(HOME+"/listed","");
+  }
+  if(MODE==="start" && fs.existsSync(HOME+"/starting")) {
+    // A launch publishes its files and record after this listing was taken.
+    for(const [path,text] of JSON.parse(fs.readFileSync(HOME+"/starting"))) fs.writeFileSync(path,text);
+    fs.unlinkSync(HOME+"/starting");
+  }
   if(MODE==="publish" && !fs.existsSync(HOME+"/published")) {
     const r=records.find(r=>r.project==="zulu");
     const uuid=()=>require("node:crypto").randomUUID();
@@ -592,6 +602,74 @@ it.each(["failed batch", "warnings only"])("re-lists a replacement published aft
   const initial = mode === "failed batch" ? ["do"] : [];
   expect(result.ops).toEqual([...initial, "ls", "api", "block", "ls", "api", "block"]);
   expect(readFileSync(join(dir, "zulu.json"), "utf8")).toBe(published);
+});
+
+it.each([
+  { command: ["ports"] },
+  { command: ["briefing"] },
+  { command: ["briefing"], endedAt: "2026-12-16T00:00:00.000Z" },
+  { command: ["status", "--once"], debug: "1" },
+])("keeps a launch that starts after the first listing of summon $command (F1, endedAt $endedAt)", ({ command, debug = "0", endedAt }) => {
+  seed("alpha");
+  const path = join(dir, "zulu.json");
+  const ended = JSON.stringify({ ...seed("zulu"), endedAt: new Date().toISOString() });
+  const next = seed("zulu");
+  writeFileSync(path, ended);
+  mkdirSync(join(dir, "zulu.launches"));
+  const prefix = join(dir, "zulu.launches", next.launchId);
+  const published = [
+    [prefix + ".json", JSON.stringify({ ...next, paneOrder: next.panes, blockLabels: { editor: "editor", shell: "shell" }, server: endpoint })],
+    [prefix + ".pid", String(process.pid)],
+    [prefix + ".active", next.launchId],
+    ...next.rex.blocks.map(b => [prefix + ".pane." + b.name, next.rex.sessionId + "\n" + b.blockId + "\n"]),
+    [path, JSON.stringify({ ...next, endedAt })],
+  ] as [string, string][];
+  writeFileSync(join(home, "starting"), JSON.stringify(published));
+  writeFileSync(join(home, ".config", "summon", "projects"), "alpha=" + home + "\nzulu=" + home + "\n");
+  vi.stubEnv("SUMMON_DEBUG", debug);
+  const result = run(command, "start");
+  expect(existsSync(join(home, "starting"))).toBe(false);
+  for (const [file, text] of published) expect(existsSync(file) && readFileSync(file, "utf8"), file).toBe(text);
+  expect(result.stdout + result.stderr).not.toContain("workspace ended outside Summon");
+  if (command[0] !== "ports") expect(result.stdout).toMatch(/zulu.*active/);
+});
+
+it("ends a workspace whose session is gone from a second listing, then lists once per read", async () => {
+  seed("alpha");
+  const gone = seed("bravo");
+  const prefix = manifest(gone);
+  writeFileSync(prefix + ".active", gone.launchId);
+  writeFileSync(join(home, "gone"), gone.rex.sessionId);
+  const read = await inProcessReader();
+  const listings = () => calls().filter(call => call.startsWith("ls ")).length;
+  const bravo = () => {
+    writeFileSync(join(home, "calls"), "");
+    return read().find(row => row.project === "bravo");
+  };
+  expect(bravo()).toMatchObject({ state: "stopped", notices: [expect.stringMatching(/^workspace ended outside Summon/)] });
+  expect(listings()).toBe(2);
+  expect(JSON.parse(readFileSync(join(dir, "bravo.json"), "utf8")).endedAt).toEqual(expect.any(String));
+  expect(existsSync(prefix + ".json")).toBe(false);
+  expect(existsSync(prefix + ".active")).toBe(false);
+  const next = bravo();
+  expect(next?.state).toBe("stopped");
+  expect(next?.notices).toBeUndefined();
+  expect(listings()).toBe(1);
+});
+
+it("keeps the first listing for later rows when the second one fails", async () => {
+  seed("alpha");
+  const gone = JSON.stringify(seed("bravo"));
+  writeFileSync(join(home, "gone"), JSON.parse(gone).rex.sessionId);
+  seed("zulu");
+  const read = await inProcessReader();
+  vi.stubEnv("MODE", "relist-failure");
+  const rows = read();
+  expect(calls().filter(call => call.startsWith("ls "))).toHaveLength(2);
+  expect(Object.fromEntries(rows.map(row => [row.project, row.state]))).toEqual({ alpha: "active", bravo: "unknown", zulu: "active" });
+  expect(readFileSync(join(dir, "bravo.json"), "utf8")).toBe(gone);
+  vi.stubEnv("MODE", "");
+  expect(read().find(row => row.project === "bravo")?.state).toBe("stopped");
 });
 
 it.each(["recorded", "manifest-only"])("re-lists a live session adopted after another ordinary listing (%s)", (kind) => {
