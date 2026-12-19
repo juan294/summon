@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.3.5] - 2026-12-16
+## [2.3.5] - 2026-12-19
 
 This patch fixes two cases where Summon could remove the launch files of a Rex workspace that was still starting or restarting.
 
