@@ -447,7 +447,8 @@ export type Decision =
 
 type RemoveDecision = { kind: "remove"; manifest: Pick<LaunchManifest, "launchId" | "paneOrder">; restarted?: true };
 
-type AdoptDecision = { kind: "adopt"; manifest: LaunchManifest; record: WorkspaceStatus; sessionId: string; notRestarted?: string[]; previous?: RemoveDecision["manifest"] } & PendingMinimize;
+/** `hold`: the launch lock was not free when PASS 1 read it, so a launch in progress may own this session (charter F1). */
+type AdoptDecision = { kind: "adopt"; manifest: LaunchManifest; record: WorkspaceStatus; sessionId: string; notRestarted?: string[]; previous?: RemoveDecision["manifest"]; hold?: BlockingHold } & PendingMinimize;
 
 /** The project's launch lock as the BE-M1 rule reads it. `unreadable` (R2 K5) counts as held: nothing is removed. */
 export type LaunchLockHold = { kind: "free" } | { kind: "held" } | { kind: "unreadable"; path: string; code: string | undefined };
@@ -663,6 +664,10 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
   // `repeated`: the `clean --orphans` review says the same about this launch, so `reportLeftovers: false` drops it.
   const report = (notice: string, repeated = true): void => { if (reportLeftovers || !repeated) decisions.push({ kind: "report", notice }); };
   const lock = launchLockOnce(project);
+  // Charter F1 (v2.3.5): whether a launch published its record since PASS 1 read it. Read once, only after the lock read
+  // free: a launch that held the lock when the manifests were listed has then published (or failed).
+  let movedSinceRead: boolean | undefined;
+  const publishedSinceRead = (): boolean => (movedSinceRead ??= (recordOf(readRecordFile(project))?.launchId ?? null) !== gen);
   for (const manifest of manifests) {
     const id = manifest.launchId;
     const rootName = manifest.paneOrder[0];
@@ -693,7 +698,16 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     // record still reads restored), it is adopted; once a later launch of that session is the record, its files are left over.
     const sameSession = recorded?.sessionId === root.sessionId && recorded.server === manifest.server;
     if (sameSession && recorded?.restored === false) { decisions.push({ kind: "remove", manifest, restarted: true }); continue; }
-    if (!sameSession && live) { if (!announced.has(id)) report(extraSessionNotice(project, root.sessionId, id)); continue; }
+    if (!sameSession && live) {
+      if (announced.has(id)) continue;
+      // Charter F1 (v2.3.5): a --new-window launch owns a live session before it publishes its record, and holds the
+      // launch lock until then. While the lock is held, or the record moved since it was read, `rex kill` could end the
+      // workspace being started: say nothing; the next read decides. An unreadable lock is named, as elsewhere (R2 K5).
+      const owner = lock();
+      if (owner.kind === "unreadable") report(`earlier launch ${id} of ${project}: ${leftForLock(project, owner)}`);
+      else if (owner.kind === "free" && !publishedSinceRead()) report(extraSessionNotice(project, root.sessionId, id));
+      continue;
+    }
     const window = windowFor(fate.view, project, root.blockId);
     if (!window) { report(`earlier launch ${id} of ${project} left an empty Rex session ${root.sessionId}; rex kill ${root.sessionId} closes it`); continue; }
     const hostId = hostIdOf(fate.view, cli);
@@ -724,7 +738,8 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     const previousManifest = currentManifest?.backend === "rex" ? currentManifest : undefined;
     const previous = sameSession && recorded?.restored && current?.rex ? predecessorFiles(project, current, previousManifest ?? null) : undefined;
     if (previous && !previousManifest) record.pendingPredecessor = previous;
-    decisions.push({ kind: "adopt", manifest, record, ...(previous ? { previous } : {}), sessionId: root.sessionId, server: manifest.server, minimize, unconfirmed, ...(notRestarted.length > 0 ? { notRestarted } : {}) });
+    const owner = lock();
+    decisions.push({ kind: "adopt", manifest, record, ...(previous ? { previous } : {}), sessionId: root.sessionId, server: manifest.server, minimize, unconfirmed, ...(notRestarted.length > 0 ? { notRestarted } : {}), ...(owner.kind !== "free" ? { hold: owner } : {}) });
   }
 
   const reports = decisions.filter((d): d is Extract<Decision, { kind: "report" }> => d.kind === "report").map((d) => d.notice);
@@ -833,7 +848,10 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
     if (decision.kind === "remove-setups") { if (!removeSetups(decision.files)) return { notices }; continue; }
     if (decision.kind === "remove") { if (!removeEarlier(decision)) return { notices }; continue; }
     if (decision !== chosen) {
-      if (reportLeftovers) notices.push({ text: extraSessionNotice(project, decision.sessionId, decision.manifest.launchId) });
+      // Charter F1: while a launch may own the session (the lock was not free), no `rex kill` advice.
+      if (!reportLeftovers) continue;
+      if (decision.hold?.kind === "unreadable") notices.push({ text: `earlier launch ${decision.manifest.launchId} of ${project}: ${leftForLock(project, decision.hold)}` });
+      else if (!decision.hold) notices.push({ text: extraSessionNotice(project, decision.sessionId, decision.manifest.launchId) });
       continue;
     }
     if (steps.publish(decision.record, expected) === "superseded") { notices.push(superseded()); return { notices }; }

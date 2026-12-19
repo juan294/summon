@@ -10,6 +10,17 @@ import { join } from "node:path";
 const HAS_CHFLAGS = spawnSync("chflags", ["nouchg", "/nonexistent-summon-probe"], { stdio: "ignore" }).error === undefined;
 
 const tmpHome = mkdtempSync(join(tmpdir(), "summon-rex-launch-"));
+/** Runs once, when the launch lock is next read: what another process does at that moment. */
+const atLockRead = vi.hoisted(() => ({ run: undefined as (() => void) | undefined }));
+vi.mock("../../file-lock.js", async (original) => {
+  const actual = await original<typeof import("../../file-lock.js")>();
+  return { ...actual, inspectLock: (...args: Parameters<typeof actual.inspectLock>) => {
+    const run = atLockRead.run;
+    atLockRead.run = undefined;
+    run?.();
+    return actual.inspectLock(...args);
+  } };
+});
 vi.mock("../../paths.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../paths.js")>();
   const configDir = join(tmpHome, ".config", "summon");
@@ -1086,6 +1097,77 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
       `extra Rex session [chapa] ${session2} from earlier launch ${ID2}; rex kill ${session2} closes it`,
     ]);
     expect(readStatusRecord("chapa")!.launchId).toBe(ID);
+  });
+
+  // Charter F1 (v2.3.5): a --new-window launch holds the launch lock from its manifest to its record. Until it
+  // publishes, its own session looks like an extra one beside the live record; `rex kill` would end it.
+  describe("an extra live session while a launch of the project may own it", () => {
+    const OTHER = "session:0000cccc-0000-0000-0000-000000000001";
+    const twoSessions = () => fakeCli({
+      "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }, { session_id: OTHER, label: "chapa" }] }),
+      "session-view": () => liveView([blockId(1)]),
+    });
+    const extra = `extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex kill ${SESSION} closes it`;
+    afterEach(() => { atLockRead.run = undefined; });
+
+    it("says nothing about it while the launch lock is held, and names it once the lock is free", () => {
+      withOwnedRecord("chapa", "replace", () => recordFor(ID2));
+      writeLaunchManifest(manifestFor());
+      writePane(ID, "editor", SESSION, blockId(1));
+      const cli = twoSessions();
+      const held = withFileLock(launchLockFile("chapa"), "launch", () => [adoptOrphans("chapa", depsFor({ [SERVER]: cli })), adoptOrphans("chapa", depsFor({ [SERVER]: cli }), { forLaunch: true })]);
+      expect(held).toEqual([[], []]);
+      expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
+      expect(readStatusRecord("chapa")!.launchId).toBe(ID2);
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([extra]);
+    });
+
+    it("names an unreadable launch lock instead of suggesting rex kill", () => {
+      withOwnedRecord("chapa", "replace", () => recordFor(ID2));
+      writeLaunchManifest(manifestFor());
+      writePane(ID, "editor", SESSION, blockId(1));
+      const lock = `${launchLockFile("chapa")}.lock`;
+      writeFileSync(lock, "not a lock directory");
+      try {
+        expect(adoptOrphans("chapa", depsFor({ [SERVER]: twoSessions() }))).toEqual([`earlier launch ${ID} of chapa: launch lock unreadable: ${lock}; left in place`]);
+      } finally {
+        rmSync(lock);
+      }
+    });
+
+    it("says nothing when the launch published its record before the free lock was read (the record is read again after the lock)", () => {
+      withOwnedRecord("chapa", "replace", () => recordFor(ID2));
+      writeLaunchManifest(manifestFor());
+      writePane(ID, "editor", SESSION, blockId(1));
+      atLockRead.run = () => { withOwnedRecord("chapa", "replace", () => recordFor(ID, { rex: { ...recordFor(ID).rex, sessionId: SESSION } })); };
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: twoSessions() }))).toEqual([]);
+      expect(atLockRead.run).toBeUndefined();
+      expect(readStatusRecord("chapa")!.launchId).toBe(ID);
+    });
+
+    it("with no live record, adopts the oldest and says nothing about a newer one while the lock is held", () => {
+      const session2 = "session:0000eeee-0000-0000-0000-000000000001";
+      writeLaunchManifest(manifestFor());
+      writePane(ID, "editor", SESSION, blockId(1));
+      writeLaunchManifest(manifestFor(ID2, { startedAt: "2026-10-29T11:00:00.000Z" }));
+      writePane(ID2, "editor", session2, blockId(6));
+      const cli = fakeCli({
+        "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }, { session_id: session2, label: "chapa" }] }),
+        "session-view": (_argv, input) => (JSON.parse(input!).session_id === SESSION ? liveView([blockId(1)]) : ok("session-view", { ...viewJson([blockId(6)]), session_id: session2 })),
+      });
+      // An unreadable lock is named for the newer one; the dry-run forecast walks the same code and writes nothing.
+      const lock = `${launchLockFile("chapa")}.lock`;
+      writeFileSync(lock, "not a lock directory");
+      expect(previewAdoptionForLaunch("chapa", depsFor({ [SERVER]: cli }), "/Users/me/code/chapa").notices).toEqual([
+        `adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`,
+        `earlier launch ${ID2} of chapa: launch lock unreadable: ${lock}; left in place`,
+      ]);
+      rmSync(lock);
+      expect(readStatusRecord("chapa")).toBeNull();
+      const held = withFileLock(launchLockFile("chapa"), "launch", () => adoptOrphans("chapa", depsFor({ [SERVER]: cli })));
+      expect(held).toEqual([`adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`]);
+      expect(existsSync(launchArtifactPaths("chapa", ID2).manifest)).toBe(true);
+    });
   });
 
   it("adopts a live orphan from the requested checkout when another namesake is older", () => {
