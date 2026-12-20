@@ -31,11 +31,13 @@ This patch closes the known issues that 2.3.6 listed. Two limits of the combined
 
 ### Known issues
 
-The first two were present in 2.3.6 in a wider form. The states shown stay correct.
+The first two were present in 2.3.6 in a wider form. The states shown stay correct. The last two are new in 2.3.7 and were found by the release charters on this candidate.
 
 - (S4) When a record or a launch file holds a block ID in an unexpected form, Summon uses separate calls for every workspace on that Rex server, at the speed of 2.3.3. Summon never writes such an ID. Launch the project again to replace the record, or run `summon clean --orphans <project>` to review the earlier launch.
 - (S4) When the Rex server is slow to answer, the combined read can add about one second before Summon uses separate calls.
 - (S4) After the Mac sleeps for more than five minutes during a Rex launch, a `summon status` that runs before the launch continues reads its launch lock as expired. It can record that launch as an earlier launch, or print the `rex kill` hint for its session. The launch then continues and publishes its own record. Do not close that session; run `summon status` again after the launch ends.
+- (S4) New in 2.3.7: `summon doctor --verbose` prints the trust database warning twice when the trust database cannot be read. The count of trusted projects and the exit status are correct.
+- (S4) New in 2.3.7: when two project names differ only in letter case, a `summon status` or a launch that runs at the same moment as `summon clean --orphans <project>` can print a note that an earlier launch never confirmed its session, for the launch that the command is removing. The note is false and no file is lost. Run `summon status` again.
 
 ## [2.3.6] - 2026-12-20
 
