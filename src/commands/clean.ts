@@ -1,8 +1,10 @@
 import type { CommandContext } from "./types.js";
 import { fail, note, out } from "../ui/output.js";
 import { projectArgOrExit } from "../validation.js";
-import { namesakeConflict, readRecordFile, readStatusRecord, recordOf, recordUnreadable, unreadableRecordMessage } from "../status-record.js";
+import { namesakeConflict, ownDirectory, ownLaunches, readRecordFile, readStatusRecord, recordOf, recordUnreadable, unreadableRecordMessage } from "../status-record.js";
 import type { WorkspaceStatus } from "../status-record.js";
+import { listLaunchManifests } from "../launch-identity.js";
+import { escapeControlChars } from "../ui/sanitize.js";
 import { printProjectSuggestions } from "../cli/resolve-target.js";
 import { allWorkspaceBackends, workspaceBackendFor } from "../backends/workspace.js";
 
@@ -23,6 +25,24 @@ function refuseNamesake(project: string, record: WorkspaceStatus | null): void {
   if (!conflict) return;
   fail(conflict);
   process.exit(2);
+}
+
+/**
+ * Known issue S4 (v2.3.6): the launches in the project's launches directory that belong to a project whose name
+ * differs only in letter case (a case-insensitive volume keeps both in one directory). The review leaves them alone;
+ * one note for each such project says where they are reviewed.
+ */
+function noteNamesakeLaunches(project: string): void {
+  const byOwner = new Map<string, { directory: string; count: number }>();
+  for (const launch of ownLaunches(project, listLaunchManifests(project), ownDirectory(project, readStatusRecord(project))).others) {
+    const seen = byOwner.get(launch.project);
+    if (seen) seen.count += 1;
+    else byOwner.set(launch.project, { directory: launch.directory, count: 1 });
+  }
+  for (const [owner, { directory, count }] of byOwner) {
+    const one = count === 1;
+    note(`${count} earlier launch${one ? " belongs" : "es belong"} to [${owner}] (${escapeControlChars(directory)}), whose name differs from [${project}] only in letter case. Run summon clean ${owner} --orphans to review ${one ? "it" : "them"}.`);
+  }
 }
 
 async function cleanCurrent(project: string): Promise<void> {
@@ -65,6 +85,7 @@ async function cleanOrphans(project: string): Promise<void> {
   let reported = 0;
   for (const backend of backends) reported += backend.reviewLaunches?.(project, gen) ?? 0;
   if (reported === 0) out(`No earlier launches of [${project}] left to review.`);
+  noteNamesakeLaunches(project);
 }
 
 export async function handleCleanCommand({ args, values }: CommandContext): Promise<void> {

@@ -14,7 +14,7 @@ import type { LaunchLockHold } from "./launch.js";
 import { endRexLaunch } from "./reconcile.js";
 import { requireRexBinary, rexBinaryPath, rexCommandGate } from "./read.js";
 import type { RexCommandGate } from "./read.js";
-import { isLiveState, readStatusRecord, unverifiedMessage } from "../../status-record.js";
+import { isLiveState, ownDirectory, ownLaunches, readStatusRecord, unverifiedMessage } from "../../status-record.js";
 import type { WorkspaceStatus } from "../../status-record.js";
 import { launchArtifactFiles, launchArtifactPaths, launchFileList, listLaunchManifests } from "../../launch-identity.js";
 import type { LaunchManifest } from "../../launch-identity.js";
@@ -241,14 +241,15 @@ export const RexWorkspace: WorkspaceBackend = {
   },
 
   adoptBeforeReview(project) {
-    for (const line of adoptOrphans(project, adoptDeps(requireRexBinary()), { reportLeftovers: false })) note(line);
+    for (const line of adoptOrphans(project, adoptDeps(requireRexBinary()), { reportLeftovers: false, ownOnly: true })) note(line);
   },
 
   reviewLaunches(project, current) {
     const binary = requireRexBinary();
     // WB L2 / BE-M1: a launch holds its lock from its manifest to its record. Read in that order (manifests, lock, record),
     // a launch listed here still holds the lock, is already the record, or ended without publishing one.
-    const manifests = listLaunchManifests(project).filter((manifest) => manifest.launchId !== current);
+    // The launches of a project whose name differs only in letter case are not this project's to review (`ownLaunches`).
+    const manifests = ownLaunches(project, listLaunchManifests(project), ownDirectory(project, readStatusRecord(project))).own.filter((manifest) => manifest.launchId !== current);
     if (manifests.length === 0) return 0;
     const lock = launchLockOnce(project);
     const hold = lock();

@@ -1216,6 +1216,27 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     expect(listLaunchManifests("chapa").map(m => m.launchId)).toEqual([ID, ID2]);
   });
 
+  // Known issues S4 of v2.3.6: an unregistered directory took the launch over, and the note named the typed project.
+  it("a launch from an unregistered directory records an earlier launch of a name in another letter case under its own name, and says so", () => {
+    writeLaunchManifest(manifestFor(ID));
+    if (!existsSync(join(STATUS_DIR, "CHAPA.launches"))) return; // a case-sensitive volume keeps them apart
+    writePane(ID, "editor", SESSION, blockId(1));
+    const cli = fakeCli({ ls: () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] }), "session-view": () => liveView([blockId(1)]) });
+    const { notices } = adoptOrphansForLaunch("CHAPA", depsFor({ [SERVER]: cli }), "/elsewhere/CHAPA");
+    expect(readStatusRecord("chapa")).toMatchObject({ project: "chapa", directory: "/Users/me/code/chapa", launchId: ID });
+    expect(notices.map((n) => n.text)).toContain(`adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`);
+  });
+
+  it("a launch from the directory of an earlier launch takes it over under the spelling typed now", () => {
+    writeLaunchManifest(manifestFor(ID));
+    if (!existsSync(join(STATUS_DIR, "CHAPA.launches"))) return;
+    writePane(ID, "editor", SESSION, blockId(1));
+    const cli = fakeCli({ ls: () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] }), "session-view": () => liveView([blockId(1)]) });
+    const { notices } = adoptOrphansForLaunch("CHAPA", depsFor({ [SERVER]: cli }), "/Users/me/code/chapa");
+    expect(readStatusRecord("CHAPA")).toMatchObject({ project: "CHAPA", directory: "/Users/me/code/chapa", launchId: ID });
+    expect(notices.map((n) => n.text)).toContain(`adopted earlier launch ${ID} of CHAPA (Rex session ${SESSION})`);
+  });
+
   // R2 K1: PASS 1 alone decides what PASS 2 publishes, and writes nothing.
   it("planAdoption decides the record adoptOrphans publishes, reading only: no file written, no Rex change", () => {
     const second = recordFor(ID2).rex.sessionId;

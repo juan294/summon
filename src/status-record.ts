@@ -5,9 +5,9 @@ import { debugLog, atomicWrite, confinedPath, matchesProjectEntry } from "./util
 import { escapeControlChars, isDisplaySafe } from "./ui/sanitize.js";
 import { shellQuote } from "./shell-escape.js";
 import { withFileLock } from "./file-lock.js";
-import { recordedDirectoryConflict } from "./project-directory.js";
+import { recordedDirectoryConflict, sameProjectDirectory } from "./project-directory.js";
 import { isLaunchId, isPaneNameList, launchArtifactPaths, listLaunchManifests } from "./launch-identity.js";
-import type { LaunchFileSet } from "./launch-identity.js";
+import type { LaunchFileSet, LaunchManifest } from "./launch-identity.js";
 import { isBackendId } from "./backend-detect.js";
 import type { BackendId } from "./backend-detect.js";
 import { asRecord, parseRexIdentity } from "./backends/rex/types.js";
@@ -359,6 +359,39 @@ export function namesakeConflict(project: string, record: Pick<WorkspaceStatus, 
   if (!owner || found.some((launch) => launch.project === project)) return undefined;
   const directory = registryLookup()(project);
   return directory === undefined ? undefined : recordedDirectoryConflict(owner.project, owner.directory, directory);
+}
+
+type LaunchOrigin = Pick<LaunchManifest, "project" | "directory">;
+
+/**
+ * Known issues S4 (v2.3.6): the project a launch found in `project`'s launches directory belongs to. On a
+ * case-insensitive volume, names that differ only in letter case share that directory. The launch is `project`'s when
+ * its manifest spells the name as given, or when it ran in the project's directory (a registration changed the spelling
+ * since). Otherwise it keeps the name in its manifest. `directory`: the project's own directory when it has one, the
+ * target of a launch or else the registered directory.
+ */
+export function launchOwner(project: string, launch: LaunchOrigin, directory: string | undefined): string {
+  if (launch.project === project) return project;
+  return directory !== undefined && sameProjectDirectory(launch.directory, directory) ? project : launch.project;
+}
+
+/**
+ * The directory of `project` for `launchOwner` outside a launch: the registered one, else the one of the record the
+ * name reads (a name that is not registered is another spelling of that record's project, as `namesakeConflict` has it).
+ */
+export function ownDirectory(project: string, record: Pick<WorkspaceStatus, "directory"> | null): string | undefined {
+  return registryLookup()(project) ?? record?.directory;
+}
+
+/**
+ * The launches a command about `project` may adopt, review or remove (`own`), and those of another project in the same
+ * launches directory (`others`). A name without a directory (not registered, no record) owns the launches that spell
+ * it as given; when none does, it is another spelling of the launches found, and all of them are its own.
+ */
+export function ownLaunches<M extends LaunchOrigin>(project: string, launches: readonly M[], directory: string | undefined): { own: M[]; others: M[] } {
+  const own = launches.filter((launch) => launchOwner(project, launch, directory) === project);
+  if (directory === undefined && own.length === 0) return { own: [...launches], others: [] };
+  return { own, others: launches.filter((launch) => !own.includes(launch)) };
 }
 
 /**
