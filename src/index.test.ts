@@ -2530,7 +2530,8 @@ describe("top-level operational error presentation", () => {
         expect(result.error).toBeUndefined();
         expect(result.status).toBe(1);
         expect(result.stdout).toBe("");
-        expect(result.stderr).toMatch(/^summon: error: Timed out waiting for config lock:/);
+        // Charter locks-reads O10 (v2.3.7): the lock of the projects file is not called a config lock.
+        expect(result.stderr).toMatch(command === "add" ? /^summon: error: Timed out waiting for projects lock: .*\/projects\.lock\./ : /^summon: error: Timed out waiting for config lock: .*\/config\.lock\./);
         expect(result.stderr).not.toMatch(/Node\.js v|import\{|UnhandledPromiseRejection/);
         if (mode === "debug") {
           expect(result.stderr).toMatch(/\n\s+at /);
