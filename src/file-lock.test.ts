@@ -341,18 +341,84 @@ describe("asynchronous transaction lock (BE-L1)", () => {
     }, options);
   });
 
-  it("refuses to renew after the owner has been suspended past the stale bound", async () => {
+  // Known issue S4 since v2.3.3 (R2): a Mac that slept through the stale bound during one call made the next renewal
+  // throw, although nobody had taken the lock. The token is the proof of ownership, not the owner's own clock.
+  it("an owner suspended past the stale bound keeps a lock that nobody took, and renews it", async () => {
     const file = join(fixture(), "project.launch");
+    const directory = `${file}.lock`;
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     try {
       await expect(withFileLockAsync(file, async (refresh) => {
-        clock.mockReturnValue(now + STALE_LOCK_MS + 1);
+        clock.mockReturnValue(now + STALE_LOCK_MS + 60_000);
+        expect(inspectLock(directory).kind).toBe("expired");
         refresh();
-      }, options)).rejects.toThrow("expired during the operation");
-      expect(existsSync(`${file}.lock`)).toBe(false);
+        expect(inspectLock(directory)).toMatchObject({ kind: "live", pid: process.pid });
+        return "kept";
+      }, options)).resolves.toBe("kept");
+      expect(existsSync(directory)).toBe(false);
     } finally {
       clock.mockRestore();
+    }
+  });
+
+  it.each(["recovered and left free", "taken by another owner"] as const)("an owner suspended past the stale bound loses a lock that was %s", async (scenario) => {
+    const file = join(fixture(), "project.launch");
+    const directory = `${file}.lock`;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      let replacement: string | undefined;
+      await expect(withFileLockAsync(file, async (refresh) => {
+        clock.mockReturnValue(now + STALE_LOCK_MS + 60_000);
+        // Another process finds the token past the bound and removes it, as a waiting launcher or `summon doctor --fix` does.
+        expect(recoverStaleLock(directory)).toMatchObject({ state: { kind: "expired" }, removed: true });
+        if (scenario === "taken by another owner") replacement = owner(file, process.pid);
+        refresh();
+      }, options)).rejects.toThrow("expired during the operation");
+      // The loser removes nothing that is not its own.
+      if (replacement) expect(readdirSync(directory)).toEqual([replacement]);
+      else expect(existsSync(directory)).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  // Known issue S4 since v2.3.3 (R1): a waiter gave up at a fixed time, also when the owner was still making progress.
+  it("a waiter does not give up while the owner renews its token, and gives up after timeoutMs without a renewal", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    try {
+      const dir = fixture(), file = join(dir, "project.launch");
+      let renew!: () => void;
+      let finish!: () => void;
+      const done = new Promise<void>((resolve) => { finish = resolve; });
+      const first = withFileLockAsync(file, async (refresh) => { renew = refresh; await done; return 1; }, options);
+      const waiting = { ...options, timeoutMs: 100 };
+      const settled = (promise: Promise<unknown>) => { const seen: { outcome?: unknown } = {}; promise.then((value) => { seen.outcome = value; }, (error: Error) => { seen.outcome = error.message; }); return seen; };
+      const second = settled(withFileLockAsync(file, async () => 2, waiting));
+      // Ten renewals 60 ms apart: six times the waiter's bound in all, never 100 ms without progress.
+      for (let i = 0; i < 10; i++) {
+        await vi.advanceTimersByTimeAsync(60);
+        renew();
+      }
+      expect(second).toEqual({});
+      // No renewal for longer than the bound: a new waiter gives up, and so does the first one.
+      const third = settled(withFileLockAsync(file, async () => 3, waiting));
+      await vi.advanceTimersByTimeAsync(120);
+      expect(third).toEqual({ outcome: "timed out waiting for the launch lock" });
+      expect(second).toEqual({ outcome: "timed out waiting for the launch lock" });
+      // A waiter of a lock that is renewed takes its turn when the owner is done.
+      const fourth = settled(withFileLockAsync(file, async () => 4, waiting));
+      await vi.advanceTimersByTimeAsync(60);
+      renew();
+      await vi.advanceTimersByTimeAsync(60);
+      finish();
+      await vi.advanceTimersByTimeAsync(60);
+      expect(fourth).toEqual({ outcome: 4 });
+      await expect(first).resolves.toBe(1);
+      expect(readdirSync(dir)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
     }
   });
 
@@ -394,7 +460,7 @@ describe("stale-lock recovery (BE-L2)", () => {
   });
 
   it("describes each state for diagnostics", () => {
-    const base = { pid: 7, token: "t", ageMs: 65_400 };
+    const base = { pid: 7, token: "t", ageMs: 65_400, renewedAt: 0 };
     expect(describeLock({ kind: "absent" })).toBe("no lock");
     expect(describeLock({ kind: "released" })).toBe("interrupted release");
     expect(describeLock({ kind: "unrecognized", entries: ["a", "b"] })).toBe("a, b");

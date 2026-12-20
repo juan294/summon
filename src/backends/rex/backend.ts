@@ -53,8 +53,10 @@ export interface RexBackendDeps {
 }
 
 /**
- * BE-L1: a waiter gives up after this long. It exceeds the launch lock's stale bound (LAUNCH_LOCK_STALE_MS, measured from the
- * last progress), so the lock of a launcher that hangs or is suspended (Ctrl-Z) is taken over before a waiter gives up.
+ * BE-L1: a waiter gives up after this long without progress of the launch it waits for (each renewal of that launch's
+ * token starts the wait again, so a slow launch that still works is waited for). It exceeds the launch lock's stale bound
+ * (LAUNCH_LOCK_STALE_MS, measured from the last progress), so the lock of a launcher that hangs or is suspended (Ctrl-Z)
+ * is taken over before a waiter gives up.
  */
 const LAUNCH_LOCK_TIMEOUT_MS = LAUNCH_LOCK_STALE_MS + 30_000;
 

@@ -234,7 +234,8 @@ function statusFilePath(projectName: string): string {
  * A restore probes all recorded panes, waits up to 8 s for the root receipt, then probes and writes each side pane.
  * At up to 10 s per Rex call, total time grows with the layout and can exceed five minutes. The launch renews
  * its own token around each bounded Rex call. This bound measures time without progress, not total launch time.
- * A dead owner is recoverable immediately. A hung or suspended owner becomes recoverable after five minutes.
+ * A dead owner is recoverable immediately. A hung or suspended owner becomes recoverable after five minutes; one that
+ * resumes later (the Mac slept during a call) goes on when nobody recovered its lock meanwhile, and stops when somebody did.
  */
 export const LAUNCH_LOCK_STALE_MS = 5 * 60_000;
 
