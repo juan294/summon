@@ -1265,6 +1265,57 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     expect(notices.map((n) => n.text)).toContain(`adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`);
   });
 
+  // Charter apps-names (v2.3.7), an observation: a read for one name handles every launch in the directory it shares with
+  // a name in another letter case, and named each of them as its own (`extra Rex session [App]` for a session of `app`).
+  describe("a read names an earlier launch of a name in another letter case by its own project", () => {
+    const recorded = "session:0000cccc-0000-0000-0000-000000000001";
+    const recordedView = () => ok("session-view", { ...viewJson([blockId(9)]), session_id: recorded, windows: [{ window_id: "window:0000cccc-0000-0000-0000-000000000002", label: "[CHAPA]", layers: [{ layer_id: "l", kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks: [{ block_id: blockId(9) }] }] }] });
+
+    it("an extra live session beside the live record of the name typed", ({ skip }) => {
+      writeLaunchManifest(manifestFor(ID));
+      if (!existsSync(join(STATUS_DIR, "CHAPA.launches"))) skip(); // a case-sensitive volume keeps them apart
+      withOwnedRecord("CHAPA", "replace", () => recordFor(ID2, { project: "CHAPA", directory: "/elsewhere/CHAPA" }));
+      writePane(ID, "editor", SESSION, blockId(1));
+      const cli = fakeCli({
+        ls: () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }, { session_id: recorded, label: "CHAPA" }] }),
+        "session-view": (_argv, input) => (JSON.parse(input!).session_id === SESSION ? liveView([blockId(1)]) : recordedView()),
+      });
+      expect(adoptOrphans("CHAPA", depsFor({ [SERVER]: cli }))).toEqual([`extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex kill ${SESSION} closes it`]);
+      expect(adoptOrphans("CHAPA", depsFor({ [SERVER]: cli }), { forLaunch: true })).toEqual([`extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex kill ${SESSION} closes it`]);
+    });
+
+    it("a launch that never confirmed its session, and the second of two live launches", ({ skip }) => {
+      writeLaunchManifest(manifestFor(ID));
+      if (!existsSync(join(STATUS_DIR, "CHAPA.launches"))) skip();
+      const quiet = fakeCli({ ls: () => ok("ls", { sessions: [] }) });
+      expect(adoptOrphans("CHAPA", depsFor({ [SERVER]: quiet }))).toEqual([`earlier launch ${ID} of chapa never confirmed its session; summon clean --orphans names it`]);
+
+      const session2 = "session:0000eeee-0000-0000-0000-000000000001";
+      writePane(ID, "editor", SESSION, blockId(1));
+      writeLaunchManifest(manifestFor(ID2, { startedAt: "2026-10-29T11:00:00.000Z" }));
+      writePane(ID2, "editor", session2, blockId(6));
+      const cli = fakeCli({
+        ls: () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }, { session_id: session2, label: "chapa" }] }),
+        "session-view": (_argv, input) => (JSON.parse(input!).session_id === SESSION ? liveView([blockId(1)]) : ok("session-view", { ...viewJson([blockId(6)]), session_id: session2 })),
+      });
+      expect(adoptOrphans("CHAPA", depsFor({ [SERVER]: cli }))).toEqual([
+        `adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`,
+        `extra Rex session [chapa] ${session2} from earlier launch ${ID2}; rex kill ${session2} closes it`,
+      ]);
+    });
+
+    it("keeps the name typed for a launch that spells it so, and for one that ran in its directory", ({ skip }) => {
+      writeLaunchManifest(manifestFor(ID));
+      if (!existsSync(join(STATUS_DIR, "CHAPA.launches"))) skip();
+      const quiet = fakeCli({ ls: () => ok("ls", { sessions: [] }) });
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: quiet }))).toEqual([`earlier launch ${ID} of chapa never confirmed its session; summon clean --orphans names it`]);
+      // The record of the name typed is in the directory of that launch: a registration changed the spelling since.
+      withOwnedRecord("CHAPA", "replace", () => recordFor(ID2, { project: "CHAPA" }));
+      const live = fakeCli({ ls: () => ok("ls", { sessions: [{ session_id: recorded, label: "CHAPA" }] }), "session-view": recordedView });
+      expect(adoptOrphans("CHAPA", depsFor({ [SERVER]: live }))).toEqual([`earlier launch ${ID} of CHAPA never confirmed its session; summon clean --orphans names it`]);
+    });
+  });
+
   it("a launch from the directory of an earlier launch takes it over under the spelling typed now", ({ skip }) => {
     writeLaunchManifest(manifestFor(ID));
     if (!existsSync(join(STATUS_DIR, "CHAPA.launches"))) skip();

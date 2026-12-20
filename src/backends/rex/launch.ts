@@ -674,11 +674,15 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
   const publishedSinceRead = (): boolean => (movedSinceRead ??= (recordOf(readRecordFile(project))?.launchId ?? null) !== gen);
   for (const manifest of manifests) {
     const id = manifest.launchId;
+    // The project the launch belongs to, in every note about it and in the record that adopts it: a name in another
+    // letter case shares this directory, and the name typed may only resemble it (charter apps-names, v2.3.7).
+    // A registration may have changed the spelling since; a name of another directory never takes the launch over.
+    const ownerName = manifest.project === project ? project : launchOwner(project, manifest, directoryOf());
     const rootName = manifest.paneOrder[0];
     const paths = launchArtifactPaths(project, id);
     const lookup: BlockSessionLookup = (blockId) => resolveBlockSession(deps.cliFor(manifest.server), blockId);
     const root = rootName === undefined ? "malformed" : readPaneFile(paths.pane(rootName).file, lookup);
-    if (root === "unresolved") { unknowns.push(`earlier launch ${id} of ${project} could not be verified on ${manifest.server}: the root block could not be resolved; nothing adopted or removed`); continue; }
+    if (root === "unresolved") { unknowns.push(`earlier launch ${id} of ${ownerName} could not be verified on ${manifest.server}: the root block could not be resolved; nothing adopted or removed`); continue; }
     // Charter finding apps-names F1 (v2.3.7): another command removed this launch after its manifest was listed here. A
     // removal takes the manifest before the root pane's file (`removeLaunchFileSet`), so a root file that is gone
     // together with the manifest is a removed launch, never one that did not confirm its session: nothing to say.
@@ -689,19 +693,19 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     if (root === "absent" && restartingRecorded && options.forLaunch) continue;
     const sessionUnconfirmed = mapping === undefined || mapping.malformed.length > 0;
     const hold = sessionUnconfirmed || restartingRecorded ? lock() : undefined;
-    if (hold && hold.kind !== "free") { report(`earlier launch ${id} of ${project}: ${leftForLock(project, hold)}`); continue; }
-    if (root === "block-gone") { report(closedRootNotice(project, id)); continue; }
-    if (root === "absent") { report(`earlier launch ${id} of ${project} never confirmed its session; ${CLEAN_HINT}`); continue; }
-    if (root === "malformed" || mapping === undefined) { report(`earlier launch ${id} of ${project} left an unreadable pane file (${rootName ?? "root"}); ${CLEAN_HINT}`); continue; }
-    if (mapping.malformed.length > 0) { report(`earlier launch ${id} of ${project} left an unreadable pane file (${mapping.malformed.join(", ")}); ${CLEAN_HINT}`); continue; }
+    if (hold && hold.kind !== "free") { report(`earlier launch ${id} of ${ownerName}: ${leftForLock(project, hold)}`); continue; }
+    if (root === "block-gone") { report(closedRootNotice(ownerName, id)); continue; }
+    if (root === "absent") { report(`earlier launch ${id} of ${ownerName} never confirmed its session; ${CLEAN_HINT}`); continue; }
+    if (root === "malformed" || mapping === undefined) { report(`earlier launch ${id} of ${ownerName} left an unreadable pane file (${rootName ?? "root"}); ${CLEAN_HINT}`); continue; }
+    if (mapping.malformed.length > 0) { report(`earlier launch ${id} of ${ownerName} left an unreadable pane file (${mapping.malformed.join(", ")}); ${CLEAN_HINT}`); continue; }
     const cli = deps.cliFor(manifest.server);
     const fate = earlierSessionFate(project, listings, cli, root.sessionId, lock);
     if (fate.kind === "unlisted" || fate.kind === "unreadable") { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: ${fate.reason}; nothing adopted or removed`); continue; }
     // A launch in progress may own the session: its files stay until a later read (BE-M1). An unreadable lock keeps
     // them too, and says so: no later read removes them until the lock is fixed (R2 K5).
-    if (fate.kind === "in-progress") { if (fate.hold.kind === "unreadable") report(`earlier launch ${id} of ${project}: ${leftForLock(project, fate.hold)}`); continue; }
+    if (fate.kind === "in-progress") { if (fate.hold.kind === "unreadable") report(`earlier launch ${id} of ${ownerName}: ${leftForLock(project, fate.hold)}`); continue; }
     if (fate.kind === "gone") { decisions.push({ kind: "remove", manifest }); continue; }
-    if (mapping.foreign.length > 0) { report(`earlier launch ${id} of ${project} has pane files that do not belong to its session (${mapping.foreign.join(", ")}); ${CLEAN_HINT}`, false); continue; }
+    if (mapping.foreign.length > 0) { report(`earlier launch ${id} of ${ownerName} has pane files that do not belong to its session (${mapping.foreign.join(", ")}); ${CLEAN_HINT}`, false); continue; }
     // D6 (R3): a launch of the recorded session itself is a relaunch of it. Interrupted before it published (the
     // record still reads restored), it is adopted; once a later launch of that session is the record, its files are left over.
     const sameSession = recorded?.sessionId === root.sessionId && recorded.server === manifest.server;
@@ -712,17 +716,16 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
       // launch lock until then. While the lock is held, or the record moved since it was read, `rex kill` could end the
       // workspace being started: say nothing; the next read decides. An unreadable lock is named, as elsewhere (R2 K5).
       const owner = lock();
-      if (owner.kind === "unreadable") report(`earlier launch ${id} of ${project}: ${leftForLock(project, owner)}`);
-      else if (owner.kind === "free" && !publishedSinceRead()) report(extraSessionNotice(project, root.sessionId, id));
+      if (owner.kind === "unreadable") report(`earlier launch ${id} of ${ownerName}: ${leftForLock(project, owner)}`);
+      else if (owner.kind === "free" && !publishedSinceRead()) report(extraSessionNotice(ownerName, root.sessionId, id));
       continue;
     }
     const window = windowFor(fate.view, project, root.blockId);
-    if (!window) { report(`earlier launch ${id} of ${project} left an empty Rex session ${root.sessionId}; rex kill ${root.sessionId} closes it`); continue; }
+    if (!window) { report(`earlier launch ${id} of ${ownerName} left an empty Rex session ${root.sessionId}; rex kill ${root.sessionId} closes it`); continue; }
     const hostId = hostIdOf(fate.view, cli);
     if (!hostId) { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: no host id; nothing adopted or removed`); continue; }
     const record: WorkspaceStatus = {
-      // A registration may have changed the spelling since; a name of another directory never takes the launch over.
-      project: manifest.project === project ? project : launchOwner(project, manifest, directoryOf()),
+      project: ownerName,
       directory: manifest.directory,
       pid: process.pid,
       startedAt: manifest.startedAt,
@@ -859,8 +862,8 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
     if (decision !== chosen) {
       // Charter F1: while a launch may own the session (the lock was not free), no `rex kill` advice.
       if (!reportLeftovers) continue;
-      if (decision.hold?.kind === "unreadable") notices.push({ text: `earlier launch ${decision.manifest.launchId} of ${project}: ${leftForLock(project, decision.hold)}` });
-      else if (!decision.hold) notices.push({ text: extraSessionNotice(project, decision.sessionId, decision.manifest.launchId) });
+      if (decision.hold?.kind === "unreadable") notices.push({ text: `earlier launch ${decision.manifest.launchId} of ${decision.record.project}: ${leftForLock(project, decision.hold)}` });
+      else if (!decision.hold) notices.push({ text: extraSessionNotice(decision.record.project, decision.sessionId, decision.manifest.launchId) });
       continue;
     }
     if (steps.publish(decision.record, expected) === "superseded") { notices.push(superseded()); return { notices }; }
