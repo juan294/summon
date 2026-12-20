@@ -16,8 +16,12 @@ let home = "";
 const observedReads = vi.hoisted(() => vi.fn());
 vi.mock("node:fs", async (original) => {
   const actual = await original<typeof import("node:fs")>();
-  observedReads.mockImplementation(actual.readFileSync);
-  return { ...actual, readFileSync: observedReads };
+  // Every file read is observed: a status read opens its files (readRegularFile), other reads use readFileSync.
+  const observed = (name: "readFileSync" | "openSync") => (...args: unknown[]) => {
+    observedReads(name, ...args);
+    return (actual[name] as (...all: unknown[]) => unknown)(...args);
+  };
+  return { ...actual, readFileSync: observed("readFileSync"), openSync: observed("openSync") };
 });
 const child = vi.hoisted(() => ({ execFile: vi.fn(), execFileSync: vi.fn() }));
 vi.mock("node:os", async (original) => ({

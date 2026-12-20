@@ -83,7 +83,7 @@ Technical reference for contributors.
 | `ui/sanitize.ts` | Text safety shared by both backends (AR-L1): `isPlainText`, `MAX_TEXT_LENGTH`, `escapeControlChars`, `isDisplaySafe`, `validateTitleText` | **pure** | utils |
 | `ui/width.ts` | Display-width primitives for CJK/emoji/fullwidth-safe truncation — `isWideCodePoint`, `getDisplayWidth`, `truncate` | **pure** | none |
 | `ui/layout-preview.ts` | Layout preview renderer for the setup wizard and layout list command | **pure** | ui/ansi, ui/width |
-| `utils.ts` | Shared utilities — `SAFE_COMMAND_RE`, `GHOSTTY_PATHS`, `resolveCommand`, `promptUser`, `getErrorMessage`, `isDebug`, `debugLog`, `gitSafeEnv`, `confirm`, `supportsColor`, `isInteractiveTerminal`, `PromptCancelled` | yes | Node stdlib only |
+| `utils.ts` | Shared utilities — `SAFE_COMMAND_RE`, `GHOSTTY_PATHS`, `resolveCommand`, `promptUser`, `getErrorMessage`, `isDebug`, `debugLog`, `gitSafeEnv`, `confirm`, `supportsColor`, `isInteractiveTerminal`, `PromptCancelled`, `readRegularFile` (the read of a state file: a record, a launch manifest, a liveness marker, a pane file; a FIFO or device is refused without being opened) | yes | Node stdlib only |
 | `layout.ts` | Layout calculation and presets; `formatTitle`, the pane label both backends use | **pure** | none |
 | `completions.ts` | Shell completion script generator (zsh, bash, fish) | **pure** | config, layout, validation |
 | `starship.ts` | Starship detection, preset listing, TOML config caching (the preset is captured from `starship preset` stdout and written with `atomicWrite`; a cached file that is empty or lacks its final newline is regenerated) | yes | paths, utils |

@@ -1,7 +1,7 @@
-import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR, STATUS_DIR } from "./paths.js";
-import { debugLog, atomicWrite, confinedPath, matchesProjectEntry } from "./utils.js";
+import { debugLog, atomicWrite, confinedPath, matchesProjectEntry, readRegularFile } from "./utils.js";
 import { escapeControlChars, isDisplaySafe } from "./ui/sanitize.js";
 import { shellQuote } from "./shell-escape.js";
 import { withFileLock } from "./file-lock.js";
@@ -121,32 +121,14 @@ export function parseRegistry(content: string): Map<string, string> {
 
 /**
  * WB M3: the registry's entries; undefined when it is missing or cannot be read (never warns or throws). As config.ts
- * reads it: a regular file of at most 1 MiB. SE-L1, as config.ts readCappedRegularFile: the path is checked first (a
- * symlink is followed), so a FIFO or device is refused without being opened; the descriptor, opened without blocking,
- * is checked again (the path can change between the two) and read.
+ * reads it: a regular file of at most 1 MiB, never a FIFO or device (`readRegularFile`, SE-L1).
  */
 function readRegistry(): Map<string, string> | undefined {
   // config.ts PROJECTS_FILE and MAX_CONFIG_FILE_BYTES are the source of this path and cap (not imported: see parseRegistry).
-  const file = join(CONFIG_DIR, "projects");
-  const usable = (stat: { isFile(): boolean; size: number }) => stat.isFile() && stat.size <= 1_048_576;
-  let fd: number | undefined;
   try {
-    if (!usable(statSync(file))) return undefined;
-    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
-    const stat = fstatSync(fd);
-    if (!usable(stat)) return undefined;
-    const buffer = Buffer.alloc(stat.size);
-    let length = 0;
-    while (length < buffer.length) {
-      const read = readSync(fd, buffer, length, buffer.length - length, null);
-      if (read === 0) break;
-      length += read;
-    }
-    return parseRegistry(buffer.toString("utf-8", 0, length));
+    return parseRegistry(readRegularFile(join(CONFIG_DIR, "projects")));
   } catch {
     return undefined;
-  } finally {
-    if (fd !== undefined) try { closeSync(fd); } catch { /* nothing to report */ }
   }
 }
 
@@ -315,7 +297,7 @@ function loadRecord(projectName: string, diagnostic?: (line: string) => void): R
   };
   let raw: string;
   try {
-    raw = readFileSync(filePath, "utf-8");
+    raw = readRegularFile(filePath);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "absent" } : unreadable();
   }
@@ -577,7 +559,7 @@ export function unlinkIgnoringMissing(path: string): boolean {
 
 function readPidFile(path: string): number | null {
   try {
-    const raw = readFileSync(path, "utf-8").trim();
+    const raw = readRegularFile(path).trim();
     const pid = Number.parseInt(raw, 10);
     return Number.isInteger(pid) && pid > 0 ? pid : null;
   } catch {
@@ -623,7 +605,7 @@ export function launchLiveness(projectName: string, launchId: string): LaunchLiv
   if (!isPidAlive(pid)) return "dead";
   let marker: string | undefined;
   try {
-    marker = readFileSync(paths.active, "utf-8").trim();
+    marker = readRegularFile(paths.active).trim();
   } catch {
     marker = undefined;
   }
