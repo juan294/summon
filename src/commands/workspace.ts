@@ -1,6 +1,6 @@
 import type { CommandContext } from "./types.js";
 import { resolveRecordStatus } from "../status.js";
-import { namesakeConflict, readRecordFile, unreadableRecordMessage } from "../status-record.js";
+import { namesakeConflict, readRecordFile, recordOf, unreadableRecordMessage } from "../status-record.js";
 import type { WorkspaceStatus } from "../status-record.js";
 import { focusRecorded, noRecordMessage } from "../workspace-focus.js";
 import { validateTitleText } from "../ui/sanitize.js";
@@ -21,14 +21,14 @@ const projectArg = projectArgOrExit;
  */
 function requireRecord(project: string, json = false): WorkspaceStatus {
   const file = readRecordFile(project);
-  const conflict = file.kind === "record" ? namesakeConflict(project, file.record) : undefined;
+  const conflict = file.kind === "unreadable" ? undefined : namesakeConflict(project, recordOf(file));
   if (file.kind === "record" && !conflict) return file.record;
   const unreadable = unreadableRecordMessage(project, file);
   const reason = conflict ?? unreadable ?? noRecordMessage(project);
   // `inspect --json` keeps its no-record shape (no panes); the state is the one a status read gives.
   if (json) console.log(JSON.stringify({ project, state: unreadable ? "unknown" : "stopped", availability: "unavailable", reason, panes: [] }, null, 2));
   else fail(reason);
-  if (file.kind === "absent") printProjectSuggestions(project);
+  if (file.kind === "absent" && !conflict) printProjectSuggestions(project);
   process.exit(2);
 }
 

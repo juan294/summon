@@ -18,7 +18,7 @@ function sweptLaunches(project: string, current: string | undefined): number {
 }
 
 /** Another project's workspace, reached through a name that differs only in letter case, is never cleaned. */
-function refuseNamesake(project: string, record: WorkspaceStatus): void {
+function refuseNamesake(project: string, record: WorkspaceStatus | null): void {
   const conflict = namesakeConflict(project, record);
   if (!conflict) return;
   fail(conflict);
@@ -55,7 +55,7 @@ async function cleanOrphans(project: string): Promise<void> {
     return;
   }
   const current = recordOf(file);
-  if (current) refuseNamesake(project, current);
+  refuseNamesake(project, current);
   if (current && !current.launchId) {
     note(`${project} has a record from an older Summon; run summon ${project} to replace it, then review its launches`);
     return;

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
 import type { LaunchArtifactPaths, LaunchFileSet, LaunchManifest } from "../../launch-identity.js";
-import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
+import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, namesakeConflict, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import { deliverPendingSignals, inspectLock } from "../../file-lock.js";
 import type { ConditionalRecordExpectation, LaunchRemoval, OwnedLaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
 import type { RecordFile, RexWorkspaceStatus, WorkspaceState, WorkspaceStatus } from "../../status-record.js";
@@ -12,8 +12,8 @@ import { getErrorMessage } from "../../utils.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
 import { createRexCli, resolveBlockSession, whoamiOf } from "./cli.js";
 import type { RexCli } from "./cli.js";
-import { appUnavailable, pickAppClient, pollUntil, realClock, showInApp, waitForAppClient } from "./app.js";
-import type { AppClientChoice, PollOptions } from "./app.js";
+import { appUnavailable, multipleAppsNotice, pickAppClient, pollUntil, realClock, showInApp, waitForAppClient } from "./app.js";
+import type { PollOptions } from "./app.js";
 import { NO_LIVE_PANES, listSessions, listingAfterRead, recordedSessionState, sessionListings, viewSession } from "./status.js";
 import type { SessionListings, SessionView } from "./status.js";
 import { isKindId } from "./types.js";
@@ -99,11 +99,6 @@ export async function waitForToken(paths: LaunchArtifactPaths, rootName: string,
 
 // --- Client actions ---
 
-function describeClient(choice: AppClientChoice): string {
-  const { chosen } = choice;
-  return chosen.label ? `${chosen.label} (${chosen.clientId})` : chosen.clientId;
-}
-
 // --- createWorkspace ---
 
 export interface CreatedIds {
@@ -172,12 +167,6 @@ function blockIdentities(manifest: LaunchManifest, blocks: Map<string, string>):
     if (blockId !== undefined && manifest.panes.includes(name)) result.push({ name, blockId, label: manifest.blockLabels[name] ?? "" });
   }
   return result;
-}
-
-/** `refused`: why the preferred app did not take the session (`showInApp`); it is then the first of `others`. */
-function multipleAppsNotice(choice: AppClientChoice, refused?: string): string {
-  const others = choice.others.map((c, i) => (i === 0 && refused !== undefined ? `${c.clientId} (${refused})` : c.clientId));
-  return `Several Rex apps are connected; using ${describeClient(choice)}, not ${others.join(", ")}`;
 }
 
 /** The window that shows `rootBlockId`, else the one labelled `[project]`, else the first. */
@@ -715,7 +704,8 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     const hostId = hostIdOf(fate.view, cli);
     if (!hostId) { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: no host id; nothing adopted or removed`); continue; }
     const record: WorkspaceStatus = {
-      project,
+      // A registration may have changed the spelling since; a name of another directory never takes the launch over.
+      project: namesakeConflict(project, manifest) ? manifest.project : project,
       directory: manifest.directory,
       pid: process.pid,
       startedAt: manifest.startedAt,

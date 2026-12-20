@@ -6,7 +6,7 @@ import { escapeControlChars, isDisplaySafe } from "./ui/sanitize.js";
 import { shellQuote } from "./shell-escape.js";
 import { withFileLock } from "./file-lock.js";
 import { recordedDirectoryConflict } from "./project-directory.js";
-import { isLaunchId, isPaneNameList, launchArtifactPaths } from "./launch-identity.js";
+import { isLaunchId, isPaneNameList, launchArtifactPaths, listLaunchManifests } from "./launch-identity.js";
 import type { LaunchFileSet } from "./launch-identity.js";
 import { isBackendId } from "./backend-detect.js";
 import type { BackendId } from "./backend-detect.js";
@@ -350,12 +350,15 @@ export function unreadableRecordMessage(project: string, file: RecordFile): stri
 /**
  * Known issue S3 (v2.3.3): on a case-insensitive volume, names that differ only in letter case share one record file.
  * When `project`, as typed, is registered to another directory than the record it finds, the record is another
- * project's: the refusal for a command that would act on it. Another spelling of one project is not refused.
+ * project's: the refusal for a command that would act on it. Another spelling of one project is not refused. Without a
+ * record, the launches directory, shared in the same way, decides: the launches in it all belong to another name.
  */
-export function namesakeConflict(project: string, record: WorkspaceStatus): string | undefined {
-  if (project === record.project) return undefined;
+export function namesakeConflict(project: string, record: Pick<WorkspaceStatus, "project" | "directory"> | null): string | undefined {
+  const found = record ? [record] : listLaunchManifests(project);
+  const owner = found[0];
+  if (!owner || found.some((launch) => launch.project === project)) return undefined;
   const directory = registryLookup()(project);
-  return directory === undefined ? undefined : recordedDirectoryConflict(record.project, record.directory, directory);
+  return directory === undefined ? undefined : recordedDirectoryConflict(owner.project, owner.directory, directory);
 }
 
 /**

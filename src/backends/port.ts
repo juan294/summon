@@ -26,9 +26,9 @@ export interface NativeFailure {
   reason: string;
 }
 
-/** `summon focus`: the pane focused (a Ghostty terminal id or a Rex block id), or why not. */
+/** `summon focus`: the pane focused (a Ghostty terminal id or a Rex block id) and what the user should know about it, or why not. */
 export type FocusResult =
-  { kind: "focused"; terminalId: string } | NativeFailure;
+  { kind: "focused"; terminalId: string; notice?: string } | NativeFailure;
 
 /** A read-only focus decision never needs a native terminal id. */
 export type FocusPreview = { kind: "focused" } | NativeFailure;

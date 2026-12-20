@@ -664,6 +664,23 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     expect(calls.some((c) => c.includes("session.select") && c.includes(`window_id=${WINDOW}`))).toBe(true);
   });
 
+  it("focus notes which app shows the workspace when the newest one refused, so `summon open` keeps its launcher tab", async () => {
+    seedRex();
+    rexExec();
+    const answer = fixture.exec.getMockImplementation()!;
+    const app = (id: string, at: string) => ({ client_id: id, connected_at: at, connection_state: "connected", info: { kind: "app", label: "Mac" } });
+    fixture.exec.mockImplementation((bin: string, args: string[]) => {
+      if (args.includes("client.list")) return JSON.stringify({ clients: [app("client:new", "2026-10-29T09:00:00Z"), app("client:old", "2026-10-29T08:00:00Z")] });
+      if (args.includes("session.select") && args.includes("client:new")) throw Object.assign(new Error("exit 1"), { status: 1, stderr: "Error: Rex.app is not accepting actions.\n" });
+      return answer(bin, args);
+    });
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(focusWorkspace("demo").kind).toBe("focused");
+      expect(errSpy.mock.calls.map((c) => String(c[0]))).toEqual(["summon: note: Several Rex apps are connected; using Mac (client:old), not client:new (Error: Rex.app is not accepting actions.)\n"]);
+    } finally { errSpy.mockRestore(); }
+  });
+
   it("focus by pane name maps through the record, never through display position", async () => {
     seedRex();
     const calls = rexExec();

@@ -40,7 +40,7 @@ vi.mock("../snapshot.js", async (original) => ({
 
 const { handleCleanCommand } = await import("./clean.js");
 const { writeStatus, readStatusRecord } = await import("../status-record.js");
-const { resetRexBinaryMemo } = await import("../status.js");
+const { readProjectStatus, resetRexBinaryMemo } = await import("../status.js");
 const { writeLaunchManifest, launchArtifactPaths } = await import("../launch-identity.js");
 type RexWorkspaceStatus = import("../status-record.js").RexWorkspaceStatus;
 type LaunchManifest = import("../launch-identity.js").LaunchManifest;
@@ -146,6 +146,27 @@ describe("summon clean <project> (plan P17)", () => {
       expect(stderr()).toBe("summon: error: Workspace [chapa] belongs to /tmp/chapa. Register /elsewhere/CHAPA under a different name with 'summon add <name> <path>'.\n");
       expect(rex.calls).toEqual([]);
       expect(existsSync(paths(GEN2).manifest)).toBe(true);
+    } finally {
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to review or adopt the unrecorded launch of a project whose name differs only in letter case", async () => {
+    writeLaunchManifest(manifest(GEN2));
+    if (!existsSync(join(TEST_STATUS_DIR, "CHAPA.launches"))) return; // a case-sensitive volume keeps them apart
+    writePane(GEN2, SESSION2);
+    server({ [SESSION2]: [BLOCK] });
+    const configDir = join(tmpdir(), `summon-clean-config-${process.pid}`);
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, "projects"), "chapa=/tmp/chapa\nCHAPA=/elsewhere/CHAPA\n");
+    try {
+      await expect(handleCleanCommand(context(["CHAPA"], { orphans: true }))).rejects.toThrow("exit:2");
+      expect(stderr()).toContain("Workspace [chapa] belongs to /tmp/chapa.");
+      expect(rex.calls).toEqual([]);
+      expect(readStatusRecord("chapa")).toBeNull();
+      // A status read of CHAPA (`summon open`) may still adopt the launch: under its own name, so CHAPA never owns it.
+      readProjectStatus("CHAPA");
+      expect(readStatusRecord("chapa")).toMatchObject({ project: "chapa", directory: "/tmp/chapa", launchId: GEN2 });
     } finally {
       rmSync(configDir, { recursive: true, force: true });
     }

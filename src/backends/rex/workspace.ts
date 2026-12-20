@@ -191,6 +191,8 @@ function focusWorkspacePane(project: string, status: ResolvedStatus | null, pane
   const gate = gateOf(project, status);
   if (!gate.ok) return gate.failure;
   const result = focusRex(gate.cli, gate.identity, status?.panes ?? [], project, gate.liveBlocks, pane, callerRexSession(), mode);
+  // Another app than the preferred one shows it: said here, so `open` keeps its launcher tab (D1) and the monitor prints it too.
+  if (result.kind === "focused" && result.notice) note(result.notice);
   // D6 (R6): focus shows a restored workspace and never restarts it; the hint says how.
   if (mode === "focus" && result.kind === "focused" && status?.state === "restored" && status.reason) note(`[${project}] ${status.reason}`);
   return result;

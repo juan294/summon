@@ -94,7 +94,7 @@ describe("showInApp (known issue S3: Remote Control off in the newest app)", () 
   const REFUSED = "Error: Rex.app is not accepting actions. Turn on Remote Control in its Settings under General.";
   const [newest, middle, oldest] = [client("client:c", "2026-10-29T09:00:00Z"), client("client:b", "2026-10-29T08:00:00Z"), client("client:a", "2026-10-29T07:00:00Z")];
   const choice = { chosen: newest!, others: [middle!, oldest!] };
-  const refusal = (reason: string, kind: "failed" | "timeout" = "failed"): RexResult => ({ ok: false, op: "do-select", kind, outcome: "unknown", reason, raw: { code: 1, signal: null, timedOut: kind === "timeout", enoent: false, stdout: "", stderr: "" } });
+  const refusal = (reason: string, kind: "failed" | "timeout" | "signal" = "failed"): RexResult => ({ ok: false, op: "do-select", kind, outcome: "unknown", reason, raw: { code: 1, signal: null, timedOut: kind === "timeout", enoent: false, stdout: "", stderr: "" } });
   const run = (answers: Record<string, RexResult>) => {
     const cli = fakeCli((argv) => answers[argv[1]!] ?? { ok: true, op: "do-select", stdout: "" });
     return { result: showInApp(cli, choice, "session:1", "window:1"), asked: cli.calls.map((c) => c.argv[1]) };
@@ -116,6 +116,11 @@ describe("showInApp (known issue S3: Remote Control off in the newest app)", () 
     const { result, asked } = run({ "client:c": first, "client:b": refusal("b"), "client:a": refusal("a") });
     expect(result).toBe(first);
     expect(asked).toEqual(["client:c", "client:b", "client:a"]);
+  });
+
+  it("stops when the call was killed by a signal, as Ctrl+C does", () => {
+    const first = refusal("rex was killed by SIGINT", "signal");
+    expect(run({ "client:c": first })).toEqual({ result: first, asked: ["client:c"] });
   });
 
   it("stops at a timeout: that app may still show the session", () => {

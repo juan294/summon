@@ -127,8 +127,9 @@ export type ShownInApp = { ok: true; choice: AppClientChoice; refused?: string }
 
 /**
  * Show a session in the chosen app, else in the next candidate: an app with Remote Control off refuses every action
- * (known issue S3 of v2.3.4). When no app takes it, the preferred app's failure is the answer. A timeout ends the walk:
- * that app may still show the session, and each further app could hold the command as long again.
+ * (known issue S3 of v2.3.4). When no app takes it, the preferred app's failure is the answer. A timeout or a
+ * signal ends the walk: that app may still show the session, each further app could hold the command as long again, and
+ * Ctrl+C must not move on to another app.
  */
 export function showInApp(cli: RexCli, choice: AppClientChoice, sessionId: string, windowId?: string): ShownInApp | RexFailure {
   const apps = [choice.chosen, ...choice.others];
@@ -137,9 +138,20 @@ export function showInApp(cli: RexCli, choice: AppClientChoice, sessionId: strin
     const selected = selectInApp(cli, app.clientId, sessionId, windowId);
     if (selected.ok) return { ok: true, choice: { chosen: app, others: apps.filter((other) => other !== app) }, ...(first ? { refused: first.reason } : {}) };
     first ??= selected;
-    if (selected.kind === "timeout") break;
+    if (selected.kind === "timeout" || selected.kind === "signal") break;
   }
   return first!;
+}
+
+function describeClient(choice: AppClientChoice): string {
+  const { chosen } = choice;
+  return chosen.label ? `${chosen.label} (${chosen.clientId})` : chosen.clientId;
+}
+
+/** `refused`: why the preferred app did not take the session (`showInApp`); it is then the first of `others`. */
+export function multipleAppsNotice(choice: AppClientChoice, refused?: string): string {
+  const others = choice.others.map((c, i) => (i === 0 && refused !== undefined ? `${c.clientId} (${refused})` : c.clientId));
+  return `Several Rex apps are connected; using ${describeClient(choice)}, not ${others.join(", ")}`;
 }
 
 /** Resolve a caller's block selector only when the session preference can affect the choice. */
