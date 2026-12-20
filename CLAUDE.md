@@ -94,6 +94,7 @@ src/
       status.ts         sessionState (four-state table P10), recordedSessionState (restored, D6), focusRex, inspectRex, titleRex, program status (OSC 7501)
       read.ts           The Rex half of a status read: resolveRexStatus, adoptUnrecordedRex, rex binary memo, rexCommandGate
       reconcile.ts      The writing steps of a reconciling read: adoptOnce, refreshUnverifiedPanes, reconcileStoppedLaunch, endRexLaunch
+      status-batch.ts   batchStatus: the combined read of a server's recorded workspaces (one Lua script per read, at most 64 sessions and 128 earlier roots each; speculative, the ordinary reader takes every other row)
       workspace.ts      RexWorkspace record port: focus, inspect, title, stillRunningNotice, close (clean, P17) and the --orphans review
       launcher-tab.ts   D1: close the launcher tab after a launch or switch made inside Rex
       ports.ts          Live ports read for a Rex workspace (summon ports, doctor)

@@ -26,6 +26,24 @@ const view = {
 const blocked = { state: "blocked", kind: "permission", app: "editor", title: "Save", msg: "Allow write?" };
 const live = { ...a, view, program: { records: [{ state: "working" }, blocked, { state: "error" }] } };
 
+/** A server where every requested session is live with its root open, and every earlier root is closed. */
+function answering(sent: { rows: { sid: string; bid: string }[]; queries?: string[] }[]): RexExec {
+  return (_file, _args, options) => {
+    const request = JSON.parse(String(options?.input)) as { rows: { sid: string; bid: string }[]; queries?: string[] };
+    sent.push(request);
+    const queries = request.queries ?? [];
+    const controls = request.rows.filter(({ bid }) => !queries.includes(bid)).slice(0, 2);
+    return JSON.stringify({
+      version: 1,
+      rows: request.rows.map(({ sid, bid }) => ({ sid, bid, emptyProgram: true, view: { session_id: sid, revision: 1, windows: [{ window_id: windowId, layers: [{ blocks: [{ block_id: bid }] }] }] } })),
+      results: queries.length === 0 ? {} : [
+        ...queries.map((query) => ({ query, status: "not_found", reason: `no open block has ID "${query}"` })),
+        ...controls.map(({ sid, bid }) => ({ query: bid, status: "resolved", target: { kind: "session", session_id: sid } })),
+      ],
+    });
+  };
+}
+
 function observe(...answers: unknown[]) {
   return batchStatus(createRexCli(binary, server, () => JSON.stringify({ version: 1, rows: answers, results: [] })), rows);
 }
@@ -46,7 +64,8 @@ describe("Rex status batch request", () => {
       expect(args.join(" ")).not.toContain(sid);
       expect(args.join(" ")).not.toContain(bid);
     }
-    expect(options).toMatchObject({ timeout: 3000, maxBuffer: 1024 * 1024, killSignal: "SIGKILL" });
+    // Known issue S4 since v2.3.4: a server that did not answer cost the one-second deadline plus two seconds of grace.
+    expect(options).toMatchObject({ timeout: 1250, maxBuffer: 1024 * 1024, killSignal: "SIGKILL" });
     expect(options).not.toHaveProperty("shell");
     expect(JSON.parse(String(options?.input))).toEqual({ rows });
   });
@@ -60,13 +79,35 @@ describe("Rex status batch request", () => {
     expect(result.size).toBe(count);
   });
 
-  it("skips a singleton, oversized group or repeated session or root", () => {
+  it("skips a singleton or a repeated session or root, however many sessions follow", () => {
     const exec = vi.fn<RexExec>(() => "{}");
     const cli = createRexCli(binary, server, exec);
-    for (const group of [[a], Array.from({ length: 65 }, (_, i) => target(i + 1)), [a, { ...b, sid: a.sid }], [a, { ...b, bid: a.bid }]]) {
+    const many = Array.from({ length: 70 }, (_, i) => target(i + 10));
+    for (const group of [[a], [a, { ...b, sid: a.sid }], [a, { ...b, bid: a.bid }], [...many, { ...b, sid: many[0]!.sid }], [...many, { ...b, bid: many[69]!.bid }]]) {
       expect(batchStatus(cli, group).size).toBe(0);
     }
     expect(exec).not.toHaveBeenCalled();
+  });
+
+  // Known issue S4 since v2.3.4: more than 64 recorded workspaces on a server sent every one of them to separate calls.
+  it.each([[65, [33, 32]], [130, [44, 43, 43]], [200, [50, 50, 50, 50]]] as const)("reads %i sessions in processes of %j, each session once", (count, sizes) => {
+    const targets = Array.from({ length: count }, (_, i) => target(i + 1));
+    const sent: { rows: typeof targets }[] = [];
+    const result = batchStatus(createRexCli(binary, server, answering(sent)), targets);
+    expect(sent.map((request) => request.rows.length)).toEqual(sizes);
+    expect(sent.flatMap((request) => request.rows).sort((x, y) => x.sid.localeCompare(y.sid))).toEqual(targets);
+    expect([...result.keys()].sort()).toEqual(targets.map((t) => t.sid));
+  });
+
+  it("keeps what it read and starts no further process after one that failed", () => {
+    const targets = Array.from({ length: 130 }, (_, i) => target(i + 1));
+    const sent: { rows: typeof targets }[] = [];
+    const answer = answering(sent);
+    const exec = vi.fn<RexExec>((...args) => { if (sent.length === 1) { sent.push({ rows: [] }); throw new Error("timed out"); } return answer(...args); });
+    const result = batchStatus(createRexCli(binary, server, exec), targets);
+    expect(exec).toHaveBeenCalledTimes(2);
+    expect([...result.keys()].sort()).toEqual(sent[0]!.rows.map((t) => t.sid).sort());
+    expect(result.size).toBe(44);
   });
 
   it("never sends a batch to a remote endpoint", () => {
@@ -220,6 +261,28 @@ describe("earlier root lookups", () => {
   it("never uses a missing answer for a block present in a verified view", () => {
     const contradicted = [{ ...a, history: [c.bid] }, b, c];
     expect(read([confirmed(c.bid), control(a), control(b)], current, contradicted).has(a.sid)).toBe(false);
+  });
+
+  // Known issue S4 since v2.3.4: more than 128 earlier roots on a server sent every workspace to separate calls.
+  it("spreads more than 128 earlier roots over several processes of at most 128 each", () => {
+    const ids = (from: number, count: number) => Array.from({ length: count }, (_, i) => target(from + i).bid);
+    const d = target(6);
+    const targets = [{ ...a, history: ids(1000, 100) }, { ...b, history: ids(2000, 100) }, c, d];
+    const sent: { rows: { sid: string; bid: string }[]; queries?: string[] }[] = [];
+    const result = batchStatus(createRexCli(binary, server, answering(sent)), targets);
+    expect(sent.map((request) => [request.rows.map((row) => row.sid), request.queries])).toEqual([
+      [[a.sid, c.sid], ids(1000, 100)],
+      [[b.sid, d.sid], ids(2000, 100)],
+    ]);
+    expect([...result.keys()].sort()).toEqual([a.sid, b.sid, c.sid, d.sid]);
+  });
+
+  it("leaves a project with more earlier roots than one process holds to the ordinary read, and reads the others", () => {
+    const ids = Array.from({ length: 129 }, (_, i) => target(i + 1000).bid);
+    const sent: { rows: { sid: string; bid: string }[]; queries?: string[] }[] = [];
+    const result = batchStatus(createRexCli(binary, server, answering(sent)), [{ ...a, history: ids }, { ...b, history: [old] }, c]);
+    expect(sent).toEqual([{ rows: [b, c], queries: [old] }]);
+    expect([...result.keys()]).toEqual([b.sid, c.sid]);
   });
 
   it("sends at most 128 distinct canonical block queries, with no association data or duplicates on the wire", () => {

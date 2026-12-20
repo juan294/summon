@@ -557,16 +557,20 @@ it("keeps identical IDs on distinct servers separate and leaves remote sessions 
   expect(result.rows.filter(r => r.rex?.sessionId === a.rex.sessionId).map(r => r.rex?.server).sort()).toEqual([endpoint, local, remote].sort());
 });
 
-it("reads 64 records at the exact output limit and skips a 65th before attempting Lua", () => {
+// Known issue S4 since v2.3.4: a 65th record sent every workspace of the server to separate calls.
+it("reads 64 records at the exact output limit in one Lua call, and 65 records in two", () => {
   for (let i = 0; i < 64; i++) seed("project-" + i);
   const max = readChild("exact");
   expect(max.ops).toEqual(["do"]);
   expect(max.rows.filter(r => r.programStatus?.state === "blocked")).toHaveLength(64);
   seed("extra");
-  // Fail the ordinary listing so this also proves the whole group shares one ordinary attempt.
-  const skipped = readChild("failure");
-  expect(skipped.ops).toEqual(["ls"]);
-  expect(skipped.rows.filter(r => r.state === "unknown")).toHaveLength(65);
+  const split = readChild();
+  expect(split.ops).toEqual(["do", "do"]);
+  expect(split.rows.filter(r => r.state === "active" && r.programStatus?.state === "blocked")).toHaveLength(65);
+  // A failed call is not followed by a second one, and the whole group shares one ordinary attempt.
+  const failed = readChild("failure");
+  expect(failed.ops).toEqual(["do", "ls"]);
+  expect(failed.rows.filter(r => r.state === "unknown")).toHaveLength(65);
 });
 
 it.each(["legacy", "malformed", "over", "stall"])("falls back once on %s and recovers on the next read", (mode) => {
