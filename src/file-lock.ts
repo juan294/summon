@@ -42,8 +42,8 @@ export type LockState =
   | { kind: "released" }
   /** Not exactly one well-formed owner token: never removed automatically. */
   | { kind: "unrecognized"; entries: string[] }
-  /** `live` within the lock's stale bound, `dead` once the PID is proven absent, `expired` past the bound. */
-  | { kind: "live" | "dead" | "expired"; pid: number; token: string; ageMs: number };
+  /** `live` within the lock's stale bound, `dead` once the PID is proven absent, `expired` past the bound. `renewedAt`: the token's own time (epoch ms), which its owner renews. */
+  | { kind: "live" | "dead" | "expired"; pid: number; token: string; ageMs: number; renewedAt: number };
 
 /** Why a lock is in its state, for diagnostics (raw entry names: escape before printing). */
 export function describeLock(state: LockState): string {
@@ -71,25 +71,48 @@ export function inspectLock(directory: string, staleMs: number = STALE_LOCK_MS):
   const token = entries[0]!;
   const pid = entries.length === 1 ? Number(TOKEN_RE.exec(token)?.[1]) : NaN;
   if (!Number.isSafeInteger(pid)) return { kind: "unrecognized", entries };
-  let ageMs: number;
-  try { ageMs = Date.now() - lstatSync(join(directory, token)).mtimeMs; } catch (error) {
+  let renewedAt: number;
+  try { renewedAt = lstatSync(join(directory, token)).mtimeMs; } catch (error) {
     if (code(error) === "ENOENT") return { kind: "absent" }; // released meanwhile
     throw error;
   }
+  const ageMs = Date.now() - renewedAt;
   let alive = true;
   try { process.kill(pid, 0); } catch (error) {
     // Only ESRCH proves absence; EPERM may be a reused PID, which the age bound settles.
     alive = code(error) !== "ESRCH";
   }
-  return { kind: !alive ? "dead" : Math.abs(ageMs) > staleMs ? "expired" : "live", pid, token, ageMs };
+  return { kind: !alive ? "dead" : Math.abs(ageMs) > staleMs ? "expired" : "live", pid, token, ageMs, renewedAt };
 }
 
-/** Remove a released, dead or expired lock (only its observed token); live and unrecognized locks stay. `removed`: this call removed the directory. */
+/**
+ * Remove a released, dead or expired lock (only its observed token); live and unrecognized locks stay. `removed`: this
+ * call removed the directory.
+ *
+ * An expired token may belong to an owner that still works (it was suspended past the bound) and renews it at any
+ * moment. So the token is first renamed to a name of this process, which is atomic: from then on its owner cannot renew
+ * it (the proof of ownership in `withFileLockAsync`), and the directory stays nonempty, so nobody publishes. A token
+ * whose time moved since the inspection was renewed in between: its owner gets it back and keeps the lock. A recovery
+ * that dies after the rename leaves a token under its own PID, which the next recovery removes as a dead owner's.
+ */
 export function recoverStaleLock(directory: string, staleMs: number = STALE_LOCK_MS): { state: LockState; removed: boolean } {
   const state = inspectLock(directory, staleMs);
   if (state.kind === "released") return { state, removed: removeOwner(directory) };
-  if (state.kind === "dead" || state.kind === "expired") return { state, removed: removeOwner(directory, state.token) };
-  return { state, removed: false };
+  if (state.kind === "dead") return { state, removed: removeOwner(directory, state.token) };
+  if (state.kind !== "expired") return { state, removed: false };
+  const taken = `${process.pid}-${randomUUID()}.owner`;
+  let renewedAt: number;
+  try {
+    renameSync(join(directory, state.token), join(directory, taken));
+    renewedAt = lstatSync(join(directory, taken)).mtimeMs;
+  } catch (error) {
+    if (code(error) !== "ENOENT") throw error;
+    // Released meanwhile, or another recovery took the token (or this one's): that recovery finishes the removal.
+    return { state, removed: removeOwner(directory) };
+  }
+  if (renewedAt === state.renewedAt) return { state, removed: removeOwner(directory, taken) };
+  renameSync(join(directory, taken), join(directory, state.token));
+  return { state: inspectLock(directory, staleMs), removed: false };
 }
 
 /** Remove this file's staging directories that killed acquirers left past STALE_LOCK_MS. They never block, so this is best effort. */
@@ -117,6 +140,8 @@ interface LockAttempt {
   stagingCreated: boolean;
   /** The bound past which a live owner's token is stale. */
   staleMs: number;
+  /** What the last failed attempt found in the lock: the owner's token and its renewal time. A change is progress of the owner. */
+  seen?: string;
 }
 
 function newAttempt(file: string, staleMs: number = STALE_LOCK_MS): LockAttempt {
@@ -148,7 +173,8 @@ function tryAcquire(attempt: LockAttempt): boolean {
     removeOwner(staging, token);
     attempt.stagingCreated = false;
   }
-  recoverStaleLock(directory, attempt.staleMs);
+  const { state } = recoverStaleLock(directory, attempt.staleMs);
+  attempt.seen = "token" in state ? `${state.token} ${state.renewedAt}` : state.kind;
   return false;
 }
 
@@ -192,7 +218,11 @@ export function withFileLock<T>(file: string, label: string, action: () => T, ti
 }
 
 export interface AsyncLockOptions {
-  /** Give up after this long; it should exceed `staleMs` so a hung owner is recovered before a waiter gives up. */
+  /**
+   * Give up after this long without progress of the owner: a token that its owner renews, or the token of a new owner,
+   * starts the wait again, so a waiter outlasts a slow transaction that still works. It should exceed `staleMs`, so an
+   * owner that hangs is recovered before a waiter gives up.
+   */
   timeoutMs: number;
   /**
    * The lock's stale bound (default STALE_LOCK_MS). Long transactions must refresh their token between bounded operations.
@@ -253,15 +283,27 @@ async function runWithSignalRelease<T>(attempt: LockAttempt, action: () => Promi
  * `withFileLock` for an asynchronous transaction that may run subprocesses (BE-L1: a Rex launch from its decision to
  * its publication). Same lock directory protocol, owner tokens and stale/dead-owner recovery, with the lock's own
  * stale bound; the wait does not block the event loop. A dead owner is recovered at once.
+ *
+ * `refresh` renews the owner's token and is the proof of ownership: it throws once the token is gone. Recovery takes
+ * the token away before another owner can publish (`recoverStaleLock`: a renewal lands before that and is seen, or it
+ * fails), and a replacement owner has a different token, so the old path can never renew or create the new owner's
+ * token. The owner's own clock decides nothing: an owner that was suspended past the stale bound (the Mac slept during
+ * one call) keeps a lock that nobody recovered meanwhile. A renewal can fail although the owner then gets its token
+ * back (it renewed, a recovery took the token, and it renewed again before the recovery returned it): that launch
+ * stops, which is the safe side.
  */
 export async function withFileLockAsync<T>(file: string, action: (refresh: () => void) => Promise<T>, options: AsyncLockOptions): Promise<T> {
   const attempt = newAttempt(file, options.staleMs);
   let result: T;
   try {
-    const deadline = performance.now() + options.timeoutMs;
+    let deadline = performance.now() + options.timeoutMs;
+    let seen: string | undefined;
     let waiting = false;
     while (!tryAcquire(attempt)) {
-      if (performance.now() >= deadline) throw new Error(options.timeoutMessage);
+      if (attempt.seen !== seen) {
+        seen = attempt.seen;
+        deadline = performance.now() + options.timeoutMs;
+      } else if (performance.now() >= deadline) throw new Error(options.timeoutMessage);
       if (!waiting) {
         waiting = true;
         options.onWait?.();
@@ -269,15 +311,14 @@ export async function withFileLockAsync<T>(file: string, action: (refresh: () =>
       await new Promise((resolve) => setTimeout(resolve, options.pollMs ?? 50));
     }
     const tokenPath = join(attempt.directory, attempt.token);
-    let lastRefresh = Date.now();
     const refresh = () => {
-      const now = Date.now();
-      if (Math.abs(now - lastRefresh) >= attempt.staleMs) {
-        throw new Error(`The lock for ${file} expired during the operation. Retry after checking its status.`);
+      const seconds = Date.now() / 1000;
+      try {
+        utimesSync(tokenPath, seconds, seconds);
+      } catch (error) {
+        if (code(error) !== "ENOENT") throw error;
+        throw new Error(`The lock for ${file} expired during the operation. Retry after checking its status.`, { cause: error });
       }
-      // A replacement owner has a different token. Updating the old path can never refresh or create the new token.
-      utimesSync(tokenPath, now / 1000, now / 1000);
-      lastRefresh = now;
     };
     const run = () => action(refresh);
     result = options.releaseOnSignals ? await runWithSignalRelease(attempt, run) : await run();

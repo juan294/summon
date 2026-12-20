@@ -681,6 +681,39 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     } finally { errSpy.mockRestore(); }
   });
 
+  it("inside Rex, focus goes on to another connected app when the one attached to its session refuses (charter F1 of v2.3.6)", async () => {
+    seedRex();
+    rexExec();
+    const answer = fixture.exec.getMockImplementation()!;
+    const app = (id: string, at: string, sessions: string[] = []) => ({ client_id: id, connected_at: at, connection_state: "connected", info: { kind: "app", label: "Mac" }, session_ids: sessions });
+    const selected: string[] = [];
+    fixture.exec.mockImplementation((bin: string, args: string[]) => {
+      if (args.includes("client.list")) return JSON.stringify({ clients: [app("client:other", "2026-10-29T09:00:00Z"), app("client:mine", "2026-10-29T08:00:00Z", ["session:caller"])] });
+      if (args.includes("session.select")) selected.push(args[args.indexOf("-C") + 1]!);
+      if (args.includes("session.select") && args.includes("client:mine")) throw Object.assign(new Error("exit 1"), { status: 1, stderr: "Error: Rex.app is not accepting actions.\n" });
+      return answer(bin, args);
+    });
+    vi.stubEnv("TERM_PROGRAM", "rex");
+    vi.stubEnv("REX_SESSION", "session:caller");
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(focusWorkspace("demo").kind).toBe("focused");
+      expect(selected).toEqual(["client:mine", "client:other"]);
+      expect(errSpy.mock.calls.map((c) => String(c[0]))).toEqual(["summon: note: Several Rex apps are connected; using Mac (client:other), not client:mine (Error: Rex.app is not accepting actions.)\n"]);
+      // The attached app takes it: no other app is asked and nothing is noted.
+      selected.length = 0;
+      errSpy.mockClear();
+      fixture.exec.mockImplementation((bin: string, args: string[]) => {
+        if (args.includes("client.list")) return JSON.stringify({ clients: [app("client:other", "2026-10-29T09:00:00Z"), app("client:mine", "2026-10-29T08:00:00Z", ["session:caller"])] });
+        if (args.includes("session.select")) selected.push(args[args.indexOf("-C") + 1]!);
+        return answer(bin, args);
+      });
+      expect(focusWorkspace("demo").kind).toBe("focused");
+      expect(selected).toEqual(["client:mine"]);
+      expect(errSpy).not.toHaveBeenCalled();
+    } finally { errSpy.mockRestore(); vi.unstubAllEnvs(); }
+  });
+
   it("focus by pane name maps through the record, never through display position", async () => {
     seedRex();
     const calls = rexExec();

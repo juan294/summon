@@ -16,6 +16,7 @@ import { commandExecutable } from "../command-spec.js";
 import { green, red, yellow, bold, dim } from "../ui/ansi.js";
 import { sym } from "../ui/symbols.js";
 import { CONFIG_DIR, STATUS_DIR, TRUST_FILE } from "../paths.js";
+import { trustedProjectCount } from "../trust.js";
 import { describeLock, inspectLock, lockPermissionFix, recoverStaleLock, type LockState } from "../file-lock.js";
 import { GHOSTTY_ONLY_CONFIG_KEYS, resolveBackendForLaunch } from "../backend.js";
 import { lockStaleBound } from "../status-record.js";
@@ -497,23 +498,8 @@ export async function handleDoctorCommand({
       );
     }
 
-    // Trust DB
-    let trustedCount = 0;
-    if (existsSync(TRUST_FILE)) {
-      try {
-        const raw = readFileSync(TRUST_FILE, "utf-8");
-        const parsed: unknown = JSON.parse(raw);
-        if (
-          parsed !== null &&
-          typeof parsed === "object" &&
-          !Array.isArray(parsed)
-        ) {
-          trustedCount = Object.keys(parsed as Record<string, string>).length;
-        }
-      } catch {
-        // ignore parse errors — count stays 0
-      }
-    }
+    // Trust DB: the count of what the trust check itself reads (a database it cannot read counts 0, with its warning).
+    const trustedCount = trustedProjectCount();
     console.log(`  Trust DB:        ${TRUST_FILE}`);
     console.log(
       `  Trusted projects: ${trustedCount} project${trustedCount === 1 ? "" : "s"}`,

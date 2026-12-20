@@ -16,7 +16,7 @@ import type { BackendId } from "../backend-detect.js";
 import type { CLIOverrides } from "../config-resolve.js";
 import type { NativeMetadata } from "./ghostty/pane-inventory.js";
 import type { RexIdentity } from "./rex/types.js";
-import type { PendingPredecessor, WorkspaceStatus } from "../status-record.js";
+import type { LaunchOwnership, PendingPredecessor, WorkspaceStatus } from "../status-record.js";
 import type { ReadOptions, ResolvedStatus } from "../status.js";
 
 /** Why a workspace command could not act on a recorded workspace (either backend). */
@@ -229,8 +229,8 @@ export interface WorkspaceBackend {
   sweepLaunches?(project: string, current: string | undefined): number;
   /** `summon clean --orphans`, first: what the review needs (Rex: its CLI, else exit 2). */
   prepareReview?(): void;
-  /** `--orphans`, after the older-record check: late adoption before the review (Rex P13). */
-  adoptBeforeReview?(project: string): void;
-  /** `--orphans`: review every earlier launch of this backend except `current`, one printed line each; returns how many it reported. */
-  reviewLaunches?(project: string, current: string | null): number;
+  /** `--orphans`, after the older-record check: late adoption before the review (Rex P13), of the launches `owns` says are the project's own. */
+  adoptBeforeReview?(project: string, owns: LaunchOwnership): void;
+  /** `--orphans`: review every earlier launch of this backend that is the project's own, except `current`, one printed line each; returns how many it reported. */
+  reviewLaunches?(project: string, current: string | null, owns: LaunchOwnership): number;
 }

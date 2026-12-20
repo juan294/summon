@@ -1,8 +1,10 @@
 import type { CommandContext } from "./types.js";
 import { fail, note, out } from "../ui/output.js";
 import { projectArgOrExit } from "../validation.js";
-import { namesakeConflict, readRecordFile, readStatusRecord, recordOf, recordUnreadable, unreadableRecordMessage } from "../status-record.js";
-import type { WorkspaceStatus } from "../status-record.js";
+import { launchOwnership, namesakeConflict, ownDirectory, readRecordFile, readStatusRecord, recordOf, recordUnreadable, unreadableRecordMessage } from "../status-record.js";
+import type { LaunchOwnership, WorkspaceStatus } from "../status-record.js";
+import { listLaunchManifests } from "../launch-identity.js";
+import { escapeControlChars } from "../ui/sanitize.js";
 import { printProjectSuggestions } from "../cli/resolve-target.js";
 import { allWorkspaceBackends, workspaceBackendFor } from "../backends/workspace.js";
 
@@ -23,6 +25,26 @@ function refuseNamesake(project: string, record: WorkspaceStatus | null): void {
   if (!conflict) return;
   fail(conflict);
   process.exit(2);
+}
+
+/**
+ * Known issue S4 (v2.3.6): the earlier launches in the project's launches directory that belong to a project whose
+ * name differs only in letter case (a case-insensitive volume keeps both in one directory). The review leaves them
+ * alone; one note for each such project says where they are reviewed. `current`: the recorded launch, which is no
+ * earlier launch of either project.
+ */
+function noteNamesakeLaunches(project: string, current: string | null, owns: LaunchOwnership): void {
+  const byOwner = new Map<string, { directory: string; count: number }>();
+  for (const launch of listLaunchManifests(project)) {
+    if (owns(launch) || launch.launchId === current) continue;
+    const seen = byOwner.get(launch.project);
+    if (seen) seen.count += 1;
+    else byOwner.set(launch.project, { directory: launch.directory, count: 1 });
+  }
+  for (const [owner, { directory, count }] of byOwner) {
+    const one = count === 1;
+    note(`${count} earlier launch${one ? " belongs" : "es belong"} to [${owner}] (${escapeControlChars(directory)}), whose name differs from [${project}] only in letter case. Run summon clean ${owner} --orphans to review ${one ? "it" : "them"}.`);
+  }
 }
 
 async function cleanCurrent(project: string): Promise<void> {
@@ -55,16 +77,28 @@ async function cleanOrphans(project: string): Promise<void> {
     return;
   }
   const current = recordOf(file);
-  refuseNamesake(project, current);
-  if (current && !current.launchId) {
+  // Whose launches this command handles is decided here, before it adopts or removes anything.
+  const launches = listLaunchManifests(project);
+  const owns = launchOwnership(project, launches, ownDirectory(project, current));
+  // The record (or every launch) under this name is another project's (`namesakeConflict`). The project's own launches
+  // in the shared directory are still reviewed, so the note of the other project's review names a command that works.
+  // Nothing is adopted then: adoption decides against the record, and that record is not this project's.
+  const conflict = namesakeConflict(project, current);
+  if (conflict && !launches.some(owns)) {
+    fail(conflict);
+    process.exit(2);
+  }
+  if (conflict) note(`${conflict} Summon reviews the earlier launches of [${project}] and adopts none.`);
+  else if (current && !current.launchId) {
     note(`${project} has a record from an older Summon; run summon ${project} to replace it, then review its launches`);
     return;
   }
-  for (const backend of backends) backend.adoptBeforeReview?.(project);
+  if (!conflict) for (const backend of backends) backend.adoptBeforeReview?.(project, owns);
   const gen = readStatusRecord(project)?.launchId ?? null;
   let reported = 0;
-  for (const backend of backends) reported += backend.reviewLaunches?.(project, gen) ?? 0;
+  for (const backend of backends) reported += backend.reviewLaunches?.(project, gen, owns) ?? 0;
   if (reported === 0) out(`No earlier launches of [${project}] left to review.`);
+  noteNamesakeLaunches(project, gen, owns);
 }
 
 export async function handleCleanCommand({ args, values }: CommandContext): Promise<void> {

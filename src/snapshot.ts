@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { SNAPSHOTS_DIR } from "./paths.js";
-import { debugLog, atomicWrite, gitOutputSync, confinedPath } from "./utils.js";
+import { debugLog, atomicWrite, gitOutputSync, confinedPath, readRegularFile } from "./utils.js";
 import { dim, green } from "./ui/ansi.js";
 import { warn } from "./ui/output.js";
 import { escapeControlChars } from "./ui/sanitize.js";
@@ -90,7 +90,7 @@ export function readSnapshot(project: string): ContextSnapshot | null {
 
   let raw: string;
   try {
-    raw = readFileSync(filePath, "utf-8");
+    raw = readRegularFile(filePath);
   } catch {
     return null;
   }

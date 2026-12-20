@@ -140,37 +140,103 @@ function closedRoots(
   return verified ? closed : new Set();
 }
 
-/** A speculative read. Never use these results to establish ownership or remove files. */
-export function batchStatus(cli: RexCli, rows: readonly BatchTarget[]): Map<string, BatchObservation> {
-  if (rows.length < 2 || rows.length > 64 || !cli.server.startsWith("unix://")) return new Map();
-  const expected = new Map<string, string>();
-  const roots = new Set<string>();
-  for (const { sid, bid } of rows) {
-    if (!isKindId(sid, "session") || !fullBlockId(bid) || expected.has(sid) || roots.has(bid)) return new Map();
-    expected.set(sid, bid);
-    roots.add(bid);
+/** The bounds of one read: the sessions it reads and the earlier roots it looks up. Its reply then fits the 1 MiB output limit. */
+const MAX_ROWS = 64;
+const MAX_QUERIES = 128;
+/** Rex's own deadline for one read. */
+const READ_TIMEOUT_MS = 1000;
+/**
+ * Every failure of a read means the ordinary reader, so nothing waits for Rex's own report of a timeout: a server
+ * that does not answer costs this deadline and a quarter of a second, not the two seconds of grace of other calls.
+ */
+const READ_GRACE_MS = 250;
+
+function distinctHistory(rows: readonly BatchTarget[]): string[] {
+  return [...new Set(rows.flatMap(r => r.history ?? []))];
+}
+
+const historyOf = (row: BatchTarget): number => row.history?.length ?? 0;
+
+/**
+ * A server's rows as reads of at most 64 sessions and 128 earlier roots each. A row with more earlier roots than one
+ * read holds is the ordinary reader's. One read takes the others, in the caller's order, when they fit. Otherwise they
+ * go to the fewest reads that can hold them, dealt in turn with the most earlier roots first, so the sessions and the
+ * roots spread evenly. A read still over its bound gives up its row with the most earlier roots, and a read needs two
+ * sessions: a row left over either way joins the first read that has room for it, and is the ordinary reader's when
+ * none has (review finding A3: it took the rows dealt beside it along).
+ */
+function reads(rows: readonly BatchTarget[]): BatchTarget[][] {
+  const fitting = rows.filter(row => historyOf(row) <= MAX_QUERIES);
+  const wanted = Math.max(Math.ceil(fitting.length / MAX_ROWS), Math.ceil(distinctHistory(fitting).length / MAX_QUERIES));
+  const count = Math.max(1, Math.min(wanted, Math.floor(fitting.length / 2)));
+  const groups: BatchTarget[][] = Array.from({ length: count }, () => []);
+  const dealt = count === 1 ? fitting : [...fitting].sort((x, y) => historyOf(y) - historyOf(x));
+  dealt.forEach((row, i) => groups[i % count]!.push(row));
+  const left: BatchTarget[] = [];
+  for (const group of groups) {
+    while (distinctHistory(group).length > MAX_QUERIES) {
+      const most = Math.max(...group.map(historyOf));
+      left.push(...group.splice(group.findIndex(row => historyOf(row) === most), 1));
+    }
+    if (group.length === 1) left.push(...group.splice(0));
   }
-  const queries = [...new Set(rows.flatMap(r => r.history ?? []))];
-  if (queries.length > 128 || !queries.every(fullBlockId)) return new Map();
+  for (const row of left) {
+    const home = groups.find(group => group.length < MAX_ROWS && distinctHistory([...group, row]).length <= MAX_QUERIES);
+    if (home) home.push(row);
+    else groups.push([row]);
+  }
+  return groups.filter(group => group.length >= 2);
+}
+
+/** One read in one process; `undefined` when the call failed or its reply cannot be trusted as a whole. */
+function readOnce(cli: RexCli, rows: readonly BatchTarget[]): Map<string, BatchObservation> | undefined {
+  const expected = new Map(rows.map(({ sid, bid }) => [sid, bid]));
+  const queries = distinctHistory(rows);
   const input = serializeBatch({ rows: rows.map(({ sid, bid }) => ({ sid, bid })), ...(queries.length ? { queries } : {}) });
-  if (!input) return new Map();
-  const reply = cli.call("status-batch", ["do", "-e", STATUS_SCRIPT, "--args", "-", "--json"], { input, timeoutMs: 1000 });
+  if (!input) return;
+  const reply = cli.call("status-batch", ["do", "-e", STATUS_SCRIPT, "--args", "-", "--json"], { input, timeoutMs: READ_TIMEOUT_MS, graceMs: READ_GRACE_MS });
   const result = reply.ok ? asRecord(reply.json) : undefined;
-  if (result?.["version"] !== 1 || !Array.isArray(result["rows"])) return new Map();
+  if (result?.["version"] !== 1 || !Array.isArray(result["rows"])) return;
   const observations = new Map<string, BatchObservation>();
   for (const item of result["rows"] as unknown[]) {
     const row = asRecord(item);
     const sid = row?.["sid"];
     const bid = row?.["bid"];
-    if (!row || typeof sid !== "string" || typeof bid !== "string" || expected.get(sid) !== bid) return new Map();
+    if (!row || typeof sid !== "string" || typeof bid !== "string" || expected.get(sid) !== bid) return;
     expected.delete(sid);
     const value = observation(row, sid, bid);
     if (value) observations.set(sid, value);
   }
   const closed = closedRoots(result, rows, queries, observations);
-  if (!closed) return new Map();
+  if (!closed) return;
   for (const { sid, history } of rows) {
     if (history?.some(id => !closed.has(id))) observations.delete(sid);
+  }
+  return observations;
+}
+
+/**
+ * A speculative read. Never use these results to establish ownership or remove files.
+ *
+ * A session, a root or an earlier root that is not in its full form, and a session or a root that two rows share, end
+ * the read for the whole endpoint before anything is sent (P2-R1). The rows then go out in as many reads as their
+ * number needs. A read that fails is not followed by another one: what was read stays, and the other rows go to the
+ * ordinary reader at once.
+ */
+export function batchStatus(cli: RexCli, rows: readonly BatchTarget[]): Map<string, BatchObservation> {
+  const observations = new Map<string, BatchObservation>();
+  if (rows.length < 2 || !cli.server.startsWith("unix://")) return observations;
+  const sessions = new Set<string>();
+  const roots = new Set<string>();
+  for (const { sid, bid, history } of rows) {
+    if (!isKindId(sid, "session") || !fullBlockId(bid) || sessions.has(sid) || roots.has(bid) || history?.some(id => !fullBlockId(id))) return observations;
+    sessions.add(sid);
+    roots.add(bid);
+  }
+  for (const part of reads(rows)) {
+    const read = readOnce(cli, part);
+    if (!read) break;
+    for (const [sid, value] of read) observations.set(sid, value);
   }
   return observations;
 }

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { STATUS_DIR } from "./paths.js";
-import { atomicWrite, debugLog, confinedPath, matchesProjectEntry, CONTROL_CHARS_RE, SUMMON_WORKSPACE_ENV } from "./utils.js";
+import { atomicWrite, debugLog, confinedPath, matchesProjectEntry, readRegularFile, CONTROL_CHARS_RE, SUMMON_WORKSPACE_ENV } from "./utils.js";
 import { shellDoubleQuote, shellQuote } from "./shell-escape.js";
 import { selfInvocation } from "./self.js";
 
@@ -516,7 +516,7 @@ export function writeLaunchManifest(manifest: LaunchManifest): void {
 function readManifestFile(file: string, project: string, launchId: string): LaunchManifest | null {
   let raw: string;
   try {
-    raw = readFileSync(file, "utf-8");
+    raw = readRegularFile(file);
   } catch {
     return null;
   }

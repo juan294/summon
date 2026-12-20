@@ -10,6 +10,7 @@ import * as launchModule from "./launch.js";
 import * as launcherTab from "./launcher-tab.js";
 import { STATUS_DIR } from "../../paths.js";
 import { launchArtifactPaths, writeLaunchManifest } from "../../launch-identity.js";
+import { recoverStaleLock, withFileLockAsync } from "../../file-lock.js";
 import type { RexCli } from "./cli.js";
 import type { RexResult } from "./types.js";
 
@@ -505,7 +506,7 @@ describe("createRexBackend", () => {
       expect(cli.ops).toEqual([]);
     });
 
-    function backendForRestoredEditor() {
+    function backendForRestoredEditor(duringWrite: () => void = () => {}) {
       const previous = newerRecord();
       const { sessionId, rootBlockId } = previous.rex;
       writeFileSync(join(STATUS_DIR, "chapa.json"), JSON.stringify(previous));
@@ -516,6 +517,7 @@ describe("createRexBackend", () => {
       const { backend } = backendWith({ ...base, call(op, argv, opts) {
         if (op === "block-call") return ok(op, { foreground: { pid: 7, name: "zsh" } });
         if (op === "block-write") {
+          duringWrite();
           writeFileSync(launchArtifactPaths("chapa", ID).pane("editor").file, `${sessionId}\n${rootBlockId}\n`);
           return ok(op, {});
         }
@@ -601,6 +603,62 @@ describe("createRexBackend", () => {
       });
       expect(decision).toEqual({ kind: "proceed" });
       expect(existsSync(lockDir())).toBe(false);
+    });
+
+    // Known issue S4 since v2.3.3 (R2): the Mac slept for more than the stale bound during one Rex call.
+    it.each([["nobody took the lock: the launch goes on", false], ["another process recovered the lock: the launch stops", true]] as const)("a Rex call that outlasts the stale bound, %s", async (_case, taken) => {
+      const start = Date.now();
+      let now = start;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const { backend, layout, context } = backendForRestoredEditor(() => {
+        now += records.LAUNCH_LOCK_STALE_MS + 60_000;
+        expect(launchModule.launchLockHold("chapa").kind).toBe("free");
+        if (taken) expect(recoverStaleLock(lockDir(), records.LAUNCH_LOCK_STALE_MS)).toMatchObject({ state: { kind: "expired" }, removed: true });
+      });
+      let finished = false;
+      const run = backend.exclusiveLaunch!("chapa", TARGET, async (verifyOwnership) => {
+        expect(await backend.launch(layout, context)).toMatchObject({ restarted: true });
+        expect(now - start).toBeGreaterThan(records.LAUNCH_LOCK_STALE_MS);
+        // The proof of ownership that publication asks for.
+        verifyOwnership!();
+        expect(launchModule.launchLockHold("chapa").kind).toBe("held");
+        finished = true;
+      });
+      if (taken) await expect(run).rejects.toThrow("expired during the operation");
+      else await expect(run).resolves.toEqual({ kind: "proceed" });
+      expect(finished).toBe(!taken);
+      expect(existsSync(lockDir())).toBe(false);
+    });
+
+    // Known issue S4 since v2.3.3 (R1): the second launch gave up 330 s after it started to wait.
+    it("a second launch waits for a first one that still makes progress, past the time it waits without progress", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+      try {
+        const { backend } = backendWith(server({}));
+        let renew!: () => void;
+        let finish!: () => void;
+        const done = new Promise<void>((resolve) => { finish = resolve; });
+        // The first launch holds the real launch lock and renews it around each bounded Rex call.
+        const first = withFileLockAsync(records.launchLockFile("chapa"), async (refresh) => { renew = refresh; await done; }, { timeoutMs: 1000, staleMs: records.LAUNCH_LOCK_STALE_MS, timeoutMessage: "the first launch could not take the lock" });
+        let entered = false;
+        const second: { outcome?: unknown } = {};
+        backend.exclusiveLaunch!("chapa", TARGET, async () => { entered = true; }).then((value) => { second.outcome = value; }, (error: Error) => { second.outcome = error.message; });
+        // 36 calls of 10 s each on this simulated clock: 360 s of progress.
+        for (let i = 0; i < 36; i++) {
+          await vi.advanceTimersByTimeAsync(10_000);
+          renew();
+        }
+        expect(second).toEqual({});
+        expect(entered).toBe(false);
+        finish();
+        await first;
+        await vi.advanceTimersByTimeAsync(100);
+        await vi.waitFor(() => expect(second).toEqual({ outcome: { kind: "proceed" } }));
+        expect(entered).toBe(true);
+        expect(existsSync(lockDir())).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("N1: a real run refuses an unreadable launch lock in beforeLaunch, before the prompts and on-start", () => {

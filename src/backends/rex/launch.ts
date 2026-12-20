@@ -1,14 +1,14 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
 import type { LaunchArtifactPaths, LaunchFileSet, LaunchManifest } from "../../launch-identity.js";
-import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, namesakeConflict, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
+import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, ownDirectory, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import { deliverPendingSignals, inspectLock } from "../../file-lock.js";
-import type { ConditionalRecordExpectation, LaunchRemoval, OwnedLaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
+import type { ConditionalRecordExpectation, LaunchOwnership, LaunchRemoval, OwnedLaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
 import type { RecordFile, RexWorkspaceStatus, WorkspaceState, WorkspaceStatus } from "../../status-record.js";
 import { err, note } from "../../ui/output.js";
 import { sameProjectDirectory, workspaceDirectoryConflict } from "../../project-directory.js";
 import { shellQuote } from "../../shell-escape.js";
-import { getErrorMessage } from "../../utils.js";
+import { getErrorMessage, readRegularFile } from "../../utils.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
 import { createRexCli, resolveBlockSession, whoamiOf } from "./cli.js";
 import type { RexCli } from "./cli.js";
@@ -51,7 +51,7 @@ type BlockSessionLookup = (blockId: string) => ReturnType<typeof resolveBlockSes
 export function readPaneFile(path: string, lookup?: BlockSessionLookup): PaneFileRead {
   let raw: string;
   try {
-    raw = readFileSync(path, "utf-8");
+    raw = readRegularFile(path);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : "malformed";
   }
@@ -450,7 +450,10 @@ export type BlockingHold = Exclude<LaunchLockHold, { kind: "free" }>;
 /**
  * BE-M1: a launch of the project holds its launch lock from the manifest write to the record's publication, so while
  * the lock is live no earlier launch is removed as gone. An expired or dead lock allows the removal; a lock that cannot
- * be read counts as live (the next read decides), and is named as unreadable (R2 K5).
+ * be read counts as live (the next read decides), and is named as unreadable (R2 K5). An owner that was suspended past
+ * the bound (the Mac slept) can resume and keep an expired lock that nobody recovered (file-lock.ts). What a reader did
+ * meanwhile stands: it removes only the files of a session that is gone, and the resumed launch publishes its own
+ * record over one that a reader adopted for it.
  */
 export function launchLockHold(project: string): LaunchLockHold {
   const path = `${launchLockFile(project, { readOnly: true })}.lock`;
@@ -552,7 +555,7 @@ function extraSessionNotice(project: string, sessionId: string, launchId: string
  * F12), and the note about a record from an older Summon, which the launch replaces (D2). Any other extra session is
  * still reported, and status always says both.
  */
-export function adoptOrphans(project: string, deps: AdoptDeps, options: { reportLeftovers?: boolean; forLaunch?: boolean } = {}): string[] {
+export function adoptOrphans(project: string, deps: AdoptDeps, options: { reportLeftovers?: boolean; forLaunch?: boolean; owns?: LaunchOwnership } = {}): string[] {
   return adoptNotices(project, deps, options).notices.map((notice) => notice.text);
 }
 
@@ -587,6 +590,12 @@ interface AdoptOptions {
   reportLeftovers?: boolean;
   forLaunch?: boolean;
   targetDir?: string;
+  /**
+   * `summon clean --orphans` (known issue S4 of v2.3.6): only the launches of the project named, never those of a
+   * project whose name differs only in letter case (`launchOwnership`, decided by the command before it adopts or
+   * removes anything). A status read leaves this out: it handles every launch in the directory, each under its own name.
+   */
+  owns?: LaunchOwnership;
 }
 
 /**
@@ -617,7 +626,11 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
   const currentManifest = gen ? allManifests.find((manifest) => manifest.launchId === gen) : undefined;
   const identity = current?.rex;
   const pendingPrevious = current?.rex && current.pendingPredecessor;
-  const manifests = allManifests.filter((m): m is LaunchManifest & { server: string } => m.launchId !== gen && m.launchId !== pendingPrevious?.launchId && m.backend === "rex" && m.server !== undefined);
+  // The project's own directory, read only when a launch here spells the name in another letter case.
+  let directory: { path: string | undefined } | undefined;
+  const directoryOf = (): string | undefined => (directory ??= { path: options.targetDir ?? ownDirectory(project, current) }).path;
+  const considered = options.owns ? allManifests.filter(options.owns) : allManifests;
+  const manifests = considered.filter((m): m is LaunchManifest & { server: string } => m.launchId !== gen && m.launchId !== pendingPrevious?.launchId && m.backend === "rex" && m.server !== undefined);
   // An adopted restart records only panes whose receipt it found. Retry any private setup files a previous cleanup left.
   const pendingSetups = identity && current && unverifiedPanes(current) > 0 && currentManifest?.backend === "rex"
     && currentManifest.restarts === identity.sessionId && currentManifest.server === identity.server
@@ -705,7 +718,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     if (!hostId) { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: no host id; nothing adopted or removed`); continue; }
     const record: WorkspaceStatus = {
       // A registration may have changed the spelling since; a name of another directory never takes the launch over.
-      project: namesakeConflict(project, manifest) ? manifest.project : project,
+      project: manifest.project === project ? project : launchOwner(project, manifest, directoryOf()),
       directory: manifest.directory,
       pid: process.pid,
       startedAt: manifest.startedAt,
@@ -849,7 +862,8 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
     if (steps.publish(decision.record, expected) === "superseded") { notices.push(superseded()); return { notices }; }
     expected = { launchId: decision.manifest.launchId };
     acted = true;
-    notices.push({ text: `adopted earlier launch ${decision.manifest.launchId} of ${project} (Rex session ${decision.sessionId})` });
+    // The project that owns the launch, which the name typed may only resemble (known issue S4 of v2.3.6).
+    notices.push({ text: `adopted earlier launch ${decision.manifest.launchId} of ${decision.record.project} (Rex session ${decision.sessionId})` });
     if (decision.notRestarted) {
       notices.push({ text: `its restart was interrupted: ${decision.notRestarted.join(", ")} did not restart; summon ${project} --new-window starts the full layout` });
       if (!removeSetups(decision.notRestarted.map(launchArtifactPaths(project, decision.manifest.launchId).paneSetup))) return { notices };

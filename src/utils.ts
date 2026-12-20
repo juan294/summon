@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, realpathSync, writeFileSync, renameSync, unlinkSync, statSync, accessSync, constants as fsConstants } from "node:fs";
+import { closeSync, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync, writeFileSync, renameSync, unlinkSync, statSync, accessSync, constants as fsConstants } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve, sep } from "node:path";
 import { homedir, availableParallelism } from "node:os";
@@ -18,6 +18,41 @@ export function matchesProjectEntry(requested: string, stored: string, entry: st
       && realpathSync.native(entry) === realpathSync.native(storedEntry);
   } catch {
     return false;
+  }
+}
+
+/** The largest file Summon reads from its own state directories (as the cap of a config file). */
+export const MAX_STATE_FILE_BYTES = 1_048_576;
+
+/**
+ * The read of a file Summon keeps in its own directories: a record, a launch manifest, a liveness marker, a pane file,
+ * the project registry, the config and projects files, the trust database, a snapshot. SE-L1, as config.ts
+ * readCappedRegularFile (the read of a file the user supplies, with a refusal each caller words): the path is checked first (a symlink is followed), so
+ * a FIFO or device is refused without being opened and can never block the read (known issue S4 of v2.3.4: a status
+ * read hung on a marker replaced by a named pipe). The descriptor, opened without blocking, is checked again (the path
+ * can change between the two) and read. It throws as `readFileSync` does when there is no file (ENOENT) or the file
+ * cannot be read; a file of another kind, or larger than `maxBytes`, throws an error that has no code.
+ */
+export function readRegularFile(path: string, maxBytes = MAX_STATE_FILE_BYTES): string {
+  const check = (stat: { isFile(): boolean; size: number }): void => {
+    if (!stat.isFile()) throw new Error(`${path} is not a regular file`);
+    if (stat.size > maxBytes) throw new Error(`${path} is larger than ${maxBytes} bytes`);
+  };
+  check(statSync(path));
+  const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | fsConstants.O_NOCTTY);
+  try {
+    const stat = fstatSync(fd);
+    check(stat);
+    const buffer = Buffer.alloc(stat.size);
+    let length = 0;
+    while (length < buffer.length) {
+      const read = readSync(fd, buffer, length, buffer.length - length, null);
+      if (read === 0) break;
+      length += read;
+    }
+    return buffer.toString("utf-8", 0, length);
+  } finally {
+    closeSync(fd);
   }
 }
 

@@ -240,15 +240,16 @@ export const RexWorkspace: WorkspaceBackend = {
     requireRexBinary();
   },
 
-  adoptBeforeReview(project) {
-    for (const line of adoptOrphans(project, adoptDeps(requireRexBinary()), { reportLeftovers: false })) note(line);
+  adoptBeforeReview(project, owns) {
+    for (const line of adoptOrphans(project, adoptDeps(requireRexBinary()), { reportLeftovers: false, owns })) note(line);
   },
 
-  reviewLaunches(project, current) {
+  reviewLaunches(project, current, owns) {
     const binary = requireRexBinary();
     // WB L2 / BE-M1: a launch holds its lock from its manifest to its record. Read in that order (manifests, lock, record),
     // a launch listed here still holds the lock, is already the record, or ended without publishing one.
-    const manifests = listLaunchManifests(project).filter((manifest) => manifest.launchId !== current);
+    // The launches of a project whose name differs only in letter case are not this project's to review (`owns`).
+    const manifests = listLaunchManifests(project).filter((manifest) => owns(manifest) && manifest.launchId !== current);
     if (manifests.length === 0) return 0;
     const lock = launchLockOnce(project);
     const hold = lock();

@@ -320,6 +320,13 @@ describe("doctor effective diagnostics", () => {
     expect(output()).toContain("1 project");
     expect(stderr).not.toHaveBeenCalled();
   });
+
+  // Review finding A2: doctor read the trust database itself, with a blocking open. It now counts what trust.ts reads.
+  it("counts the trusted projects as the trust check reads them: an entry that is no hash is not one", async () => {
+    writeFileSync(join(home, ".config/summon/trust.json"), JSON.stringify({ one: "sha", two: "sha", broken: 5 }));
+    await handleDoctorCommand(context({ verbose: true }));
+    expect(output()).toContain("Trusted projects: 2 projects");
+  });
 });
 
 describe("doctor Rex section (plan P15, Phase 3)", () => {

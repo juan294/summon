@@ -7,16 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.7] - 2026-12-20
+
+This patch closes the known issues that 2.3.6 listed. Two limits of the combined status read and one of the launch lock remain and are listed under known issues.
+
+### Fixed
+
+- A second `summon <project>` for the same project no longer times out after 5 minutes 30 seconds while the first launch still makes progress. It now waits as long as the first launch keeps working. It still takes over a launch that makes no progress for five minutes.
+- If the Mac sleeps for more than five minutes during a Rex call, the launch now continues after the Mac wakes, unless another Summon process took over its launch lock meanwhile. Before, the launch reported an expired launch lock although Rex had created the session.
+- With `NO_COLOR=1` or `SUMMON_NO_SPINNER`, the launch progress line is now cut to the width of the terminal, on Ghostty and in `summon session`. A long label no longer wraps. A pipe or a file still gets the whole line.
+- A status read no longer hangs when a file in `~/.config/summon/status` is replaced by a named pipe. Summon now refuses a state file that is not a regular file, without opening it. This applies to the workspace record, a launch manifest, the `.pid` and `.active` files and a pane file. The `config` and `projects` files, the trust database and a snapshot are read the same way: a named pipe at `config` or `projects` gives the error `<path> is not a regular file`, the trust database reads as empty with a warning, and a snapshot reads as absent.
+- With several Rex apps connected, Ctrl+C while Summon asks one app to show the workspace now stops Summon there. It no longer asks the next app.
+- When you run Summon inside Rex and the app attached to that session refuses, Summon now tries the other connected apps and names the one it used. Before, `summon open` and `summon focus` exited 2 although another app could show the workspace.
+- On a case-insensitive disk, an unregistered directory `App` no longer takes over a launch of `app` that was never recorded. A launch stays with the project that owns its directory.
+- `summon clean --orphans <project>` now records and reviews only the launches of that project when another name differs only in letter case. It prints a note that names the other project and the command that reviews its launches. When the workspace record belongs to the other project, the command no longer exits 2 if the name you type has earlier launches of its own: it reviews them and adopts none.
+- The note `adopted earlier launch <id> of <project>` now names the project that owns the launch.
+
+### Changed
+
+- `summon status --once` and the monitor now use the combined read on a Rex server with more than 64 recorded workspaces, or more than 128 earlier launches with closed panes. Summon splits the read into several Rex calls of at most 64 workspaces each. A project that has more than 128 such earlier launches of its own still uses separate calls, and so does a project whose earlier launches fit in no call together with another project. The other projects keep the combined read. `summon clean --orphans <project>` lists the earlier launches of a project.
+- When the Rex server does not answer the combined read, Summon now uses separate calls after about one second. Before, this took up to about three seconds.
+- `summon doctor --verbose` now counts the trusted projects as the trust check reads them: an entry of the trust database that holds no hash is not counted, and a database that cannot be read prints the trust warning.
+
+### Known issues
+
+The first two were present in 2.3.6 in a wider form. The states shown stay correct.
+
+- (S4) When a record or a launch file holds a block ID in an unexpected form, Summon uses separate calls for every workspace on that Rex server, at the speed of 2.3.3. Summon never writes such an ID. Launch the project again to replace the record, or run `summon clean --orphans <project>` to review the earlier launch.
+- (S4) When the Rex server is slow to answer, the combined read can add about one second before Summon uses separate calls.
+- (S4) After the Mac sleeps for more than five minutes during a Rex launch, a `summon status` that runs before the launch continues reads its launch lock as expired. It can record that launch as an earlier launch, or print the `rex kill` hint for its session. The launch then continues and publishes its own record. Do not close that session; run `summon status` again after the launch ends.
+
 ## [2.3.6] - 2026-12-20
 
-This patch fixes every S3 known issue of 2.3.5, where Summon could act on the wrong Rex session, program or app.
+This patch fixes the S3 known issues of 2.3.5, where Summon could act on the wrong Rex session, program or app. One limit of the app fix remains and is listed under known issues.
 
 ### Fixed
 
 - `summon status` and its dashboard no longer suggest `rex kill` for the session of a `summon <project> --new-window` launch that is still starting. While another launch of the project holds its launch lock, Summon leaves out the note about an extra session, on a launch as well as in a status read. The first read after that launch names any session that is still extra. When the launch lock cannot be read, Summon names the unreadable lock instead of suggesting `rex kill`.
 - `summon clean --orphans <project>` no longer says that there were no earlier launches right after it removed or adopted one. It now says that none is left to review.
 - Restarting a restored Rex workspace no longer types the restart line into a program that you started in the root pane while Summon was checking the other panes. Summon reads the root pane again just before it types. If a program runs there, the restart stops, names the program and leaves the workspace as it was. A program that starts in the instant between that check and the line can still receive it.
-- With several Rex apps connected, Summon now shows the workspace in the next app when the one that connected last refuses, for example because Remote Control is off there. The note names the app it used and the reason the first one refused. This applies to a launch, a switch, `summon open`, `summon focus` and the dashboard.
+- With several Rex apps connected, Summon now shows the workspace in the next app when the one that connected last refuses, for example because Remote Control is off there. The note names the app it used and the reason the first one refused. This applies to a launch, a switch, `summon open`, `summon focus` and the dashboard. When you run Summon inside Rex, it tries only the apps attached to that session.
 - `summon focus`, `inspect`, `title` and `clean` no longer act on another project's workspace when two registered names differ only in letter case and point to different directories. On a case-insensitive disk such names share one workspace record. Summon now exits with code 2 and names both directories.
 
 ### Known issues
@@ -33,6 +63,7 @@ Unless marked as new, these were present in 2.3.5 and stay open. Each is planned
 - (S4) If a launch of `app` was never recorded and you run `summon` in an unregistered directory named `App` on a case-insensitive disk, the launch refuses but records that workspace as `App`. `summon status` can then show `app` as stopped. `summon open app` still works. Register the second directory under a name that differs by more than letter case.
 - (S4) When two names that differ only in letter case both have unrecorded launches, `summon clean --orphans` for one name can also record or review the launches of the other. A recorded launch keeps its own project name.
 - (S4) The note `adopted earlier launch <id> of <project>` can name the project you typed instead of the one that owns the launch, when the two names differ only in letter case. The record is correct.
+- (S4) When you run Summon inside Rex and the only app attached to that session refuses, Summon does not try or name another connected app. `summon open` and `summon focus` then exit 2. The workspace still runs. Turn on Remote Control in the attached app's settings (under General), or run the command from a terminal outside Rex.
 
 ## [2.3.5] - 2026-12-19
 
@@ -1219,7 +1250,8 @@ Found by the release charters on this candidate. None loses data or blocks norma
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.6...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.3.7...develop
+[2.3.7]: https://github.com/juan294/summon/compare/v2.3.6...v2.3.7
 [2.3.6]: https://github.com/juan294/summon/compare/v2.3.5...v2.3.6
 [2.3.5]: https://github.com/juan294/summon/compare/v2.3.4...v2.3.5
 [2.3.4]: https://github.com/juan294/summon/compare/v2.3.3...v2.3.4

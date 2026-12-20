@@ -25,6 +25,12 @@ const UNREACHABLE_RE = /connect|unreachable|server\.sock/;
  * Only these leave a mutation with outcome `none`; a dropped or reset connection may follow a completed request.
  */
 const PRE_SEND_RE = /refused|no such file or directory/i;
+/**
+ * The status rex exits with when SIGINT or SIGTERM reaches it while it waits for the server (`Error: interrupted`,
+ * measured on rex 1.0.1). Ctrl+C signals the whole foreground process group, so this is how a child ended by the
+ * user's Ctrl+C looks: Node reports a status, not a signal. SIGHUP ends rex by the signal itself.
+ */
+const INTERRUPTED_STATUS = 130;
 
 const HINTS: Partial<Record<RexFailureKind, string>> = {
   "missing-binary": "Open the Rex app once so it installs its CLI, or set REX_BIN_DIR.",
@@ -95,7 +101,7 @@ export function classifyRexFailure(op: RexOp, raw: RexRawResult): RexFailure {
   } else if (raw.timedOut) {
     kind = "timeout";
     outcome = unknownIfMutating;
-  } else if (raw.signal) {
+  } else if (raw.signal || raw.code === INTERRUPTED_STATUS) {
     kind = "signal";
     outcome = unknownIfMutating;
   } else if (raw.code === 4) {

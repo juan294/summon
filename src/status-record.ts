@@ -1,13 +1,13 @@
-import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR, STATUS_DIR } from "./paths.js";
-import { debugLog, atomicWrite, confinedPath, matchesProjectEntry } from "./utils.js";
+import { debugLog, atomicWrite, confinedPath, matchesProjectEntry, readRegularFile } from "./utils.js";
 import { escapeControlChars, isDisplaySafe } from "./ui/sanitize.js";
 import { shellQuote } from "./shell-escape.js";
 import { withFileLock } from "./file-lock.js";
-import { recordedDirectoryConflict } from "./project-directory.js";
+import { recordedDirectoryConflict, sameProjectDirectory } from "./project-directory.js";
 import { isLaunchId, isPaneNameList, launchArtifactPaths, listLaunchManifests } from "./launch-identity.js";
-import type { LaunchFileSet } from "./launch-identity.js";
+import type { LaunchFileSet, LaunchManifest } from "./launch-identity.js";
 import { isBackendId } from "./backend-detect.js";
 import type { BackendId } from "./backend-detect.js";
 import { asRecord, parseRexIdentity } from "./backends/rex/types.js";
@@ -121,32 +121,14 @@ export function parseRegistry(content: string): Map<string, string> {
 
 /**
  * WB M3: the registry's entries; undefined when it is missing or cannot be read (never warns or throws). As config.ts
- * reads it: a regular file of at most 1 MiB. SE-L1, as config.ts readCappedRegularFile: the path is checked first (a
- * symlink is followed), so a FIFO or device is refused without being opened; the descriptor, opened without blocking,
- * is checked again (the path can change between the two) and read.
+ * reads it: a regular file of at most 1 MiB, never a FIFO or device (`readRegularFile`, SE-L1).
  */
 function readRegistry(): Map<string, string> | undefined {
   // config.ts PROJECTS_FILE and MAX_CONFIG_FILE_BYTES are the source of this path and cap (not imported: see parseRegistry).
-  const file = join(CONFIG_DIR, "projects");
-  const usable = (stat: { isFile(): boolean; size: number }) => stat.isFile() && stat.size <= 1_048_576;
-  let fd: number | undefined;
   try {
-    if (!usable(statSync(file))) return undefined;
-    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
-    const stat = fstatSync(fd);
-    if (!usable(stat)) return undefined;
-    const buffer = Buffer.alloc(stat.size);
-    let length = 0;
-    while (length < buffer.length) {
-      const read = readSync(fd, buffer, length, buffer.length - length, null);
-      if (read === 0) break;
-      length += read;
-    }
-    return parseRegistry(buffer.toString("utf-8", 0, length));
+    return parseRegistry(readRegularFile(join(CONFIG_DIR, "projects")));
   } catch {
     return undefined;
-  } finally {
-    if (fd !== undefined) try { closeSync(fd); } catch { /* nothing to report */ }
   }
 }
 
@@ -252,7 +234,8 @@ function statusFilePath(projectName: string): string {
  * A restore probes all recorded panes, waits up to 8 s for the root receipt, then probes and writes each side pane.
  * At up to 10 s per Rex call, total time grows with the layout and can exceed five minutes. The launch renews
  * its own token around each bounded Rex call. This bound measures time without progress, not total launch time.
- * A dead owner is recoverable immediately. A hung or suspended owner becomes recoverable after five minutes.
+ * A dead owner is recoverable immediately. A hung or suspended owner becomes recoverable after five minutes; one that
+ * resumes later (the Mac slept during a call) goes on when nobody recovered its lock meanwhile, and stops when somebody did.
  */
 export const LAUNCH_LOCK_STALE_MS = 5 * 60_000;
 
@@ -315,7 +298,7 @@ function loadRecord(projectName: string, diagnostic?: (line: string) => void): R
   };
   let raw: string;
   try {
-    raw = readFileSync(filePath, "utf-8");
+    raw = readRegularFile(filePath);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "absent" } : unreadable();
   }
@@ -359,6 +342,43 @@ export function namesakeConflict(project: string, record: Pick<WorkspaceStatus, 
   if (!owner || found.some((launch) => launch.project === project)) return undefined;
   const directory = registryLookup()(project);
   return directory === undefined ? undefined : recordedDirectoryConflict(owner.project, owner.directory, directory);
+}
+
+type LaunchOrigin = Pick<LaunchManifest, "project" | "directory">;
+
+/**
+ * Known issues S4 (v2.3.6): the project a launch found in `project`'s launches directory belongs to. On a
+ * case-insensitive volume, names that differ only in letter case share that directory. The launch is `project`'s when
+ * its manifest spells the name as given, or when it ran in the project's directory (a registration changed the spelling
+ * since). Otherwise it keeps the name in its manifest. `directory`: the project's own directory when it has one, the
+ * target of a launch or else the registered directory.
+ */
+export function launchOwner(project: string, launch: LaunchOrigin, directory: string | undefined): string {
+  if (launch.project === project) return project;
+  return directory !== undefined && sameProjectDirectory(launch.directory, directory) ? project : launch.project;
+}
+
+/**
+ * The directory of `project` for `launchOwner` outside a launch: the registered one, else the one of the record the
+ * name reads (a name that is not registered is another spelling of that record's project, as `namesakeConflict` has it).
+ */
+export function ownDirectory(project: string, record: Pick<WorkspaceStatus, "directory"> | null): string | undefined {
+  return registryLookup()(project) ?? record?.directory;
+}
+
+/** Whether a launch found in a project's launches directory is that project's own (`launchOwnership`). */
+export type LaunchOwnership = (launch: LaunchOrigin) => boolean;
+
+/**
+ * The rule that says which of the launches in `project`'s launches directory a command about `project` may adopt, review
+ * or remove: its own by `launchOwner`. A name without a directory (not registered, no record) that spells none of the
+ * launches found is another spelling of their project, and all of them are its own. The rule is decided once, from the
+ * launches found now: a command keeps it while it adopts and removes, so a removal cannot change whose launches the
+ * rest of the command handles.
+ */
+export function launchOwnership(project: string, launches: readonly LaunchOrigin[], directory: string | undefined): LaunchOwnership {
+  const owns: LaunchOwnership = (launch) => launchOwner(project, launch, directory) === project;
+  return directory === undefined && !launches.some(owns) ? () => true : owns;
 }
 
 /**
@@ -544,7 +564,7 @@ export function unlinkIgnoringMissing(path: string): boolean {
 
 function readPidFile(path: string): number | null {
   try {
-    const raw = readFileSync(path, "utf-8").trim();
+    const raw = readRegularFile(path).trim();
     const pid = Number.parseInt(raw, 10);
     return Number.isInteger(pid) && pid > 0 ? pid : null;
   } catch {
@@ -590,7 +610,7 @@ export function launchLiveness(projectName: string, launchId: string): LaunchLiv
   if (!isPidAlive(pid)) return "dead";
   let marker: string | undefined;
   try {
-    marker = readFileSync(paths.active, "utf-8").trim();
+    marker = readRegularFile(paths.active).trim();
   } catch {
     marker = undefined;
   }

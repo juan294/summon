@@ -44,6 +44,8 @@ const { writeLaunchManifest, launchArtifactPaths } = await import("../../launch-
 type RexWorkspaceStatus = import("../../status-record.js").RexWorkspaceStatus;
 type LaunchManifest = import("../../launch-identity.js").LaunchManifest;
 
+/** Every launch in these tests is the project's own (`launchOwnership` decides that in `summon clean --orphans`). */
+const own = () => true;
 const GEN = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f";
 const GEN2 = "1f1f1f1f-1f1f-4f1f-8f1f-1f1f1f1f1f1f";
 const GEN3 = "2f2f2f2f-2f2f-4f2f-8f2f-2f2f2f2f2f2f";
@@ -100,7 +102,7 @@ describe("summon clean --orphans review (BE-M1)", () => {
     writePane(GEN, SESSION);
     writeLaunchManifest({ ...manifest(GEN2), restarts: SESSION });
     server({ [SESSION]: [BLOCK] });
-    RexWorkspace.reviewLaunches!("chapa", GEN);
+    RexWorkspace.reviewLaunches!("chapa", GEN, own);
     expect(stdout()).toContain(`${where(GEN2)}: never confirmed its session; left in place as evidence.`);
     expect(existsSync(paths(GEN2).manifest)).toBe(true);
   });
@@ -113,7 +115,7 @@ describe("summon clean --orphans review (BE-M1)", () => {
     writePane(GEN3, SESSION3);
     // The first listing (shared by every manifest of the review) predates SESSION3: another launch created it after.
     server({ [SESSION]: [BLOCK], [SESSION2]: [BLOCK], [SESSION3]: ["block:0000aaaa-0000-0000-0000-000000000031"] }, (n, ids) => (n === 1 ? ids.filter((id) => id !== SESSION3) : ids));
-    RexWorkspace.reviewLaunches!("chapa", GEN);
+    RexWorkspace.reviewLaunches!("chapa", GEN, own);
     expect(stdout()).not.toContain(`${where(GEN3, "2026-10-29T08:30:00.000Z")}: its Rex session is gone`);
     expect(stdout()).toContain(`Rex session ${SESSION3} still has 1 block`);
     expect(existsSync(paths(GEN3).manifest)).toBe(true);
@@ -126,7 +128,7 @@ describe("summon clean --orphans review (BE-M1)", () => {
     writeLaunchManifest(manifest(GEN2));
     writePane(GEN2, SESSION2);
     server({ [SESSION]: [BLOCK] });
-    RexWorkspace.reviewLaunches!("chapa", GEN);
+    RexWorkspace.reviewLaunches!("chapa", GEN, own);
     expect(stdout()).toContain(`${where(GEN2)}: its Rex session is gone; files removed.`);
     expect(existsSync(paths(GEN2).manifest)).toBe(false);
   });
@@ -140,7 +142,7 @@ describe("summon clean --orphans review (BE-M1)", () => {
     server({ [SESSION]: [BLOCK] });
     const lock = `${launchLockFile("chapa")}.lock`;
     writeFileSync(lock, "not a lock directory");
-    RexWorkspace.reviewLaunches!("chapa", GEN);
+    RexWorkspace.reviewLaunches!("chapa", GEN, own);
     expect(stdout()).toContain(`${where(GEN2)}: launch lock unreadable: ${lock}; left in place.`);
     expect(stdout()).toContain(`${where(GEN3, "2026-10-29T08:30:00.000Z")}: launch lock unreadable: ${lock}; left in place.`);
     expect(stdout()).not.toContain("in progress");
@@ -160,7 +162,7 @@ describe("summon clean --orphans review (BE-M1)", () => {
     writeLaunchManifest(manifest(GEN3, "2026-10-29T08:30:00.000Z"));
     writePane(GEN3, SESSION3);
     server({ [SESSION3]: [BLOCK] });
-    expect(RexWorkspace.reviewLaunches!("chapa", null)).toBe(2);
+    expect(RexWorkspace.reviewLaunches!("chapa", null, own)).toBe(2);
     expect(stdout()).toContain(`${where(GEN2)}: its Rex session is gone; the current record is not this launch's, files left in place.`);
     expect(stdout()).toContain(`${where(GEN3, "2026-10-29T08:30:00.000Z")}: Rex session ${SESSION3} still has 1 block; close it yourself with:`);
     expect(existsSync(paths(GEN2).manifest)).toBe(true);
@@ -175,10 +177,10 @@ describe("summon clean --orphans review (BE-M1)", () => {
     writeLaunchManifest(manifest(GEN2));
     writePane(GEN2, SESSION2);
     server({ [SESSION]: [BLOCK] });
-    withFileLock(launchLockFile("chapa"), "launch", () => RexWorkspace.reviewLaunches!("chapa", GEN));
+    withFileLock(launchLockFile("chapa"), "launch", () => RexWorkspace.reviewLaunches!("chapa", GEN, own));
     expect(stdout()).toContain(`${where(GEN2)}: a launch of [chapa] is in progress; left in place.`);
     expect(existsSync(paths(GEN2).manifest)).toBe(true);
-    RexWorkspace.reviewLaunches!("chapa", GEN);
+    RexWorkspace.reviewLaunches!("chapa", GEN, own);
     expect(stdout()).toContain(`${where(GEN2)}: its Rex session is gone; files removed.`);
     expect(existsSync(paths(GEN2).manifest)).toBe(false);
   });
@@ -192,13 +194,13 @@ describe("summon clean --orphans review (BE-M1)", () => {
     writeFileSync(paths(GEN2).active, GEN2);
     const files = [paths(GEN2).manifest, paths(GEN2).active, paths(GEN2).pane("editor").file];
     server({ [SESSION]: [BLOCK] });
-    withFileLock(launchLockFile("chapa"), "launch", () => RexWorkspace.reviewLaunches!("chapa", GEN));
+    withFileLock(launchLockFile("chapa"), "launch", () => RexWorkspace.reviewLaunches!("chapa", GEN, own));
     expect(stdout()).toBe(`${where(GEN2)}: a launch of [chapa] is in progress; left in place.\n`);
     expect(files.map((file) => existsSync(file))).toEqual([true, true, true]);
     // The record runs: GEN2 is a leftover.
     writeFileSync(paths(GEN).pid, String(process.pid));
     writeFileSync(paths(GEN).active, GEN);
-    RexWorkspace.reviewLaunches!("chapa", GEN);
+    RexWorkspace.reviewLaunches!("chapa", GEN, own);
     expect(stdout()).toContain(`${where(GEN2)}: Summon restarted its Rex session ${SESSION} (now launch ${GEN}); files removed.`);
     expect(files.map((file) => existsSync(file))).toEqual([false, false, false]);
   });
@@ -210,12 +212,12 @@ describe("summon clean --orphans review (BE-M1)", () => {
     writeLaunchManifest(manifest(GEN3, "2026-10-29T08:30:00.000Z"));
     writePane(GEN3, SESSION3); // a session with no block left
     server({ [SESSION]: [BLOCK], [SESSION2]: [BLOCK], [SESSION3]: [] });
-    withFileLock(launchLockFile("chapa"), "launch", () => RexWorkspace.reviewLaunches!("chapa", GEN));
+    withFileLock(launchLockFile("chapa"), "launch", () => RexWorkspace.reviewLaunches!("chapa", GEN, own));
     expect(stdout()).toBe(`${where(GEN2)}: a launch of [chapa] is in progress; left in place.\n${where(GEN3, "2026-10-29T08:30:00.000Z")}: a launch of [chapa] is in progress; left in place.\n`);
     expect(rex.calls).toEqual([]);
     expect(existsSync(paths(GEN3).manifest)).toBe(true);
     rex.answers.kill = () => ok("kill", {});
-    RexWorkspace.reviewLaunches!("chapa", GEN);
+    RexWorkspace.reviewLaunches!("chapa", GEN, own);
     expect(rex.calls.filter((c) => c.op === "kill").map((c) => c.argv)).toEqual([["kill", SESSION3]]);
     expect(existsSync(paths(GEN3).manifest)).toBe(false);
     expect(stdout()).toContain(`Rex session ${SESSION2} still has 1 block; close it yourself with:`);
@@ -226,7 +228,7 @@ describe("summon clean --orphans review (BE-M1)", () => {
     writeLaunchManifest(manifest(GEN2));
     writePane(GEN2, SESSION2);
     server({ [SESSION]: [BLOCK], [SESSION2]: [BLOCK] });
-    expect(RexWorkspace.reviewLaunches!("chapa", GEN)).toBe(1);
+    expect(RexWorkspace.reviewLaunches!("chapa", GEN, own)).toBe(1);
     expect(stdout()).toBe("The record of [chapa] changed during the review; no launch reviewed. Run summon clean chapa --orphans again.\n");
     expect(existsSync(paths(GEN2).manifest)).toBe(true);
     expect(rex.calls).toEqual([]);
@@ -244,7 +246,7 @@ describe("summon clean --orphans review (BE-M1)", () => {
     writePane(GEN2, SESSION);
     writeFileSync(paths(GEN2).active, GEN2);
     server({ [SESSION]: [BLOCK] });
-    RexWorkspace.reviewLaunches!("chapa", GEN);
+    RexWorkspace.reviewLaunches!("chapa", GEN, own);
     expect(stdout()).toBe(restored
       ? `${where(GEN2)}: restarted Rex session ${SESSION} but is not adopted yet; left in place. Run summon status to adopt it or see why not.\n`
       : `${where(GEN2)}: Summon restarted its Rex session ${SESSION} (now launch ${GEN}); files removed.\n`);
@@ -261,7 +263,7 @@ describe("summon clean --orphans review (BE-M1)", () => {
     server({ [SESSION]: [BLOCK], [SESSION3]: [BLOCK] }); // SESSION2 is gone
     atLockRead.run = event === "starts" ? () => start(GEN3, SESSION3)
       : () => writeStatus({ ...record(), launchId: GEN3, rex: { ...record().rex, sessionId: SESSION3 } });
-    RexWorkspace.reviewLaunches!("chapa", GEN);
+    RexWorkspace.reviewLaunches!("chapa", GEN, own);
     expect(atLockRead.run).toBeUndefined();
     expect(stdout()).toBe(event === "starts" ? `${where(GEN2)}: its Rex session is gone; files removed.\n`
       : "The record of [chapa] changed during the review; no launch reviewed. Run summon clean chapa --orphans again.\n");
@@ -274,7 +276,7 @@ describe("summon clean --orphans review (BE-M1)", () => {
     writeLaunchManifest({ ...manifest(GEN2), restarts: SESSION });
     writePane(GEN2, SESSION);
     server({ [SESSION]: [] });
-    RexWorkspace.reviewLaunches!("chapa", GEN);
+    RexWorkspace.reviewLaunches!("chapa", GEN, own);
     expect(stdout()).toBe(`${where(GEN2)}: Summon restarted its Rex session ${SESSION} (now launch ${GEN}); files removed.\n`);
     expect(existsSync(paths(GEN2).manifest)).toBe(false);
   });

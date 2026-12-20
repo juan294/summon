@@ -65,7 +65,7 @@ src/
   errors.ts             Named error classes (TabOpenError — recoverable new-tab failure for session --all)
   edit-distance.ts      editDistance: optimal string alignment distance shared by the layout builder and the "Did you mean" hint (pure)
   trust.ts              .summon file trust management — SHA-256 allowlist (assertTrusted, trustProject, isTrusted); readSummonFile, the one bounded .summon read
-  utils.ts              Shared utilities (SAFE_COMMAND_RE, CONTROL_CHARS_RE, GHOSTTY_PATHS, resolveCommand, promptUser, getErrorMessage, isDebug, debugLog, gitSafeEnv, confirm, supportsColor, isInteractiveTerminal)
+  utils.ts              Shared utilities (SAFE_COMMAND_RE, CONTROL_CHARS_RE, GHOSTTY_PATHS, resolveCommand, promptUser, getErrorMessage, isDebug, debugLog, gitSafeEnv, confirm, supportsColor, isInteractiveTerminal, readRegularFile: the non-blocking read of a state or config file)
   validation.ts         Input validation helpers (parseIntInRange, parsePositiveFloat, validateProjectNameOrExit)
   project-directory.ts  Directory identity: sameProjectDirectory, canonicalDirectory, registeredProjectName, workspaceDirectoryConflict, recordedDirectoryConflict (letter case, symlinks)
   globals.d.ts          Build-time constants (__VERSION__)
@@ -94,6 +94,7 @@ src/
       status.ts         sessionState (four-state table P10), recordedSessionState (restored, D6), focusRex, inspectRex, titleRex, program status (OSC 7501)
       read.ts           The Rex half of a status read: resolveRexStatus, adoptUnrecordedRex, rex binary memo, rexCommandGate
       reconcile.ts      The writing steps of a reconciling read: adoptOnce, refreshUnverifiedPanes, reconcileStoppedLaunch, endRexLaunch
+      status-batch.ts   batchStatus: the combined read of a server's recorded workspaces (one Lua script per read, at most 64 sessions and 128 earlier roots each; speculative, the ordinary reader takes every other row)
       workspace.ts      RexWorkspace record port: focus, inspect, title, stillRunningNotice, close (clean, P17) and the --orphans review
       launcher-tab.ts   D1: close the launcher tab after a launch or switch made inside Rex
       ports.ts          Live ports read for a Rex workspace (summon ports, doctor)

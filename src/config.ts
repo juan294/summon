@@ -1,9 +1,9 @@
-import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readSync, statSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { isPresetName } from "./layout.js";
 import { CONFIG_DIR, LAYOUTS_DIR } from "./paths.js";
 import { PROJECT_NAME_RE as STRICT_PROJECT_NAME_RE, PROJECT_NAME_RULE } from "./validation.js";
-import { atomicWrite } from "./utils.js";
+import { atomicWrite, readRegularFile } from "./utils.js";
 import { withFileLock } from "./file-lock.js";
 import { warn } from "./ui/output.js";
 import { escapeControlChars } from "./ui/sanitize.js";
@@ -210,7 +210,7 @@ export function readKVFile(path: string): Map<string, string> {
       );
       return new Map<string, string>();
     }
-    content = readFileSync(path, "utf-8");
+    content = readRegularFile(path); // never a blocking open: a named pipe there is refused (SE-L1)
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return new Map<string, string>();
     throw err;
