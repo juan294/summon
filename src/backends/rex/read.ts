@@ -7,7 +7,7 @@ import { lstatSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { launchArtifactPaths, listLaunchManifests } from "../../launch-identity.js";
 import type { LaunchManifest } from "../../launch-identity.js";
-import { batchStatus } from "./status-batch.js";
+import { batchStatus, batchable } from "./status-batch.js";
 import type { BatchObservation } from "./status-batch.js";
 import { createRexCli, discoverRex } from "./cli.js";
 import type { RexCli } from "./cli.js";
@@ -94,8 +94,8 @@ function earlierRoots(record: RexWorkspaceStatus, manifests: LaunchManifest[]): 
     } catch { return; }
     let bid: string | undefined;
     const pane = readPaneFile(file, id => { bid = id; return undefined; });
-    // Validate UUIDs together in batchStatus. An invalid selector must
-    // invalidate this endpoint's lookup, even for the other projects.
+    // A selector that is not a full block ID is never sent in a combined read (Rex can answer not_found for it):
+    // `prepareRexStatuses` leaves this project to the ordinary reader (`batchable`).
     if (pane !== "unresolved" || !bid) return;
     history.push({ launchId: manifest.launchId, file, bid });
   }
@@ -135,6 +135,8 @@ export function prepareRexStatuses(records: StatusCandidate[], read: StatusRead)
     const manifests = listLaunchManifests(record.project);
     const history = earlierRoots(record, manifests);
     if (!history) continue;
+    // An ID that is not in its full form: this project alone is the ordinary reader's (known issue S4 of v2.3.7).
+    if (!batchable({ sid: record.rex.sessionId, bid: record.rex.rootBlockId, history: history.map(h => h.bid) })) continue;
     const receipts = receiptStamp(record, history);
     if (receipts === undefined) continue;
     const group = groups.get(server) ?? [];
