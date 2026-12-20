@@ -188,6 +188,13 @@ describe("focusRex", async () => {
     ]);
   });
 
+  it("shows the session in the next app when the newest one refuses (known issue S3)", () => {
+    const two = { clients: [...CLIENTS.clients, { ...CLIENTS.clients[0]!, client_id: "client:older", connected_at: "2026-10-29T07:00:00Z" }] };
+    const cli = fakeCli({ focus: () => ({ ok: true, op: "focus", stdout: "" }), "client-ls": () => ({ ok: true, op: "client-ls", stdout: "", json: two }), "do-select": () => cli.calls.at(-1)!.argv[1] === "client:app" ? failure("do-select", "failed", "refused") : { ok: true, op: "do-select", stdout: "" } });
+    expect(focusRex(cli, IDENTITY, PANES, "chapa", live(["editor"]))).toMatchObject({ kind: "focused" });
+    expect(cli.calls.filter((c) => c.op === "do-select").map((c) => c.argv[1])).toEqual(["client:app", "client:older"]);
+  });
+
   it("without a pane name targets the root when live, else the first live pane (partial)", () => {
     const answers = { focus: () => ({ ok: true as const, op: "focus" as const, stdout: "" }), "client-ls": () => ({ ok: true as const, op: "client-ls" as const, stdout: "", json: CLIENTS }), "do-select": () => ({ ok: true as const, op: "do-select" as const, stdout: "" }) };
     const root = fakeCli(answers);

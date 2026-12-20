@@ -246,6 +246,18 @@ describe("createWorkspace", () => {
     expect(readStatusRecord("chapa")).toBeNull();
   });
 
+  it("shows the new session in the next app when the newest one refuses, and says why (known issue S3)", async () => {
+    const refused = "Error: Rex.app is not accepting actions. Turn on Remote Control in its Settings under General.";
+    const cli = fakeCli({
+      "ls": () => ok("ls", { sessions: [] }),
+      "session-create": () => ok("session-create", createdJson),
+      "client-ls": () => ok("client-ls", { clients: [CLIENT, { ...CLIENT, client_id: "client:older", connected_at: "2026-10-29T07:00:00Z" }] }),
+      "do-select": (argv) => argv[1] === "client:app" ? fail("do-select", "failed", "unknown", refused) : ok("do-select", {}),
+    });
+    const outcome = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(cli));
+    expect(outcome).toMatchObject({ kind: "created", clientId: "client:older", notices: [`Several Rex apps are connected; using Studio (client:older), not client:app (${refused})`] });
+  });
+
   it("records only the display panes from a creation answer", async () => {
     const manifest = manifestFor(ID, { panes: ["editor"], paneOrder: ["editor", "sidebar"], blockLabels: { editor: "editor · vim", sidebar: "sidebar" } });
     const answer = { session_id: SESSION, initial_windows: [{ window_id: WINDOW, block_ids: [blockId(1), blockId(2)], revision: 1 }] };
@@ -1683,6 +1695,21 @@ describe("maybeSwitchToExisting (plan P2) and showWorkspace", () => {
     // showRecordedWorkspace carries the same preference.
     cli.calls.length = 0;
     expect(showWorkspace(cli, liveRecord(), [], "session:caller")).toEqual({ shown: true, clientId: "client:mine" });
+  });
+
+  it("switches in the next app when the newest one refuses; when every app refuses, the first reason is printed (known issue S3)", () => {
+    withOwnedRecord("chapa", "replace", liveRecord);
+    const older = { ...CLIENT, client_id: "client:older", connected_at: "2026-10-29T07:00:00Z" };
+    const refusing = new Set(["client:app"]);
+    const cli = fakeCli({ "ls": lsPresent, "session-view": () => ok("session-view", viewJson([blockId(1), blockId(5)])), "client-ls": () => ok("client-ls", { clients: [CLIENT, older] }), "do-select": (argv) => refusing.has(argv[1]!) ? fail("do-select", "failed", "unknown", `${argv[1]} refused`) : ok("do-select", {}) });
+    const deps = { targetDir: "/Users/me/code/chapa", cliFor: () => cli };
+    expect(maybeSwitchToExisting("chapa", false, deps)).toEqual({ kind: "switched" });
+    expect(stderrText).toContain("summon: note: Several Rex apps are connected; using Studio (client:older), not client:app (client:app refused)\n");
+    refusing.add("client:older");
+    stderrText = "";
+    expect(maybeSwitchToExisting("chapa", false, deps)).toEqual({ kind: "unshown" });
+    expect(stderrText).not.toContain("Several Rex apps");
+    expect(stderrText).toContain("could not be shown (client:app refused); run summon open chapa");
   });
 
   it("a partial session focuses the first live pane before selecting", () => {

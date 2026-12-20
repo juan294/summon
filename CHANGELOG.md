@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `summon status` and its dashboard no longer suggest `rex kill` for the session of a `summon <project> --new-window` launch that is still starting. While another launch of the project holds its launch lock, Summon leaves out the note about an extra session, on a launch as well as in a status read. The first read after that launch names any session that is still extra. When the launch lock cannot be read, Summon names the unreadable lock instead of suggesting `rex kill`.
 - `summon clean --orphans <project>` no longer says that there were no earlier launches right after it removed or adopted one. It now says that none is left to review.
 - Restarting a restored Rex workspace no longer types the restart line into a program that you started in the root pane while Summon was checking the other panes. Summon reads the root pane again just before it types. If a program runs there, the restart stops, names the program and leaves the workspace as it was. A program that starts in the instant between that check and the line can still receive it.
+- With several Rex apps connected, Summon now shows the workspace in the next app when the one that connected last refuses, for example because Remote Control is off there. The note names the app it used and the reason the first one refused. This applies to a launch, a switch, `summon open`, `summon focus` and the dashboard.
 
 ## [2.3.5] - 2026-12-19
 

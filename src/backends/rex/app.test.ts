@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { chooseAppClient, pickAppClient, parseAppClients, listAppClients, waitForAppClient, pollUntil, discoverRexApp, openRexApp } from "./app.js";
+import { chooseAppClient, pickAppClient, showInApp, parseAppClients, listAppClients, waitForAppClient, pollUntil, discoverRexApp, openRexApp } from "./app.js";
 import type { AppClient } from "./app.js";
 import type { RexCli } from "./cli.js";
 import type { RexResult } from "./types.js";
@@ -87,6 +87,40 @@ describe("chooseAppClient (plan P7)", () => {
     expect(chooseAppClient([newer, attachedOld], "session:caller")?.others).toEqual([]);
     expect(chooseAppClient([newer, attachedOld], "session:other")?.chosen.clientId).toBe("client:newer");
     expect(chooseAppClient([newer, attachedOld])?.chosen.clientId).toBe("client:newer");
+  });
+});
+
+describe("showInApp (known issue S3: Remote Control off in the newest app)", () => {
+  const REFUSED = "Error: Rex.app is not accepting actions. Turn on Remote Control in its Settings under General.";
+  const [newest, middle, oldest] = [client("client:c", "2026-10-29T09:00:00Z"), client("client:b", "2026-10-29T08:00:00Z"), client("client:a", "2026-10-29T07:00:00Z")];
+  const choice = { chosen: newest!, others: [middle!, oldest!] };
+  const refusal = (reason: string, kind: "failed" | "timeout" = "failed"): RexResult => ({ ok: false, op: "do-select", kind, outcome: "unknown", reason, raw: { code: 1, signal: null, timedOut: kind === "timeout", enoent: false, stdout: "", stderr: "" } });
+  const run = (answers: Record<string, RexResult>) => {
+    const cli = fakeCli((argv) => answers[argv[1]!] ?? { ok: true, op: "do-select", stdout: "" });
+    return { result: showInApp(cli, choice, "session:1", "window:1"), asked: cli.calls.map((c) => c.argv[1]) };
+  };
+
+  it("uses the chosen app alone when it accepts", () => {
+    expect(run({})).toEqual({ result: { ok: true, choice }, asked: ["client:c"] });
+  });
+
+  it("tries the next newest app when one refuses, and reports the app used and the first refusal", () => {
+    expect(run({ "client:c": refusal(REFUSED) })).toEqual({
+      result: { ok: true, choice: { chosen: middle, others: [newest, oldest] }, refused: REFUSED },
+      asked: ["client:c", "client:b"],
+    });
+  });
+
+  it("returns the first refusal when every app refuses", () => {
+    const first = refusal(REFUSED);
+    const { result, asked } = run({ "client:c": first, "client:b": refusal("b"), "client:a": refusal("a") });
+    expect(result).toBe(first);
+    expect(asked).toEqual(["client:c", "client:b", "client:a"]);
+  });
+
+  it("stops at a timeout: that app may still show the session", () => {
+    const first = refusal("rex did not answer in time", "timeout");
+    expect(run({ "client:c": first })).toEqual({ result: first, asked: ["client:c"] });
   });
 });
 

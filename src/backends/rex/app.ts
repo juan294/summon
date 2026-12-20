@@ -122,6 +122,26 @@ export function selectInApp(cli: RexCli, clientId: string, sessionId: string, wi
   return cli.call("do-select", argv);
 }
 
+/** Where a session is shown: the app that took it, the other candidates, and why the preferred app did not take it. */
+export type ShownInApp = { ok: true; choice: AppClientChoice; refused?: string };
+
+/**
+ * Show a session in the chosen app, else in the next candidate: an app with Remote Control off refuses every action
+ * (known issue S3 of v2.3.4). When no app takes it, the preferred app's failure is the answer. A timeout ends the walk:
+ * that app may still show the session, and each further app could hold the command as long again.
+ */
+export function showInApp(cli: RexCli, choice: AppClientChoice, sessionId: string, windowId?: string): ShownInApp | RexFailure {
+  const apps = [choice.chosen, ...choice.others];
+  let first: RexFailure | undefined;
+  for (const app of apps) {
+    const selected = selectInApp(cli, app.clientId, sessionId, windowId);
+    if (selected.ok) return { ok: true, choice: { chosen: app, others: apps.filter((other) => other !== app) }, ...(first ? { refused: first.reason } : {}) };
+    first ??= selected;
+    if (selected.kind === "timeout") break;
+  }
+  return first!;
+}
+
 /** Resolve a caller's block selector only when the session preference can affect the choice. */
 export function pickAppClient(cli: RexCli, callerSelector?: string): AppPick {
   const listed = listAppClients(cli);

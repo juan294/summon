@@ -12,7 +12,7 @@ import { getErrorMessage } from "../../utils.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
 import { createRexCli, resolveBlockSession, whoamiOf } from "./cli.js";
 import type { RexCli } from "./cli.js";
-import { appUnavailable, pickAppClient, pollUntil, realClock, selectInApp, waitForAppClient } from "./app.js";
+import { appUnavailable, pickAppClient, pollUntil, realClock, showInApp, waitForAppClient } from "./app.js";
 import type { AppClientChoice, PollOptions } from "./app.js";
 import { NO_LIVE_PANES, listSessions, listingAfterRead, recordedSessionState, sessionListings, viewSession } from "./status.js";
 import type { SessionListings, SessionView } from "./status.js";
@@ -174,8 +174,10 @@ function blockIdentities(manifest: LaunchManifest, blocks: Map<string, string>):
   return result;
 }
 
-function multipleAppsNotice(choice: AppClientChoice): string {
-  return `Several Rex apps are connected; using ${describeClient(choice)}, not ${choice.others.map((c) => c.clientId).join(", ")}`;
+/** `refused`: why the preferred app did not take the session (`showInApp`); it is then the first of `others`. */
+function multipleAppsNotice(choice: AppClientChoice, refused?: string): string {
+  const others = choice.others.map((c, i) => (i === 0 && refused !== undefined ? `${c.clientId} (${refused})` : c.clientId));
+  return `Several Rex apps are connected; using ${describeClient(choice)}, not ${others.join(", ")}`;
 }
 
 /** The window that shows `rootBlockId`, else the one labelled `[project]`, else the first. */
@@ -330,22 +332,22 @@ export async function createWorkspace(manifest: LaunchManifest, request: Session
     notices.push(`Created in Rex but ${appUnavailable(pick, project)}, or run summon open ${project}`);
     return { kind: "created-unselected", ids, notices };
   }
-  const { choice } = pick;
-  if (choice.others.length > 0) notices.push(multipleAppsNotice(choice));
 
-  // 7. --new-window (P9 fallback, verified on the owner's machine on 2026-10-29): `client.window.new`
+  // 7. SELECT in the chosen app, else in the next one that takes it.
+  const shown = showInApp(cli, pick.choice, ids.sessionId, ids.windowId);
+  await deliverPendingSignals();
+  if (shown.ok && shown.choice.others.length > 0) notices.push(multipleAppsNotice(shown.choice, shown.refused));
+
+  // 8. --new-window (P9 fallback, verified on the owner's machine on 2026-10-29): `client.window.new`
   // opens a window holding a fresh server-chosen session and `session.select` does not move the
   // new session into it, so the new session is shown in the current window with one notice.
   if (ctx.newWindow) notices.push(`Rex shows [${project}] in the current window; --new-window opens a new session, not a new window`);
 
-  // 8. SELECT.
-  const selected = selectInApp(cli, choice.chosen.clientId, ids.sessionId, ids.windowId);
-  await deliverPendingSignals();
-  if (!selected.ok) {
-    notices.push(`Created in Rex but could not show it (${selected.reason}); pick [${project}] in Rex or run summon open ${project}`);
+  if (!shown.ok) {
+    notices.push(`Created in Rex but could not show it (${shown.reason}); pick [${project}] in Rex or run summon open ${project}`);
     return { kind: "created-unselected", ids, notices };
   }
-  return { kind: "created", ids, clientId: choice.chosen.clientId, notices };
+  return { kind: "created", ids, clientId: shown.choice.chosen.clientId, notices };
 }
 
 // --- refreshPaneMapping (current generation) ---
@@ -883,16 +885,15 @@ export function showWorkspace(cli: RexCli, record: RexWorkspaceStatus, liveBlock
   const identity = record.rex;
   const pick = pickAppClient(cli, callerSession);
   if (pick.kind !== "chosen") return { shown: false, reason: appUnavailable(pick, record.project) };
-  const { choice } = pick;
-  if (choice.others.length > 0) note(multipleAppsNotice(choice));
   const firstLive = identity.blocks.find((b) => liveBlocks.includes(b.name));
   if (firstLive && !liveBlocks.includes(identity.blocks[0]?.name ?? "")) {
     const focused = cli.call("focus", ["focus", "-s", identity.sessionId, firstLive.blockId]);
     if (!focused.ok) note(`could not focus pane ${firstLive.name} (${focused.reason})`);
   }
-  const selected = selectInApp(cli, choice.chosen.clientId, identity.sessionId, identity.windowId);
-  if (!selected.ok) return { shown: false, reason: selected.reason };
-  return { shown: true, clientId: choice.chosen.clientId };
+  const shown = showInApp(cli, pick.choice, identity.sessionId, identity.windowId);
+  if (!shown.ok) return { shown: false, reason: shown.reason };
+  if (shown.choice.others.length > 0) note(multipleAppsNotice(shown.choice, shown.refused));
+  return { shown: true, clientId: shown.choice.chosen.clientId };
 }
 
 function hasUnverifiedLiveBlocks(record: WorkspaceStatus, reason: string | undefined): boolean {
