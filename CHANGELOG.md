@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-This work closes the known issues that 2.3.6 listed. Two limits of the combined status read and one of the launch lock remain and are listed under known issues.
+## [2.3.7] - 2026-12-20
+
+This patch closes the known issues that 2.3.6 listed. Two limits of the combined status read and one of the launch lock remain and are listed under known issues.
 
 ### Fixed
 
@@ -1248,7 +1250,8 @@ Found by the release charters on this candidate. None loses data or blocks norma
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.6...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.3.7...develop
+[2.3.7]: https://github.com/juan294/summon/compare/v2.3.6...v2.3.7
 [2.3.6]: https://github.com/juan294/summon/compare/v2.3.5...v2.3.6
 [2.3.5]: https://github.com/juan294/summon/compare/v2.3.4...v2.3.5
 [2.3.4]: https://github.com/juan294/summon/compare/v2.3.3...v2.3.4
