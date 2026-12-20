@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.8] - 2026-12-20
+
+This patch fixes three of the five known issues that 2.3.7 listed, and four observations of its release charters. The status read after a sleep is narrower than before, and one limit of the combined status read remains. Both are listed under known issues.
+
 ### Fixed
 
 - When the trust database cannot be read, Summon now prints the trust database warning once for each command. Before, `summon doctor --verbose` and a dry run printed it twice, and `summon ports` printed it once for each project. The monitor prints it once for each launch that asks you to trust a `.summon` file.
@@ -26,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Development dependencies: vite 8.4.4, eslint 10.17.0, typescript-eslint 8.76.0 and @types/node 22.20.8.
 
 ### Known issues
+
+Both were present in 2.3.7, the second in a wider form. The states shown stay correct. Each is planned for a later release.
 
 - (S4) When the Rex server is slow to answer, the combined read can add about one second before Summon uses separate calls.
 - (S4) Narrower than in 2.3.7: a Mac can sleep in several short sleeps with brief wakes between them, and the kernel reports only the last one. When a Rex launch did not continue during those brief wakes, a `summon status` that runs before the launch continues can still read its launch lock as expired. It can record that launch as an earlier launch, or print the `rex kill` hint for its session. The launch then continues and publishes its own record. Do not close that session; run `summon status` again after the launch ends.
@@ -1275,7 +1281,8 @@ Found by the release charters on this candidate. None loses data or blocks norma
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.7...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.3.8...develop
+[2.3.8]: https://github.com/juan294/summon/compare/v2.3.7...v2.3.8
 [2.3.7]: https://github.com/juan294/summon/compare/v2.3.6...v2.3.7
 [2.3.6]: https://github.com/juan294/summon/compare/v2.3.5...v2.3.6
 [2.3.5]: https://github.com/juan294/summon/compare/v2.3.4...v2.3.5
