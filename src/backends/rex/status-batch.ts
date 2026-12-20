@@ -155,23 +155,35 @@ function distinctHistory(rows: readonly BatchTarget[]): string[] {
   return [...new Set(rows.flatMap(r => r.history ?? []))];
 }
 
+const historyOf = (row: BatchTarget): number => row.history?.length ?? 0;
+
 /**
- * A server's rows as reads of at most 64 sessions and 128 earlier roots each. One read takes them all, in the caller's
- * order, when they fit. Otherwise they go to the fewest reads that can hold them, dealt in turn with the most earlier
- * roots first, so the sessions and the roots spread evenly. A read still over its bound leaves its row with the most
- * earlier roots to the ordinary reader, and a read needs two sessions.
+ * A server's rows as reads of at most 64 sessions and 128 earlier roots each. A row with more earlier roots than one
+ * read holds is the ordinary reader's. One read takes the others, in the caller's order, when they fit. Otherwise they
+ * go to the fewest reads that can hold them, dealt in turn with the most earlier roots first, so the sessions and the
+ * roots spread evenly. A read still over its bound gives up its row with the most earlier roots, and a read needs two
+ * sessions: a row left over either way joins the first read that has room for it, and is the ordinary reader's when
+ * none has (review finding A3: it took the rows dealt beside it along).
  */
 function reads(rows: readonly BatchTarget[]): BatchTarget[][] {
-  const wanted = Math.max(Math.ceil(rows.length / MAX_ROWS), Math.ceil(distinctHistory(rows).length / MAX_QUERIES));
-  const count = Math.max(1, Math.min(wanted, Math.floor(rows.length / 2)));
+  const fitting = rows.filter(row => historyOf(row) <= MAX_QUERIES);
+  const wanted = Math.max(Math.ceil(fitting.length / MAX_ROWS), Math.ceil(distinctHistory(fitting).length / MAX_QUERIES));
+  const count = Math.max(1, Math.min(wanted, Math.floor(fitting.length / 2)));
   const groups: BatchTarget[][] = Array.from({ length: count }, () => []);
-  const dealt = count === 1 ? rows : [...rows].sort((x, y) => (y.history?.length ?? 0) - (x.history?.length ?? 0));
+  const dealt = count === 1 ? fitting : [...fitting].sort((x, y) => historyOf(y) - historyOf(x));
   dealt.forEach((row, i) => groups[i % count]!.push(row));
+  const left: BatchTarget[] = [];
   for (const group of groups) {
     while (distinctHistory(group).length > MAX_QUERIES) {
-      const most = Math.max(...group.map(r => r.history?.length ?? 0));
-      group.splice(group.findIndex(r => (r.history?.length ?? 0) === most), 1);
+      const most = Math.max(...group.map(historyOf));
+      left.push(...group.splice(group.findIndex(row => historyOf(row) === most), 1));
     }
+    if (group.length === 1) left.push(...group.splice(0));
+  }
+  for (const row of left) {
+    const home = groups.find(group => group.length < MAX_ROWS && distinctHistory([...group, row]).length <= MAX_QUERIES);
+    if (home) home.push(row);
+    else groups.push([row]);
   }
   return groups.filter(group => group.length >= 2);
 }

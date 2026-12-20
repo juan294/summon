@@ -285,6 +285,51 @@ describe("earlier root lookups", () => {
     expect([...result.keys()]).toEqual([b.sid, c.sid]);
   });
 
+  // Review finding A3: a project left to the ordinary read took the projects dealt beside it along.
+  it("keeps the other projects in one process when a project's earlier roots fit in none with them", () => {
+    const ids = (from: number, count: number) => Array.from({ length: count }, (_, i) => target(from + i).bid);
+    const d = target(6);
+    const sent: { rows: { sid: string; bid: string }[]; queries?: string[] }[] = [];
+    // Two projects over the bound each: the two without earlier launches still share a read.
+    const over = batchStatus(createRexCli(binary, server, answering(sent)), [{ ...a, history: ids(1000, 200) }, { ...b, history: ids(2000, 200) }, c, d]);
+    expect(sent).toEqual([{ rows: [c, d] }]);
+    expect([...over.keys()]).toEqual([c.sid, d.sid]);
+    // 128, 126, 1 and 1 earlier roots: the first project fits with no other, and the other three fill one read.
+    sent.length = 0;
+    const one = ids(3000, 1), other1 = ids(4000, 1);
+    const full = batchStatus(createRexCli(binary, server, answering(sent)), [{ ...a, history: ids(1000, 128) }, { ...b, history: ids(2000, 126) }, { ...c, history: one }, { ...d, history: other1 }]);
+    expect(sent.map((request) => [request.rows.map((row) => row.sid), request.queries])).toEqual([[[b.sid, d.sid, c.sid], [...ids(2000, 126), ...other1, ...one]]]);
+    expect([...full.keys()].sort()).toEqual([b.sid, c.sid, d.sid]);
+  });
+
+  it("keeps every read within its bounds on 100 random servers, and sends no session twice", () => {
+    // A fixed linear congruential sequence: the same servers on every run.
+    let seed = 20261220;
+    const random = (below: number) => { seed = (seed * 1664525 + 1013904223) % 4294967296; return Math.floor((seed / 4294967296) * below); };
+    for (let run = 0; run < 100; run++) {
+      const sizes = [0, 0, 0, 1, 3, 40, 70, 128, 129, 200];
+      const targets = Array.from({ length: 1 + random(150) }, (_, i) => {
+        const size = sizes[random(sizes.length)]!;
+        return { ...target(i + 1), ...(size ? { history: Array.from({ length: size }, (_, j) => target(100_000 + i * 1000 + j).bid) } : {}) };
+      });
+      const sent: { rows: { sid: string; bid: string }[]; queries?: string[] }[] = [];
+      const result = batchStatus(createRexCli(binary, server, answering(sent)), targets);
+      const sids = sent.flatMap((request) => request.rows.map((row) => row.sid));
+      expect(new Set(sids).size).toBe(sids.length);
+      expect([...result.keys()].sort()).toEqual([...sids].sort());
+      for (const request of sent) {
+        expect(request.rows.length).toBeGreaterThanOrEqual(2);
+        expect(request.rows.length).toBeLessThanOrEqual(64);
+        expect(request.queries?.length ?? 0).toBeLessThanOrEqual(128);
+        const history = new Set(request.rows.flatMap((row) => targets.find((t) => t.sid === row.sid)?.history ?? []));
+        expect(new Set(request.queries ?? [])).toEqual(history);
+      }
+      // A project without earlier launches is left out only when no other project fits a read.
+      const fitting = targets.filter((t) => (t.history?.length ?? 0) <= 128);
+      if (fitting.length >= 2) expect(targets.filter((t) => !t.history && !sids.includes(t.sid))).toEqual([]);
+    }
+  });
+
   it("sends at most 128 distinct canonical block queries, with no association data or duplicates on the wire", () => {
     const exec = vi.fn<RexExec>(() => "{}");
     const cli = createRexCli(binary, server, exec);
