@@ -73,7 +73,9 @@ function permissionRefusal(path: string, code: string | undefined): LaunchRefusa
  */
 function lockDecision(project: string, decision: LaunchDecision, dryRun: boolean): LaunchDecision {
   if (decision.kind !== "proceed") return decision;
-  const hold = launchLockHold(project);
+  // The forecast of a real run, which takes the lock over by its plain age (`withFileLockAsync`): the readers' rule
+  // for a lock that expired while the Mac slept does not apply, so the kernel is never asked here.
+  const hold = launchLockHold(project, () => undefined);
   if (hold.kind === "unreadable") return permissionRefusal(hold.path, hold.code) ?? decision;
   if (hold.kind === "held" && dryRun) note(`a real run waits for the launch of ${project} in progress, then switches to it or launches`);
   return decision;

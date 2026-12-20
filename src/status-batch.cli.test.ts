@@ -366,6 +366,25 @@ it("leaves only the project whose record holds a noncanonical root block to the 
   expect(states.has("alpha")).toBe(true);
 });
 
+// Review of 8d9804e: the combined read named an earlier launch by the record's project, the ordinary reader by the
+// project that owns the launch. Both readers print the same note for the same state.
+it("names an earlier launch of a name in another letter case as the ordinary reader does", ({ skip }) => {
+  const a = seed("alpha");
+  seed("bravo");
+  mkdirSync(join(dir, "alpha.launches"), { recursive: true });
+  if (!existsSync(join(dir, "ALPHA.launches"))) skip(); // a case-sensitive volume keeps them apart
+  const launchId = randomUUID();
+  const prefix = join(dir, "alpha.launches", launchId);
+  writeFileSync(prefix + ".json", JSON.stringify({ ...a, project: "ALPHA", directory: "/elsewhere/ALPHA", launchId,
+    startedAt: new Date(1700000000000).toISOString(), paneOrder: a.panes, blockLabels: { editor: "editor", shell: "shell" }, server: a.rex.server }));
+  writeFileSync(prefix + ".pane.editor", "\nblock:" + randomUUID() + "\n");
+  const note = "earlier launch " + launchId + " of ALPHA has a closed root block without a recorded session; summon clean --orphans names it";
+  const batched = readChild();
+  expect(batched.ops).toEqual(["do"]);
+  expect(batched.rows.find(row => row.project === "alpha")?.notices).toEqual([note]);
+  expect(readChild("legacy").rows.find(row => row.project === "alpha")?.notices).toEqual([note]);
+});
+
 it("leaves two projects with noncanonical selectors out, and uses no combined read for the one that remains", () => {
   const first = history(seed("alpha"), "block:" + "0".repeat(36));
   const second = history(seed("bravo"), "block:" + "1".repeat(36));

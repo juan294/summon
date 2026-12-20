@@ -181,7 +181,7 @@ function unverifiedNotice(unverified: string[]): string {
     : `${unverified.length} panes are unverified (${unverified.join(", ")})`;
 }
 
-/** Remove every file of a launch (manifest last; see `removeLaunchFileSet`); the caller holds the status lock. */
+/** Remove every file of a launch (the manifest before the root pane's file; see `removeLaunchFileSet`); the caller holds the status lock. */
 function removeManifestFiles(manifest: LaunchManifest): LaunchRemoval {
   return removeLaunchFileSet(launchArtifactFiles(manifest.project, manifest.launchId, manifest.paneOrder));
 }
@@ -441,6 +441,17 @@ export type Decision =
 
 type RemoveDecision = { kind: "remove"; manifest: Pick<LaunchManifest, "launchId" | "paneOrder">; restarted?: true };
 
+/**
+ * The project an earlier launch found in `project`'s launches directory belongs to, for every note about it and for the
+ * record that adopts it (both status readers use it): a name in another letter case shares this directory, and the name
+ * typed may only resemble it (charter apps-names, v2.3.7). A registration may have changed the spelling since; a name
+ * of another directory never takes the launch over. `directory` (the project's own, `ownDirectory` outside a launch)
+ * is asked only for a launch that spells the name otherwise.
+ */
+export function earlierLaunchOwner(project: string, launch: Pick<LaunchManifest, "project" | "directory">, directory: () => string | undefined): string {
+  return launch.project === project ? project : launchOwner(project, launch, directory());
+}
+
 /** `hold`: the launch lock was not free when PASS 1 read it, so a launch in progress may own this session (charter F1). */
 type AdoptDecision = { kind: "adopt"; manifest: LaunchManifest; record: WorkspaceStatus; sessionId: string; notRestarted?: string[]; previous?: RemoveDecision["manifest"]; hold?: BlockingHold } & PendingMinimize;
 
@@ -463,7 +474,8 @@ export type BlockingHold = Exclude<LaunchLockHold, { kind: "free" }>;
  * age of an expired lock in awake time (`awakeMsSince`, from the kernel's last sleep, asked only for a lock that reads
  * expired): within the bound, the owner had no time to renew and the lock is held. An owner that stays silent for the
  * bound in awake time is expired as before. This is the readers' rule only: a second launch still recovers the lock by
- * its plain age (`recoverStaleLock`), and the first launch then stops at its next renewal.
+ * its plain age (`recoverStaleLock`), and the first launch then stops at its next renewal. A caller that forecasts
+ * what a launch does (the dry run's wait note) passes a `lastSleep` that knows no sleep.
  */
 export function launchLockHold(project: string, lastSleep: () => SystemSleep | undefined = lastSystemSleep): LaunchLockHold {
   const path = `${launchLockFile(project, { readOnly: true })}.lock`;
@@ -688,10 +700,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
   const publishedSinceRead = (): boolean => (movedSinceRead ??= (recordOf(readRecordFile(project))?.launchId ?? null) !== gen);
   for (const manifest of manifests) {
     const id = manifest.launchId;
-    // The project the launch belongs to, in every note about it and in the record that adopts it: a name in another
-    // letter case shares this directory, and the name typed may only resemble it (charter apps-names, v2.3.7).
-    // A registration may have changed the spelling since; a name of another directory never takes the launch over.
-    const ownerName = manifest.project === project ? project : launchOwner(project, manifest, directoryOf());
+    const ownerName = earlierLaunchOwner(project, manifest, directoryOf);
     const rootName = manifest.paneOrder[0];
     const paths = launchArtifactPaths(project, id);
     const lookup: BlockSessionLookup = (blockId) => resolveBlockSession(deps.cliFor(manifest.server), blockId);

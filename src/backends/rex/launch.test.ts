@@ -616,6 +616,12 @@ function recordFor(launchId: string, overrides: Partial<RexWorkspaceStatus> = {}
   };
 }
 
+/** The session that `recordFor` records, and its live view: one window with the record's root block. */
+const RECORDED = "session:0000cccc-0000-0000-0000-000000000001";
+function recordedView(label = "[chapa]"): RexResult {
+  return ok("session-view", { ...viewJson([blockId(9)]), session_id: RECORDED, windows: [{ window_id: "window:0000cccc-0000-0000-0000-000000000002", label, layers: [{ layer_id: "l", kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks: [{ block_id: blockId(9) }] }] }] });
+}
+
 /** The same record with its Rex identity discarded (as the parser leaves an invalid one). */
 function unidentified(record: RexWorkspaceStatus): UnidentifiedRexWorkspaceStatus {
   const { rex: _rex, ...rest } = record;
@@ -838,11 +844,10 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
       expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
 
       // A --new-window launch beside a live record: no `rex kill` hint for the session it is starting (charter F1 of v2.3.5).
-      const recorded = "session:0000cccc-0000-0000-0000-000000000001";
-      withOwnedRecord("chapa", "replace", () => recordFor(ID2));
+        withOwnedRecord("chapa", "replace", () => recordFor(ID2));
       const both = fakeCli({
-        ls: () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }, { session_id: recorded, label: "chapa" }] }),
-        "session-view": (_argv, input) => (JSON.parse(input!).session_id === SESSION ? liveView([blockId(1)]) : ok("session-view", { ...viewJson([blockId(9)]), session_id: recorded, windows: [{ window_id: "window:0000cccc-0000-0000-0000-000000000002", label: "[chapa]", layers: [{ layer_id: "l", kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks: [{ block_id: blockId(9) }] }] }] })),
+        ls: () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }, { session_id: RECORDED, label: "chapa" }] }),
+        "session-view": (_argv, input) => (JSON.parse(input!).session_id === SESSION ? liveView([blockId(1)]) : recordedView()),
       });
       expect(adoptOrphans("chapa", depsFor({ [SERVER]: both }, { lastSleep }))).toEqual([]);
       expect(adoptOrphans("chapa", depsFor({ [SERVER]: both }))).toEqual([`extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex kill ${SESSION} closes it`]);
@@ -1175,12 +1180,11 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
   // launch after this read had listed its manifest. A removal takes the manifest before the root pane's file, so the
   // read found no root file and said that the launch never confirmed its session.
   describe("a launch that another command removes after its manifest was listed", () => {
-    const recorded = "session:0000cccc-0000-0000-0000-000000000001";
     /** A Rex server with the record's live session; `beforeAnswer` runs when the read asks for it, after it listed the manifests. */
     function serverWith(beforeAnswer: () => void) {
       return fakeCli({
-        "ls": () => { beforeAnswer(); return ok("ls", { sessions: [{ session_id: recorded, label: "chapa" }] }); },
-        "session-view": () => ok("session-view", { ...viewJson([blockId(9)]), session_id: recorded, windows: [{ window_id: "window:0000cccc-0000-0000-0000-000000000002", label: "[chapa]", layers: [{ layer_id: "l", kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks: [{ block_id: blockId(9) }] }] }] }),
+        "ls": () => { beforeAnswer(); return ok("ls", { sessions: [{ session_id: RECORDED, label: "chapa" }] }); },
+        "session-view": () => recordedView(),
       });
     }
     const removeEarlier = (): void => expect(removeLaunchFileSet(launchArtifactFiles("chapa", ID, manifestFor().paneOrder))).toEqual({ failures: [] });
@@ -1349,8 +1353,6 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
   // Charter apps-names (v2.3.7), an observation: a read for one name handles every launch in the directory it shares with
   // a name in another letter case, and named each of them as its own (`extra Rex session [App]` for a session of `app`).
   describe("a read names an earlier launch of a name in another letter case by its own project", () => {
-    const recorded = "session:0000cccc-0000-0000-0000-000000000001";
-    const recordedView = () => ok("session-view", { ...viewJson([blockId(9)]), session_id: recorded, windows: [{ window_id: "window:0000cccc-0000-0000-0000-000000000002", label: "[CHAPA]", layers: [{ layer_id: "l", kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks: [{ block_id: blockId(9) }] }] }] });
 
     it("an extra live session beside the live record of the name typed", ({ skip }) => {
       writeLaunchManifest(manifestFor(ID));
@@ -1358,8 +1360,8 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
       withOwnedRecord("CHAPA", "replace", () => recordFor(ID2, { project: "CHAPA", directory: "/elsewhere/CHAPA" }));
       writePane(ID, "editor", SESSION, blockId(1));
       const cli = fakeCli({
-        ls: () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }, { session_id: recorded, label: "CHAPA" }] }),
-        "session-view": (_argv, input) => (JSON.parse(input!).session_id === SESSION ? liveView([blockId(1)]) : recordedView()),
+        ls: () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }, { session_id: RECORDED, label: "CHAPA" }] }),
+        "session-view": (_argv, input) => (JSON.parse(input!).session_id === SESSION ? liveView([blockId(1)]) : recordedView("[CHAPA]")),
       });
       expect(adoptOrphans("CHAPA", depsFor({ [SERVER]: cli }))).toEqual([`extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex kill ${SESSION} closes it`]);
       expect(adoptOrphans("CHAPA", depsFor({ [SERVER]: cli }), { forLaunch: true })).toEqual([`extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex kill ${SESSION} closes it`]);
@@ -1392,7 +1394,7 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
       expect(adoptOrphans("chapa", depsFor({ [SERVER]: quiet }))).toEqual([`earlier launch ${ID} of chapa never confirmed its session; summon clean --orphans names it`]);
       // The record of the name typed is in the directory of that launch: a registration changed the spelling since.
       withOwnedRecord("CHAPA", "replace", () => recordFor(ID2, { project: "CHAPA" }));
-      const live = fakeCli({ ls: () => ok("ls", { sessions: [{ session_id: recorded, label: "CHAPA" }] }), "session-view": recordedView });
+      const live = fakeCli({ ls: () => ok("ls", { sessions: [{ session_id: RECORDED, label: "CHAPA" }] }), "session-view": () => recordedView("[CHAPA]") });
       expect(adoptOrphans("CHAPA", depsFor({ [SERVER]: live }))).toEqual([`earlier launch ${ID} of CHAPA never confirmed its session; summon clean --orphans names it`]);
     });
   });
