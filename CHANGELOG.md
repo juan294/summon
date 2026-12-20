@@ -9,14 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.3.6] - 2026-12-20
 
-This patch fixes every S3 known issue of 2.3.5, where Summon could act on the wrong Rex session, program or app.
+This patch fixes the S3 known issues of 2.3.5, where Summon could act on the wrong Rex session, program or app. One limit of the app fix remains and is listed under known issues.
 
 ### Fixed
 
 - `summon status` and its dashboard no longer suggest `rex kill` for the session of a `summon <project> --new-window` launch that is still starting. While another launch of the project holds its launch lock, Summon leaves out the note about an extra session, on a launch as well as in a status read. The first read after that launch names any session that is still extra. When the launch lock cannot be read, Summon names the unreadable lock instead of suggesting `rex kill`.
 - `summon clean --orphans <project>` no longer says that there were no earlier launches right after it removed or adopted one. It now says that none is left to review.
 - Restarting a restored Rex workspace no longer types the restart line into a program that you started in the root pane while Summon was checking the other panes. Summon reads the root pane again just before it types. If a program runs there, the restart stops, names the program and leaves the workspace as it was. A program that starts in the instant between that check and the line can still receive it.
-- With several Rex apps connected, Summon now shows the workspace in the next app when the one that connected last refuses, for example because Remote Control is off there. The note names the app it used and the reason the first one refused. This applies to a launch, a switch, `summon open`, `summon focus` and the dashboard.
+- With several Rex apps connected, Summon now shows the workspace in the next app when the one that connected last refuses, for example because Remote Control is off there. The note names the app it used and the reason the first one refused. This applies to a launch, a switch, `summon open`, `summon focus` and the dashboard. When you run Summon inside Rex, it tries only the apps attached to that session.
 - `summon focus`, `inspect`, `title` and `clean` no longer act on another project's workspace when two registered names differ only in letter case and point to different directories. On a case-insensitive disk such names share one workspace record. Summon now exits with code 2 and names both directories.
 
 ### Known issues
@@ -33,6 +33,7 @@ Unless marked as new, these were present in 2.3.5 and stay open. Each is planned
 - (S4) If a launch of `app` was never recorded and you run `summon` in an unregistered directory named `App` on a case-insensitive disk, the launch refuses but records that workspace as `App`. `summon status` can then show `app` as stopped. `summon open app` still works. Register the second directory under a name that differs by more than letter case.
 - (S4) When two names that differ only in letter case both have unrecorded launches, `summon clean --orphans` for one name can also record or review the launches of the other. A recorded launch keeps its own project name.
 - (S4) The note `adopted earlier launch <id> of <project>` can name the project you typed instead of the one that owns the launch, when the two names differ only in letter case. The record is correct.
+- (S4) When you run Summon inside Rex and the only app attached to that session refuses, Summon does not try or name another connected app. `summon open` and `summon focus` then exit 2. The workspace still runs. Turn on Remote Control in the attached app's settings (under General), or run the command from a terminal outside Rex.
 
 ## [2.3.5] - 2026-12-19
 
