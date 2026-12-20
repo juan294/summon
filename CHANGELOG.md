@@ -11,14 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - When the trust database cannot be read, Summon now prints the trust database warning once for each command. Before, `summon doctor --verbose` and a dry run printed it twice, and `summon ports` printed it once for each project. The monitor prints it once for each launch that asks you to trust a `.summon` file.
 - A `summon status` or a launch that runs at the same moment as a command that removes an earlier launch (`summon clean --orphans`, another status read) no longer prints that this launch never confirmed its session. `summon clean --orphans` no longer prints it either when another command removes the launch during its review: it prints `another command removed it during the review; nothing left to do.`
-- After the Mac sleeps for more than five minutes during a Rex launch, a `summon status` that runs before the launch continues now reads the launch lock as held, as it does for any launch in progress. It no longer prints that the launch never confirmed its session, or the `rex kill` hint for the session that the launch is starting. To do this, Summon reads the last sleep and wake times from the macOS kernel, and only when a launch lock reads expired. A second `summon <project>` in that moment still takes over the launch lock, as before.
-- On a case-insensitive disk, every note about an earlier launch now names the project that owns the launch. Before, a read for `App` printed `extra Rex session [App]` and `earlier launch <id> of App` for a launch of `app`.
+- After one sleep of the Mac of more than five minutes during a Rex launch, a `summon status` that runs before the launch continues now reads the launch lock as held, as it does for any launch in progress. It no longer prints that the launch never confirmed its session, or the `rex kill` hint for the session that the launch is starting. To do this, Summon reads the last sleep and wake times from the macOS kernel, and only when a launch lock reads expired. A second `summon <project>` in that moment still takes over the launch lock, as before. The kernel reports only its last sleep: see the known issues.
+- On a case-insensitive disk, a note that names the project of an earlier launch now names the project that owns the launch. Before, a read for `App` printed `extra Rex session [App]` and `earlier launch <id> of App` for a launch of `app`.
 - `summon doctor --verbose` no longer counts an entry of the trust database whose value is an empty string as a trusted project.
 - When `summon add` or `summon remove` cannot get the lock of the projects file, the message now says `projects lock`. Before, it said `config lock`.
 
 ### Changed
 
-- When a record or a launch file holds a block ID in an unexpected form, only that project now uses separate Rex calls. The other workspaces on that Rex server stay in the combined read. Before, every workspace on that server used separate calls.
+- When a record or a launch file holds a block ID in an unexpected form, only that project now uses separate Rex calls. The other workspaces on that Rex server stay in the combined read when two or more of them remain. Before, every workspace on that server used separate calls.
 
 ### Internal
 
@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Known issues
 
 - (S4) When the Rex server is slow to answer, the combined read can add about one second before Summon uses separate calls.
+- (S4) Narrower than in 2.3.7: a Mac can sleep in several short sleeps with brief wakes between them, and the kernel reports only the last one. When a Rex launch did not continue during those brief wakes, a `summon status` that runs before the launch continues can still read its launch lock as expired. It can record that launch as an earlier launch, or print the `rex kill` hint for its session. The launch then continues and publishes its own record. Do not close that session; run `summon status` again after the launch ends.
 
 ## [2.3.7] - 2026-12-20
 

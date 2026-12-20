@@ -844,7 +844,7 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
       expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
 
       // A --new-window launch beside a live record: no `rex kill` hint for the session it is starting (charter F1 of v2.3.5).
-        withOwnedRecord("chapa", "replace", () => recordFor(ID2));
+      withOwnedRecord("chapa", "replace", () => recordFor(ID2));
       const both = fakeCli({
         ls: () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }, { session_id: RECORDED, label: "chapa" }] }),
         "session-view": (_argv, input) => (JSON.parse(input!).session_id === SESSION ? liveView([blockId(1)]) : recordedView()),
