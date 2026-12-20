@@ -1,7 +1,7 @@
 import type { CommandContext } from "./types.js";
 import { resolveRecordStatus } from "../status.js";
-import { readRecordFile, unreadableRecordMessage } from "../status-record.js";
-import type { RecordFile } from "../status-record.js";
+import { namesakeConflict, readRecordFile, unreadableRecordMessage } from "../status-record.js";
+import type { WorkspaceStatus } from "../status-record.js";
 import { focusRecorded, noRecordMessage } from "../workspace-focus.js";
 import { validateTitleText } from "../ui/sanitize.js";
 import { projectArgOrExit } from "../validation.js";
@@ -14,17 +14,21 @@ import { printProjectSuggestions } from "../cli/resolve-target.js";
 const projectArg = projectArgOrExit;
 
 /**
- * AR-M2: nothing is recorded, so no backend is chosen: one neutral line (never launched, or an unverified launch), the
- * closest registered names, exit 2. BE-L1: a record file that does not parse is the `unknown` row a status read lists,
- * with its fix, and no suggestions (the name is Summon's own).
+ * The record a command acts on, or exit 2 with one line. AR-M2: nothing is recorded, so no backend is chosen (never
+ * launched, or an unverified launch), then the closest registered names. BE-L1: a record file that does not parse is
+ * the `unknown` row a status read lists, with its fix, and no suggestions (the name is Summon's own). A record of
+ * another project whose name differs only in letter case is refused (`namesakeConflict`).
  */
-function exitWithoutRecord(project: string, file: RecordFile, json = false): never {
+function requireRecord(project: string, json = false): WorkspaceStatus {
+  const file = readRecordFile(project);
+  const conflict = file.kind === "record" ? namesakeConflict(project, file.record) : undefined;
+  if (file.kind === "record" && !conflict) return file.record;
   const unreadable = unreadableRecordMessage(project, file);
-  const reason = unreadable ?? noRecordMessage(project);
+  const reason = conflict ?? unreadable ?? noRecordMessage(project);
   // `inspect --json` keeps its no-record shape (no panes); the state is the one a status read gives.
   if (json) console.log(JSON.stringify({ project, state: unreadable ? "unknown" : "stopped", availability: "unavailable", reason, panes: [] }, null, 2));
   else fail(reason);
-  if (!unreadable) printProjectSuggestions(project);
+  if (file.kind === "absent") printProjectSuggestions(project);
   process.exit(2);
 }
 
@@ -32,10 +36,9 @@ export async function handleFocusCommand({
   args,
 }: CommandContext): Promise<void> {
   const project = projectArg(args, 2, "Usage: summon focus <project> [pane]");
-  // UX-M3: a name Summon has never launched may be a typo of a registered project (exitWithoutRecord suggests names).
-  const file = readRecordFile(project);
-  if (file.kind !== "record") exitWithoutRecord(project, file);
-  const result = focusRecorded(file.record.project, file.record, args[1]);
+  // UX-M3: a name Summon has never launched may be a typo of a registered project (requireRecord suggests names).
+  const record = requireRecord(project);
+  const result = focusRecorded(record.project, record, args[1]);
   if (result.kind !== "focused") {
     fail(result.reason);
     process.exit(2);
@@ -53,10 +56,9 @@ export async function handleInspectCommand({
     1,
     "Usage: summon inspect <project> [--json]",
   );
-  const file = readRecordFile(project);
-  if (file.kind !== "record") exitWithoutRecord(project, file, values.json === true);
-  const status = resolveRecordStatus(file.record.project, file.record);
-  workspaceBackendFor(status.backend).inspect(file.record.project, status, values.json === true);
+  const record = requireRecord(project, values.json === true);
+  const status = resolveRecordStatus(record.project, record);
+  workspaceBackendFor(status.backend).inspect(record.project, status, values.json === true);
 }
 
 export async function handleTitleCommand({
@@ -81,10 +83,9 @@ export async function handleTitleCommand({
         ? { kind: "reset" as const }
         : { kind: "read" as const };
   const scope = args[1] === undefined ? "tab" : "pane";
-  const file = readRecordFile(project);
-  if (file.kind !== "record") exitWithoutRecord(project, file);
-  const status = resolveRecordStatus(file.record.project, file.record);
-  const result = workspaceBackendFor(status.backend).title(file.record.project, status, scope, operation, args[1]);
+  const record = requireRecord(project);
+  const status = resolveRecordStatus(record.project, record);
+  const result = workspaceBackendFor(status.backend).title(record.project, status, scope, operation, args[1]);
   if (result.kind !== "title") {
     fail(result.reason);
     process.exit(2);

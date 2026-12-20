@@ -622,6 +622,37 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     } finally { output.mockRestore(); }
   });
 
+  it("refuses a registered name that differs only in letter case from the recorded project of another directory (known issue S3)", async ({ skip }) => {
+    seedRex();
+    if (!existsSync(join(STATUS_DIR, "DEMO.json"))) skip();
+    const calls = rexExec();
+    const registry = join(STATUS_DIR, "..", "projects");
+    const before = existsSync(registry) ? readFileSync(registry, "utf8") : undefined;
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    const reason = `Workspace [demo] belongs to ${base.directory}. Register /elsewhere/DEMO under a different name with 'summon add <name> <path>'.`;
+    try {
+      writeFileSync(registry, `demo=${base.directory}\nDEMO=/elsewhere/DEMO\n`);
+      for (const run of [() => handleFocusCommand(context(["DEMO"])), () => handleInspectCommand(context(["DEMO"])), () => handleTitleCommand(context(["DEMO"], { set: "x" }))]) {
+        errSpy.mockClear();
+        await expect(run()).rejects.toThrow("exit:2");
+        expect(errSpy.mock.calls.map((c) => String(c[0]))).toEqual([`summon: error: ${reason}\n`]);
+      }
+      await expect(handleInspectCommand(context(["DEMO"], { json: true }))).rejects.toThrow("exit:2");
+      expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toEqual({ project: "DEMO", state: "stopped", availability: "unavailable", reason, panes: [] });
+      expect(calls).toEqual([]);
+      // The same directory under both spellings is one project: its workspace is focused.
+      writeFileSync(registry, `demo=${base.directory}\nDEMO=${base.directory}\n`);
+      await handleFocusCommand(context(["DEMO"]));
+      expect(calls.some((args) => args.includes("session.select"))).toBe(true);
+    } finally {
+      errSpy.mockRestore();
+      output.mockRestore();
+      if (before === undefined) rmSync(registry, { force: true });
+      else writeFileSync(registry, before);
+    }
+  });
+
   it("focus targets the root block of an active session, then selects it in the app", async () => {
     seedRex();
     const calls = rexExec();

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `summon clean --orphans <project>` no longer says that there were no earlier launches right after it removed or adopted one. It now says that none is left to review.
 - Restarting a restored Rex workspace no longer types the restart line into a program that you started in the root pane while Summon was checking the other panes. Summon reads the root pane again just before it types. If a program runs there, the restart stops, names the program and leaves the workspace as it was. A program that starts in the instant between that check and the line can still receive it.
 - With several Rex apps connected, Summon now shows the workspace in the next app when the one that connected last refuses, for example because Remote Control is off there. The note names the app it used and the reason the first one refused. This applies to a launch, a switch, `summon open`, `summon focus` and the dashboard.
+- `summon focus`, `inspect`, `title` and `clean` no longer act on another project's workspace when two registered names differ only in letter case and point to different directories. On a case-insensitive disk such names share one workspace record. Summon now exits with code 2 and names both directories.
 
 ## [2.3.5] - 2026-12-19
 

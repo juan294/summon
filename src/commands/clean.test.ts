@@ -132,6 +132,25 @@ describe("summon clean <project> (plan P17)", () => {
     }
   });
 
+  it.each([{}, { orphans: true }])("refuses a registered name that differs only in letter case from the recorded project of another directory, %j (known issue S3)", async (values) => {
+    writeStatus(record());
+    if (!existsSync(join(TEST_STATUS_DIR, "CHAPA.json"))) return; // a case-sensitive volume keeps two records
+    writeLaunchManifest(manifest(GEN2));
+    writePane(GEN2, SESSION2);
+    server({ [SESSION]: [], [SESSION2]: [] });
+    const configDir = join(tmpdir(), `summon-clean-config-${process.pid}`);
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, "projects"), "chapa=/tmp/chapa\nCHAPA=/elsewhere/CHAPA\n");
+    try {
+      await expect(handleCleanCommand(context(["CHAPA"], values))).rejects.toThrow("exit:2");
+      expect(stderr()).toBe("summon: error: Workspace [chapa] belongs to /tmp/chapa. Register /elsewhere/CHAPA under a different name with 'summon add <name> <path>'.\n");
+      expect(rex.calls).toEqual([]);
+      expect(existsSync(paths(GEN2).manifest)).toBe(true);
+    } finally {
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
+
   // U3-F follow-up: an unreadable record is not "no workspace record": the refusal names the fix, as focus does.
   it("refuses an unreadable record with the replace hint, suggests nothing, probes nothing and keeps the file (exit 2)", async () => {
     const configDir = join(tmpdir(), `summon-clean-config-${process.pid}`);
