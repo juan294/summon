@@ -384,6 +384,60 @@ describe("asynchronous transaction lock (BE-L1)", () => {
     }
   });
 
+  // Review finding A1: the renewal lands after a recovery read the token's time and before it removes the token. The
+  // owner's own clock no longer refuses that renewal, so the recovery must see it, or two owners run at once.
+  it("a renewal that lands while another process recovers the expired lock keeps it, and no second owner enters", async () => {
+    const file = join(fixture(), "project.launch");
+    const directory = `${file}.lock`;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      await expect(withFileLockAsync(file, async (refresh) => {
+        const [token] = readdirSync(directory);
+        clock.mockReturnValue(now + STALE_LOCK_MS + 60_000);
+        // The PID probe runs between the read of the token's time and the removal: the owner renews there.
+        const probe = vi.spyOn(process, "kill").mockImplementationOnce(() => { refresh(); return true; });
+        const recovery = recoverStaleLock(directory);
+        probe.mockRestore();
+        expect(recovery).toMatchObject({ state: { kind: "live", pid: process.pid, token }, removed: false });
+        expect(readdirSync(directory)).toEqual([token]);
+        refresh();
+        await expect(withFileLockAsync(file, async () => "second", { ...options, timeoutMs: 30 })).rejects.toThrow("timed out waiting for the launch lock");
+        refresh();
+        return "kept";
+      }, options)).resolves.toBe("kept");
+      expect(existsSync(directory)).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("an owner cannot renew a token that a recovery has taken, and a recovery that stopped there is recovered in turn", async () => {
+    const file = join(fixture(), "project.launch");
+    const directory = `${file}.lock`;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      await expect(withFileLockAsync(file, async (refresh) => {
+        const [token] = readdirSync(directory);
+        clock.mockReturnValue(now + STALE_LOCK_MS + 60_000);
+        // The recovery dies after it took the token: the lock holds one token, under the name of the recovery.
+        hooks.unlinkSync = () => { throw Object.assign(new Error("killed here"), { code: "EIO" }); };
+        expect(() => recoverStaleLock(directory)).toThrow("killed here");
+        delete hooks.unlinkSync;
+        const left = readdirSync(directory);
+        expect(left).toHaveLength(1);
+        expect(left[0]).not.toBe(token);
+        expect(inspectLock(directory)).toMatchObject({ kind: "expired", pid: process.pid, token: left[0] });
+        expect(() => refresh()).toThrow("expired during the operation");
+        expect(recoverStaleLock(directory)).toMatchObject({ state: { kind: "expired" }, removed: true });
+      }, options)).resolves.toBeUndefined();
+      expect(existsSync(directory)).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   // Known issue S4 since v2.3.3 (R1): a waiter gave up at a fixed time, also when the owner was still making progress.
   it("a waiter does not give up while the owner renews its token, and gives up after timeoutMs without a renewal", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });

@@ -450,7 +450,10 @@ export type BlockingHold = Exclude<LaunchLockHold, { kind: "free" }>;
 /**
  * BE-M1: a launch of the project holds its launch lock from the manifest write to the record's publication, so while
  * the lock is live no earlier launch is removed as gone. An expired or dead lock allows the removal; a lock that cannot
- * be read counts as live (the next read decides), and is named as unreadable (R2 K5).
+ * be read counts as live (the next read decides), and is named as unreadable (R2 K5). An owner that was suspended past
+ * the bound (the Mac slept) can resume and keep an expired lock that nobody recovered (file-lock.ts). What a reader did
+ * meanwhile stands: it removes only the files of a session that is gone, and the resumed launch publishes its own
+ * record over one that a reader adopted for it.
  */
 export function launchLockHold(project: string): LaunchLockHold {
   const path = `${launchLockFile(project, { readOnly: true })}.lock`;
