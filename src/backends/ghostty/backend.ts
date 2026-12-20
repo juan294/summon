@@ -13,7 +13,7 @@ import { commandExecutable } from "../../command-spec.js";
 import { COMMAND_FAILURE_REASONS, checkCommand } from "../../command-install.js";
 import { getErrorMessage, ACCESSIBILITY_SETTINGS_PATH, QUICK_PROCESS_LIMITS, SUMMON_WORKSPACE_ENV, unlessTerminalGone } from "../../utils.js";
 import { escapeAppleScript } from "../../shell-escape.js";
-import { fitProgressLabel, isStaticLaunchSpinner, transientLine } from "../../ui/progress.js";
+import { isStaticLaunchSpinner, staticProgressLine, transientLine } from "../../ui/progress.js";
 import { fail, err, warn } from "../../ui/output.js";
 import { TabOpenError } from "../../errors.js";
 import { ghosttyRootSetup, launchArtifactPaths, removeRootSetup, resolveLoginShell, writeRootSetup } from "../../launch-identity.js";
@@ -45,11 +45,12 @@ function prepareLaunch(layout: PlannedLayout, ctx: BackendLaunchContext, starshi
  */
 export async function withLaunchSpinner(label: string, fn: () => Promise<void>): Promise<void> {
   // FE-M5/UX-M6: keep stderr progress so pipelines are not polluted
-  const stderrLabel = process.stderr.isTTY ? fitProgressLabel(label, process.stderr.columns || 80) : label;
+  const stderrLabel = staticProgressLine(label, process.stderr);
   if (stderrLabel) process.stderr.write(`${stderrLabel}\n`);
   if (isStaticLaunchSpinner()) {
-    // Static mode: one labelled line to stdout (matches session.ts spinner convention)
-    process.stdout.write(`${label}\n`);
+    // Static mode: one labelled line to stdout (matches session.ts spinner convention), cut to a terminal's width.
+    const line = staticProgressLine(label);
+    if (line) process.stdout.write(`${line}\n`);
     return fn();
   }
   // Initial spinner frame on stdout for an interactive TTY, cleared afterwards

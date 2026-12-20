@@ -187,6 +187,26 @@ describe("progress output in narrow terminals and around warnings", () => {
     expect(Math.max(...frameWidths())).toBeLessThan(30);
   });
 
+  // Known issue S4 since v2.3.3: with NO_COLOR the line does not animate, and it was written whole.
+  it("cuts the static line to the terminal width, so a long label cannot wrap with NO_COLOR", async () => {
+    vi.stubEnv("NO_COLOR", "1");
+    vi.stubEnv("FORCE_COLOR", undefined);
+    Object.defineProperty(process.stdout, "columns", { configurable: true, value: 30 });
+    await spinWhile("[1/2] Summoning summon-rel-20261210b-6...", async () => {});
+    expect(writes).toEqual([{ stream: "out", text: "[1/2] Summoning summon-rel…\n" }]);
+    expect(getDisplayWidth("[1/2] Summoning summon-rel…")).toBeLessThan(30);
+  });
+
+  it("writes the static line whole when it fits, and whole to a pipe whatever its length", async () => {
+    vi.stubEnv("NO_COLOR", "1");
+    vi.stubEnv("FORCE_COLOR", undefined);
+    Object.defineProperty(process.stdout, "columns", { configurable: true, value: 30 });
+    await spinWhile("[1/2] Summoning api...", async () => {});
+    Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: false });
+    await spinWhile("[1/2] Summoning summon-rel-20261210b-6...", async () => {});
+    expect(writes).toEqual([{ stream: "out", text: "[1/2] Summoning api...\n" }, { stream: "out", text: "[1/2] Summoning summon-rel-20261210b-6...\n" }]);
+  });
+
   it("draws nothing in a terminal too narrow for the glyph and one character (N4)", async () => {
     Object.defineProperty(process.stdout, "columns", { configurable: true, value: 3 });
     await spinWhile("Working", async () => {

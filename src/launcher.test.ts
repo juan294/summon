@@ -3907,6 +3907,32 @@ describe("UX-L2 (#519): single-launch spinner", () => {
     }
   });
 
+  it("withLaunchSpinner: static mode in a narrow terminal cuts the stdout label to its width (known issue S4 since v2.3.3)", async () => {
+    const origIsTTY = process.stdout.isTTY;
+    const origColumns = Object.getOwnPropertyDescriptor(process.stdout, "columns");
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+    Object.defineProperty(process.stdout, "columns", { value: 30, configurable: true });
+    vi.stubEnv("NO_COLOR", "1");
+    vi.stubEnv("FORCE_COLOR", undefined);
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      await withLaunchSpinner("Summoning ghostty-path-project-with-a-long-name…", async () => {});
+      expect(stdoutSpy.mock.calls.map((c) => String(c[0]))).toEqual(["Summoning ghostty-path-pro…\n"]);
+      // A label that fits is written whole.
+      stdoutSpy.mockClear();
+      await withLaunchSpinner("Summoning api…", async () => {});
+      expect(stdoutSpy.mock.calls.map((c) => String(c[0]))).toEqual(["Summoning api…\n"]);
+    } finally {
+      Object.defineProperty(process.stdout, "isTTY", { value: origIsTTY, configurable: true });
+      if (origColumns) Object.defineProperty(process.stdout, "columns", origColumns);
+      else Reflect.deleteProperty(process.stdout, "columns");
+      vi.unstubAllEnvs();
+      stderrSpy.mockRestore();
+      stdoutSpy.mockRestore();
+    }
+  });
+
   it("withLaunchSpinner: TTY mode — writes spinner frame to stdout and clears after", async () => {
     const origIsTTY = process.stdout.isTTY;
     const origForceColor = process.env.FORCE_COLOR;

@@ -16,6 +16,15 @@ export function fitProgressLabel(label: string, width: number): string {
 }
 
 /**
+ * The progress line where nothing animates (`isStaticLaunchSpinner`): whole for a pipe or a file, and cut to the width
+ * of a terminal, so a long label cannot wrap there (known issue S4 since v2.3.3: with NO_COLOR it was written whole).
+ * Empty when the terminal is too narrow for one character of it.
+ */
+export function staticProgressLine(label: string, stream: Pick<NodeJS.WriteStream, "isTTY" | "columns"> = process.stdout): string {
+  return stream.isTTY ? fitProgressLabel(label, stream.columns || 80) : label;
+}
+
+/**
  * N4: a frame wider than the terminal wraps, and "\r" with "\x1b[K" erase only its last row, so the rows above stay.
  * The label is cut to the width at each draw (it follows a resize): the glyph and its space take 2 columns, and the
  * last column stays free so the cursor never wraps.
@@ -58,7 +67,8 @@ export function holdProgress(): () => void {
 /** Animate the session's current project until its launch settles. */
 export async function spinWhile<T>(label: string, fn: () => Promise<T>): Promise<T> {
   if (isStaticLaunchSpinner()) {
-    process.stdout.write(`${label}\n`);
+    const line = staticProgressLine(label);
+    if (line) process.stdout.write(`${line}\n`);
     return fn();
   }
   if (activeSpinner) return fn();
