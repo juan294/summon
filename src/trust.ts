@@ -114,7 +114,8 @@ function loadTrustDb(): Record<string, string> {
     const parsed: unknown = JSON.parse(raw);
     if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
       // BE-L3: only string values are hashes; any other entry is dropped (never trusted, and not kept on the next save).
-      return trustDbRead(Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string")));
+      // An empty string holds no hash either (charter locks-reads O7 of v2.3.7: it was counted as a trusted project).
+      return trustDbRead(Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== "")));
     }
     // Wrong shape (e.g. an array) — warn and return empty
     return trustDbRead({}, `trust database at ${TRUST_FILE} has unexpected shape; treating as empty.`);
