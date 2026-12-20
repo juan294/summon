@@ -16,10 +16,10 @@ import type { RexResult } from "./types.js";
 
 // The Mac's last sleep is the kernel's to say: the tests give it (none, unless a test sets one), and never ask this Mac.
 const kernelSleep = vi.hoisted(() => ({ last: undefined as { sleptAt: number; wokeAt: number } | undefined }));
-vi.mock("../../system-sleep.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../system-sleep.js")>()),
-  lastSystemSleep: () => kernelSleep.last,
-}));
+vi.mock("../../system-sleep.js", async (importOriginal) => {
+  const actual = (await importOriginal()) as typeof import("../../system-sleep.js");
+  return { ...actual, lastSystemSleep: () => kernelSleep.last };
+});
 
 // Status records, launch files and the launch lock live in a private home (beforeLaunch reads and writes them).
 const tmpHome = vi.hoisted(() => `${process.env["TMPDIR"] ?? "/tmp"}/summon-rex-backend-${process.pid}-${Date.now()}`);
