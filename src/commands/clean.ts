@@ -53,7 +53,7 @@ async function cleanOrphans(project: string): Promise<void> {
   const gen = readStatusRecord(project)?.launchId ?? null;
   let reported = 0;
   for (const backend of backends) reported += backend.reviewLaunches?.(project, gen) ?? 0;
-  if (reported === 0) out(`No earlier launches of [${project}] to review.`);
+  if (reported === 0) out(`No earlier launches of [${project}] left to review.`);
 }
 
 export async function handleCleanCommand({ args, values }: CommandContext): Promise<void> {

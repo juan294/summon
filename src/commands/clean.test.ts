@@ -398,6 +398,8 @@ describe("summon clean --orphans <project>", () => {
     errs.length = 0;
     await handleCleanCommand(context(["chapa"], { orphans: true }));
     expect(stderr()).toContain(`removed the files of earlier launch ${GEN2} (its Rex session is gone)`);
+    // Charter F2 (v2.3.5): the line after a removal must not deny that there was an earlier launch.
+    expect(stdout()).toBe("No earlier launches of [chapa] left to review.\n");
     expect(existsSync(paths(GEN2).manifest)).toBe(false);
     expect(existsSync(paths(GEN2).pane("editor").file)).toBe(false);
   });
@@ -416,7 +418,7 @@ describe("summon clean --orphans <project>", () => {
     }
     expect(stderr()).toContain(`the file is inert and no review will find it. Remove it with:\n  rm -f '${token}'\n`);
     expect(stderr()).not.toContain("clean --orphans");
-    expect(stdout()).toContain("No earlier launches of [chapa] to review.");
+    expect(stdout()).toContain("No earlier launches of [chapa] left to review.");
     expect(existsSync(paths(GEN2).manifest)).toBe(false);
   });
 
@@ -479,7 +481,7 @@ describe("summon clean --orphans <project>", () => {
     writeStatus(record());
     server({ [SESSION]: [BLOCK] });
     await handleCleanCommand(context(["chapa"], { orphans: true }));
-    expect(stdout()).toContain("No earlier launches of [chapa] to review.");
+    expect(stdout()).toContain("No earlier launches of [chapa] left to review.");
     expect(readFileSync(join(TEST_STATUS_DIR, "chapa.json"), "utf-8")).toContain(GEN);
   });
 });

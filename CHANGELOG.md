@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `summon status` and its dashboard no longer suggest `rex kill` for the session of a `summon <project> --new-window` launch that is still starting. While another launch of the project holds its launch lock, Summon leaves out the note about an extra session, on a launch as well as in a status read. The first read after that launch names any session that is still extra. When the launch lock cannot be read, Summon names the unreadable lock instead of suggesting `rex kill`.
+- `summon clean --orphans <project>` no longer says that there were no earlier launches right after it removed or adopted one. It now says that none is left to review.
 
 ## [2.3.5] - 2026-12-19
 
