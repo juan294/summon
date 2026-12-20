@@ -702,6 +702,23 @@ describe("doctor live ports (plan 2026-11-19-rex-live-ports)", () => {
     expect(output()).toMatch(/No port conflicts \(1 projects checked\)/);
   });
 
+  // Charter finding locks-reads F1 (v2.3.7): the port check and the verbose count each read the trust database, and
+  // each read printed its warning.
+  it("prints the trust warning once when the trust database cannot be read, and counts no trusted project", async () => {
+    const project = join(home, "proj-trust");
+    mkdirSync(project, { recursive: true });
+    writeFileSync(join(project, ".summon"), "editor=vim\n");
+    writeFileSync(join(home, ".config/summon/projects"), `proj-trust=${project}\n`);
+    writeFileSync(join(home, ".config/summon/trust.json"), "not-valid-json{{{");
+    resetConfigCache();
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    await handleDoctorCommand(context({ verbose: true }));
+    const warnings = stderr.mock.calls.map((call) => String(call[0])).filter((text) => text.includes("trust database"));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(`could not read trust database at ${join(home, ".config/summon/trust.json")}`);
+    expect(output()).toContain("Trusted projects: 0 projects");
+  });
+
   it("the doctor run prints the live-ports section after the port conflicts and keeps the check count", async () => {
     await handleDoctorCommand(context());
     const text = output();
