@@ -1217,9 +1217,9 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
   });
 
   // Known issues S4 of v2.3.6: an unregistered directory took the launch over, and the note named the typed project.
-  it("a launch from an unregistered directory records an earlier launch of a name in another letter case under its own name, and says so", () => {
+  it("a launch from an unregistered directory records an earlier launch of a name in another letter case under its own name, and says so", ({ skip }) => {
     writeLaunchManifest(manifestFor(ID));
-    if (!existsSync(join(STATUS_DIR, "CHAPA.launches"))) return; // a case-sensitive volume keeps them apart
+    if (!existsSync(join(STATUS_DIR, "CHAPA.launches"))) skip(); // a case-sensitive volume keeps them apart
     writePane(ID, "editor", SESSION, blockId(1));
     const cli = fakeCli({ ls: () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] }), "session-view": () => liveView([blockId(1)]) });
     const { notices } = adoptOrphansForLaunch("CHAPA", depsFor({ [SERVER]: cli }), "/elsewhere/CHAPA");
@@ -1227,9 +1227,9 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     expect(notices.map((n) => n.text)).toContain(`adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`);
   });
 
-  it("a launch from the directory of an earlier launch takes it over under the spelling typed now", () => {
+  it("a launch from the directory of an earlier launch takes it over under the spelling typed now", ({ skip }) => {
     writeLaunchManifest(manifestFor(ID));
-    if (!existsSync(join(STATUS_DIR, "CHAPA.launches"))) return;
+    if (!existsSync(join(STATUS_DIR, "CHAPA.launches"))) skip();
     writePane(ID, "editor", SESSION, blockId(1));
     const cli = fakeCli({ ls: () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] }), "session-view": () => liveView([blockId(1)]) });
     const { notices } = adoptOrphansForLaunch("CHAPA", depsFor({ [SERVER]: cli }), "/Users/me/code/chapa");

@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
 import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
 import type { LaunchArtifactPaths, LaunchFileSet, LaunchManifest } from "../../launch-identity.js";
-import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, ownDirectory, ownLaunches, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
+import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, ownDirectory, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import { deliverPendingSignals, inspectLock } from "../../file-lock.js";
-import type { ConditionalRecordExpectation, LaunchRemoval, OwnedLaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
+import type { ConditionalRecordExpectation, LaunchOwnership, LaunchRemoval, OwnedLaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
 import type { RecordFile, RexWorkspaceStatus, WorkspaceState, WorkspaceStatus } from "../../status-record.js";
 import { err, note } from "../../ui/output.js";
 import { sameProjectDirectory, workspaceDirectoryConflict } from "../../project-directory.js";
@@ -552,7 +552,7 @@ function extraSessionNotice(project: string, sessionId: string, launchId: string
  * F12), and the note about a record from an older Summon, which the launch replaces (D2). Any other extra session is
  * still reported, and status always says both.
  */
-export function adoptOrphans(project: string, deps: AdoptDeps, options: { reportLeftovers?: boolean; forLaunch?: boolean; ownOnly?: boolean } = {}): string[] {
+export function adoptOrphans(project: string, deps: AdoptDeps, options: { reportLeftovers?: boolean; forLaunch?: boolean; owns?: LaunchOwnership } = {}): string[] {
   return adoptNotices(project, deps, options).notices.map((notice) => notice.text);
 }
 
@@ -589,10 +589,10 @@ interface AdoptOptions {
   targetDir?: string;
   /**
    * `summon clean --orphans` (known issue S4 of v2.3.6): only the launches of the project named, never those of a
-   * project whose name differs only in letter case (`ownLaunches`). A status read leaves this out: it handles every
-   * launch in the directory, each under its own name.
+   * project whose name differs only in letter case (`launchOwnership`, decided by the command before it adopts or
+   * removes anything). A status read leaves this out: it handles every launch in the directory, each under its own name.
    */
-  ownOnly?: boolean;
+  owns?: LaunchOwnership;
 }
 
 /**
@@ -626,7 +626,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
   // The project's own directory, read only when a launch here spells the name in another letter case.
   let directory: { path: string | undefined } | undefined;
   const directoryOf = (): string | undefined => (directory ??= { path: options.targetDir ?? ownDirectory(project, current) }).path;
-  const considered = options.ownOnly && allManifests.some((m) => m.project !== project) ? ownLaunches(project, allManifests, directoryOf()).own : allManifests;
+  const considered = options.owns ? allManifests.filter(options.owns) : allManifests;
   const manifests = considered.filter((m): m is LaunchManifest & { server: string } => m.launchId !== gen && m.launchId !== pendingPrevious?.launchId && m.backend === "rex" && m.server !== undefined);
   // An adopted restart records only panes whose receipt it found. Retry any private setup files a previous cleanup left.
   const pendingSetups = identity && current && unverifiedPanes(current) > 0 && currentManifest?.backend === "rex"

@@ -132,9 +132,9 @@ describe("summon clean <project> (plan P17)", () => {
     }
   });
 
-  it.each([{}, { orphans: true }])("refuses a registered name that differs only in letter case from the recorded project of another directory, %j (known issue S3)", async (values) => {
+  it.for([{}, { orphans: true }])("refuses a registered name that differs only in letter case from the recorded project of another directory, %j (known issue S3)", async (values, { skip }) => {
     writeStatus(record());
-    if (!existsSync(join(TEST_STATUS_DIR, "CHAPA.json"))) return; // a case-sensitive volume keeps two records
+    if (!existsSync(join(TEST_STATUS_DIR, "CHAPA.json"))) skip(); // a case-sensitive volume keeps two records
     writeLaunchManifest(manifest(GEN2));
     writePane(GEN2, SESSION2);
     server({ [SESSION]: [], [SESSION2]: [] });
@@ -151,9 +151,9 @@ describe("summon clean <project> (plan P17)", () => {
     }
   });
 
-  it("refuses to review or adopt the unrecorded launch of a project whose name differs only in letter case", async () => {
+  it("refuses to review or adopt the unrecorded launch of a project whose name differs only in letter case", async ({ skip }) => {
     writeLaunchManifest(manifest(GEN2));
-    if (!existsSync(join(TEST_STATUS_DIR, "CHAPA.launches"))) return; // a case-sensitive volume keeps them apart
+    if (!existsSync(join(TEST_STATUS_DIR, "CHAPA.launches"))) skip(); // a case-sensitive volume keeps them apart
     writePane(GEN2, SESSION2);
     server({ [SESSION2]: [BLOCK] });
     const configDir = join(tmpdir(), `summon-clean-config-${process.pid}`);
@@ -190,8 +190,8 @@ describe("summon clean <project> (plan P17)", () => {
     }
     afterEach(() => { rmSync(configDir, { recursive: true, force: true }); });
 
-    it("reviews the launch of the name typed, and leaves the launch of the other name alone and names its project", async () => {
-      if (!seed()) return;
+    it("reviews the launch of the name typed, and leaves the launch of the other name alone and names its project", async ({ skip }) => {
+      if (!seed()) skip();
       await handleCleanCommand(context(["chapa"], { orphans: true }));
       // The pass before the review removes a launch whose session is gone, and the review then has none left.
       expect(stdout()).toBe("No earlier launches of [chapa] left to review.\n");
@@ -204,9 +204,9 @@ describe("summon clean <project> (plan P17)", () => {
       expect(readStatusRecord("chapa")).toBeNull();
     });
 
-    it("offers the rm command only for an unconfirmed launch of the name typed", async () => {
+    it("offers the rm command only for an unconfirmed launch of the name typed", async ({ skip }) => {
       writeLaunchManifest(manifest(GEN2));
-      if (!existsSync(join(TEST_STATUS_DIR, "CHAPA.launches"))) return;
+      if (!existsSync(join(TEST_STATUS_DIR, "CHAPA.launches"))) skip();
       writeLaunchManifest(manifest(GEN3, { project: "CHAPA", directory: "/elsewhere/CHAPA", startedAt: "2026-10-29T08:30:00.000Z" }));
       writeLaunchManifest(manifest(GEN, { project: "CHAPA", directory: "/elsewhere/CHAPA", startedAt: "2026-10-29T08:40:00.000Z" }));
       server({});
@@ -217,8 +217,8 @@ describe("summon clean <project> (plan P17)", () => {
       expect(errs).toEqual(["summon: note: 2 earlier launches belong to [CHAPA] (/elsewhere/CHAPA), whose name differs from [chapa] only in letter case. Run summon clean CHAPA --orphans to review them.\n"]);
     });
 
-    it("adopts the launch of the name typed under that name, and does not review the other name's launch", async () => {
-      if (!seed()) return;
+    it("adopts the launch of the name typed under that name, and does not review the other name's launch", async ({ skip }) => {
+      if (!seed()) skip();
       await handleCleanCommand(context(["CHAPA"], { orphans: true }));
       expect(readStatusRecord("CHAPA")).toMatchObject({ project: "CHAPA", directory: "/elsewhere/CHAPA", launchId: GEN3 });
       expect(stderr()).toContain(`summon: note: adopted earlier launch ${GEN3} of CHAPA (Rex session ${SESSION})\n`);
@@ -226,6 +226,68 @@ describe("summon clean <project> (plan P17)", () => {
       expect(stdout()).not.toContain(GEN2);
       expect(existsSync(paths(GEN2).manifest)).toBe(true);
     });
+  });
+
+  describe("the review after one name's launch became the record (review finding B1)", () => {
+    const configDir = join(tmpdir(), `summon-clean-config-${process.pid}`);
+    afterEach(() => { rmSync(configDir, { recursive: true, force: true }); });
+
+    it("the command that the note names reviews that project's own launches, adopts nothing and leaves the other project's record", async ({ skip }) => {
+      // `chapa`: a launch that never confirmed its session. `CHAPA`: a live launch that was never recorded.
+      writeLaunchManifest(manifest(GEN2));
+      if (!existsSync(join(TEST_STATUS_DIR, "CHAPA.launches"))) skip(); // a case-sensitive volume keeps them apart
+      writeLaunchManifest(manifest(GEN3, { project: "CHAPA", directory: "/elsewhere/CHAPA", startedAt: "2026-10-29T08:30:00.000Z" }));
+      writePane(GEN3, SESSION);
+      server({ [SESSION]: [BLOCK] });
+      mkdirSync(configDir, { recursive: true });
+      writeFileSync(join(configDir, "projects"), "chapa=/tmp/chapa\nCHAPA=/elsewhere/CHAPA\n");
+      await handleCleanCommand(context(["CHAPA"], { orphans: true }));
+      expect(stderr()).toContain("Run summon clean chapa --orphans to review it.\n");
+      const adopted = readStatusRecord("CHAPA");
+      expect(adopted).toMatchObject({ project: "CHAPA", launchId: GEN3 });
+      logs.length = 0;
+      errs.length = 0;
+      await handleCleanCommand(context(["chapa"], { orphans: true }));
+      expect(stdout()).toBe(`launch ${GEN2} of [chapa] (started 2026-10-29T08:00:00.000Z, server ${SERVER}): never confirmed its session; left in place as evidence. Remove it with:\n  rm -f '${paths(GEN2).manifest}'\n`);
+      // The record under this name is the other project's: the note says so, and the other project's current launch is no earlier launch.
+      expect(errs).toEqual(["summon: note: Workspace [CHAPA] belongs to /elsewhere/CHAPA. Register /tmp/chapa under a different name with 'summon add <name> <path>'. Summon reviews the earlier launches of [chapa] and adopts none.\n"]);
+      expect(readStatusRecord("CHAPA")).toEqual(adopted);
+    });
+
+    it("still refuses a name that has no launch of its own there", async ({ skip }) => {
+      writeStatus(record({ project: "CHAPA", directory: "/elsewhere/CHAPA" }));
+      if (!existsSync(join(TEST_STATUS_DIR, "chapa.json"))) skip();
+      writeLaunchManifest(manifest(GEN2, { project: "CHAPA", directory: "/elsewhere/CHAPA" }));
+      server({ [SESSION]: [BLOCK] });
+      mkdirSync(configDir, { recursive: true });
+      writeFileSync(join(configDir, "projects"), "chapa=/tmp/chapa\nCHAPA=/elsewhere/CHAPA\n");
+      await expect(handleCleanCommand(context(["chapa"], { orphans: true }))).rejects.toThrow("exit:2");
+      expect(stderr()).toBe("summon: error: Workspace [CHAPA] belongs to /elsewhere/CHAPA. Register /tmp/chapa under a different name with 'summon add <name> <path>'.\n");
+      expect(rex.calls).toEqual([]);
+    });
+  });
+
+  // Review finding B2: the removal of the typed name's last launch must not turn the other name's launches into its own.
+  it("neither name registered: after its own gone launch is removed, the name typed does not review the other name's live launch", async ({ skip }) => {
+    writeLaunchManifest(manifest(GEN2));
+    if (!existsSync(join(TEST_STATUS_DIR, "CHAPA.launches"))) skip(); // a case-sensitive volume keeps them apart
+    writePane(GEN2, SESSION2);
+    writeLaunchManifest(manifest(GEN3, { project: "CHAPA", directory: "/elsewhere/CHAPA", startedAt: "2026-10-29T08:30:00.000Z" }));
+    writePane(GEN3, SESSION);
+    server({ [SESSION]: [BLOCK] });
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stdout()).toBe("No earlier launches of [chapa] left to review.\n");
+    expect(errs).toEqual([
+      `summon: note: removed the files of earlier launch ${GEN2} (its Rex session is gone)\n`,
+      "summon: note: 1 earlier launch belongs to [CHAPA] (/elsewhere/CHAPA), whose name differs from [chapa] only in letter case. Run summon clean CHAPA --orphans to review it.\n",
+    ]);
+    expect(existsSync(paths(GEN3).manifest)).toBe(true);
+    // A name that spells no launch there is another spelling of the project found: it reviews that project's launches.
+    logs.length = 0;
+    errs.length = 0;
+    await handleCleanCommand(context(["Chapa"], { orphans: true }));
+    expect(stderr()).toContain(`summon: note: adopted earlier launch ${GEN3} of CHAPA (Rex session ${SESSION})\n`);
+    expect(stderr()).not.toContain("letter case");
   });
 
   // U3-F follow-up: an unreadable record is not "no workspace record": the refusal names the fix, as focus does.

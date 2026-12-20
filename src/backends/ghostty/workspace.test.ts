@@ -88,7 +88,7 @@ describe("GhosttyWorkspace sweep of unread setup scripts (SE-M2)", () => {
     writeSetup(OLD, HOUR);
     expect(GhosttyWorkspace.sweepLaunches!("chapa", CURRENT)).toBe(0);
     writeSetup(OLD, HOUR);
-    expect(GhosttyWorkspace.reviewLaunches!("chapa", CURRENT)).toBe(1);
+    expect(GhosttyWorkspace.reviewLaunches!("chapa", CURRENT, () => true)).toBe(1);
     expect(stdout.join("")).toContain("1 unread Ghostty setup script of [chapa] removed.");
     expect(stdout.join("")).not.toContain("file pair");
   });

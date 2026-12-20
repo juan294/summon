@@ -366,15 +366,19 @@ export function ownDirectory(project: string, record: Pick<WorkspaceStatus, "dir
   return registryLookup()(project) ?? record?.directory;
 }
 
+/** Whether a launch found in a project's launches directory is that project's own (`launchOwnership`). */
+export type LaunchOwnership = (launch: LaunchOrigin) => boolean;
+
 /**
- * The launches a command about `project` may adopt, review or remove (`own`), and those of another project in the same
- * launches directory (`others`). A name without a directory (not registered, no record) owns the launches that spell
- * it as given; when none does, it is another spelling of the launches found, and all of them are its own.
+ * The rule that says which of the launches in `project`'s launches directory a command about `project` may adopt, review
+ * or remove: its own by `launchOwner`. A name without a directory (not registered, no record) that spells none of the
+ * launches found is another spelling of their project, and all of them are its own. The rule is decided once, from the
+ * launches found now: a command keeps it while it adopts and removes, so a removal cannot change whose launches the
+ * rest of the command handles.
  */
-export function ownLaunches<M extends LaunchOrigin>(project: string, launches: readonly M[], directory: string | undefined): { own: M[]; others: M[] } {
-  const own = launches.filter((launch) => launchOwner(project, launch, directory) === project);
-  if (directory === undefined && own.length === 0) return { own: [...launches], others: [] };
-  return { own, others: launches.filter((launch) => !own.includes(launch)) };
+export function launchOwnership(project: string, launches: readonly LaunchOrigin[], directory: string | undefined): LaunchOwnership {
+  const owns: LaunchOwnership = (launch) => launchOwner(project, launch, directory) === project;
+  return directory === undefined && !launches.some(owns) ? () => true : owns;
 }
 
 /**
