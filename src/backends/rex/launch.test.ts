@@ -636,6 +636,8 @@ function depsFor(clis: Record<string, RexCli>, extra: Partial<AdoptDeps> = {}): 
       return cli;
     },
     ghosttyState: () => "stopped",
+    // The tests never ask this Mac when it last slept: a lock is as old as its token says, unless a test gives a sleep.
+    lastSleep: () => undefined,
     ...extra,
   };
 }
@@ -799,6 +801,85 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     writeFileSync(join(lockDir, `${deadPid}-${randomUUID()}.owner`), "");
     expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([`removed the files of earlier launch ${ID} (its Rex session is gone)`]);
     rmSync(lockDir, { recursive: true });
+  });
+
+  // Known issue S4 of v2.3.7: the Mac slept for more than the lock's stale bound during a launch. Until that launch
+  // continued and renewed its lock, a read took the lock as expired: it recorded the launch as an earlier launch, or
+  // printed the `rex kill` hint for its session.
+  describe("a launch lock whose age is mostly the Mac's sleep", () => {
+    const lockDir = (): string => `${launchLockFile("chapa")}.lock`;
+    const HOUR = 60 * 60_000;
+    /** This process holds the launch lock and renewed it `agoMs` ago; returns that time. */
+    function lockRenewed(agoMs: number): number {
+      mkdirSync(lockDir());
+      const token = join(lockDir(), `${process.pid}-${randomUUID()}.owner`);
+      writeFileSync(token, "");
+      const at = Date.now() - agoMs;
+      utimesSync(token, at / 1000, at / 1000);
+      return at;
+    }
+    afterEach(() => rmSync(lockDir(), { recursive: true, force: true }));
+    const inProgress = `earlier launch ${ID} of chapa: a launch of chapa is in progress; left in place`;
+    const unconfirmed = `earlier launch ${ID} of chapa never confirmed its session; summon clean --orphans names it`;
+
+    it("is held while the awake time since the renewal is within the bound: the launch is left alone", () => {
+      writeLaunchManifest(manifestFor());
+      const quiet = fakeCli({ ls: () => ok("ls", { sessions: [] }) });
+      const renewed = lockRenewed(HOUR);
+      // Asleep from 10 s after the renewal until 20 s ago.
+      const lastSleep = () => ({ sleptAt: renewed + 10_000, wokeAt: Date.now() - 20_000 });
+      // Before its root pane answered: a launch in progress, not one that never confirmed its session.
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: quiet }, { lastSleep }))).toEqual([inProgress]);
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: quiet }))).toEqual([unconfirmed]);
+
+      // Its session is not in the listing yet: its files stay (BE-M1). Read as expired, they are removed.
+      writePane(ID, "editor", SESSION, blockId(1));
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: quiet }, { lastSleep }))).toEqual([]);
+      expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
+
+      // A --new-window launch beside a live record: no `rex kill` hint for the session it is starting (charter F1 of v2.3.5).
+      const recorded = "session:0000cccc-0000-0000-0000-000000000001";
+      withOwnedRecord("chapa", "replace", () => recordFor(ID2));
+      const both = fakeCli({
+        ls: () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }, { session_id: recorded, label: "chapa" }] }),
+        "session-view": (_argv, input) => (JSON.parse(input!).session_id === SESSION ? liveView([blockId(1)]) : ok("session-view", { ...viewJson([blockId(9)]), session_id: recorded, windows: [{ window_id: "window:0000cccc-0000-0000-0000-000000000002", label: "[chapa]", layers: [{ layer_id: "l", kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks: [{ block_id: blockId(9) }] }] }] })),
+      });
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: both }, { lastSleep }))).toEqual([]);
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: both }))).toEqual([`extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex kill ${SESSION} closes it`]);
+
+      // The same lock without the sleep: the session that is not listed counts as gone.
+      rmSync(join(STATUS_DIR, "chapa.json"));
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: quiet }))).toEqual([`removed the files of earlier launch ${ID} (its Rex session is gone)`]);
+    });
+
+    it("is expired when no sleep is known, or the Mac woke before the renewal", () => {
+      writeLaunchManifest(manifestFor());
+      const cli = fakeCli({ ls: () => ok("ls", { sessions: [] }) });
+      const renewed = lockRenewed(HOUR);
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { lastSleep: () => undefined }))).toEqual([unconfirmed]);
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { lastSleep: () => ({ sleptAt: renewed - 2 * HOUR, wokeAt: renewed - HOUR }) }))).toEqual([unconfirmed]);
+    });
+
+    it("is expired once the awake time since the renewal passed the bound, before or after the sleep", () => {
+      writeLaunchManifest(manifestFor());
+      const cli = fakeCli({ ls: () => ok("ls", { sessions: [] }) });
+      const renewed = lockRenewed(HOUR);
+      // The Mac woke 6 minutes ago and the owner has not renewed since: it does not work any more.
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { lastSleep: () => ({ sleptAt: renewed + 10_000, wokeAt: Date.now() - LAUNCH_LOCK_STALE_MS - 60_000 }) }))).toEqual([unconfirmed]);
+      // The owner was already 4 minutes without a renewal when the Mac slept, and 2 more since it woke.
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { lastSleep: () => ({ sleptAt: renewed + 4 * 60_000, wokeAt: Date.now() - 2 * 60_000 }) }))).toEqual([unconfirmed]);
+    });
+
+    it("asks for the last sleep only when the lock reads expired", () => {
+      writeLaunchManifest(manifestFor());
+      const cli = fakeCli({ ls: () => ok("ls", { sessions: [] }) });
+      let asked = 0;
+      const lastSleep = () => { asked++; return undefined; };
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { lastSleep }))).toEqual([unconfirmed]);
+      lockRenewed(60_000);
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { lastSleep }))).toEqual([inProgress]);
+      expect(asked).toBe(0);
+    });
   });
 
   it("reports a removal that failed instead of claiming it, keeps the manifest, and removes everything on the retry", async () => {

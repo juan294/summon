@@ -3,6 +3,7 @@ import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaun
 import type { LaunchArtifactPaths, LaunchFileSet, LaunchManifest } from "../../launch-identity.js";
 import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, ownDirectory, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import { deliverPendingSignals, inspectLock } from "../../file-lock.js";
+import { awakeMsSince, lastSystemSleep, type SystemSleep } from "../../system-sleep.js";
 import type { ConditionalRecordExpectation, LaunchOwnership, LaunchRemoval, OwnedLaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
 import type { RecordFile, RexWorkspaceStatus, WorkspaceState, WorkspaceStatus } from "../../status-record.js";
 import { err, note } from "../../ui/output.js";
@@ -408,6 +409,8 @@ export interface AdoptDeps {
   listings?: SessionListings;
   /** Replaces the launch's transient line while the adoption minimizes background panes (up to about 80 s when Rex is slow); never a notice. */
   progress?: (label: string) => void;
+  /** When the Mac last slept, for the age of an expired launch lock (`launchLockHold`); the kernel is asked without it. */
+  lastSleep?: () => SystemSleep | undefined;
 }
 
 export function adoptDeps(binary: string, listings?: SessionListings): AdoptDeps {
@@ -454,20 +457,31 @@ export type BlockingHold = Exclude<LaunchLockHold, { kind: "free" }>;
  * the bound (the Mac slept) can resume and keep an expired lock that nobody recovered (file-lock.ts). What a reader did
  * meanwhile stands: it removes only the files of a session that is gone, and the resumed launch publishes its own
  * record over one that a reader adopted for it.
+ *
+ * Known issue S4 of v2.3.7: right after the Mac wakes, that owner has not renewed its lock yet (it renews between its
+ * calls to Rex, not on a timer), and a read in that moment took its launch for an earlier one. So a reader counts the
+ * age of an expired lock in awake time (`awakeMsSince`, from the kernel's last sleep, asked only for a lock that reads
+ * expired): within the bound, the owner had no time to renew and the lock is held. An owner that stays silent for the
+ * bound in awake time is expired as before. This is the readers' rule only: a second launch still recovers the lock by
+ * its plain age (`recoverStaleLock`), and the first launch then stops at its next renewal.
  */
-export function launchLockHold(project: string): LaunchLockHold {
+export function launchLockHold(project: string, lastSleep: () => SystemSleep | undefined = lastSystemSleep): LaunchLockHold {
   const path = `${launchLockFile(project, { readOnly: true })}.lock`;
   try {
-    return inspectLock(path, LAUNCH_LOCK_STALE_MS).kind === "live" ? { kind: "held" } : { kind: "free" };
+    const state = inspectLock(path, LAUNCH_LOCK_STALE_MS);
+    if (state.kind === "live") return { kind: "held" };
+    // A token dated in the future is never the mark of a sleep: only a positive age is counted again.
+    const asleep = state.kind === "expired" && state.ageMs > 0 && awakeMsSince(state.renewedAt, lastSleep()) <= LAUNCH_LOCK_STALE_MS;
+    return asleep ? { kind: "held" } : { kind: "free" };
   } catch (error) {
     return { kind: "unreadable", path, code: (error as NodeJS.ErrnoException).code };
   }
 }
 
 /** `launchLockHold(project)` read at most once by the returned function: one adoption pass, one `clean --orphans` review. */
-export function launchLockOnce(project: string): () => LaunchLockHold {
+export function launchLockOnce(project: string, lastSleep?: () => SystemSleep | undefined): () => LaunchLockHold {
   let hold: LaunchLockHold | undefined;
-  return () => (hold ??= launchLockHold(project));
+  return () => (hold ??= launchLockHold(project, lastSleep));
 }
 
 /**
@@ -667,7 +681,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
   const unknowns: string[] = [];
   // `repeated`: the `clean --orphans` review says the same about this launch, so `reportLeftovers: false` drops it.
   const report = (notice: string, repeated = true): void => { if (reportLeftovers || !repeated) decisions.push({ kind: "report", notice }); };
-  const lock = launchLockOnce(project);
+  const lock = launchLockOnce(project, deps.lastSleep);
   // Charter F1 (v2.3.5): whether a launch published its record since PASS 1 read it. Read once, only after the lock read
   // free: a launch that held the lock when the manifests were listed has then published (or failed).
   let movedSinceRead: boolean | undefined;
