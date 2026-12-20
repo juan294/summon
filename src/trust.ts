@@ -95,7 +95,7 @@ export function clearTrustCache(): void {
  * The fault last reported for the trust database. One command reads the database several times (a refusal reads it
  * twice, `summon ports` once for each project, `summon doctor --verbose` once more for its count): the warning is
  * printed once while the fault stays the same (charter finding locks-reads F1 of v2.3.7), and again after the database
- * was readable or absent in between.
+ * was readable or absent in between, and at each prompted attempt (`withTrustPrompt`).
  */
 let trustDbFault: string | undefined;
 
@@ -304,6 +304,9 @@ function showable(line: string): string {
  * Never used by `session --all`, which skips an untrusted project.
  */
 export async function withTrustPrompt<T>(attempt: () => Promise<T>, io: TrustPromptIO = terminalIO()): Promise<T> {
+  // One prompted attempt is one command, also in the monitor (one process, a launch at each Enter): a trust database
+  // that cannot be read is named again, because a yes at this prompt replaces it.
+  trustDbFault = undefined;
   try {
     return await attempt();
   } catch (error) {

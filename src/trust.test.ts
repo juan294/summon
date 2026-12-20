@@ -1079,6 +1079,23 @@ describe("UX-M4: withTrustPrompt offers to trust and launch on a TTY", () => {
     expect(mockWriteFileSync).not.toHaveBeenCalled();
   });
 
+  // Review of e9b60b2: the monitor is one process. Its second trust prompt came without the warning, although a yes
+  // there replaces the damaged database. Each prompted attempt says the fault once.
+  it("a damaged trust database is named once at each prompt of one process", async () => {
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      mockExistsSync.mockImplementation((p: string) => p === TRUST_FILE);
+      mockReadFileSync.mockImplementation(() => '{ "/one": "aaaa", ');
+      const warnings = (): number => stderrSpy.mock.calls.filter((c) => String(c[0]).includes("trust database")).length;
+      await expect(withTrustPrompt(gatedLaunch(), io(false).io)).rejects.toBeInstanceOf(PromptCancelled);
+      expect(warnings()).toBe(1);
+      await expect(withTrustPrompt(gatedLaunch(), io(false).io)).rejects.toBeInstanceOf(PromptCancelled);
+      expect(warnings()).toBe(2);
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
+
   it("asks once: a second trust failure (the file changed again) is rethrown", async () => {
     onDisk(null);
     const attempt = vi.fn(async () => { assertTrustedContent("/proj", `editor = ${attempt.mock.calls.length}\n`); });
