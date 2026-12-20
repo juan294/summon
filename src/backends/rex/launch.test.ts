@@ -27,8 +27,8 @@ vi.mock("../../paths.js", async (importOriginal) => {
   return { ...actual, CONFIG_DIR: configDir, STATUS_DIR: join(configDir, "status") };
 });
 
-const { launchArtifactPaths, writeLaunchManifest, listLaunchManifests } = await import("../../launch-identity.js");
-const { readStatusRecord, withOwnedRecord, statusTestHooks, launchLockFile, LAUNCH_LOCK_STALE_MS } = await import("../../status-record.js");
+const { launchArtifactPaths, launchArtifactFiles, writeLaunchManifest, listLaunchManifests } = await import("../../launch-identity.js");
+const { readStatusRecord, withOwnedRecord, removeLaunchFileSet, statusTestHooks, launchLockFile, LAUNCH_LOCK_STALE_MS } = await import("../../status-record.js");
 const { withFileLock, STALE_LOCK_MS } = await import("../../file-lock.js");
 const { STATUS_DIR } = await import("../../paths.js");
 const { createWorkspace, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, planAdoption, adoptionPreview, previewAdoptionForLaunch, realRunReports, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
@@ -1088,6 +1088,44 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     expect(adoptOrphans("chapa", depsFor({ [SERVER]: live }))).toEqual([`earlier launch ${ID} of chapa has pane files that do not belong to its session (shell); summon clean --orphans names it`]);
     expect(readStatusRecord("chapa")).toBeNull();
     expect(existsSync(launchArtifactPaths("chapa", ID).pane("shell").file)).toBe(true);
+  });
+
+  // Charter finding apps-names F1 (v2.3.7): another command (`summon clean --orphans`, a status read) removed a gone
+  // launch after this read had listed its manifest. A removal takes the manifest before the root pane's file, so the
+  // read found no root file and said that the launch never confirmed its session.
+  describe("a launch that another command removes after its manifest was listed", () => {
+    const recorded = "session:0000cccc-0000-0000-0000-000000000001";
+    /** A Rex server with the record's live session; `beforeAnswer` runs when the read asks for it, after it listed the manifests. */
+    function serverWith(beforeAnswer: () => void) {
+      return fakeCli({
+        "ls": () => { beforeAnswer(); return ok("ls", { sessions: [{ session_id: recorded, label: "chapa" }] }); },
+        "session-view": () => ok("session-view", { ...viewJson([blockId(9)]), session_id: recorded, windows: [{ window_id: "window:0000cccc-0000-0000-0000-000000000002", label: "[chapa]", layers: [{ layer_id: "l", kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks: [{ block_id: blockId(9) }] }] }] }),
+      });
+    }
+    const removeEarlier = (): void => expect(removeLaunchFileSet(launchArtifactFiles("chapa", ID, manifestFor().paneOrder))).toEqual({ failures: [] });
+    beforeEach(() => {
+      withOwnedRecord("chapa", "replace", () => recordFor(ID2));
+      writeLaunchManifest(manifestFor());
+      writePane(ID, "editor", SESSION, blockId(1));
+    });
+
+    it("says nothing about it, on a status read and on the launch path", () => {
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: serverWith(removeEarlier) }))).toEqual([]);
+      expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(false);
+      writeLaunchManifest(manifestFor());
+      writePane(ID, "editor", SESSION, blockId(1));
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: serverWith(removeEarlier) }), { forLaunch: true })).toEqual([]);
+    });
+
+    it("says nothing about it while a launch of the project holds the launch lock", () => {
+      const held = withFileLock(launchLockFile("chapa"), "launch", () => adoptOrphans("chapa", depsFor({ [SERVER]: serverWith(removeEarlier) })));
+      expect(held).toEqual([]);
+    });
+
+    it("still reports a launch whose manifest stays and whose root pane file is absent", () => {
+      const onlyRootFile = (): void => rmSync(launchArtifactPaths("chapa", ID).pane("editor").file);
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: serverWith(onlyRootFile) }))).toEqual([`earlier launch ${ID} of chapa never confirmed its session; summon clean --orphans names it`]);
+    });
   });
 
   it("reports an extra live session while another record is live, and adopts only the first of two adoptable orphans", async () => {

@@ -679,6 +679,10 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     const lookup: BlockSessionLookup = (blockId) => resolveBlockSession(deps.cliFor(manifest.server), blockId);
     const root = rootName === undefined ? "malformed" : readPaneFile(paths.pane(rootName).file, lookup);
     if (root === "unresolved") { unknowns.push(`earlier launch ${id} of ${project} could not be verified on ${manifest.server}: the root block could not be resolved; nothing adopted or removed`); continue; }
+    // Charter finding apps-names F1 (v2.3.7): another command removed this launch after its manifest was listed here. A
+    // removal takes the manifest before the root pane's file (`removeLaunchFileSet`), so a root file that is gone
+    // together with the manifest is a removed launch, never one that did not confirm its session: nothing to say.
+    if (root === "absent" && !existsSync(paths.manifest)) continue;
     const mapping = typeof root === "string" ? undefined : readPaneMapping(manifest, root, lookup);
     // WB L2: while a launch of the project holds its lock, a launch without a confirmed session may be that one.
     const restartingRecorded = recorded?.restored && manifest.restarts === recorded.sessionId && manifest.server === recorded.server;
