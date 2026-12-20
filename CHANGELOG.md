@@ -21,7 +21,7 @@ This patch fixes every S3 known issue of 2.3.5, where Summon could act on the wr
 
 ### Known issues
 
-All of these were present in 2.3.5 and stay open. Each is planned for a later release.
+Unless marked as new, these were present in 2.3.5 and stay open. Each is planned for a later release.
 
 - (S4) If a slow Rex launch is still making progress, a second `summon <project>` for the same project can time out after 5 minutes 30 seconds and exit 1. The first launch continues. Retry the command after it finishes.
 - (S4) If the Mac sleeps for more than five minutes during a Rex call, Summon can report an expired launch lock even if Rex created the session. Run `summon status` after waking the Mac so Summon can recover the session before you retry.
@@ -29,6 +29,10 @@ All of these were present in 2.3.5 and stay open. Each is planned for a later re
 - (S4) Summon uses separate calls for every workspace, at the speed of 2.3.3, when a Rex server has more than 64 recorded workspaces or more than 128 unconfirmed earlier launches with closed panes, or when a record holds a block ID in an unexpected form. `summon clean --orphans <project>` lists the earlier launches of a project.
 - (S4) When the Rex server is slow to answer, the combined read can add up to about three seconds before Summon uses separate calls.
 - (S4) A status read hangs if a launch's `.active` file in `~/.config/summon/status` is replaced by a named pipe. Summon never creates one. Remove the pipe to recover.
+- (S4) New in 2.3.6: when several Rex apps are connected and you press Ctrl+C while Summon asks one of them to show the workspace, Summon can still ask the next app before it stops. The workspace is not affected.
+- (S4) If a launch of `app` was never recorded and you run `summon` in an unregistered directory named `App` on a case-insensitive disk, the launch refuses but records that workspace as `App`. `summon status` can then show `app` as stopped. `summon open app` still works. Register the second directory under a name that differs by more than letter case.
+- (S4) When two names that differ only in letter case both have unrecorded launches, `summon clean --orphans` for one name can also record or review the launches of the other. A recorded launch keeps its own project name.
+- (S4) The note `adopted earlier launch <id> of <project>` can name the project you typed instead of the one that owns the launch, when the two names differ only in letter case. The record is correct.
 
 ## [2.3.5] - 2026-12-19
 
