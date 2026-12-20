@@ -38,9 +38,9 @@ vi.mock("../../file-lock.js", async (original) => {
 
 const { RexWorkspace } = await import("./workspace.js");
 const { resetRexBinaryMemo } = await import("./read.js");
-const { writeStatus, launchLockFile } = await import("../../status-record.js");
+const { writeStatus, launchLockFile, removeLaunchFileSet } = await import("../../status-record.js");
 const { withFileLock } = await import("../../file-lock.js");
-const { writeLaunchManifest, launchArtifactPaths } = await import("../../launch-identity.js");
+const { writeLaunchManifest, launchArtifactPaths, launchArtifactFiles } = await import("../../launch-identity.js");
 type RexWorkspaceStatus = import("../../status-record.js").RexWorkspaceStatus;
 type LaunchManifest = import("../../launch-identity.js").LaunchManifest;
 
@@ -105,6 +105,19 @@ describe("summon clean --orphans review (BE-M1)", () => {
     RexWorkspace.reviewLaunches!("chapa", GEN, own);
     expect(stdout()).toContain(`${where(GEN2)}: never confirmed its session; left in place as evidence.`);
     expect(existsSync(paths(GEN2).manifest)).toBe(true);
+  });
+
+  // Review of 82dc2e6 (this path had the race before): another command removed the launch after the review listed its
+  // manifest. A removal takes the manifest before the root pane's file, so the review found no root file.
+  it("says that another command removed a launch during the review, never that it did not confirm its session", () => {
+    writeStatus(record());
+    writeLaunchManifest(manifest(GEN2));
+    writePane(GEN2, SESSION2);
+    server({ [SESSION]: [BLOCK] });
+    atLockRead.run = () => { expect(removeLaunchFileSet(launchArtifactFiles("chapa", GEN2, ["editor"]))).toEqual({ failures: [] }); };
+    RexWorkspace.reviewLaunches!("chapa", GEN, own);
+    expect(atLockRead.run).toBeUndefined();
+    expect(stdout()).toBe(`${where(GEN2)}: another command removed it during the review; nothing left to do.\n`);
   });
 
   it("never removes a launch whose session appeared after the shared listing was taken", () => {

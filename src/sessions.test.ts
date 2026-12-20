@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 import * as fs from "node:fs";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { SESSIONS_DIR as TEST_SESSIONS_DIR } from "./paths.js";
 
 vi.mock("./paths.js", async (importOriginal) => {
@@ -28,6 +28,7 @@ vi.mock("node:path", async () => {
 
 // Import mocked path.resolve so traversal-guard tests can override it
 import { resolve as pathResolve } from "node:path";
+import { spawnFifoWriter } from "./fixtures/blocked-fifo-writer.js";
 
 import {
   isValidSessionName,
@@ -277,7 +278,7 @@ describe("readSession refuses what is not a session file (SE-L3, #741)", () => {
     execFileSync("mkfifo", [fifo]);
     fs.symlinkSync(fifo, sessionPath("tofifo"));
     // A writer, so an unguarded read returns its line instead of blocking the test worker forever.
-    const writer = spawn("/bin/sh", ["-c", 'printf "api\\n" > "$1"', "sh", fifo], { stdio: "ignore" });
+    const writer = spawnFifoWriter(fifo, "api\n");
     try {
       expect(() => readSession("tofifo")).toThrow(`Session file ${sessionPath("tofifo")} is not a regular file`);
     } finally {
@@ -294,7 +295,7 @@ describe("readSession refuses what is not a session file (SE-L3, #741)", () => {
     fs.symlinkSync(fifo, sessionPath("swapped"));
     // The path check saw a regular file; the FIFO is what the open reaches (the swap race).
     vi.mocked(fs.statSync).mockImplementationOnce((() => ({ isFile: () => true, size: 4 })) as unknown as typeof fs.statSync);
-    const writer = spawn("/bin/sh", ["-c", 'printf "api\\n" > "$1"', "sh", fifo], { stdio: "ignore" });
+    const writer = spawnFifoWriter(fifo, "api\n");
     try {
       expect(() => readSession("swapped")).toThrow(`Session file ${sessionPath("swapped")} is not a regular file`);
     } finally {

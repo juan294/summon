@@ -88,31 +88,42 @@ const trustCache = new Map<string, { mtimeMs: number; trusted: boolean }>();
 
 export function clearTrustCache(): void {
   trustCache.clear();
+  trustDbFault = undefined;
+}
+
+/**
+ * The fault last reported for the trust database. One command reads the database several times (a refusal reads it
+ * twice, `summon ports` once for each project, `summon doctor --verbose` once more for its count): the warning is
+ * printed once while the fault stays the same (charter finding locks-reads F1 of v2.3.7), and again after the database
+ * was readable or absent in between, and at each prompted attempt (`withTrustPrompt`).
+ */
+let trustDbFault: string | undefined;
+
+/** The database as read, or empty with the warning for `fault` when it cannot be used. */
+function trustDbRead(db: Record<string, string>, fault?: string): Record<string, string> {
+  if (fault !== undefined && fault !== trustDbFault) process.stderr.write(`summon: warning: ${fault}\n`);
+  trustDbFault = fault;
+  return db;
 }
 
 /** Load the trust database. Returns empty object if not found or invalid. */
 function loadTrustDb(): Record<string, string> {
-  if (!existsSync(TRUST_FILE)) return {};
+  if (!existsSync(TRUST_FILE)) return trustDbRead({});
   try {
     const raw = readRegularFile(TRUST_FILE);
     const parsed: unknown = JSON.parse(raw);
     if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
       // BE-L3: only string values are hashes; any other entry is dropped (never trusted, and not kept on the next save).
-      return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+      // An empty string holds no hash either (charter locks-reads O7 of v2.3.7: it was counted as a trusted project).
+      return trustDbRead(Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== "")));
     }
     // Wrong shape (e.g. an array) — warn and return empty
-    process.stderr.write(
-      `summon: warning: trust database at ${TRUST_FILE} has unexpected shape; treating as empty.\n`,
-    );
-    return {};
+    return trustDbRead({}, `trust database at ${TRUST_FILE} has unexpected shape; treating as empty.`);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return {}; // vanished between existsSync and the read — normal
+    if (code === "ENOENT") return trustDbRead({}); // vanished between existsSync and the read — normal
     // Corrupt JSON or permission denied — warn and return empty (BE-M4)
-    process.stderr.write(
-      `summon: warning: could not read trust database at ${TRUST_FILE}: ${(err as Error).message ?? String(err)}\n`,
-    );
-    return {};
+    return trustDbRead({}, `could not read trust database at ${TRUST_FILE}: ${(err as Error).message ?? String(err)}`);
   }
 }
 
@@ -293,6 +304,9 @@ function showable(line: string): string {
  * Never used by `session --all`, which skips an untrusted project.
  */
 export async function withTrustPrompt<T>(attempt: () => Promise<T>, io: TrustPromptIO = terminalIO()): Promise<T> {
+  // One prompted attempt is one command, also in the monitor (one process, a launch at each Enter): a trust database
+  // that cannot be read is named again, because a yes at this prompt replaces it.
+  trustDbFault = undefined;
   try {
     return await attempt();
   } catch (error) {

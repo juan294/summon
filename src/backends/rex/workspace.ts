@@ -148,6 +148,10 @@ function reviewOrphan(project: string, manifest: LaunchManifest, record: Workspa
   const root = rootName === undefined ? "malformed" : readPaneFile(paths.pane(rootName).file, lookup);
   const where = orphanLabel(project, manifest);
   if (root === "unresolved") return `${where}: the session owning the root block could not be verified; left in place.`;
+  // Another command removed this launch after the review listed its manifest: a removal takes the manifest before the
+  // root pane's file (`removeLaunchFileSet`), so both are gone. It never was a launch without a confirmed session
+  // (the rule of `planAdoption`, charter finding apps-names F1 of v2.3.7).
+  if (root === "absent" && !existsSync(paths.manifest)) return `${where}: another command removed it during the review; nothing left to do.`;
   const unconfirmed = typeof root === "string" || readPaneMapping(manifest, root, lookup).malformed.length > 0;
   if (unconfirmed) {
     const files = launchArtifactFiles(project, id, manifest.paneOrder);

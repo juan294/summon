@@ -3,6 +3,7 @@ import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaun
 import type { LaunchArtifactPaths, LaunchFileSet, LaunchManifest } from "../../launch-identity.js";
 import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, ownDirectory, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import { deliverPendingSignals, inspectLock } from "../../file-lock.js";
+import { awakeMsSince, lastSystemSleep, type SystemSleep } from "../../system-sleep.js";
 import type { ConditionalRecordExpectation, LaunchOwnership, LaunchRemoval, OwnedLaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
 import type { RecordFile, RexWorkspaceStatus, WorkspaceState, WorkspaceStatus } from "../../status-record.js";
 import { err, note } from "../../ui/output.js";
@@ -180,7 +181,7 @@ function unverifiedNotice(unverified: string[]): string {
     : `${unverified.length} panes are unverified (${unverified.join(", ")})`;
 }
 
-/** Remove every file of a launch (manifest last; see `removeLaunchFileSet`); the caller holds the status lock. */
+/** Remove every file of a launch (the manifest before the root pane's file; see `removeLaunchFileSet`); the caller holds the status lock. */
 function removeManifestFiles(manifest: LaunchManifest): LaunchRemoval {
   return removeLaunchFileSet(launchArtifactFiles(manifest.project, manifest.launchId, manifest.paneOrder));
 }
@@ -408,6 +409,8 @@ export interface AdoptDeps {
   listings?: SessionListings;
   /** Replaces the launch's transient line while the adoption minimizes background panes (up to about 80 s when Rex is slow); never a notice. */
   progress?: (label: string) => void;
+  /** When the Mac last slept, for the age of an expired launch lock (`launchLockHold`); the kernel is asked without it. */
+  lastSleep?: () => SystemSleep | undefined;
 }
 
 export function adoptDeps(binary: string, listings?: SessionListings): AdoptDeps {
@@ -438,6 +441,17 @@ export type Decision =
 
 type RemoveDecision = { kind: "remove"; manifest: Pick<LaunchManifest, "launchId" | "paneOrder">; restarted?: true };
 
+/**
+ * The project an earlier launch found in `project`'s launches directory belongs to, for every note about it and for the
+ * record that adopts it (both status readers use it): a name in another letter case shares this directory, and the name
+ * typed may only resemble it (charter apps-names, v2.3.7). A registration may have changed the spelling since; a name
+ * of another directory never takes the launch over. `directory` (the project's own, `ownDirectory` outside a launch)
+ * is asked only for a launch that spells the name otherwise.
+ */
+export function earlierLaunchOwner(project: string, launch: Pick<LaunchManifest, "project" | "directory">, directory: () => string | undefined): string {
+  return launch.project === project ? project : launchOwner(project, launch, directory());
+}
+
 /** `hold`: the launch lock was not free when PASS 1 read it, so a launch in progress may own this session (charter F1). */
 type AdoptDecision = { kind: "adopt"; manifest: LaunchManifest; record: WorkspaceStatus; sessionId: string; notRestarted?: string[]; previous?: RemoveDecision["manifest"]; hold?: BlockingHold } & PendingMinimize;
 
@@ -454,20 +468,32 @@ export type BlockingHold = Exclude<LaunchLockHold, { kind: "free" }>;
  * the bound (the Mac slept) can resume and keep an expired lock that nobody recovered (file-lock.ts). What a reader did
  * meanwhile stands: it removes only the files of a session that is gone, and the resumed launch publishes its own
  * record over one that a reader adopted for it.
+ *
+ * Known issue S4 of v2.3.7: right after the Mac wakes, that owner has not renewed its lock yet (it renews between its
+ * calls to Rex, not on a timer), and a read in that moment took its launch for an earlier one. So a reader counts the
+ * age of an expired lock in awake time (`awakeMsSince`, from the kernel's last sleep, asked only for a lock that reads
+ * expired): within the bound, the owner had no time to renew and the lock is held. An owner that stays silent for the
+ * bound in awake time is expired as before. This is the readers' rule only: a second launch still recovers the lock by
+ * its plain age (`recoverStaleLock`), and the first launch then stops at its next renewal. A caller that forecasts
+ * what a launch does (the dry run's wait note) passes a `lastSleep` that knows no sleep.
  */
-export function launchLockHold(project: string): LaunchLockHold {
+export function launchLockHold(project: string, lastSleep: () => SystemSleep | undefined = lastSystemSleep): LaunchLockHold {
   const path = `${launchLockFile(project, { readOnly: true })}.lock`;
   try {
-    return inspectLock(path, LAUNCH_LOCK_STALE_MS).kind === "live" ? { kind: "held" } : { kind: "free" };
+    const state = inspectLock(path, LAUNCH_LOCK_STALE_MS);
+    if (state.kind === "live") return { kind: "held" };
+    // A token dated in the future is never the mark of a sleep: only a positive age is counted again.
+    const asleep = state.kind === "expired" && state.ageMs > 0 && awakeMsSince(state.renewedAt, lastSleep()) <= LAUNCH_LOCK_STALE_MS;
+    return asleep ? { kind: "held" } : { kind: "free" };
   } catch (error) {
     return { kind: "unreadable", path, code: (error as NodeJS.ErrnoException).code };
   }
 }
 
 /** `launchLockHold(project)` read at most once by the returned function: one adoption pass, one `clean --orphans` review. */
-export function launchLockOnce(project: string): () => LaunchLockHold {
+export function launchLockOnce(project: string, lastSleep?: () => SystemSleep | undefined): () => LaunchLockHold {
   let hold: LaunchLockHold | undefined;
-  return () => (hold ??= launchLockHold(project));
+  return () => (hold ??= launchLockHold(project, lastSleep));
 }
 
 /**
@@ -667,37 +693,42 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
   const unknowns: string[] = [];
   // `repeated`: the `clean --orphans` review says the same about this launch, so `reportLeftovers: false` drops it.
   const report = (notice: string, repeated = true): void => { if (reportLeftovers || !repeated) decisions.push({ kind: "report", notice }); };
-  const lock = launchLockOnce(project);
+  const lock = launchLockOnce(project, deps.lastSleep);
   // Charter F1 (v2.3.5): whether a launch published its record since PASS 1 read it. Read once, only after the lock read
   // free: a launch that held the lock when the manifests were listed has then published (or failed).
   let movedSinceRead: boolean | undefined;
   const publishedSinceRead = (): boolean => (movedSinceRead ??= (recordOf(readRecordFile(project))?.launchId ?? null) !== gen);
   for (const manifest of manifests) {
     const id = manifest.launchId;
+    const ownerName = earlierLaunchOwner(project, manifest, directoryOf);
     const rootName = manifest.paneOrder[0];
     const paths = launchArtifactPaths(project, id);
     const lookup: BlockSessionLookup = (blockId) => resolveBlockSession(deps.cliFor(manifest.server), blockId);
     const root = rootName === undefined ? "malformed" : readPaneFile(paths.pane(rootName).file, lookup);
-    if (root === "unresolved") { unknowns.push(`earlier launch ${id} of ${project} could not be verified on ${manifest.server}: the root block could not be resolved; nothing adopted or removed`); continue; }
+    if (root === "unresolved") { unknowns.push(`earlier launch ${id} of ${ownerName} could not be verified on ${manifest.server}: the root block could not be resolved; nothing adopted or removed`); continue; }
+    // Charter finding apps-names F1 (v2.3.7): another command removed this launch after its manifest was listed here. A
+    // removal takes the manifest before the root pane's file (`removeLaunchFileSet`), so a root file that is gone
+    // together with the manifest is a removed launch, never one that did not confirm its session: nothing to say.
+    if (root === "absent" && !existsSync(paths.manifest)) continue;
     const mapping = typeof root === "string" ? undefined : readPaneMapping(manifest, root, lookup);
     // WB L2: while a launch of the project holds its lock, a launch without a confirmed session may be that one.
     const restartingRecorded = recorded?.restored && manifest.restarts === recorded.sessionId && manifest.server === recorded.server;
     if (root === "absent" && restartingRecorded && options.forLaunch) continue;
     const sessionUnconfirmed = mapping === undefined || mapping.malformed.length > 0;
     const hold = sessionUnconfirmed || restartingRecorded ? lock() : undefined;
-    if (hold && hold.kind !== "free") { report(`earlier launch ${id} of ${project}: ${leftForLock(project, hold)}`); continue; }
-    if (root === "block-gone") { report(closedRootNotice(project, id)); continue; }
-    if (root === "absent") { report(`earlier launch ${id} of ${project} never confirmed its session; ${CLEAN_HINT}`); continue; }
-    if (root === "malformed" || mapping === undefined) { report(`earlier launch ${id} of ${project} left an unreadable pane file (${rootName ?? "root"}); ${CLEAN_HINT}`); continue; }
-    if (mapping.malformed.length > 0) { report(`earlier launch ${id} of ${project} left an unreadable pane file (${mapping.malformed.join(", ")}); ${CLEAN_HINT}`); continue; }
+    if (hold && hold.kind !== "free") { report(`earlier launch ${id} of ${ownerName}: ${leftForLock(project, hold)}`); continue; }
+    if (root === "block-gone") { report(closedRootNotice(ownerName, id)); continue; }
+    if (root === "absent") { report(`earlier launch ${id} of ${ownerName} never confirmed its session; ${CLEAN_HINT}`); continue; }
+    if (root === "malformed" || mapping === undefined) { report(`earlier launch ${id} of ${ownerName} left an unreadable pane file (${rootName ?? "root"}); ${CLEAN_HINT}`); continue; }
+    if (mapping.malformed.length > 0) { report(`earlier launch ${id} of ${ownerName} left an unreadable pane file (${mapping.malformed.join(", ")}); ${CLEAN_HINT}`); continue; }
     const cli = deps.cliFor(manifest.server);
     const fate = earlierSessionFate(project, listings, cli, root.sessionId, lock);
     if (fate.kind === "unlisted" || fate.kind === "unreadable") { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: ${fate.reason}; nothing adopted or removed`); continue; }
     // A launch in progress may own the session: its files stay until a later read (BE-M1). An unreadable lock keeps
     // them too, and says so: no later read removes them until the lock is fixed (R2 K5).
-    if (fate.kind === "in-progress") { if (fate.hold.kind === "unreadable") report(`earlier launch ${id} of ${project}: ${leftForLock(project, fate.hold)}`); continue; }
+    if (fate.kind === "in-progress") { if (fate.hold.kind === "unreadable") report(`earlier launch ${id} of ${ownerName}: ${leftForLock(project, fate.hold)}`); continue; }
     if (fate.kind === "gone") { decisions.push({ kind: "remove", manifest }); continue; }
-    if (mapping.foreign.length > 0) { report(`earlier launch ${id} of ${project} has pane files that do not belong to its session (${mapping.foreign.join(", ")}); ${CLEAN_HINT}`, false); continue; }
+    if (mapping.foreign.length > 0) { report(`earlier launch ${id} of ${ownerName} has pane files that do not belong to its session (${mapping.foreign.join(", ")}); ${CLEAN_HINT}`, false); continue; }
     // D6 (R3): a launch of the recorded session itself is a relaunch of it. Interrupted before it published (the
     // record still reads restored), it is adopted; once a later launch of that session is the record, its files are left over.
     const sameSession = recorded?.sessionId === root.sessionId && recorded.server === manifest.server;
@@ -708,17 +739,16 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
       // launch lock until then. While the lock is held, or the record moved since it was read, `rex kill` could end the
       // workspace being started: say nothing; the next read decides. An unreadable lock is named, as elsewhere (R2 K5).
       const owner = lock();
-      if (owner.kind === "unreadable") report(`earlier launch ${id} of ${project}: ${leftForLock(project, owner)}`);
-      else if (owner.kind === "free" && !publishedSinceRead()) report(extraSessionNotice(project, root.sessionId, id));
+      if (owner.kind === "unreadable") report(`earlier launch ${id} of ${ownerName}: ${leftForLock(project, owner)}`);
+      else if (owner.kind === "free" && !publishedSinceRead()) report(extraSessionNotice(ownerName, root.sessionId, id));
       continue;
     }
     const window = windowFor(fate.view, project, root.blockId);
-    if (!window) { report(`earlier launch ${id} of ${project} left an empty Rex session ${root.sessionId}; rex kill ${root.sessionId} closes it`); continue; }
+    if (!window) { report(`earlier launch ${id} of ${ownerName} left an empty Rex session ${root.sessionId}; rex kill ${root.sessionId} closes it`); continue; }
     const hostId = hostIdOf(fate.view, cli);
     if (!hostId) { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: no host id; nothing adopted or removed`); continue; }
     const record: WorkspaceStatus = {
-      // A registration may have changed the spelling since; a name of another directory never takes the launch over.
-      project: manifest.project === project ? project : launchOwner(project, manifest, directoryOf()),
+      project: ownerName,
       directory: manifest.directory,
       pid: process.pid,
       startedAt: manifest.startedAt,
@@ -855,8 +885,8 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
     if (decision !== chosen) {
       // Charter F1: while a launch may own the session (the lock was not free), no `rex kill` advice.
       if (!reportLeftovers) continue;
-      if (decision.hold?.kind === "unreadable") notices.push({ text: `earlier launch ${decision.manifest.launchId} of ${project}: ${leftForLock(project, decision.hold)}` });
-      else if (!decision.hold) notices.push({ text: extraSessionNotice(project, decision.sessionId, decision.manifest.launchId) });
+      if (decision.hold?.kind === "unreadable") notices.push({ text: `earlier launch ${decision.manifest.launchId} of ${decision.record.project}: ${leftForLock(project, decision.hold)}` });
+      else if (!decision.hold) notices.push({ text: extraSessionNotice(decision.record.project, decision.sessionId, decision.manifest.launchId) });
       continue;
     }
     if (steps.publish(decision.record, expected) === "superseded") { notices.push(superseded()); return { notices }; }

@@ -7,7 +7,7 @@ import { lstatSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { launchArtifactPaths, listLaunchManifests } from "../../launch-identity.js";
 import type { LaunchManifest } from "../../launch-identity.js";
-import { batchStatus } from "./status-batch.js";
+import { batchStatus, batchable } from "./status-batch.js";
 import type { BatchObservation } from "./status-batch.js";
 import { createRexCli, discoverRex } from "./cli.js";
 import type { RexCli } from "./cli.js";
@@ -15,8 +15,8 @@ import { checkRestored, SESSION_GONE, stateFromView, NO_LIVE_PANES, listingAfter
 import type { ProgramStatus, RexSessionState, SessionListings } from "./status.js";
 import type { RexIdentity } from "./types.js";
 import { needsReconciliation, adoptOnce, reconcileStoppedLaunch, refreshUnverifiedPanes } from "./reconcile.js";
-import { launchLockHold, adoptDeps, adoptionPreview, closedRootNotice, planAdoption, readPaneFile } from "./launch.js";
-import { liveUptime, readStatusRecord, rexIdentityMissing, unknownRow, unverifiedMessage, unverifiedPanes } from "../../status-record.js";
+import { launchLockHold, adoptDeps, adoptionPreview, closedRootNotice, earlierLaunchOwner, planAdoption, readPaneFile } from "./launch.js";
+import { liveUptime, ownDirectory, readStatusRecord, rexIdentityMissing, unknownRow, unverifiedMessage, unverifiedPanes } from "../../status-record.js";
 import type { RexWorkspaceStatus, WorkspaceStatus } from "../../status-record.js";
 import type { ResolvedStatus } from "../../status.js";
 import type { NativeFailure, StatusCandidate, StatusRead } from "../port.js";
@@ -77,6 +77,9 @@ interface EarlierRoot {
   launchId: string;
   file: string;
   bid: string;
+  /** The project and directory in the launch's manifest: whose launch a note names (`earlierLaunchOwner`). */
+  project: string;
+  directory: string;
 }
 
 /** The only history we can settle without the adoption planner is a list of
@@ -94,10 +97,10 @@ function earlierRoots(record: RexWorkspaceStatus, manifests: LaunchManifest[]): 
     } catch { return; }
     let bid: string | undefined;
     const pane = readPaneFile(file, id => { bid = id; return undefined; });
-    // Validate UUIDs together in batchStatus. An invalid selector must
-    // invalidate this endpoint's lookup, even for the other projects.
+    // A selector that is not a full block ID is never sent in a combined read (Rex can answer not_found for it):
+    // `prepareRexStatuses` leaves this project to the ordinary reader (`batchable`).
     if (pane !== "unresolved" || !bid) return;
-    history.push({ launchId: manifest.launchId, file, bid });
+    history.push({ launchId: manifest.launchId, file, bid, project: manifest.project, directory: manifest.directory });
   }
   return history;
 }
@@ -135,6 +138,8 @@ export function prepareRexStatuses(records: StatusCandidate[], read: StatusRead)
     const manifests = listLaunchManifests(record.project);
     const history = earlierRoots(record, manifests);
     if (!history) continue;
+    // An ID that is not in its full form: this project alone is the ordinary reader's (known issue S4 of v2.3.7).
+    if (!batchable({ sid: record.rex.sessionId, bid: record.rex.rootBlockId, history: history.map(h => h.bid) })) continue;
     const receipts = receiptStamp(record, history);
     if (receipts === undefined) continue;
     const group = groups.get(server) ?? [];
@@ -180,7 +185,10 @@ export function prepareRexStatuses(records: StatusCandidate[], read: StatusRead)
       ? checkRestored(stateFromView(view, current.rex, project), current, project)
       : { state: "stopped" as const, reason: SESSION_GONE, liveBlocks: [] };
     if (state.state === "stopped" && needsReconciliation(project, current, state.reason === SESSION_GONE)) return;
-    const notices = saved.history.map(h => closedRootNotice(project, h.launchId));
+    // The same note as the ordinary reader prints (`planAdoption`): each launch under the project that owns it.
+    let own: { directory: string | undefined } | undefined;
+    const ownDirectoryOnce = (): string | undefined => (own ??= { directory: ownDirectory(project, current) }).directory;
+    const notices = saved.history.map(h => closedRootNotice(earlierLaunchOwner(project, h, ownDirectoryOnce), h.launchId));
     if (state.state !== "active") return statusRow(current, state, notices);
     const { sessionId, rootBlockId } = current.rex;
     const report = programFailed ? programStatusOf(saved.cli, sessionId, rootBlockId) : program;

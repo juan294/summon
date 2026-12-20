@@ -193,7 +193,7 @@ function release(file: string, attempt: LockAttempt): void {
 
 /**
  * Serialize synchronous read-modify-write transactions across processes, per file. BE-L3: `label` names what the lock
- * guards in the timeout message (`status record`, `trust`, `config`), given by the caller as AsyncLockOptions'
+ * guards in the timeout message (`status record`, `trust`, `config`, `projects`), given by the caller as AsyncLockOptions'
  * `timeoutMessage` is, so a project named `trust` or `config` can never be mislabeled.
  */
 export function withFileLock<T>(file: string, label: string, action: () => T, timeoutMs = 3000): T {

@@ -97,6 +97,14 @@ function fullBlockId(id: string): boolean {
   return /^block:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
 }
 
+/**
+ * A row whose session, root and earlier roots are in their full form: the only kind a read may hold. The caller leaves
+ * any other row to the ordinary reader, alone (known issue S4 of v2.3.7: it took the server's other rows along).
+ */
+export function batchable({ sid, bid, history }: BatchTarget): boolean {
+  return isKindId(sid, "session") && fullBlockId(bid) && !history?.some(id => !fullBlockId(id));
+}
+
 /** Reconstruct the controls independently from validated views. A wrong control
  * blocks all historical shortcuts. An unkeyed result invalidates the envelope. */
 function closedRoots(
@@ -218,9 +226,9 @@ function readOnce(cli: RexCli, rows: readonly BatchTarget[]): Map<string, BatchO
 /**
  * A speculative read. Never use these results to establish ownership or remove files.
  *
- * A session, a root or an earlier root that is not in its full form, and a session or a root that two rows share, end
- * the read for the whole endpoint before anything is sent (P2-R1). The rows then go out in as many reads as their
- * number needs. A read that fails is not followed by another one: what was read stays, and the other rows go to the
+ * A session, a root or an earlier root that is not in its full form (`batchable`; the status reader never passes such
+ * a row), and a session or a root that two rows share, end the read for the whole endpoint before anything is sent
+ * (P2-R1). The rows then go out in as many reads as their number needs. A read that fails is not followed by another one: what was read stays, and the other rows go to the
  * ordinary reader at once.
  */
 export function batchStatus(cli: RexCli, rows: readonly BatchTarget[]): Map<string, BatchObservation> {
@@ -229,7 +237,7 @@ export function batchStatus(cli: RexCli, rows: readonly BatchTarget[]): Map<stri
   const sessions = new Set<string>();
   const roots = new Set<string>();
   for (const { sid, bid, history } of rows) {
-    if (!isKindId(sid, "session") || !fullBlockId(bid) || sessions.has(sid) || roots.has(bid) || history?.some(id => !fullBlockId(id))) return observations;
+    if (!batchable({ sid, bid, history }) || sessions.has(sid) || roots.has(bid)) return observations;
     sessions.add(sid);
     roots.add(bid);
   }

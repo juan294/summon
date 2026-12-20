@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { createRexBackend, unknownOutcomeMessage, unreachableMessage } from "./backend.js";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -13,6 +13,13 @@ import { launchArtifactPaths, writeLaunchManifest } from "../../launch-identity.
 import { recoverStaleLock, withFileLockAsync } from "../../file-lock.js";
 import type { RexCli } from "./cli.js";
 import type { RexResult } from "./types.js";
+
+// The Mac's last sleep is the kernel's to say: the tests give it (none, unless a test sets one), and never ask this Mac.
+const kernelSleep = vi.hoisted(() => ({ last: undefined as { sleptAt: number; wokeAt: number } | undefined }));
+vi.mock("../../system-sleep.js", async (importOriginal) => {
+  const actual = (await importOriginal()) as typeof import("../../system-sleep.js");
+  return { ...actual, lastSystemSleep: () => kernelSleep.last };
+});
 
 // Status records, launch files and the launch lock live in a private home (beforeLaunch reads and writes them).
 const tmpHome = vi.hoisted(() => `${process.env["TMPDIR"] ?? "/tmp"}/summon-rex-backend-${process.pid}-${Date.now()}`);
@@ -685,6 +692,25 @@ describe("createRexBackend", () => {
       writeFileSync(join(lockDir(), `${process.pid}-${randomUUID()}.owner`), "");
       expect(backend.beforeLaunch!("chapa", TARGET, { dryRun: true })).toEqual({ kind: "proceed" });
       expect(stderrText).toBe("summon: note: a real run waits for the launch of chapa in progress, then switches to it or launches\n");
+    });
+
+    // Review of 4b91269: a status read counts the age of this lock in awake time and takes it as held. A real run
+    // takes it over by its plain age (`withFileLockAsync`), so a dry run must not promise a wait.
+    it("N2: a dry run promises no wait for a lock that a real run takes over, although a status read takes it as held", () => {
+      const { backend } = backendWith(server({}));
+      mkdirSync(lockDir());
+      const token = join(lockDir(), `${process.pid}-${randomUUID()}.owner`);
+      writeFileSync(token, "");
+      const renewed = Date.now() - 60 * 60_000;
+      utimesSync(token, renewed / 1000, renewed / 1000);
+      kernelSleep.last = { sleptAt: renewed + 10_000, wokeAt: Date.now() - 20_000 };
+      try {
+        expect(launchModule.launchLockHold("chapa")).toEqual({ kind: "held" });
+        expect(backend.beforeLaunch!("chapa", TARGET, { dryRun: true })).toEqual({ kind: "proceed" });
+        expect(stderrText).toBe("");
+      } finally {
+        kernelSleep.last = undefined;
+      }
     });
 
     it("N2: a dry run with a free lock adds no wait line", () => {

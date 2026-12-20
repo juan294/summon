@@ -681,6 +681,39 @@ describe("loadTrustDb corrupt JSON warning (BE-M4 #493)", () => {
     }
   });
 
+  // Charter finding locks-reads F1 (v2.3.7): each read of an unreadable database printed the warning again, so
+  // `summon doctor --verbose` and a dry run said it twice and `summon ports` once for each project.
+  it("says it once while the database stays unreadable, and again when it changed or was readable in between", () => {
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      let content = "not valid json {{{";
+      mockExistsSync.mockImplementation((p: string) => p === TRUST_FILE || p.endsWith(".summon"));
+      mockReadFileSync.mockImplementation((p: string) => (p === TRUST_FILE ? content : "editor = vim\n"));
+      const warnings = (): string[] => stderrSpy.mock.calls.map((c) => String(c[0])).filter((line) => line.includes("trust database"));
+      // One refusal reads the database twice (the check, then whether the project was trusted before).
+      const refuse = (dir: string): void => expect(() => assertTrustedContent(dir, "editor = vim\n")).toThrow(UntrustedSummonError);
+
+      refuse("/some/dir");
+      refuse("/other/dir");
+      expect(warnings()).toHaveLength(1);
+      expect(warnings()[0]).toContain(`could not read trust database at ${TRUST_FILE}`);
+
+      content = "[]"; // another fault: said
+      refuse("/some/dir");
+      expect(warnings()).toHaveLength(2);
+      expect(warnings()[1]).toContain("has unexpected shape");
+
+      content = "{}"; // readable: nothing to say, and the next fault is news again
+      refuse("/some/dir");
+      expect(warnings()).toHaveLength(2);
+      content = "[]";
+      refuse("/some/dir");
+      expect(warnings()).toHaveLength(3);
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
+
   it("does NOT warn to stderr for ENOENT (missing trust.json is normal)", () => {
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -1044,6 +1077,23 @@ describe("UX-M4: withTrustPrompt offers to trust and launch on a TTY", () => {
     const t = io(new PromptCancelled());
     await expect(withTrustPrompt(gatedLaunch(), t.io)).rejects.toBeInstanceOf(PromptCancelled);
     expect(mockWriteFileSync).not.toHaveBeenCalled();
+  });
+
+  // Review of e9b60b2: the monitor is one process. Its second trust prompt came without the warning, although a yes
+  // there replaces the damaged database. Each prompted attempt says the fault once.
+  it("a damaged trust database is named once at each prompt of one process", async () => {
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      mockExistsSync.mockImplementation((p: string) => p === TRUST_FILE);
+      mockReadFileSync.mockImplementation(() => '{ "/one": "aaaa", ');
+      const warnings = (): number => stderrSpy.mock.calls.filter((c) => String(c[0]).includes("trust database")).length;
+      await expect(withTrustPrompt(gatedLaunch(), io(false).io)).rejects.toBeInstanceOf(PromptCancelled);
+      expect(warnings()).toBe(1);
+      await expect(withTrustPrompt(gatedLaunch(), io(false).io)).rejects.toBeInstanceOf(PromptCancelled);
+      expect(warnings()).toBe(2);
+    } finally {
+      stderrSpy.mockRestore();
+    }
   });
 
   it("asks once: a second trust failure (the file changed again) is rethrown", async () => {

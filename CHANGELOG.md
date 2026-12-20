@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.8] - 2026-12-20
+
+This patch fixes three of the five known issues that 2.3.7 listed, and four observations of its release charters. The status read after a sleep is narrower than before, and one limit of the combined status read remains. Both are listed under known issues.
+
+### Fixed
+
+- When the trust database cannot be read, Summon now prints the trust database warning once for each command. Before, `summon doctor --verbose` and a dry run printed it twice, and `summon ports` printed it once for each project. The monitor prints it once for each launch that asks you to trust a `.summon` file.
+- A `summon status` or a launch that runs at the same moment as a command that removes an earlier launch (`summon clean --orphans`, another status read) no longer prints that this launch never confirmed its session. `summon clean --orphans` no longer prints it either when another command removes the launch during its review: it prints `another command removed it during the review; nothing left to do.`
+- After one sleep of the Mac of more than five minutes during a Rex launch, a `summon status` that runs before the launch continues now reads the launch lock as held, as it does for any launch in progress. It no longer prints that the launch never confirmed its session, or the `rex kill` hint for the session that the launch is starting. To do this, Summon reads the last sleep and wake times from the macOS kernel, and only when a launch lock reads expired. A second `summon <project>` in that moment still takes over the launch lock, as before. The kernel reports only its last sleep: see the known issues.
+- On a case-insensitive disk, a note that names the project of an earlier launch now names the project that owns the launch. Before, a read for `App` printed `extra Rex session [App]` and `earlier launch <id> of App` for a launch of `app`.
+- `summon doctor --verbose` no longer counts an entry of the trust database whose value is an empty string as a trusted project.
+- When `summon add` or `summon remove` cannot get the lock of the projects file, the message now says `projects lock`. Before, it said `config lock`.
+
+### Changed
+
+- When a record or a launch file holds a block ID in an unexpected form, only that project now uses separate Rex calls. The other workspaces on that Rex server stay in the combined read when two or more of them remain. Before, every workspace on that server used separate calls.
+
+### Internal
+
+- The tests that write to a named pipe now start a Node process for the writer. They no longer pass the pipe path to a shell (CodeQL alerts 4, 5 and 6).
+- Development dependencies: vite 8.4.4, eslint 10.17.0, typescript-eslint 8.76.0 and @types/node 22.20.8.
+
+### Known issues
+
+Both were present in 2.3.7, the second in a wider form. The states shown stay correct. Each is planned for a later release.
+
+- (S4) When the Rex server is slow to answer, the combined read can add about one second before Summon uses separate calls.
+- (S4) Narrower than in 2.3.7: a Mac can sleep in several short sleeps with brief wakes between them, and the kernel reports only the last one. When a Rex launch did not continue during those brief wakes, a `summon status` that runs before the launch continues can still read its launch lock as expired. It can record that launch as an earlier launch, or print the `rex kill` hint for its session. The launch then continues and publishes its own record. Do not close that session; run `summon status` again after the launch ends.
+
 ## [2.3.7] - 2026-12-20
 
 This patch closes the known issues that 2.3.6 listed. Two limits of the combined status read and one of the launch lock remain and are listed under known issues.
@@ -31,11 +60,13 @@ This patch closes the known issues that 2.3.6 listed. Two limits of the combined
 
 ### Known issues
 
-The first two were present in 2.3.6 in a wider form. The states shown stay correct.
+The first two were present in 2.3.6 in a wider form. The states shown stay correct. The last two are new in 2.3.7 and were found by the release charters on this candidate.
 
 - (S4) When a record or a launch file holds a block ID in an unexpected form, Summon uses separate calls for every workspace on that Rex server, at the speed of 2.3.3. Summon never writes such an ID. Launch the project again to replace the record, or run `summon clean --orphans <project>` to review the earlier launch.
 - (S4) When the Rex server is slow to answer, the combined read can add about one second before Summon uses separate calls.
 - (S4) After the Mac sleeps for more than five minutes during a Rex launch, a `summon status` that runs before the launch continues reads its launch lock as expired. It can record that launch as an earlier launch, or print the `rex kill` hint for its session. The launch then continues and publishes its own record. Do not close that session; run `summon status` again after the launch ends.
+- (S4) New in 2.3.7: `summon doctor --verbose` prints the trust database warning twice when the trust database cannot be read. The count of trusted projects and the exit status are correct.
+- (S4) New in 2.3.7: when two project names differ only in letter case, a `summon status` or a launch that runs at the same moment as `summon clean --orphans <project>` can print a note that an earlier launch never confirmed its session, for the launch that the command is removing. The note is false and no file is lost. Run `summon status` again.
 
 ## [2.3.6] - 2026-12-20
 
@@ -1250,7 +1281,8 @@ Found by the release charters on this candidate. None loses data or blocks norma
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.7...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.3.8...develop
+[2.3.8]: https://github.com/juan294/summon/compare/v2.3.7...v2.3.8
 [2.3.7]: https://github.com/juan294/summon/compare/v2.3.6...v2.3.7
 [2.3.6]: https://github.com/juan294/summon/compare/v2.3.5...v2.3.6
 [2.3.5]: https://github.com/juan294/summon/compare/v2.3.4...v2.3.5
