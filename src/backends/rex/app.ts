@@ -25,7 +25,14 @@ export interface AppClient {
 
 export interface AppClientChoice {
   chosen: AppClient;
+  /** The other apps of the preferred set, newest first: the ones a several-apps notice names. */
   others: AppClient[];
+  /**
+   * Charter F1 (v2.3.6): the connected apps outside the preferred set, newest first. Only a caller inside Rex has
+   * them (the apps not attached to its session). `showInApp` asks them after every preferred app refused; no notice
+   * names them until one of them takes the session.
+   */
+  rest?: AppClient[];
 }
 
 export type AppPick =
@@ -97,21 +104,27 @@ export function listAppClients(cli: RexCli, options: { includeLost?: boolean } =
   return { ok: true, clients: parseAppClients(result.json, options) };
 }
 
-/**
- * Plan P7: the apps attached to the caller's canonical session ID when any, else every
- * app; within the set the newest `connected_at` wins and equal timestamps resolve to the
- * lexicographically smallest client id.
- */
-export function chooseAppClient(all: readonly AppClient[], preferSession?: string): AppClientChoice | undefined {
-  const attached = preferSession ? all.filter((c) => c.sessionIds.includes(preferSession)) : [];
-  const candidates = attached.length > 0 ? attached : all;
-  if (candidates.length === 0) return undefined;
-  const sorted = [...candidates].sort((a, b) => {
+/** Newest `connected_at` first; equal timestamps resolve to the lexicographically smallest client id. */
+function newestFirst(apps: readonly AppClient[]): AppClient[] {
+  return [...apps].sort((a, b) => {
     const byTime = Date.parse(b.connectedAt) - Date.parse(a.connectedAt);
     if (byTime !== 0 && !Number.isNaN(byTime)) return byTime;
     return a.clientId < b.clientId ? -1 : a.clientId > b.clientId ? 1 : 0;
   });
-  return { chosen: sorted[0]!, others: sorted.slice(1) };
+}
+
+/**
+ * Plan P7: the apps attached to the caller's canonical session ID when any, else every
+ * app; within the set the newest `connected_at` wins and equal timestamps resolve to the
+ * lexicographically smallest client id. The apps outside an attached set are kept as `rest`.
+ */
+export function chooseAppClient(all: readonly AppClient[], preferSession?: string): AppClientChoice | undefined {
+  const attached = preferSession ? all.filter((c) => c.sessionIds.includes(preferSession)) : [];
+  const preferred = newestFirst(attached.length > 0 ? attached : all);
+  const chosen = preferred[0];
+  if (!chosen) return undefined;
+  const rest = attached.length > 0 ? newestFirst(all.filter((c) => !attached.includes(c))) : [];
+  return { chosen, others: preferred.slice(1), ...(rest.length > 0 ? { rest } : {}) };
 }
 
 /** Show a session (and window) in an app client: `rex -C <client> do session.select …`. */
@@ -127,16 +140,25 @@ export type ShownInApp = { ok: true; choice: AppClientChoice; refused?: string }
 
 /**
  * Show a session in the chosen app, else in the next candidate: an app with Remote Control off refuses every action
- * (known issue S3 of v2.3.4). When no app takes it, the preferred app's failure is the answer. A timeout or a
- * signal ends the walk: that app may still show the session, each further app could hold the command as long again, and
- * Ctrl+C must not move on to another app.
+ * (known issue S3 of v2.3.4). The preferred apps come first, then the apps outside that set (`rest`, charter F1 of
+ * v2.3.6): the only app attached to a caller inside Rex may be the one that refuses. When no app takes it, the
+ * preferred app's failure is the answer. A timeout or a signal ends the walk: that app may still show the session, each
+ * further app could hold the command as long again, and Ctrl+C must not move on to another app (rex's own exit on
+ * Ctrl+C is classified as a signal).
  */
 export function showInApp(cli: RexCli, choice: AppClientChoice, sessionId: string, windowId?: string): ShownInApp | RexFailure {
-  const apps = [choice.chosen, ...choice.others];
+  const preferred = [choice.chosen, ...choice.others];
+  const rest = choice.rest ?? [];
   let first: RexFailure | undefined;
-  for (const app of apps) {
+  for (const app of [...preferred, ...rest]) {
     const selected = selectInApp(cli, app.clientId, sessionId, windowId);
-    if (selected.ok) return { ok: true, choice: { chosen: app, others: apps.filter((other) => other !== app) }, ...(first ? { refused: first.reason } : {}) };
+    if (selected.ok) {
+      // An app outside the preferred set took it: every preferred app refused, and the notice names them all.
+      const taken: AppClientChoice = preferred.includes(app)
+        ? { chosen: app, others: preferred.filter((other) => other !== app), ...(choice.rest ? { rest: choice.rest } : {}) }
+        : { chosen: app, others: [...preferred, ...rest.filter((other) => other !== app)] };
+      return { ok: true, choice: taken, ...(first ? { refused: first.reason } : {}) };
+    }
     first ??= selected;
     if (selected.kind === "timeout" || selected.kind === "signal") break;
   }

@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { chooseAppClient, pickAppClient, showInApp, parseAppClients, listAppClients, waitForAppClient, pollUntil, discoverRexApp, openRexApp } from "./app.js";
 import type { AppClient } from "./app.js";
 import type { RexCli } from "./cli.js";
+import { classifyRexFailure } from "./errors.js";
 import type { RexResult } from "./types.js";
 
 function client(id: string, connectedAt: string, extra: Partial<AppClient> = {}): AppClient {
@@ -85,6 +86,11 @@ describe("chooseAppClient (plan P7)", () => {
     const newer = client("client:newer", "2026-10-29T09:00:00Z");
     expect(chooseAppClient([newer, attachedOld], "session:caller")?.chosen.clientId).toBe("client:attached");
     expect(chooseAppClient([newer, attachedOld], "session:caller")?.others).toEqual([]);
+    // Charter F1 (v2.3.6): the apps that are not attached stay available, behind every attached app, newest first.
+    const older = client("client:older", "2026-10-29T06:00:00Z");
+    expect(chooseAppClient([older, newer, attachedOld], "session:caller")).toEqual({ chosen: attachedOld, others: [], rest: [newer, older] });
+    // Without attached apps every app is a candidate already: there is no second set.
+    expect(chooseAppClient([newer, attachedOld], "session:other")).toEqual({ chosen: newer, others: [attachedOld] });
     expect(chooseAppClient([newer, attachedOld], "session:other")?.chosen.clientId).toBe("client:newer");
     expect(chooseAppClient([newer, attachedOld])?.chosen.clientId).toBe("client:newer");
   });
@@ -123,9 +129,56 @@ describe("showInApp (known issue S3: Remote Control off in the newest app)", () 
     expect(run({ "client:c": first })).toEqual({ result: first, asked: ["client:c"] });
   });
 
+  it("stops when rex ended itself on Ctrl+C: status 130, as the real CLI exits on SIGINT (known issue S4 of v2.3.6)", () => {
+    const interrupted = classifyRexFailure("do-select", { code: 130, signal: null, timedOut: false, enoent: false, stdout: "", stderr: "Error: interrupted\n" });
+    expect(run({ "client:c": interrupted })).toEqual({ result: interrupted, asked: ["client:c"] });
+    // An ordinary failure with another status still moves on.
+    const failed = classifyRexFailure("do-select", { code: 1, signal: null, timedOut: false, enoent: false, stdout: "", stderr: "Error: not accepting actions\n" });
+    expect(run({ "client:c": failed }).asked).toEqual(["client:c", "client:b"]);
+  });
+
   it("stops at a timeout: that app may still show the session", () => {
     const first = refusal("rex did not answer in time", "timeout");
     expect(run({ "client:c": first })).toEqual({ result: first, asked: ["client:c"] });
+  });
+
+  describe("inside Rex (charter F1 of v2.3.6): the apps attached to the caller's session, then the other connected apps", () => {
+    const attached = client("client:mine", "2026-10-29T06:00:00Z", { sessionIds: ["session:caller"] });
+    const attachedToo = client("client:mine2", "2026-10-29T05:00:00Z", { sessionIds: ["session:caller"] });
+    const show = (inside: { chosen: AppClient; others: AppClient[]; rest: AppClient[] }, answers: Record<string, RexResult>) => {
+      const cli = fakeCli((argv) => answers[argv[1]!] ?? { ok: true, op: "do-select", stdout: "" });
+      return { result: showInApp(cli, inside, "session:1", "window:1"), asked: cli.calls.map((c) => c.argv[1]) };
+    };
+
+    it("asks no other app while an attached app accepts, and keeps the choice as it was", () => {
+      const inside = { chosen: attached, others: [], rest: [newest!, middle!] };
+      expect(show(inside, {})).toEqual({ result: { ok: true, choice: inside }, asked: ["client:mine"] });
+    });
+
+    it("goes on to the other connected apps, newest first, when the only attached app refuses, and names it with the reason", () => {
+      expect(show({ chosen: attached, others: [], rest: [newest!, middle!] }, { "client:mine": refusal(REFUSED) })).toEqual({
+        result: { ok: true, choice: { chosen: newest, others: [attached, middle] }, refused: REFUSED },
+        asked: ["client:mine", "client:c"],
+      });
+    });
+
+    it("tries every attached app before the first app that is not attached", () => {
+      const { result, asked } = show({ chosen: attached, others: [attachedToo], rest: [newest!] }, { "client:mine": refusal(REFUSED), "client:mine2": refusal("second") });
+      expect(asked).toEqual(["client:mine", "client:mine2", "client:c"]);
+      expect(result).toEqual({ ok: true, choice: { chosen: newest, others: [attached, attachedToo] }, refused: REFUSED });
+    });
+
+    it("keeps the other connected apps out of the note when an attached app takes the session", () => {
+      const { result } = show({ chosen: attached, others: [attachedToo], rest: [newest!] }, { "client:mine": refusal(REFUSED) });
+      expect(result).toEqual({ ok: true, choice: { chosen: attachedToo, others: [attached], rest: [newest] }, refused: REFUSED });
+    });
+
+    it("returns the first refusal when every connected app refuses, and stops at a timeout before the other apps", () => {
+      const first = refusal(REFUSED);
+      expect(show({ chosen: attached, others: [], rest: [newest!] }, { "client:mine": first, "client:c": refusal("c") })).toEqual({ result: first, asked: ["client:mine", "client:c"] });
+      const slow = refusal("rex did not answer in time", "timeout");
+      expect(show({ chosen: attached, others: [], rest: [newest!] }, { "client:mine": slow })).toEqual({ result: slow, asked: ["client:mine"] });
+    });
   });
 });
 

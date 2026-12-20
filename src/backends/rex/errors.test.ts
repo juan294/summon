@@ -38,6 +38,13 @@ describe("classifyRexFailure", () => {
     expect(classifyRexFailure("whoami", raw({ signal: "SIGTERM" }))).toMatchObject({ kind: "signal", outcome: "none" });
   });
 
+  it("rex's own exit after SIGINT or SIGTERM (status 130 and `Error: interrupted`, measured on rex 1.0.1) is a signal", () => {
+    expect(classifyRexFailure("do-select", raw({ code: 130, stderr: "Error: interrupted\n" }))).toMatchObject({ kind: "signal", outcome: "unknown", reason: "Error: interrupted" });
+    expect(classifyRexFailure("ls", raw({ code: 130 }))).toMatchObject({ kind: "signal", outcome: "none", reason: "rex exited with status 130" });
+    // Another status above 128 is no known interruption.
+    expect(classifyRexFailure("do-select", raw({ code: 131 }))).toMatchObject({ kind: "unknown", outcome: "unknown" });
+  });
+
   it("exit 4 is unreachable; a missing socket leaves even a mutation with outcome none", () => {
     const failure = classifyRexFailure("session-create", raw({ code: 4, stderr: "Error: dial unix /tmp/server.sock: connect: no such file or directory\n" }));
     expect(failure).toMatchObject({ kind: "unreachable", outcome: "none" });
@@ -132,8 +139,8 @@ describe("classifyRexFailure", () => {
   });
 
   it("any other exit code is unknown with the mutating outcome rule", () => {
-    expect(classifyRexFailure("session-create", raw({ code: 130 }))).toMatchObject({ kind: "unknown", outcome: "unknown" });
-    expect(classifyRexFailure("ls", raw({ code: 130 }))).toMatchObject({ kind: "unknown", outcome: "none" });
+    expect(classifyRexFailure("session-create", raw({ code: 5 }))).toMatchObject({ kind: "unknown", outcome: "unknown" });
+    expect(classifyRexFailure("ls", raw({ code: 5 }))).toMatchObject({ kind: "unknown", outcome: "none" });
     expect(classifyRexFailure("ls", raw({}))).toMatchObject({ kind: "unknown", outcome: "none" });
   });
 

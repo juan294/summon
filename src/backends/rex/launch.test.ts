@@ -282,6 +282,20 @@ describe("createWorkspace", () => {
     expect(cli.calls.filter((c) => c.op === "client-ls").map((c) => JSON.parse(c.input!))).toEqual([{ kinds: ["app"] }]);
   });
 
+  it("inside Rex it shows the session in another connected app when the attached one refuses, and says why (charter F1 of v2.3.6)", async () => {
+    const refused = "Error: Rex.app is not accepting actions. Turn on Remote Control in its Settings under General.";
+    const attached = { ...CLIENT, client_id: "client:attached", connected_at: "2026-10-29T07:00:00Z", session_ids: ["session:caller"] };
+    const cli = fakeCli({
+      "ls": () => ok("ls", { sessions: [] }),
+      "session-create": () => ok("session-create", createdJson),
+      "client-ls": () => ok("client-ls", { clients: [CLIENT, attached] }),
+      "do-select": (argv) => argv[1] === "client:attached" ? fail("do-select", "failed", "unknown", refused) : ok("do-select", {}),
+    });
+    const outcome = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(cli, { callerSession: "session:caller" }));
+    expect(outcome).toMatchObject({ kind: "created", clientId: "client:app", notices: [`Several Rex apps are connected; using Studio (client:app), not client:attached (${refused})`] });
+    expect(cli.calls.filter((c) => c.op === "do-select").map((c) => c.argv[1])).toEqual(["client:attached", "client:app"]);
+  });
+
   it("--new-window creates the session, selects it in the current window and says so (P9 fallback); no client.window.new", async () => {
     const cli = fakeCli({
       "ls": () => ok("ls", { sessions: [] }),
@@ -1695,6 +1709,21 @@ describe("maybeSwitchToExisting (plan P2) and showWorkspace", () => {
     // showRecordedWorkspace carries the same preference.
     cli.calls.length = 0;
     expect(showWorkspace(cli, liveRecord(), [], "session:caller")).toEqual({ shown: true, clientId: "client:mine" });
+  });
+
+  it("inside Rex a switch goes on to another connected app when the attached one refuses (charter F1 of v2.3.6)", () => {
+    withOwnedRecord("chapa", "replace", liveRecord);
+    const attached = { client_id: "client:mine", connected_at: "2026-10-29T07:00:00Z", connection_state: "connected", info: { kind: "app", label: "Laptop" }, session_ids: ["session:caller"] };
+    const refusing = new Set(["client:mine"]);
+    const cli = fakeCli({ "ls": lsPresent, "session-view": () => ok("session-view", viewJson([blockId(1), blockId(5)])), "client-ls": () => ok("client-ls", { clients: [CLIENT, attached] }), "do-select": (argv) => refusing.has(argv[1]!) ? fail("do-select", "failed", "unknown", `${argv[1]} refused`) : ok("do-select", {}) });
+    const deps = { targetDir: "/Users/me/code/chapa", cliFor: () => cli, callerSession: "session:caller" };
+    expect(maybeSwitchToExisting("chapa", false, deps)).toEqual({ kind: "switched" });
+    expect(cli.calls.filter((c) => c.op === "do-select").map((c) => c.argv[1])).toEqual(["client:mine", "client:app"]);
+    expect(stderrText).toContain("summon: note: Several Rex apps are connected; using Studio (client:app), not client:mine (client:mine refused)\n");
+    // The dry run still names no second app: the attached one is the choice, and nothing is asked.
+    stderrText = "";
+    expect(maybeSwitchToExisting("chapa", false, { ...deps, dryRun: true })).toMatchObject({ kind: "switched" });
+    expect(stderrText).not.toContain("Several Rex apps");
   });
 
   it("switches in the next app when the newest one refuses; when every app refuses, the first reason is printed (known issue S3)", () => {
