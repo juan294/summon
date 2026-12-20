@@ -74,6 +74,13 @@ function rootOf(identity: RexIdentity): RexBlockIdentity | undefined {
   return identity.blocks.find((block) => block.blockId === identity.rootBlockId);
 }
 
+/** Why a root pane that is not at a shell prompt refuses the relaunch, and the two ways on. */
+function rootRefusal(project: string, root: RestoredPane): string {
+  return root.program
+    ? `Workspace [${project}] was restored by Rex, but its root pane runs ${root.program}. Close that program and retry, or run summon ${project} --new-window.`
+    : `Workspace [${project}] was restored by Rex, but its root pane's program could not be read (${escapeControlChars(root.unreadable ?? "unknown")}). Retry, or run summon ${project} --new-window.`;
+}
+
 /**
  * The relaunch decision (R5), reads only: each recorded pane's foreground program, the root pane first. A root pane that
  * is not at a shell refuses the relaunch, naming the program and the two ways on; so does a Summon that runs inside one of
@@ -89,14 +96,7 @@ export function planRelaunch(cli: RexCli, record: RexWorkspaceStatus, callerBloc
   const caller = identity.blocks.find((block) => block.blockId === callerBlock);
   if (caller) return { ok: false, reason: `Workspace [${project}] was restored by Rex, and this summon runs in its pane ${caller.name}. Run summon ${project} from a Rex tab outside the workspace, or run summon ${project} --new-window.` };
   const rootPane = restoredPane(cli, identity.sessionId, root);
-  if (!rootPane.shell) {
-    return {
-      ok: false,
-      reason: rootPane.program
-        ? `Workspace [${project}] was restored by Rex, but its root pane runs ${rootPane.program}. Close that program and retry, or run summon ${project} --new-window.`
-        : `Workspace [${project}] was restored by Rex, but its root pane's program could not be read (${escapeControlChars(rootPane.unreadable ?? "unknown")}). Retry, or run summon ${project} --new-window.`,
-    };
-  }
+  if (!rootPane.shell) return { ok: false, reason: rootRefusal(project, rootPane) };
   const panes = identity.blocks.map((block) => (block === root ? rootPane : restoredPane(cli, identity.sessionId, block)));
   return { ok: true, target: { record, panes } };
 }
@@ -216,6 +216,12 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
     throw new Error(`could not write the setup files of [${project}]: ${getErrorMessage(error)}${leftover ? `; ${leftover}` : ""}`, { cause: error });
   }
   const [root, ...others] = typed;
+  // The decision read the root pane first, then every other pane: a program may have started in it since (v2.3.3 S3).
+  const rootNow = restoredPane(cli, identity.sessionId, root.restored.block);
+  if (!rootNow.shell || rootNow.fish !== root.restored.fish) {
+    const leftover = removeFailedRelaunch(manifest);
+    throw new Error(`${rootRefusal(project, rootNow)}${leftover ? ` Also, ${leftover}.` : ""}`);
+  }
   const rootWrite = typeInto(cli, identity.sessionId, root.restored.block.blockId, paneSetupInput(project, launchId, root.pane.name, root.restored.fish));
   if (!rootWrite.ok) {
     if (rootWrite.outcome !== "none") {
