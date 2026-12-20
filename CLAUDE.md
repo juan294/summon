@@ -65,7 +65,7 @@ src/
   errors.ts             Named error classes (TabOpenError — recoverable new-tab failure for session --all)
   edit-distance.ts      editDistance: optimal string alignment distance shared by the layout builder and the "Did you mean" hint (pure)
   trust.ts              .summon file trust management — SHA-256 allowlist (assertTrusted, trustProject, isTrusted); readSummonFile, the one bounded .summon read
-  utils.ts              Shared utilities (SAFE_COMMAND_RE, CONTROL_CHARS_RE, GHOSTTY_PATHS, resolveCommand, promptUser, getErrorMessage, isDebug, debugLog, gitSafeEnv, confirm, supportsColor, isInteractiveTerminal, readRegularFile: the non-blocking read of a state file)
+  utils.ts              Shared utilities (SAFE_COMMAND_RE, CONTROL_CHARS_RE, GHOSTTY_PATHS, resolveCommand, promptUser, getErrorMessage, isDebug, debugLog, gitSafeEnv, confirm, supportsColor, isInteractiveTerminal, readRegularFile: the non-blocking read of a state or config file)
   validation.ts         Input validation helpers (parseIntInRange, parsePositiveFloat, validateProjectNameOrExit)
   project-directory.ts  Directory identity: sameProjectDirectory, canonicalDirectory, registeredProjectName, workspaceDirectoryConflict, recordedDirectoryConflict (letter case, symlinks)
   globals.d.ts          Build-time constants (__VERSION__)
