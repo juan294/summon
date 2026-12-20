@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- When the trust database cannot be read, Summon now prints the trust database warning once for each command. Before, `summon doctor --verbose` and a dry run printed it twice, and `summon ports` printed it once for each project. The monitor prints it once for each launch that asks you to trust a `.summon` file.
+- A `summon status` or a launch that runs at the same moment as a command that removes an earlier launch (`summon clean --orphans`, another status read) no longer prints that this launch never confirmed its session. `summon clean --orphans` no longer prints it either when another command removes the launch during its review: it prints `another command removed it during the review; nothing left to do.`
+- After the Mac sleeps for more than five minutes during a Rex launch, a `summon status` that runs before the launch continues now reads the launch lock as held, as it does for any launch in progress. It no longer prints that the launch never confirmed its session, or the `rex kill` hint for the session that the launch is starting. To do this, Summon reads the last sleep and wake times from the macOS kernel, and only when a launch lock reads expired. A second `summon <project>` in that moment still takes over the launch lock, as before.
+- On a case-insensitive disk, every note about an earlier launch now names the project that owns the launch. Before, a read for `App` printed `extra Rex session [App]` and `earlier launch <id> of App` for a launch of `app`.
+- `summon doctor --verbose` no longer counts an entry of the trust database whose value is an empty string as a trusted project.
+- When `summon add` or `summon remove` cannot get the lock of the projects file, the message now says `projects lock`. Before, it said `config lock`.
+
+### Changed
+
+- When a record or a launch file holds a block ID in an unexpected form, only that project now uses separate Rex calls. The other workspaces on that Rex server stay in the combined read. Before, every workspace on that server used separate calls.
+
+### Internal
+
+- The tests that write to a named pipe now start a Node process for the writer. They no longer pass the pipe path to a shell (CodeQL alerts 4, 5 and 6).
+- Development dependencies: vite 8.4.4, eslint 10.17.0, typescript-eslint 8.76.0 and @types/node 22.20.8.
+
+### Known issues
+
+- (S4) When the Rex server is slow to answer, the combined read can add about one second before Summon uses separate calls.
+
 ## [2.3.7] - 2026-12-20
 
 This patch closes the known issues that 2.3.6 listed. Two limits of the combined status read and one of the launch lock remain and are listed under known issues.
