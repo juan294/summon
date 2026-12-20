@@ -282,6 +282,24 @@ describe("D6 relaunch: the panes it types into and records", () => {
     expect(planned.ok && planned.target.panes.map((pane) => [pane.block.name, pane.shell, pane.unreadable])).toEqual([[root, true, undefined], [other, false, "Rex named no foreground program"]]);
   });
 
+  // v2.3.3 known issue (S3): the side panes are read after the root pane, and a slow read leaves time to start a program there.
+  it.each([
+    ["a program", { ok: true, json: { foreground: { pid: 11, name: "vim" } } }, "its root pane runs vim. Close that program and retry"],
+    ["another shell syntax", { ok: true, json: { foreground: { pid: 9, name: "fish" } } }, "its root pane runs fish. Close that program and retry"],
+    ["unreadable", { ok: false, reason: "timed out", outcome: "none" }, "its root pane's program could not be read (timed out). Retry"],
+  ] as const)("types nothing and removes its files when the root pane becomes %s after the decision", async (_label, current, expected) => {
+    const panes = ["editor", "side"];
+    const processes: Record<string, Answer> = {};
+    const cli = fakeCli(processes);
+    const decision = planRelaunch(cli, target(panes).record, undefined);
+    if (!decision.ok) throw new Error(decision.reason);
+    processes[block(1)] = current;
+    const paths = launchArtifactPaths("chapa", ID);
+    await expect(relaunchRestored(cli, decision.target, treeInput("editor | side"), panes)).rejects.toThrow(expected);
+    expect(cli.written).toEqual([]);
+    for (const file of [paths.manifest, paths.paneSetup("editor"), paths.paneSetup("side")]) expect(existsSync(file)).toBe(false);
+  });
+
   it("waits for the root receipt before writing any other pane and retains the files on timeout", async () => {
     const layout = treeInput("editor | side");
     const cli = fakeCli({}, {}, true);

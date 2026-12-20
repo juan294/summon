@@ -1,7 +1,8 @@
 import type { CommandContext } from "./types.js";
 import { fail, note, out } from "../ui/output.js";
 import { projectArgOrExit } from "../validation.js";
-import { readRecordFile, readStatusRecord, recordOf, recordUnreadable, unreadableRecordMessage } from "../status-record.js";
+import { namesakeConflict, readRecordFile, readStatusRecord, recordOf, recordUnreadable, unreadableRecordMessage } from "../status-record.js";
+import type { WorkspaceStatus } from "../status-record.js";
 import { printProjectSuggestions } from "../cli/resolve-target.js";
 import { allWorkspaceBackends, workspaceBackendFor } from "../backends/workspace.js";
 
@@ -14,6 +15,14 @@ import { allWorkspaceBackends, workspaceBackendFor } from "../backends/workspace
 
 function sweptLaunches(project: string, current: string | undefined): number {
   return allWorkspaceBackends().reduce((total, backend) => total + (backend.sweepLaunches?.(project, current) ?? 0), 0);
+}
+
+/** Another project's workspace, reached through a name that differs only in letter case, is never cleaned. */
+function refuseNamesake(project: string, record: WorkspaceStatus | null): void {
+  const conflict = namesakeConflict(project, record);
+  if (!conflict) return;
+  fail(conflict);
+  process.exit(2);
 }
 
 async function cleanCurrent(project: string): Promise<void> {
@@ -30,6 +39,7 @@ async function cleanCurrent(project: string): Promise<void> {
     printProjectSuggestions(project);
     process.exit(2);
   }
+  refuseNamesake(project, record);
   const swept = sweptLaunches(project, record.launchId);
   const sweptNote = swept > 0 ? ` ${swept} stale launch file pair${swept === 1 ? "" : "s"} removed.` : "";
   workspaceBackendFor(record.backend).close(project, record, sweptNote);
@@ -45,6 +55,7 @@ async function cleanOrphans(project: string): Promise<void> {
     return;
   }
   const current = recordOf(file);
+  refuseNamesake(project, current);
   if (current && !current.launchId) {
     note(`${project} has a record from an older Summon; run summon ${project} to replace it, then review its launches`);
     return;
@@ -53,7 +64,7 @@ async function cleanOrphans(project: string): Promise<void> {
   const gen = readStatusRecord(project)?.launchId ?? null;
   let reported = 0;
   for (const backend of backends) reported += backend.reviewLaunches?.(project, gen) ?? 0;
-  if (reported === 0) out(`No earlier launches of [${project}] to review.`);
+  if (reported === 0) out(`No earlier launches of [${project}] left to review.`);
 }
 
 export async function handleCleanCommand({ args, values }: CommandContext): Promise<void> {

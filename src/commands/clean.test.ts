@@ -40,7 +40,7 @@ vi.mock("../snapshot.js", async (original) => ({
 
 const { handleCleanCommand } = await import("./clean.js");
 const { writeStatus, readStatusRecord } = await import("../status-record.js");
-const { resetRexBinaryMemo } = await import("../status.js");
+const { readProjectStatus, resetRexBinaryMemo } = await import("../status.js");
 const { writeLaunchManifest, launchArtifactPaths } = await import("../launch-identity.js");
 type RexWorkspaceStatus = import("../status-record.js").RexWorkspaceStatus;
 type LaunchManifest = import("../launch-identity.js").LaunchManifest;
@@ -127,6 +127,46 @@ describe("summon clean <project> (plan P17)", () => {
       await expect(handleCleanCommand(context(["chpaa"]))).rejects.toThrow("exit:2");
       expect(errs).toEqual(["summon: error: [chpaa] has no workspace record; nothing to clean.\n", "Did you mean: chapa?\n"]);
       expect(rex.calls).toEqual([]);
+    } finally {
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([{}, { orphans: true }])("refuses a registered name that differs only in letter case from the recorded project of another directory, %j (known issue S3)", async (values) => {
+    writeStatus(record());
+    if (!existsSync(join(TEST_STATUS_DIR, "CHAPA.json"))) return; // a case-sensitive volume keeps two records
+    writeLaunchManifest(manifest(GEN2));
+    writePane(GEN2, SESSION2);
+    server({ [SESSION]: [], [SESSION2]: [] });
+    const configDir = join(tmpdir(), `summon-clean-config-${process.pid}`);
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, "projects"), "chapa=/tmp/chapa\nCHAPA=/elsewhere/CHAPA\n");
+    try {
+      await expect(handleCleanCommand(context(["CHAPA"], values))).rejects.toThrow("exit:2");
+      expect(stderr()).toBe("summon: error: Workspace [chapa] belongs to /tmp/chapa. Register /elsewhere/CHAPA under a different name with 'summon add <name> <path>'.\n");
+      expect(rex.calls).toEqual([]);
+      expect(existsSync(paths(GEN2).manifest)).toBe(true);
+    } finally {
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to review or adopt the unrecorded launch of a project whose name differs only in letter case", async () => {
+    writeLaunchManifest(manifest(GEN2));
+    if (!existsSync(join(TEST_STATUS_DIR, "CHAPA.launches"))) return; // a case-sensitive volume keeps them apart
+    writePane(GEN2, SESSION2);
+    server({ [SESSION2]: [BLOCK] });
+    const configDir = join(tmpdir(), `summon-clean-config-${process.pid}`);
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, "projects"), "chapa=/tmp/chapa\nCHAPA=/elsewhere/CHAPA\n");
+    try {
+      await expect(handleCleanCommand(context(["CHAPA"], { orphans: true }))).rejects.toThrow("exit:2");
+      expect(stderr()).toContain("Workspace [chapa] belongs to /tmp/chapa.");
+      expect(rex.calls).toEqual([]);
+      expect(readStatusRecord("chapa")).toBeNull();
+      // A status read of CHAPA (`summon open`) may still adopt the launch: under its own name, so CHAPA never owns it.
+      readProjectStatus("CHAPA");
+      expect(readStatusRecord("chapa")).toMatchObject({ project: "chapa", directory: "/tmp/chapa", launchId: GEN2 });
     } finally {
       rmSync(configDir, { recursive: true, force: true });
     }
@@ -398,6 +438,8 @@ describe("summon clean --orphans <project>", () => {
     errs.length = 0;
     await handleCleanCommand(context(["chapa"], { orphans: true }));
     expect(stderr()).toContain(`removed the files of earlier launch ${GEN2} (its Rex session is gone)`);
+    // Charter F2 (v2.3.5): the line after a removal must not deny that there was an earlier launch.
+    expect(stdout()).toBe("No earlier launches of [chapa] left to review.\n");
     expect(existsSync(paths(GEN2).manifest)).toBe(false);
     expect(existsSync(paths(GEN2).pane("editor").file)).toBe(false);
   });
@@ -416,7 +458,7 @@ describe("summon clean --orphans <project>", () => {
     }
     expect(stderr()).toContain(`the file is inert and no review will find it. Remove it with:\n  rm -f '${token}'\n`);
     expect(stderr()).not.toContain("clean --orphans");
-    expect(stdout()).toContain("No earlier launches of [chapa] to review.");
+    expect(stdout()).toContain("No earlier launches of [chapa] left to review.");
     expect(existsSync(paths(GEN2).manifest)).toBe(false);
   });
 
@@ -479,7 +521,7 @@ describe("summon clean --orphans <project>", () => {
     writeStatus(record());
     server({ [SESSION]: [BLOCK] });
     await handleCleanCommand(context(["chapa"], { orphans: true }));
-    expect(stdout()).toContain("No earlier launches of [chapa] to review.");
+    expect(stdout()).toContain("No earlier launches of [chapa] left to review.");
     expect(readFileSync(join(TEST_STATUS_DIR, "chapa.json"), "utf-8")).toContain(GEN);
   });
 });

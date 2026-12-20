@@ -556,7 +556,7 @@ describe("rex cli e2e", () => {
     // whose session is gone itself; the review then has nothing left to report.
     contains(removed.out, "removed the files of earlier launch ");
     contains(removed.out, " (its Rex session is gone)");
-    contains(removed.out, `No earlier launches of [${three}] to review.`);
+    contains(removed.out, `No earlier launches of [${three}] left to review.`);
 
     // C14 a manifest that never confirmed its session: printed with the exact rm line, kept.
     const launchId = randomUUID();

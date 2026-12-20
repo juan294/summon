@@ -10,6 +10,17 @@ import { join } from "node:path";
 const HAS_CHFLAGS = spawnSync("chflags", ["nouchg", "/nonexistent-summon-probe"], { stdio: "ignore" }).error === undefined;
 
 const tmpHome = mkdtempSync(join(tmpdir(), "summon-rex-launch-"));
+/** Runs once, when the launch lock is next read: what another process does at that moment. */
+const atLockRead = vi.hoisted(() => ({ run: undefined as (() => void) | undefined }));
+vi.mock("../../file-lock.js", async (original) => {
+  const actual = await original<typeof import("../../file-lock.js")>();
+  return { ...actual, inspectLock: (...args: Parameters<typeof actual.inspectLock>) => {
+    const run = atLockRead.run;
+    atLockRead.run = undefined;
+    run?.();
+    return actual.inspectLock(...args);
+  } };
+});
 vi.mock("../../paths.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../paths.js")>();
   const configDir = join(tmpHome, ".config", "summon");
@@ -233,6 +244,18 @@ describe("createWorkspace", () => {
     expect(select.argv).toEqual(["-C", "client:app", "do", "session.select", `session_id=${SESSION}`, `window_id=${WINDOW}`, "--json"]);
     expect(cli.calls.map((c) => c.op)).toEqual(["ls", "session-create", "client-ls", "do-select"]);
     expect(readStatusRecord("chapa")).toBeNull();
+  });
+
+  it("shows the new session in the next app when the newest one refuses, and says why (known issue S3)", async () => {
+    const refused = "Error: Rex.app is not accepting actions. Turn on Remote Control in its Settings under General.";
+    const cli = fakeCli({
+      "ls": () => ok("ls", { sessions: [] }),
+      "session-create": () => ok("session-create", createdJson),
+      "client-ls": () => ok("client-ls", { clients: [CLIENT, { ...CLIENT, client_id: "client:older", connected_at: "2026-10-29T07:00:00Z" }] }),
+      "do-select": (argv) => argv[1] === "client:app" ? fail("do-select", "failed", "unknown", refused) : ok("do-select", {}),
+    });
+    const outcome = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(cli));
+    expect(outcome).toMatchObject({ kind: "created", clientId: "client:older", notices: [`Several Rex apps are connected; using Studio (client:older), not client:app (${refused})`] });
   });
 
   it("records only the display panes from a creation answer", async () => {
@@ -1088,6 +1111,77 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     expect(readStatusRecord("chapa")!.launchId).toBe(ID);
   });
 
+  // Charter F1 (v2.3.5): a --new-window launch holds the launch lock from its manifest to its record. Until it
+  // publishes, its own session looks like an extra one beside the live record; `rex kill` would end it.
+  describe("an extra live session while a launch of the project may own it", () => {
+    const OTHER = "session:0000cccc-0000-0000-0000-000000000001";
+    const twoSessions = () => fakeCli({
+      "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }, { session_id: OTHER, label: "chapa" }] }),
+      "session-view": () => liveView([blockId(1)]),
+    });
+    const extra = `extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex kill ${SESSION} closes it`;
+    afterEach(() => { atLockRead.run = undefined; });
+
+    it("says nothing about it while the launch lock is held, and names it once the lock is free", () => {
+      withOwnedRecord("chapa", "replace", () => recordFor(ID2));
+      writeLaunchManifest(manifestFor());
+      writePane(ID, "editor", SESSION, blockId(1));
+      const cli = twoSessions();
+      const held = withFileLock(launchLockFile("chapa"), "launch", () => [adoptOrphans("chapa", depsFor({ [SERVER]: cli })), adoptOrphans("chapa", depsFor({ [SERVER]: cli }), { forLaunch: true })]);
+      expect(held).toEqual([[], []]);
+      expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
+      expect(readStatusRecord("chapa")!.launchId).toBe(ID2);
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([extra]);
+    });
+
+    it("names an unreadable launch lock instead of suggesting rex kill", () => {
+      withOwnedRecord("chapa", "replace", () => recordFor(ID2));
+      writeLaunchManifest(manifestFor());
+      writePane(ID, "editor", SESSION, blockId(1));
+      const lock = `${launchLockFile("chapa")}.lock`;
+      writeFileSync(lock, "not a lock directory");
+      try {
+        expect(adoptOrphans("chapa", depsFor({ [SERVER]: twoSessions() }))).toEqual([`earlier launch ${ID} of chapa: launch lock unreadable: ${lock}; left in place`]);
+      } finally {
+        rmSync(lock);
+      }
+    });
+
+    it("says nothing when the launch published its record before the free lock was read (the record is read again after the lock)", () => {
+      withOwnedRecord("chapa", "replace", () => recordFor(ID2));
+      writeLaunchManifest(manifestFor());
+      writePane(ID, "editor", SESSION, blockId(1));
+      atLockRead.run = () => { withOwnedRecord("chapa", "replace", () => recordFor(ID, { rex: { ...recordFor(ID).rex, sessionId: SESSION } })); };
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: twoSessions() }))).toEqual([]);
+      expect(atLockRead.run).toBeUndefined();
+      expect(readStatusRecord("chapa")!.launchId).toBe(ID);
+    });
+
+    it("with no live record, adopts the oldest and says nothing about a newer one while the lock is held", () => {
+      const session2 = "session:0000eeee-0000-0000-0000-000000000001";
+      writeLaunchManifest(manifestFor());
+      writePane(ID, "editor", SESSION, blockId(1));
+      writeLaunchManifest(manifestFor(ID2, { startedAt: "2026-10-29T11:00:00.000Z" }));
+      writePane(ID2, "editor", session2, blockId(6));
+      const cli = fakeCli({
+        "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }, { session_id: session2, label: "chapa" }] }),
+        "session-view": (_argv, input) => (JSON.parse(input!).session_id === SESSION ? liveView([blockId(1)]) : ok("session-view", { ...viewJson([blockId(6)]), session_id: session2 })),
+      });
+      // An unreadable lock is named for the newer one; the dry-run forecast walks the same code and writes nothing.
+      const lock = `${launchLockFile("chapa")}.lock`;
+      writeFileSync(lock, "not a lock directory");
+      expect(previewAdoptionForLaunch("chapa", depsFor({ [SERVER]: cli }), "/Users/me/code/chapa").notices).toEqual([
+        `adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`,
+        `earlier launch ${ID2} of chapa: launch lock unreadable: ${lock}; left in place`,
+      ]);
+      rmSync(lock);
+      expect(readStatusRecord("chapa")).toBeNull();
+      const held = withFileLock(launchLockFile("chapa"), "launch", () => adoptOrphans("chapa", depsFor({ [SERVER]: cli })));
+      expect(held).toEqual([`adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`]);
+      expect(existsSync(launchArtifactPaths("chapa", ID2).manifest)).toBe(true);
+    });
+  });
+
   it("adopts a live orphan from the requested checkout when another namesake is older", () => {
     const second = recordFor(ID2).rex.sessionId;
     const requested = "/other/chapa";
@@ -1601,6 +1695,21 @@ describe("maybeSwitchToExisting (plan P2) and showWorkspace", () => {
     // showRecordedWorkspace carries the same preference.
     cli.calls.length = 0;
     expect(showWorkspace(cli, liveRecord(), [], "session:caller")).toEqual({ shown: true, clientId: "client:mine" });
+  });
+
+  it("switches in the next app when the newest one refuses; when every app refuses, the first reason is printed (known issue S3)", () => {
+    withOwnedRecord("chapa", "replace", liveRecord);
+    const older = { ...CLIENT, client_id: "client:older", connected_at: "2026-10-29T07:00:00Z" };
+    const refusing = new Set(["client:app"]);
+    const cli = fakeCli({ "ls": lsPresent, "session-view": () => ok("session-view", viewJson([blockId(1), blockId(5)])), "client-ls": () => ok("client-ls", { clients: [CLIENT, older] }), "do-select": (argv) => refusing.has(argv[1]!) ? fail("do-select", "failed", "unknown", `${argv[1]} refused`) : ok("do-select", {}) });
+    const deps = { targetDir: "/Users/me/code/chapa", cliFor: () => cli };
+    expect(maybeSwitchToExisting("chapa", false, deps)).toEqual({ kind: "switched" });
+    expect(stderrText).toContain("summon: note: Several Rex apps are connected; using Studio (client:older), not client:app (client:app refused)\n");
+    refusing.add("client:older");
+    stderrText = "";
+    expect(maybeSwitchToExisting("chapa", false, deps)).toEqual({ kind: "unshown" });
+    expect(stderrText).not.toContain("Several Rex apps");
+    expect(stderrText).toContain("could not be shown (client:app refused); run summon open chapa");
   });
 
   it("a partial session focuses the first live pane before selecting", () => {

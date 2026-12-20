@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
 import type { LaunchArtifactPaths, LaunchFileSet, LaunchManifest } from "../../launch-identity.js";
-import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
+import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, namesakeConflict, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import { deliverPendingSignals, inspectLock } from "../../file-lock.js";
 import type { ConditionalRecordExpectation, LaunchRemoval, OwnedLaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
 import type { RecordFile, RexWorkspaceStatus, WorkspaceState, WorkspaceStatus } from "../../status-record.js";
@@ -12,8 +12,8 @@ import { getErrorMessage } from "../../utils.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
 import { createRexCli, resolveBlockSession, whoamiOf } from "./cli.js";
 import type { RexCli } from "./cli.js";
-import { appUnavailable, pickAppClient, pollUntil, realClock, selectInApp, waitForAppClient } from "./app.js";
-import type { AppClientChoice, PollOptions } from "./app.js";
+import { appUnavailable, multipleAppsNotice, pickAppClient, pollUntil, realClock, showInApp, waitForAppClient } from "./app.js";
+import type { PollOptions } from "./app.js";
 import { NO_LIVE_PANES, listSessions, listingAfterRead, recordedSessionState, sessionListings, viewSession } from "./status.js";
 import type { SessionListings, SessionView } from "./status.js";
 import { isKindId } from "./types.js";
@@ -99,11 +99,6 @@ export async function waitForToken(paths: LaunchArtifactPaths, rootName: string,
 
 // --- Client actions ---
 
-function describeClient(choice: AppClientChoice): string {
-  const { chosen } = choice;
-  return chosen.label ? `${chosen.label} (${chosen.clientId})` : chosen.clientId;
-}
-
 // --- createWorkspace ---
 
 export interface CreatedIds {
@@ -172,10 +167,6 @@ function blockIdentities(manifest: LaunchManifest, blocks: Map<string, string>):
     if (blockId !== undefined && manifest.panes.includes(name)) result.push({ name, blockId, label: manifest.blockLabels[name] ?? "" });
   }
   return result;
-}
-
-function multipleAppsNotice(choice: AppClientChoice): string {
-  return `Several Rex apps are connected; using ${describeClient(choice)}, not ${choice.others.map((c) => c.clientId).join(", ")}`;
 }
 
 /** The window that shows `rootBlockId`, else the one labelled `[project]`, else the first. */
@@ -330,22 +321,22 @@ export async function createWorkspace(manifest: LaunchManifest, request: Session
     notices.push(`Created in Rex but ${appUnavailable(pick, project)}, or run summon open ${project}`);
     return { kind: "created-unselected", ids, notices };
   }
-  const { choice } = pick;
-  if (choice.others.length > 0) notices.push(multipleAppsNotice(choice));
 
-  // 7. --new-window (P9 fallback, verified on the owner's machine on 2026-10-29): `client.window.new`
+  // 7. SELECT in the chosen app, else in the next one that takes it.
+  const shown = showInApp(cli, pick.choice, ids.sessionId, ids.windowId);
+  await deliverPendingSignals();
+  if (shown.ok && shown.choice.others.length > 0) notices.push(multipleAppsNotice(shown.choice, shown.refused));
+
+  // 8. --new-window (P9 fallback, verified on the owner's machine on 2026-10-29): `client.window.new`
   // opens a window holding a fresh server-chosen session and `session.select` does not move the
   // new session into it, so the new session is shown in the current window with one notice.
   if (ctx.newWindow) notices.push(`Rex shows [${project}] in the current window; --new-window opens a new session, not a new window`);
 
-  // 8. SELECT.
-  const selected = selectInApp(cli, choice.chosen.clientId, ids.sessionId, ids.windowId);
-  await deliverPendingSignals();
-  if (!selected.ok) {
-    notices.push(`Created in Rex but could not show it (${selected.reason}); pick [${project}] in Rex or run summon open ${project}`);
+  if (!shown.ok) {
+    notices.push(`Created in Rex but could not show it (${shown.reason}); pick [${project}] in Rex or run summon open ${project}`);
     return { kind: "created-unselected", ids, notices };
   }
-  return { kind: "created", ids, clientId: choice.chosen.clientId, notices };
+  return { kind: "created", ids, clientId: shown.choice.chosen.clientId, notices };
 }
 
 // --- refreshPaneMapping (current generation) ---
@@ -447,7 +438,8 @@ export type Decision =
 
 type RemoveDecision = { kind: "remove"; manifest: Pick<LaunchManifest, "launchId" | "paneOrder">; restarted?: true };
 
-type AdoptDecision = { kind: "adopt"; manifest: LaunchManifest; record: WorkspaceStatus; sessionId: string; notRestarted?: string[]; previous?: RemoveDecision["manifest"] } & PendingMinimize;
+/** `hold`: the launch lock was not free when PASS 1 read it, so a launch in progress may own this session (charter F1). */
+type AdoptDecision = { kind: "adopt"; manifest: LaunchManifest; record: WorkspaceStatus; sessionId: string; notRestarted?: string[]; previous?: RemoveDecision["manifest"]; hold?: BlockingHold } & PendingMinimize;
 
 /** The project's launch lock as the BE-M1 rule reads it. `unreadable` (R2 K5) counts as held: nothing is removed. */
 export type LaunchLockHold = { kind: "free" } | { kind: "held" } | { kind: "unreadable"; path: string; code: string | undefined };
@@ -663,6 +655,10 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
   // `repeated`: the `clean --orphans` review says the same about this launch, so `reportLeftovers: false` drops it.
   const report = (notice: string, repeated = true): void => { if (reportLeftovers || !repeated) decisions.push({ kind: "report", notice }); };
   const lock = launchLockOnce(project);
+  // Charter F1 (v2.3.5): whether a launch published its record since PASS 1 read it. Read once, only after the lock read
+  // free: a launch that held the lock when the manifests were listed has then published (or failed).
+  let movedSinceRead: boolean | undefined;
+  const publishedSinceRead = (): boolean => (movedSinceRead ??= (recordOf(readRecordFile(project))?.launchId ?? null) !== gen);
   for (const manifest of manifests) {
     const id = manifest.launchId;
     const rootName = manifest.paneOrder[0];
@@ -693,13 +689,23 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     // record still reads restored), it is adopted; once a later launch of that session is the record, its files are left over.
     const sameSession = recorded?.sessionId === root.sessionId && recorded.server === manifest.server;
     if (sameSession && recorded?.restored === false) { decisions.push({ kind: "remove", manifest, restarted: true }); continue; }
-    if (!sameSession && live) { if (!announced.has(id)) report(extraSessionNotice(project, root.sessionId, id)); continue; }
+    if (!sameSession && live) {
+      if (announced.has(id)) continue;
+      // Charter F1 (v2.3.5): a --new-window launch owns a live session before it publishes its record, and holds the
+      // launch lock until then. While the lock is held, or the record moved since it was read, `rex kill` could end the
+      // workspace being started: say nothing; the next read decides. An unreadable lock is named, as elsewhere (R2 K5).
+      const owner = lock();
+      if (owner.kind === "unreadable") report(`earlier launch ${id} of ${project}: ${leftForLock(project, owner)}`);
+      else if (owner.kind === "free" && !publishedSinceRead()) report(extraSessionNotice(project, root.sessionId, id));
+      continue;
+    }
     const window = windowFor(fate.view, project, root.blockId);
     if (!window) { report(`earlier launch ${id} of ${project} left an empty Rex session ${root.sessionId}; rex kill ${root.sessionId} closes it`); continue; }
     const hostId = hostIdOf(fate.view, cli);
     if (!hostId) { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: no host id; nothing adopted or removed`); continue; }
     const record: WorkspaceStatus = {
-      project,
+      // A registration may have changed the spelling since; a name of another directory never takes the launch over.
+      project: namesakeConflict(project, manifest) ? manifest.project : project,
       directory: manifest.directory,
       pid: process.pid,
       startedAt: manifest.startedAt,
@@ -724,7 +730,8 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     const previousManifest = currentManifest?.backend === "rex" ? currentManifest : undefined;
     const previous = sameSession && recorded?.restored && current?.rex ? predecessorFiles(project, current, previousManifest ?? null) : undefined;
     if (previous && !previousManifest) record.pendingPredecessor = previous;
-    decisions.push({ kind: "adopt", manifest, record, ...(previous ? { previous } : {}), sessionId: root.sessionId, server: manifest.server, minimize, unconfirmed, ...(notRestarted.length > 0 ? { notRestarted } : {}) });
+    const owner = lock();
+    decisions.push({ kind: "adopt", manifest, record, ...(previous ? { previous } : {}), sessionId: root.sessionId, server: manifest.server, minimize, unconfirmed, ...(notRestarted.length > 0 ? { notRestarted } : {}), ...(owner.kind !== "free" ? { hold: owner } : {}) });
   }
 
   const reports = decisions.filter((d): d is Extract<Decision, { kind: "report" }> => d.kind === "report").map((d) => d.notice);
@@ -833,7 +840,10 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
     if (decision.kind === "remove-setups") { if (!removeSetups(decision.files)) return { notices }; continue; }
     if (decision.kind === "remove") { if (!removeEarlier(decision)) return { notices }; continue; }
     if (decision !== chosen) {
-      if (reportLeftovers) notices.push({ text: extraSessionNotice(project, decision.sessionId, decision.manifest.launchId) });
+      // Charter F1: while a launch may own the session (the lock was not free), no `rex kill` advice.
+      if (!reportLeftovers) continue;
+      if (decision.hold?.kind === "unreadable") notices.push({ text: `earlier launch ${decision.manifest.launchId} of ${project}: ${leftForLock(project, decision.hold)}` });
+      else if (!decision.hold) notices.push({ text: extraSessionNotice(project, decision.sessionId, decision.manifest.launchId) });
       continue;
     }
     if (steps.publish(decision.record, expected) === "superseded") { notices.push(superseded()); return { notices }; }
@@ -865,16 +875,15 @@ export function showWorkspace(cli: RexCli, record: RexWorkspaceStatus, liveBlock
   const identity = record.rex;
   const pick = pickAppClient(cli, callerSession);
   if (pick.kind !== "chosen") return { shown: false, reason: appUnavailable(pick, record.project) };
-  const { choice } = pick;
-  if (choice.others.length > 0) note(multipleAppsNotice(choice));
   const firstLive = identity.blocks.find((b) => liveBlocks.includes(b.name));
   if (firstLive && !liveBlocks.includes(identity.blocks[0]?.name ?? "")) {
     const focused = cli.call("focus", ["focus", "-s", identity.sessionId, firstLive.blockId]);
     if (!focused.ok) note(`could not focus pane ${firstLive.name} (${focused.reason})`);
   }
-  const selected = selectInApp(cli, choice.chosen.clientId, identity.sessionId, identity.windowId);
-  if (!selected.ok) return { shown: false, reason: selected.reason };
-  return { shown: true, clientId: choice.chosen.clientId };
+  const shown = showInApp(cli, pick.choice, identity.sessionId, identity.windowId);
+  if (!shown.ok) return { shown: false, reason: shown.reason };
+  if (shown.choice.others.length > 0) note(multipleAppsNotice(shown.choice, shown.refused));
+  return { shown: true, clientId: shown.choice.chosen.clientId };
 }
 
 function hasUnverifiedLiveBlocks(record: WorkspaceStatus, reason: string | undefined): boolean {

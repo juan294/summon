@@ -132,6 +132,8 @@ Register a project name mapped to a directory path. Paths support `~` expansion.
 
 When the name is also a Summon command (for example `status`), Summon registers it but warns that `summon <name>` runs the command. Launch that project with `summon open <name>`.
 
+Give projects names that differ by more than letter case. On a case-insensitive disk (the macOS default), `App` and `app` share one workspace record, so Summon can track only one of their workspaces at a time.
+
 ```bash
 summon add myapp ~/code/myapp
 summon add api ~/code/backend/api

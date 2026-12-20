@@ -87,7 +87,7 @@ src/
       types.ts          RexIdentity type and parser, REX_OPS trait table, result types
       errors.ts         classifyRexFailure (CLI failure classifier, P14)
       layout.ts         buildSessionCreateRequest: LayoutPlan/TreeLayoutPlan -> session.create request, pane order, block labels, the panes to minimize (pure)
-      app.ts            App client listing and choice (P7), selectInApp, waitForAppClient, openRexApp
+      app.ts            App client listing and choice (P7), showInApp (next app when one refuses), waitForAppClient, openRexApp
       launch.ts         createWorkspace (manifest first, token wait, adoption), adoptOrphans (P13), showWorkspace, maybeSwitchToExisting (P2)
       relaunch.ts       D6: restart a restored session in place (planRelaunch R5 check, relaunchRestored: setup files + one typed line per shell pane, layoutRootMismatch, endPreviousLaunch, dry-run preview)
       minimize.ts       The background-pane pass: minimizePanes (float_block, set_layer_state; view as truth, bounded, never fails a launch), floatBounds; re-exported by launch.ts

@@ -622,6 +622,37 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     } finally { output.mockRestore(); }
   });
 
+  it("refuses a registered name that differs only in letter case from the recorded project of another directory (known issue S3)", async ({ skip }) => {
+    seedRex();
+    if (!existsSync(join(STATUS_DIR, "DEMO.json"))) skip();
+    const calls = rexExec();
+    const registry = join(STATUS_DIR, "..", "projects");
+    const before = existsSync(registry) ? readFileSync(registry, "utf8") : undefined;
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    const reason = `Workspace [demo] belongs to ${base.directory}. Register /elsewhere/DEMO under a different name with 'summon add <name> <path>'.`;
+    try {
+      writeFileSync(registry, `demo=${base.directory}\nDEMO=/elsewhere/DEMO\n`);
+      for (const run of [() => handleFocusCommand(context(["DEMO"])), () => handleInspectCommand(context(["DEMO"])), () => handleTitleCommand(context(["DEMO"], { set: "x" }))]) {
+        errSpy.mockClear();
+        await expect(run()).rejects.toThrow("exit:2");
+        expect(errSpy.mock.calls.map((c) => String(c[0]))).toEqual([`summon: error: ${reason}\n`]);
+      }
+      await expect(handleInspectCommand(context(["DEMO"], { json: true }))).rejects.toThrow("exit:2");
+      expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toEqual({ project: "DEMO", state: "stopped", availability: "unavailable", reason, panes: [] });
+      expect(calls).toEqual([]);
+      // The same directory under both spellings is one project: its workspace is focused.
+      writeFileSync(registry, `demo=${base.directory}\nDEMO=${base.directory}\n`);
+      await handleFocusCommand(context(["DEMO"]));
+      expect(calls.some((args) => args.includes("session.select"))).toBe(true);
+    } finally {
+      errSpy.mockRestore();
+      output.mockRestore();
+      if (before === undefined) rmSync(registry, { force: true });
+      else writeFileSync(registry, before);
+    }
+  });
+
   it("focus targets the root block of an active session, then selects it in the app", async () => {
     seedRex();
     const calls = rexExec();
@@ -631,6 +662,23 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     logSpy.mockRestore();
     expect(calls.map((c) => c.slice(c.indexOf("-S") + 2))).toContainEqual(["focus", "-s", SESSION, block(1)]);
     expect(calls.some((c) => c.includes("session.select") && c.includes(`window_id=${WINDOW}`))).toBe(true);
+  });
+
+  it("focus notes which app shows the workspace when the newest one refused, so `summon open` keeps its launcher tab", async () => {
+    seedRex();
+    rexExec();
+    const answer = fixture.exec.getMockImplementation()!;
+    const app = (id: string, at: string) => ({ client_id: id, connected_at: at, connection_state: "connected", info: { kind: "app", label: "Mac" } });
+    fixture.exec.mockImplementation((bin: string, args: string[]) => {
+      if (args.includes("client.list")) return JSON.stringify({ clients: [app("client:new", "2026-10-29T09:00:00Z"), app("client:old", "2026-10-29T08:00:00Z")] });
+      if (args.includes("session.select") && args.includes("client:new")) throw Object.assign(new Error("exit 1"), { status: 1, stderr: "Error: Rex.app is not accepting actions.\n" });
+      return answer(bin, args);
+    });
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(focusWorkspace("demo").kind).toBe("focused");
+      expect(errSpy.mock.calls.map((c) => String(c[0]))).toEqual(["summon: note: Several Rex apps are connected; using Mac (client:old), not client:new (Error: Rex.app is not accepting actions.)\n"]);
+    } finally { errSpy.mockRestore(); }
   });
 
   it("focus by pane name maps through the record, never through display position", async () => {

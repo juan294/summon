@@ -1,7 +1,7 @@
 import { rawResult } from "./cli.js";
 import type { RexCli } from "./cli.js";
 import { classifyRexFailure } from "./errors.js";
-import { appUnavailable, pickAppClient, selectInApp } from "./app.js";
+import { appUnavailable, multipleAppsNotice, pickAppClient, showInApp } from "./app.js";
 import { asRecord } from "./types.js";
 import { launchRestored } from "../../status-record.js";
 import { isDisplaySafe } from "../../ui/sanitize.js";
@@ -325,8 +325,9 @@ export function focusRex(cli: RexCli, identity: RexIdentity, panes: readonly str
   if (mode === "focus") {
     const focused = cli.call("focus", ["focus", "-s", identity.sessionId, target.blockId]);
     if (!focused.ok) return failed(focused);
-    const selected = selectInApp(cli, pick.choice.chosen.clientId, identity.sessionId, identity.windowId);
+    const selected = showInApp(cli, pick.choice, identity.sessionId, identity.windowId);
     if (!selected.ok) return failed(selected);
+    if (selected.refused !== undefined) return { kind: "focused", terminalId: target.blockId, notice: multipleAppsNotice(selected.choice, selected.refused) };
   }
   return { kind: "focused", terminalId: target.blockId };
 }
