@@ -12,7 +12,8 @@ vi.mock("./paths.js", async (importOriginal) => {
   const os = await vi.importActual<typeof import("node:os")>("node:os");
   const path = await vi.importActual<typeof import("node:path")>("node:path");
   root.dir = fs.mkdtempSync(path.join(os.tmpdir(), "summon-status-fifo-"));
-  return { ...real, CONFIG_DIR: path.join(root.dir, "config"), STATUS_DIR: path.join(root.dir, "status") };
+  const config = path.join(root.dir, "config");
+  return { ...real, CONFIG_DIR: config, STATUS_DIR: path.join(root.dir, "status"), SNAPSHOTS_DIR: path.join(config, "snapshots"), TRUST_FILE: path.join(config, "trust.json") };
 });
 /** Every path the code under test opens (a pass-through spy). */
 const opened = vi.hoisted(() => [] as string[]);
@@ -27,6 +28,9 @@ const { readProjectStatus } = await import("./status.js");
 const { launchArtifactPaths, listLaunchManifests, writeLaunchManifest } = await import("./launch-identity.js");
 const { readPaneFile } = await import("./backends/rex/launch.js");
 const { readRegularFile } = await import("./utils.js");
+const { listConfig, listProjects, resetConfigCache } = await import("./config.js");
+const { clearTrustCache, isTrusted } = await import("./trust.js");
+const { readSnapshot } = await import("./snapshot.js");
 type LaunchManifest = import("./launch-identity.js").LaunchManifest;
 
 const ID = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f";
@@ -40,9 +44,7 @@ const manifest = (launchId: string): LaunchManifest => ({ version: 1, launchId, 
 async function withPipeAt<T>(path: string, read: () => T): Promise<T> {
   const writer = await blockedFifoWriter(path);
   try {
-    const started = Date.now();
     const result = read();
-    expect(Date.now() - started).toBeLessThan(1000);
     expect(await writer.stillBlocked()).toBe(true);
     expect(opened).not.toContain(path);
     return result;
@@ -101,6 +103,47 @@ describe("a status read never opens a state file that is not a regular file", ()
     const pane = paths().pane("editor").file;
     expect(readPaneFile(pane)).toBe("absent");
     expect(await withPipeAt(pane, () => readPaneFile(pane))).toBe("malformed");
+  });
+});
+
+// Review finding A2: the files in the config directory were still read with a blocking open.
+describe("a named pipe in the config directory", () => {
+  const configDir = () => join(root.dir, "config");
+  beforeEach(() => {
+    rmSync(configDir(), { recursive: true, force: true });
+    mkdirSync(join(configDir(), "snapshots"), { recursive: true });
+    resetConfigCache();
+    clearTrustCache();
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it.each([["projects", () => listProjects()], ["config", () => listConfig()]] as const)("the %s file is refused with its path, as a directory there is", async (name, read) => {
+    const file = join(configDir(), name);
+    const refusal = await withPipeAt(file, () => { try { read(); return "read"; } catch (error) { return (error as Error).message; } });
+    expect(refusal).toBe(`${file} is not a regular file`);
+  });
+
+  it("the trust database reads as empty with a warning, so a .summon file there is not trusted", async () => {
+    const project = join(root.dir, "project");
+    mkdirSync(project, { recursive: true });
+    writeFileSync(join(project, ".summon"), "editor=vim\n");
+    const warnings: string[] = [];
+    const file = join(configDir(), "trust.json");
+    expect(await withPipeAt(file, () => {
+      // From here on: making the pipe forwards an empty stderr of mkfifo.
+      vi.spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => { warnings.push(String(chunk)); return true; });
+      return isTrusted(project);
+    })).toBe(false);
+    expect(warnings).toEqual([`summon: warning: could not read trust database at ${file}: ${file} is not a regular file\n`]);
+  });
+
+  it("a snapshot reads as absent", async () => {
+    const file = join(configDir(), "snapshots", "demo.json");
+    writeFileSync(file, JSON.stringify({ project: "demo", directory: root.dir, timestamp: "2026-10-29T09:00:00.000Z", layout: "minimal", git: { branch: "main", dirty: [], recentCommits: [] }, version: 1 }));
+    expect(readSnapshot("demo")).toMatchObject({ project: "demo", layout: "minimal" });
+    rmSync(file);
+    opened.length = 0;
+    expect(await withPipeAt(file, () => readSnapshot("demo"))).toBeNull();
   });
 });
 

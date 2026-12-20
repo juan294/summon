@@ -25,8 +25,9 @@ export function matchesProjectEntry(requested: string, stored: string, entry: st
 export const MAX_STATE_FILE_BYTES = 1_048_576;
 
 /**
- * The read of a file in Summon's own state directories: a record, a launch manifest, a liveness marker, a pane file,
- * the project registry. SE-L1, as config.ts readCappedRegularFile: the path is checked first (a symlink is followed), so
+ * The read of a file Summon keeps in its own directories: a record, a launch manifest, a liveness marker, a pane file,
+ * the project registry, the config and projects files, the trust database, a snapshot. SE-L1, as config.ts
+ * readCappedRegularFile (the read of a file the user supplies, with a refusal each caller words): the path is checked first (a symlink is followed), so
  * a FIFO or device is refused without being opened and can never block the read (known issue S4 of v2.3.4: a status
  * read hung on a marker replaced by a named pipe). The descriptor, opened without blocking, is checked again (the path
  * can change between the two) and read. It throws as `readFileSync` does when there is no file (ENOENT) or the file

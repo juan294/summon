@@ -23,6 +23,14 @@ import {
   layoutPath,
 } from "./config.js";
 
+// config.ts reads its key=value files through readRegularFile (a non-blocking open, SE-L1). The in-memory filesystem
+// below has no descriptors, so here that read is the fake readFileSync; src/status-files.fifo.test.ts runs the real
+// one against real files (regular, missing, a named pipe).
+vi.mock("./utils.js", async (importOriginal) => {
+  const fs = await import("node:fs");
+  return { ...(await importOriginal<typeof import("./utils.js")>()), readRegularFile: (path: string) => fs.readFileSync(path, "utf-8") };
+});
+
 // Mock the filesystem — config.ts uses module-level constants derived from
 // homedir(), so we mock the individual fs functions that readKV/writeKV use.
 vi.mock("node:fs", () => {

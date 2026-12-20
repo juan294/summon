@@ -9,9 +9,9 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { atomicWrite, confirm, isInteractiveTerminal, PromptCancelled } from "./utils.js";
+import { atomicWrite, confirm, isInteractiveTerminal, PromptCancelled, readRegularFile } from "./utils.js";
 import { TRUST_FILE, CONFIG_DIR } from "./paths.js";
 import { readCappedRegularFile } from "./config.js";
 import type { CappedReadRefusal } from "./config.js";
@@ -94,7 +94,7 @@ export function clearTrustCache(): void {
 function loadTrustDb(): Record<string, string> {
   if (!existsSync(TRUST_FILE)) return {};
   try {
-    const raw = readFileSync(TRUST_FILE, "utf-8");
+    const raw = readRegularFile(TRUST_FILE);
     const parsed: unknown = JSON.parse(raw);
     if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
       // BE-L3: only string values are hashes; any other entry is dropped (never trusted, and not kept on the next save).
@@ -107,13 +107,18 @@ function loadTrustDb(): Record<string, string> {
     return {};
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return {}; // vanished between existsSync and readFileSync — normal
+    if (code === "ENOENT") return {}; // vanished between existsSync and the read — normal
     // Corrupt JSON or permission denied — warn and return empty (BE-M4)
     process.stderr.write(
       `summon: warning: could not read trust database at ${TRUST_FILE}: ${(err as Error).message ?? String(err)}\n`,
     );
     return {};
   }
+}
+
+/** How many projects the trust database holds (`summon doctor`), read as the trust check reads it. */
+export function trustedProjectCount(): number {
+  return Object.keys(loadTrustDb()).length;
 }
 
 /**
