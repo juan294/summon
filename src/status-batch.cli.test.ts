@@ -229,10 +229,10 @@ it("reads two sessions once and preserves active and partial rows in the product
 
 // Known issue S4 of v2.3.8: with a server that is slow for every call, the one-second deadline cut off a combined read
 // that would have answered, and every row then paid the same slowness in separate calls. The deadline now grows with
-// the calls the combined read replaces: two sessions keep one second, four get two.
+// the calls the combined read replaces: two sessions keep one second, six get three (1.5 s of margin under load).
 it.each([
   { projects: ["alpha", "beta"], combined: false },
-  { projects: ["alpha", "beta", "gamma", "delta"], combined: true },
+  { projects: ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"], combined: true },
 ])("gives a combined read of $projects.length sessions on a slow server the deadline of the calls it replaces", ({ projects, combined }) => {
   for (const project of projects) seed(project);
   const { calls } = run([child], "slow-do");

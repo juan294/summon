@@ -89,6 +89,14 @@ describe("Rex status batch request", () => {
     expect(options).toMatchObject({ timeout: seconds * 1000 + 250 });
   });
 
+  it("counts an earlier root that two sessions share once, as the read looks it up once", () => {
+    const shared = Array.from({ length: 4 }, (_, j) => target(500 + j).bid);
+    const exec = vi.fn<RexExec>(() => "{}");
+    batchStatus(createRexCli(binary, server, exec), [{ ...target(1), history: shared }, { ...target(2), history: shared }]);
+    // Two sessions and four distinct roots: three seconds, where counting each row's roots would give five.
+    expect(exec.mock.calls[0]![1].slice(2, 4)).toEqual(["--timeout", "3s"]);
+  });
+
   it.each([2, 15, 64])("reads %i sessions in one process", (count) => {
     const targets = Array.from({ length: count }, (_, i) => target(i + 1));
     const exec = vi.fn<RexExec>(() => JSON.stringify({ version: 1, rows: targets.map((t) => ({ ...t, absent: true })), results: {} }));
