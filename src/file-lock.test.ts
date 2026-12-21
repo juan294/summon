@@ -412,6 +412,52 @@ describe("asynchronous transaction lock (BE-L1)", () => {
     }
   });
 
+  // Known issue S4 of v2.3.8: the launch lock's owner writes the Mac's total sleep into its token, so a reader can count
+  // the lock's age in awake time across any number of sleeps. Without `stamp` the token stays an empty file.
+  it("writes the stamp into the token when it takes the lock and again at each renewal; without one the token is empty", async () => {
+    const file = join(fixture(), "project.launch");
+    const directory = `${file}.lock`;
+    let total = 100;
+    const content = (): string => readFileSync(join(directory, readdirSync(directory)[0]!), "utf8");
+    await withFileLockAsync(file, async (refresh) => {
+      expect(content()).toBe("slept-ms=100\n");
+      total = 75_000;
+      refresh();
+      expect(content()).toBe("slept-ms=75000\n");
+      total = 9;
+      refresh();
+      // A shorter stamp leaves nothing of the longer one.
+      expect(content()).toBe("slept-ms=9\n");
+    }, { ...options, stamp: () => `slept-ms=${total}\n` });
+    expect(existsSync(directory)).toBe(false);
+    await withFileLockAsync(file, async (refresh) => {
+      expect(content()).toBe("");
+      refresh();
+      expect(content()).toBe("");
+    }, options);
+  });
+
+  it("a renewal with a stamp never recreates a token that a recovery has taken and removed", async () => {
+    const file = join(fixture(), "project.launch");
+    const directory = `${file}.lock`;
+    let replacement: string | undefined;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      await expect(withFileLockAsync(file, async (refresh) => {
+        clock.mockReturnValue(now + STALE_LOCK_MS + 60_000);
+        expect(recoverStaleLock(directory)).toMatchObject({ state: { kind: "expired" }, removed: true });
+        // A new owner published the lock meanwhile: an old token written beside its own would make two owners.
+        replacement = owner(file, process.pid);
+        refresh();
+      }, { ...options, stamp: () => "slept-ms=1\n" })).rejects.toThrow("expired during the operation");
+      expect(readdirSync(directory)).toEqual([replacement]);
+      expect(readFileSync(join(directory, replacement!), "utf8")).toBe("");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("an owner cannot renew a token that a recovery has taken, and a recovery that stopped there is recovered in turn", async () => {
     const file = join(fixture(), "project.launch");
     const directory = `${file}.lock`;
@@ -511,6 +557,40 @@ describe("stale-lock recovery (BE-L2)", () => {
     const near = owner(file, process.pid);
     age(join(`${file}.lock`, near), -(STALE_LOCK_MS - 5000));
     expect(inspectLock(`${file}.lock`)).toMatchObject({ kind: "live" });
+  });
+
+  // Charter F1 of 2.3.8: when three or more processes recover one expired lock at once, macOS can answer the rename of
+  // a token that another recovery is taking or removing with EINVAL, not ENOENT. The recovery must leave the lock to
+  // the next attempt, as for ENOENT, and the waiter must enter once the lock is free.
+  it("a token rename that races another recovery (EINVAL) leaves the lock as it was and the waiter enters", () => {
+    const dir = fixture(), file = join(dir, "config");
+    const token = owner(file, process.pid);
+    age(join(`${file}.lock`, token), STALE_LOCK_MS + 5000);
+    let raced = 0;
+    hooks.renameSync = (real, ...args) => {
+      if (raced === 0 && String(args[0]) === join(`${file}.lock`, token)) { raced++; throw errno("EINVAL"); }
+      return real(...args);
+    };
+    expect(recoverStaleLock(`${file}.lock`)).toMatchObject({ state: { kind: "expired", pid: process.pid, token }, removed: false });
+    expect(readdirSync(`${file}.lock`)).toEqual([token]);
+    raced = 0;
+    expect(withFileLock(file, "config", () => 9, 500)).toBe(9);
+    expect(raced).toBe(1);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("a token rename that fails for another reason still surfaces and leaves the lock in place", () => {
+    const dir = fixture(), file = join(dir, "config");
+    const token = owner(file, process.pid);
+    age(join(`${file}.lock`, token), STALE_LOCK_MS + 5000);
+    hooks.renameSync = (real, ...args) => {
+      if (String(args[0]) === join(`${file}.lock`, token)) throw errno("EACCES");
+      return real(...args);
+    };
+    expect(() => recoverStaleLock(`${file}.lock`)).toThrow("EACCES");
+    expect(() => withFileLock(file, "config", () => 1, 200)).toThrow("EACCES");
+    delete hooks.renameSync;
+    expect(readdirSync(`${file}.lock`)).toEqual([token]);
   });
 
   it("describes each state for diagnostics", () => {

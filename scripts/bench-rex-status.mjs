@@ -567,7 +567,9 @@ shifted="$8"
 case "$8" in
   do)
     printf 'do\\n' >> "$TRACE/calls"
-    [ "$4" = "1s" ] && [ "$9" = "-e" ] && [ "\${11}" = "--args" ] && [ "\${12}" = "-" ] && [ "\${13}" = "--json" ] || exit 125
+    # The combined read's deadline: one second for each two calls it replaces, 1 to 8 s (v2.3.9).
+    case "$4" in [1-8]s) printf '%s\\n' "$4" >> "$TRACE/deadlines" ;; *) exit 125 ;; esac
+    [ "$9" = "-e" ] && [ "\${11}" = "--args" ] && [ "\${12}" = "-" ] && [ "\${13}" = "--json" ] || exit 125
     cat > "$TRACE/request"
     "$REX_REAL" "$@" < "$TRACE/request" > "$TRACE/reply"
     cat "$TRACE/reply"
@@ -759,6 +761,7 @@ async function transitions(builds, fixture, trace) {
   function read(stage, reader = "child", binary = join(trace, "rex")) {
     const before = digest(configDir(home));
     writeFileSync(join(trace, "calls"), "");
+    writeFileSync(join(trace, "deadlines"), "");
     const stdout = execute(builds.candidate, commands[reader], {
       cwd: home, env: { ...env, HOME: home, PATH: `${trace}:${env.PATH}`, TRACE: trace,
         REX_REAL: rex, SUMMON_MONITOR_REX_BINARY: binary },
@@ -766,7 +769,8 @@ async function transitions(builds, fixture, trace) {
     const calls = readFileSync(join(trace, "calls"), "utf8").trim().split("\n").filter(Boolean);
     assert.deepEqual(calls, existsSync(binary) ? ["do"] : []);
     assert.equal(digest(configDir(home)), before);
-    record("transition", { stage, reader, calls, files: before });
+    const deadlines = readFileSync(join(trace, "deadlines"), "utf8").trim().split("\n").filter(Boolean);
+    record("transition", { stage, reader, calls, deadlines, files: before });
     if (reader === "table") return stdout;
     return Object.fromEntries(JSON.parse(stdout).map(row => [row.project, row]));
   }

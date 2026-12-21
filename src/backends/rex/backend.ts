@@ -10,6 +10,7 @@ import type { CLIOverrides } from "../../config-resolve.js";
 import type { LaunchManifest } from "../../launch-identity.js";
 import { LAUNCH_LOCK_STALE_MS, launchLockFile, readStatusRecord } from "../../status-record.js";
 import { lockPermissionFix, withFileLockAsync } from "../../file-lock.js";
+import { sleepStamp, totalSleepMs } from "../../system-sleep.js";
 import { note, out, warn } from "../../ui/output.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
 import { sym } from "../../ui/symbols.js";
@@ -75,7 +76,7 @@ function lockDecision(project: string, decision: LaunchDecision, dryRun: boolean
   if (decision.kind !== "proceed") return decision;
   // The forecast of a real run, which takes the lock over by its plain age (`withFileLockAsync`): the readers' rule
   // for a lock that expired while the Mac slept does not apply, so the kernel is never asked here.
-  const hold = launchLockHold(project, () => undefined);
+  const hold = launchLockHold(project, () => undefined, () => undefined);
   if (hold.kind === "unreadable") return permissionRefusal(hold.path, hold.code) ?? decision;
   if (hold.kind === "held" && dryRun) note(`a real run waits for the launch of ${project} in progress, then switches to it or launches`);
   return decision;
@@ -99,6 +100,8 @@ async function rexLaunchLock(project: string, action: (refresh: () => void) => P
     }, {
       timeoutMs: LAUNCH_LOCK_TIMEOUT_MS,
       staleMs: LAUNCH_LOCK_STALE_MS,
+      // The Mac's total sleep, so a reader counts the lock's age in awake time across several sleeps (`launchLockHold`).
+      stamp: () => sleepStamp(totalSleepMs()),
       releaseOnSignals: true,
       timeoutMessage: `Timed out waiting for another summon launch of ${project} to finish. Retry when it is done; summon doctor names a lock that stays.`,
       onWait: () => line.show(`Summoning ${project}… waiting for another launch of ${project}`),

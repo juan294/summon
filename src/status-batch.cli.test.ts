@@ -49,6 +49,7 @@ if(cmd==="do"){
   const req=input();
   if(["legacy","publish","adopt"].includes(MODE)) process.exit(2);
   if(MODE==="malformed") { console.log("{"); process.exit(); }
+  if(MODE==="slow-do") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1500);
   if(MODE==="stall"){
     fs.writeFileSync(HOME+"/waiting",String(process.pid));
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10000);
@@ -224,6 +225,20 @@ it("reads two sessions once and preserves active and partial rows in the product
   const tty = run(["status", "--once"], "tty");
   expect(tty.stdout).toMatch(/⚠● alpha.*active/);
   expect(tty.calls).toEqual(["do " + endpoint]);
+});
+
+// Known issue S4 of v2.3.8: with a server that is slow for every call, the one-second deadline cut off a combined read
+// that would have answered, and every row then paid the same slowness in separate calls. The deadline now grows with
+// the calls the combined read replaces: two sessions keep one second, six get three (1.5 s of margin under load).
+it.each([
+  { projects: ["alpha", "beta"], combined: false },
+  { projects: ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"], combined: true },
+])("gives a combined read of $projects.length sessions on a slow server the deadline of the calls it replaces", ({ projects, combined }) => {
+  for (const project of projects) seed(project);
+  const { calls } = run([child], "slow-do");
+  expect(calls[0]).toBe("do " + endpoint);
+  if (combined) expect(calls).toEqual(["do " + endpoint]);
+  else expect(calls.slice(1).map(call => call.split(" ")[0])).toContain("api");
 });
 
 it("keeps single and Ghostty-only reads ordinary", () => {

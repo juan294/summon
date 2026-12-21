@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmdirSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 
@@ -106,8 +106,11 @@ export function recoverStaleLock(directory: string, staleMs: number = STALE_LOCK
     renameSync(join(directory, state.token), join(directory, taken));
     renewedAt = lstatSync(join(directory, taken)).mtimeMs;
   } catch (error) {
-    if (code(error) !== "ENOENT") throw error;
+    // APFS can return EINVAL, like ENOENT, when another process renames or removes the token during this rename
+    // (reproduced without Summon; the rename is never performed).
+    if (!["ENOENT", "EINVAL"].includes(code(error) ?? "")) throw error;
     // Released meanwhile, or another recovery took the token (or this one's): that recovery finishes the removal.
+    // removeOwner without a token removes only an empty directory, so a token that is still there stays.
     return { state, removed: removeOwner(directory) };
   }
   if (renewedAt === state.renewedAt) return { state, removed: removeOwner(directory, taken) };
@@ -140,14 +143,16 @@ interface LockAttempt {
   stagingCreated: boolean;
   /** The bound past which a live owner's token is stale. */
   staleMs: number;
+  /** The token's content when it is published (`AsyncLockOptions.stamp`); empty without it. */
+  stamp?: () => string;
   /** What the last failed attempt found in the lock: the owner's token and its renewal time. A change is progress of the owner. */
   seen?: string;
 }
 
-function newAttempt(file: string, staleMs: number = STALE_LOCK_MS): LockAttempt {
+function newAttempt(file: string, staleMs: number = STALE_LOCK_MS, stamp?: () => string): LockAttempt {
   const directory = `${file}.lock`;
   const token = `${process.pid}-${randomUUID()}.owner`;
-  return { directory, token, staging: `${directory}-${token}.tmp`, acquired: false, stagingCreated: false, staleMs };
+  return { directory, token, staging: `${directory}-${token}.tmp`, acquired: false, stagingCreated: false, staleMs, ...(stamp ? { stamp } : {}) };
 }
 
 /** One acquisition step: true when this attempt published the lock; otherwise any stale owner is recovered. */
@@ -157,7 +162,7 @@ function tryAcquire(attempt: LockAttempt): boolean {
   if (!existsSync(directory)) {
     mkdirSync(staging, { mode: 0o700 });
     attempt.stagingCreated = true;
-    writeFileSync(join(staging, token), "", { mode: 0o600, flag: "wx" });
+    writeFileSync(join(staging, token), attempt.stamp?.() ?? "", { mode: 0o600, flag: "wx" });
     try {
       // Publish a NONEMPTY directory atomically. rename cannot replace another
       // nonempty owner, including one acquired during stale-owner recovery.
@@ -176,6 +181,17 @@ function tryAcquire(attempt: LockAttempt): boolean {
   const { state } = recoverStaleLock(directory, attempt.staleMs);
   attempt.seen = "token" in state ? `${state.token} ${state.renewedAt}` : state.kind;
   return false;
+}
+
+/** Replace the content of the existing file at `path`; ENOENT when it is gone, never a new file. */
+function rewrite(path: string, content: string): void {
+  const fd = openSync(path, "r+");
+  try {
+    const size = writeSync(fd, content, 0);
+    ftruncateSync(fd, size);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** After an acquisition or transaction error: remove what this attempt holds, never masking the error. */
@@ -236,6 +252,12 @@ export interface AsyncLockOptions {
   releaseOnSignals?: boolean;
   /** Pause between attempts (default 50 ms); the event loop keeps running meanwhile. */
   pollMs?: number;
+  /**
+   * The owner token's content, written when the lock is published and again at each renewal (the launch lock: the
+   * Mac's total sleep, for readers that count the lock's age in awake time). Recovery and `summon doctor` read only the
+   * token's name and time. Without it the token is an empty file.
+   */
+  stamp?: () => string;
 }
 
 const lockSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -293,7 +315,7 @@ async function runWithSignalRelease<T>(attempt: LockAttempt, action: () => Promi
  * stops, which is the safe side.
  */
 export async function withFileLockAsync<T>(file: string, action: (refresh: () => void) => Promise<T>, options: AsyncLockOptions): Promise<T> {
-  const attempt = newAttempt(file, options.staleMs);
+  const attempt = newAttempt(file, options.staleMs, options.stamp);
   let result: T;
   try {
     let deadline = performance.now() + options.timeoutMs;
@@ -312,8 +334,13 @@ export async function withFileLockAsync<T>(file: string, action: (refresh: () =>
     }
     const tokenPath = join(attempt.directory, attempt.token);
     const refresh = () => {
+      const content = options.stamp?.();
       const seconds = Date.now() / 1000;
       try {
+        // "r+" opens the token without creating it: a token that a recovery took stays gone (the proof of ownership).
+        // A recovery that renames the token between this open and the write sees the write as a renewal and gives the
+        // token back, while `utimes` below fails: the launch stops, the safe side named above.
+        if (content !== undefined) rewrite(tokenPath, content);
         utimesSync(tokenPath, seconds, seconds);
       } catch (error) {
         if (code(error) !== "ENOENT") throw error;

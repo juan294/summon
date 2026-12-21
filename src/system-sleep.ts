@@ -44,3 +44,49 @@ export function awakeMsSince(since: number, sleep: SystemSleep | undefined, now:
   if (!sleep || sleep.wokeAt <= since || sleep.wokeAt > now) return elapsed;
   return elapsed - (sleep.wokeAt - Math.max(sleep.sleptAt, since));
 }
+
+const KERNEL_COUNT_RE = /^\d+$/;
+
+/**
+ * All the sleep since the Mac started, in milliseconds, from `sysctl -n hw.tbfrequency machdep.wake_abstime
+ * machdep.wake_conttime` (one value to a line): continuous time counts sleep and absolute time does not, so their
+ * difference at the last wake, in timebase ticks, is the time asleep (known issue S4 of v2.3.8: the kernel's last
+ * sleep misses the earlier ones). Zero for a Mac that never slept. Undefined for a missing value or text in any other
+ * form, a zero timebase, and less continuous than absolute time.
+ */
+export function parseTotalSleep(text: string): number | undefined {
+  const values = text.trim().split("\n").map((line) => line.trim());
+  if (values.length !== 3 || !values.every((value) => KERNEL_COUNT_RE.test(value))) return undefined;
+  // BigInt: the counters can pass 2^53, and the ticks of weeks of sleep times 1000 do at 24 MHz.
+  const [frequency, absolute, continuous] = values.map(BigInt) as [bigint, bigint, bigint];
+  if (frequency === 0n || continuous < absolute) return undefined;
+  const total = Number(((continuous - absolute) * 1000n) / frequency);
+  return Number.isSafeInteger(total) ? total : undefined;
+}
+
+function readKernelTotalSleep(): string {
+  return execFileSync("/usr/sbin/sysctl", ["-n", "hw.tbfrequency", "machdep.wake_abstime", "machdep.wake_conttime"], { encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "ignore"] });
+}
+
+/** All the sleep since this Mac started (`parseTotalSleep`); undefined when the kernel cannot be asked or lacks a value. */
+export function totalSleepMs(read: () => string = readKernelTotalSleep): number | undefined {
+  try {
+    return parseTotalSleep(read());
+  } catch {
+    return undefined;
+  }
+}
+
+const SLEEP_STAMP_RE = /^slept-ms=(\d+)\n?$/;
+
+/** The content of a launch lock token: its owner's total sleep when it took or renewed the lock; empty when unknown. */
+export function sleepStamp(total: number | undefined): string {
+  return total === undefined ? "" : `slept-ms=${total}\n`;
+}
+
+/** The total sleep in a token's content; undefined for an empty token (2.3.8 and older owners) or any other text. */
+export function parseSleepStamp(text: string): number | undefined {
+  const match = SLEEP_STAMP_RE.exec(text);
+  const total = match ? Number(match[1]) : NaN;
+  return Number.isSafeInteger(total) ? total : undefined;
+}

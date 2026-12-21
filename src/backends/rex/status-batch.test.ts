@@ -70,6 +70,33 @@ describe("Rex status batch request", () => {
     expect(JSON.parse(String(options?.input))).toEqual({ rows });
   });
 
+  // Known issue S4 of v2.3.8: the deadline grows with the calls that the read replaces (one per session and one per
+  // earlier root), one second for each two, from one second up to the eight seconds of an ordinary read.
+  it.each([
+    { sessions: 2, roots: 0, seconds: 1 },
+    { sessions: 3, roots: 0, seconds: 2 },
+    { sessions: 5, roots: 0, seconds: 3 },
+    { sessions: 4, roots: 4, seconds: 4 },
+    { sessions: 15, roots: 0, seconds: 8 },
+    { sessions: 64, roots: 0, seconds: 8 },
+  ])("gives a read of $sessions sessions and $roots earlier roots a deadline of $seconds s", ({ sessions, roots, seconds }) => {
+    const targets = Array.from({ length: sessions }, (_, i) => ({ ...target(i + 1), ...(i === 0 && roots ? { history: Array.from({ length: roots }, (_, j) => target(500 + j).bid) } : {}) }));
+    const exec = vi.fn<RexExec>(() => "{}");
+    batchStatus(createRexCli(binary, server, exec), targets);
+    expect(exec).toHaveBeenCalledTimes(1);
+    const [, args, options] = exec.mock.calls[0]!;
+    expect(args.slice(2, 4)).toEqual(["--timeout", `${seconds}s`]);
+    expect(options).toMatchObject({ timeout: seconds * 1000 + 250 });
+  });
+
+  it("counts an earlier root that two sessions share once, as the read looks it up once", () => {
+    const shared = Array.from({ length: 4 }, (_, j) => target(500 + j).bid);
+    const exec = vi.fn<RexExec>(() => "{}");
+    batchStatus(createRexCli(binary, server, exec), [{ ...target(1), history: shared }, { ...target(2), history: shared }]);
+    // Two sessions and four distinct roots: three seconds, where counting each row's roots would give five.
+    expect(exec.mock.calls[0]![1].slice(2, 4)).toEqual(["--timeout", "3s"]);
+  });
+
   it.each([2, 15, 64])("reads %i sessions in one process", (count) => {
     const targets = Array.from({ length: count }, (_, i) => target(i + 1));
     const exec = vi.fn<RexExec>(() => JSON.stringify({ version: 1, rows: targets.map((t) => ({ ...t, absent: true })), results: {} }));
