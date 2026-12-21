@@ -513,6 +513,40 @@ describe("stale-lock recovery (BE-L2)", () => {
     expect(inspectLock(`${file}.lock`)).toMatchObject({ kind: "live" });
   });
 
+  // Charter F1 of 2.3.8: when three or more processes recover one expired lock at once, macOS can answer the rename of
+  // a token that another recovery is taking or removing with EINVAL, not ENOENT. The recovery must leave the lock to
+  // the next attempt, as for ENOENT, and the waiter must enter once the lock is free.
+  it("a token rename that races another recovery (EINVAL) leaves the lock as it was and the waiter enters", () => {
+    const dir = fixture(), file = join(dir, "config");
+    const token = owner(file, process.pid);
+    age(join(`${file}.lock`, token), STALE_LOCK_MS + 5000);
+    let raced = 0;
+    hooks.renameSync = (real, ...args) => {
+      if (raced === 0 && String(args[0]) === join(`${file}.lock`, token)) { raced++; throw errno("EINVAL"); }
+      return real(...args);
+    };
+    expect(recoverStaleLock(`${file}.lock`)).toMatchObject({ state: { kind: "expired", pid: process.pid, token }, removed: false });
+    expect(readdirSync(`${file}.lock`)).toEqual([token]);
+    raced = 0;
+    expect(withFileLock(file, "config", () => 9, 500)).toBe(9);
+    expect(raced).toBe(1);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("a token rename that fails for another reason still surfaces and leaves the lock in place", () => {
+    const dir = fixture(), file = join(dir, "config");
+    const token = owner(file, process.pid);
+    age(join(`${file}.lock`, token), STALE_LOCK_MS + 5000);
+    hooks.renameSync = (real, ...args) => {
+      if (String(args[0]) === join(`${file}.lock`, token)) throw errno("EACCES");
+      return real(...args);
+    };
+    expect(() => recoverStaleLock(`${file}.lock`)).toThrow("EACCES");
+    expect(() => withFileLock(file, "config", () => 1, 200)).toThrow("EACCES");
+    delete hooks.renameSync;
+    expect(readdirSync(`${file}.lock`)).toEqual([token]);
+  });
+
   it("describes each state for diagnostics", () => {
     const base = { pid: 7, token: "t", ageMs: 65_400, renewedAt: 0 };
     expect(describeLock({ kind: "absent" })).toBe("no lock");

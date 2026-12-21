@@ -106,8 +106,11 @@ export function recoverStaleLock(directory: string, staleMs: number = STALE_LOCK
     renameSync(join(directory, state.token), join(directory, taken));
     renewedAt = lstatSync(join(directory, taken)).mtimeMs;
   } catch (error) {
-    if (code(error) !== "ENOENT") throw error;
+    // APFS can return EINVAL, like ENOENT, when another process renames or removes the token during this rename
+    // (reproduced without Summon; the rename is never performed).
+    if (!["ENOENT", "EINVAL"].includes(code(error) ?? "")) throw error;
     // Released meanwhile, or another recovery took the token (or this one's): that recovery finishes the removal.
+    // removeOwner without a token removes only an empty directory, so a token that is still there stays.
     return { state, removed: removeOwner(directory) };
   }
   if (renewedAt === state.renewedAt) return { state, removed: removeOwner(directory, taken) };

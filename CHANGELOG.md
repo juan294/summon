@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- When three or more `summon <project>` commands for one project start at the same moment and the launch lock has expired while its owner still runs, none of them fails any more with `EINVAL: invalid argument, rename`. macOS can give this error when two commands take over the same lock at once; Summon now waits and tries again, as it already did when the lock was gone. The status, config, projects and trust locks use the same takeover step.
+
 ## [2.3.8] - 2026-12-20
 
 This patch fixes three of the five known issues that 2.3.7 listed, and four observations of its release charters. The status read after a sleep is narrower than before, and one limit of the combined status read remains. Both are listed under known issues.
