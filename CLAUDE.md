@@ -42,7 +42,7 @@ src/
   launch-identity.ts    Per-launch ids and artifacts: newLaunchId, launchArtifactPaths, bootstrap/trap shell fragments, launch manifests; Ghostty root setup file (writeRootSetup, ghosttyRootSetup, rootSetupLine); resolveLoginShell
   self.ts               How this process was started (node binary, resolved script), registered by index.ts so the cleanup trap runs the same Summon
   file-lock.ts          withFileLock/withFileLockAsync: cross-process lock (directory rename, dead-owner recovery) for config, status records and the Rex launch lock
-  system-sleep.ts       When the Mac last slept (kernel sleep and wake times), awakeMsSince: the age of a Rex launch lock in awake time for readers
+  system-sleep.ts       When the Mac last slept and its total sleep since it started (kernel times), the launch lock token's sleep stamp, awakeMsSince: the age of a Rex launch lock in awake time for readers
   launch-guards.ts      Pre-launch safety checks (ensureGhostty, ensureAccessibility, confirmDangerousCommands); shared by the launcher and the Ghostty backend
   status-record.ts      Record layer: WorkspaceStatus (in-memory union per backend), readStatusRecord, withOwnedRecord locked writes, launch artifact removal, Ghostty sidecar liveness
   status.ts             Status reader: readStatus/readAllStatuses over both backends (active/partial/stopped/unknown) through the record ports; readMaySpawn, statusesMaySpawn

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { createRexBackend, unknownOutcomeMessage, unreachableMessage } from "./backend.js";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -15,10 +15,10 @@ import type { RexCli } from "./cli.js";
 import type { RexResult } from "./types.js";
 
 // The Mac's last sleep is the kernel's to say: the tests give it (none, unless a test sets one), and never ask this Mac.
-const kernelSleep = vi.hoisted(() => ({ last: undefined as { sleptAt: number; wokeAt: number } | undefined }));
+const kernelSleep = vi.hoisted(() => ({ last: undefined as { sleptAt: number; wokeAt: number } | undefined, total: undefined as number | undefined }));
 vi.mock("../../system-sleep.js", async (importOriginal) => {
   const actual = (await importOriginal()) as typeof import("../../system-sleep.js");
-  return { ...actual, lastSystemSleep: () => kernelSleep.last };
+  return { ...actual, lastSystemSleep: () => kernelSleep.last, totalSleepMs: () => kernelSleep.total };
 });
 
 // Status records, launch files and the launch lock live in a private home (beforeLaunch reads and writes them).
@@ -634,6 +634,35 @@ describe("createRexBackend", () => {
       if (taken) await expect(run).rejects.toThrow("expired during the operation");
       else await expect(run).resolves.toEqual({ kind: "proceed" });
       expect(finished).toBe(!taken);
+      expect(existsSync(lockDir())).toBe(false);
+    });
+
+    // Known issue S4 of v2.3.8: three sleeps during one Rex call. The launch wrote the Mac's total sleep into its token,
+    // so a reader counts all three; the kernel's last sleep alone holds only the third.
+    it("a launch stamps its lock with the Mac's total sleep, so a read after several sleeps finds it held", async () => {
+      const start = Date.now();
+      let now = start;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      kernelSleep.total = 40_000;
+      try {
+        const { backend, layout, context } = backendForRestoredEditor(() => {
+          const [token] = readdirSync(lockDir());
+          expect(readFileSync(join(lockDir(), token!), "utf8")).toBe("slept-ms=40000\n");
+          now += 10 * 60_000;
+          kernelSleep.total = 40_000 + 3 * 3 * 60_000;
+          kernelSleep.last = { sleptAt: now - 4 * 60_000, wokeAt: now - 60_000 };
+          expect(launchModule.launchLockHold("chapa").kind).toBe("held");
+          kernelSleep.total = 40_000;
+          expect(launchModule.launchLockHold("chapa").kind).toBe("free");
+          kernelSleep.total = 40_000 + 9 * 60_000;
+        });
+        await expect(backend.exclusiveLaunch!("chapa", TARGET, async () => {
+          expect(await backend.launch(layout, context)).toMatchObject({ restarted: true });
+        })).resolves.toEqual({ kind: "proceed" });
+      } finally {
+        kernelSleep.total = undefined;
+        kernelSleep.last = undefined;
+      }
       expect(existsSync(lockDir())).toBe(false);
     });
 

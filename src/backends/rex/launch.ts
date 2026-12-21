@@ -1,9 +1,10 @@
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
 import type { LaunchArtifactPaths, LaunchFileSet, LaunchManifest } from "../../launch-identity.js";
 import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, ownDirectory, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import { deliverPendingSignals, inspectLock } from "../../file-lock.js";
-import { awakeMsSince, lastSystemSleep, type SystemSleep } from "../../system-sleep.js";
+import { awakeMsSince, lastSystemSleep, parseSleepStamp, totalSleepMs, type SystemSleep } from "../../system-sleep.js";
 import type { ConditionalRecordExpectation, LaunchOwnership, LaunchRemoval, OwnedLaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
 import type { RecordFile, RexWorkspaceStatus, WorkspaceState, WorkspaceStatus } from "../../status-record.js";
 import { err, note } from "../../ui/output.js";
@@ -411,6 +412,8 @@ export interface AdoptDeps {
   progress?: (label: string) => void;
   /** When the Mac last slept, for the age of an expired launch lock (`launchLockHold`); the kernel is asked without it. */
   lastSleep?: () => SystemSleep | undefined;
+  /** The Mac's total sleep since it started, for the same age (`launchLockHold`); the kernel is asked without it. */
+  totalSleep?: () => number | undefined;
 }
 
 export function adoptDeps(binary: string, listings?: SessionListings): AdoptDeps {
@@ -475,25 +478,46 @@ export type BlockingHold = Exclude<LaunchLockHold, { kind: "free" }>;
  * expired): within the bound, the owner had no time to renew and the lock is held. An owner that stays silent for the
  * bound in awake time is expired as before. This is the readers' rule only: a second launch still recovers the lock by
  * its plain age (`recoverStaleLock`), and the first launch then stops at its next renewal. A caller that forecasts
- * what a launch does (the dry run's wait note) passes a `lastSleep` that knows no sleep.
+ * what a launch does (the dry run's wait note) passes a `lastSleep` and a `totalSleep` that know no sleep.
+ *
+ * Known issue S4 of v2.3.8: the kernel reports only its last sleep, so after several sleeps that rule counted the
+ * earlier ones as awake time. A launch of 2.3.9 or later writes the Mac's total sleep into its token when it takes and
+ * renews the lock (`sleepStamp`); the sleep since the renewal is then the total now less that one, for any number of
+ * sleeps (`lockAwakeMs`). An empty token (an older owner), an unknown total, or a total that does not fit the lock's
+ * age keeps the last-sleep rule. A stamp is not tied to a boot: after a restart the owner's PID is gone and the lock
+ * reads dead before this rule applies; a reused PID with a matching total could read held for at most the bound in
+ * awake time, which only keeps files in place.
  */
-export function launchLockHold(project: string, lastSleep: () => SystemSleep | undefined = lastSystemSleep): LaunchLockHold {
+export function launchLockHold(project: string, lastSleep: () => SystemSleep | undefined = lastSystemSleep, totalSleep: () => number | undefined = totalSleepMs): LaunchLockHold {
   const path = `${launchLockFile(project, { readOnly: true })}.lock`;
   try {
     const state = inspectLock(path, LAUNCH_LOCK_STALE_MS);
     if (state.kind === "live") return { kind: "held" };
     // A token dated in the future is never the mark of a sleep: only a positive age is counted again.
-    const asleep = state.kind === "expired" && state.ageMs > 0 && awakeMsSince(state.renewedAt, lastSleep()) <= LAUNCH_LOCK_STALE_MS;
+    const asleep = state.kind === "expired" && state.ageMs > 0 && lockAwakeMs(join(path, state.token), state, lastSleep, totalSleep) <= LAUNCH_LOCK_STALE_MS;
     return asleep ? { kind: "held" } : { kind: "free" };
   } catch (error) {
     return { kind: "unreadable", path, code: (error as NodeJS.ErrnoException).code };
   }
 }
 
+/**
+ * The awake time since an expired token's renewal: its wall age less the sleep since then, from the owner's total
+ * sleep in the token and the total now; otherwise from the kernel's last sleep (`awakeMsSince`). The token is read
+ * only here, for a lock that reads expired; one that cannot be read gives the last-sleep rule.
+ */
+function lockAwakeMs(token: string, state: { ageMs: number; renewedAt: number }, lastSleep: () => SystemSleep | undefined, totalSleep: () => number | undefined): number {
+  let stamped: number | undefined;
+  try { stamped = parseSleepStamp(readRegularFile(token, 64)); } catch { /* gone or not a regular file */ }
+  const now = stamped === undefined ? undefined : totalSleep();
+  if (stamped !== undefined && now !== undefined && now >= stamped && now - stamped <= state.ageMs) return state.ageMs - (now - stamped);
+  return awakeMsSince(state.renewedAt, lastSleep());
+}
+
 /** `launchLockHold(project)` read at most once by the returned function: one adoption pass, one `clean --orphans` review. */
-export function launchLockOnce(project: string, lastSleep?: () => SystemSleep | undefined): () => LaunchLockHold {
+export function launchLockOnce(project: string, lastSleep?: () => SystemSleep | undefined, totalSleep?: () => number | undefined): () => LaunchLockHold {
   let hold: LaunchLockHold | undefined;
-  return () => (hold ??= launchLockHold(project, lastSleep));
+  return () => (hold ??= launchLockHold(project, lastSleep, totalSleep));
 }
 
 /**
@@ -693,7 +717,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
   const unknowns: string[] = [];
   // `repeated`: the `clean --orphans` review says the same about this launch, so `reportLeftovers: false` drops it.
   const report = (notice: string, repeated = true): void => { if (reportLeftovers || !repeated) decisions.push({ kind: "report", notice }); };
-  const lock = launchLockOnce(project, deps.lastSleep);
+  const lock = launchLockOnce(project, deps.lastSleep, deps.totalSleep);
   // Charter F1 (v2.3.5): whether a launch published its record since PASS 1 read it. Read once, only after the lock read
   // free: a launch that held the lock when the manifests were listed has then published (or failed).
   let movedSinceRead: boolean | undefined;

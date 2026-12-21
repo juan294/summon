@@ -644,6 +644,7 @@ function depsFor(clis: Record<string, RexCli>, extra: Partial<AdoptDeps> = {}): 
     ghosttyState: () => "stopped",
     // The tests never ask this Mac when it last slept: a lock is as old as its token says, unless a test gives a sleep.
     lastSleep: () => undefined,
+    totalSleep: () => undefined,
     ...extra,
   };
 }
@@ -816,10 +817,10 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     const lockDir = (): string => `${launchLockFile("chapa")}.lock`;
     const HOUR = 60 * 60_000;
     /** This process holds the launch lock and renewed it `agoMs` ago; returns that time. */
-    function lockRenewed(agoMs: number): number {
+    function lockRenewed(agoMs: number, content = ""): number {
       mkdirSync(lockDir());
       const token = join(lockDir(), `${process.pid}-${randomUUID()}.owner`);
-      writeFileSync(token, "");
+      writeFileSync(token, content);
       const at = Date.now() - agoMs;
       utimesSync(token, at / 1000, at / 1000);
       return at;
@@ -875,14 +876,47 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
       expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { lastSleep: () => ({ sleptAt: renewed + 4 * 60_000, wokeAt: Date.now() - 2 * 60_000 }) }))).toEqual([unconfirmed]);
     });
 
+    // Known issue S4 of v2.3.8: several short sleeps, and the kernel reports only the last one. The owner's token holds
+    // the Mac's total sleep when it renewed, so the sleep since then is the total now less that one, for any number of sleeps.
+    it("counts every sleep since the renewal when the token holds the owner's total sleep", () => {
+      writeLaunchManifest(manifestFor());
+      const cli = fakeCli({ ls: () => ok("ls", { sessions: [] }) });
+      lockRenewed(HOUR, "slept-ms=5000\n");
+      // Three sleeps of 19 minutes; the kernel's last sleep holds only the third, so the old rule reads 39 awake minutes.
+      const lastSleep = () => ({ sleptAt: Date.now() - 20 * 60_000, wokeAt: Date.now() - 60_000 });
+      const threeSleeps = () => 5000 + 3 * 19 * 60_000;
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { lastSleep, totalSleep: threeSleeps }))).toEqual([inProgress]);
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { lastSleep }))).toEqual([unconfirmed]);
+      // One sleep of 50 minutes since the renewal: 10 awake minutes, past the bound.
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { lastSleep, totalSleep: () => 5000 + 50 * 60_000 }))).toEqual([unconfirmed]);
+    });
+
+    it("keeps the last-sleep rule for an empty token, an unknown total now, or a total that does not fit the lock's age", () => {
+      writeLaunchManifest(manifestFor());
+      const cli = fakeCli({ ls: () => ok("ls", { sessions: [] }) });
+      const renewed = lockRenewed(HOUR, "slept-ms=5000\n");
+      const lastSleep = () => ({ sleptAt: renewed + 10_000, wokeAt: Date.now() - 20_000 });
+      // The last sleep alone holds the lock; each total below is set aside, so that rule decides.
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { lastSleep }))).toEqual([inProgress]);
+      // Less sleep than the token says (another boot), and more sleep since the renewal than the lock's age (the clock changed).
+      for (const totalSleep of [() => 4000, () => 5000 + 2 * HOUR]) {
+        expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { lastSleep, totalSleep }))).toEqual([inProgress]);
+        expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { totalSleep }))).toEqual([unconfirmed]);
+      }
+      rmSync(lockDir(), { recursive: true, force: true });
+      lockRenewed(HOUR);
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { totalSleep: () => 5000 + 59 * 60_000 }))).toEqual([unconfirmed]);
+    });
+
     it("asks for the last sleep only when the lock reads expired", () => {
       writeLaunchManifest(manifestFor());
       const cli = fakeCli({ ls: () => ok("ls", { sessions: [] }) });
       let asked = 0;
       const lastSleep = () => { asked++; return undefined; };
-      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { lastSleep }))).toEqual([unconfirmed]);
-      lockRenewed(60_000);
-      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { lastSleep }))).toEqual([inProgress]);
+      const totalSleep = () => { asked++; return undefined; };
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { lastSleep, totalSleep }))).toEqual([unconfirmed]);
+      lockRenewed(60_000, "slept-ms=5\n");
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }, { lastSleep, totalSleep }))).toEqual([inProgress]);
       expect(asked).toBe(0);
     });
   });

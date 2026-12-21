@@ -412,6 +412,52 @@ describe("asynchronous transaction lock (BE-L1)", () => {
     }
   });
 
+  // Known issue S4 of v2.3.8: the launch lock's owner writes the Mac's total sleep into its token, so a reader can count
+  // the lock's age in awake time across any number of sleeps. Without `stamp` the token stays an empty file.
+  it("writes the stamp into the token when it takes the lock and again at each renewal; without one the token is empty", async () => {
+    const file = join(fixture(), "project.launch");
+    const directory = `${file}.lock`;
+    let total = 100;
+    const content = (): string => readFileSync(join(directory, readdirSync(directory)[0]!), "utf8");
+    await withFileLockAsync(file, async (refresh) => {
+      expect(content()).toBe("slept-ms=100\n");
+      total = 75_000;
+      refresh();
+      expect(content()).toBe("slept-ms=75000\n");
+      total = 9;
+      refresh();
+      // A shorter stamp leaves nothing of the longer one.
+      expect(content()).toBe("slept-ms=9\n");
+    }, { ...options, stamp: () => `slept-ms=${total}\n` });
+    expect(existsSync(directory)).toBe(false);
+    await withFileLockAsync(file, async (refresh) => {
+      expect(content()).toBe("");
+      refresh();
+      expect(content()).toBe("");
+    }, options);
+  });
+
+  it("a renewal with a stamp never recreates a token that a recovery has taken and removed", async () => {
+    const file = join(fixture(), "project.launch");
+    const directory = `${file}.lock`;
+    let replacement: string | undefined;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      await expect(withFileLockAsync(file, async (refresh) => {
+        clock.mockReturnValue(now + STALE_LOCK_MS + 60_000);
+        expect(recoverStaleLock(directory)).toMatchObject({ state: { kind: "expired" }, removed: true });
+        // A new owner published the lock meanwhile: an old token written beside its own would make two owners.
+        replacement = owner(file, process.pid);
+        refresh();
+      }, { ...options, stamp: () => "slept-ms=1\n" })).rejects.toThrow("expired during the operation");
+      expect(readdirSync(directory)).toEqual([replacement]);
+      expect(readFileSync(join(directory, replacement!), "utf8")).toBe("");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("an owner cannot renew a token that a recovery has taken, and a recovery that stopped there is recovered in turn", async () => {
     const file = join(fixture(), "project.launch");
     const directory = `${file}.lock`;
