@@ -17,6 +17,10 @@ This patch fixes the three known issues that 2.3.8 listed.
 - When the Rex server is slow for every call, `summon status` and the monitor no longer cut off the combined read of several workspaces after one second and then make one slow call for each workspace. The combined read now waits one second for each two calls that it replaces, up to eight seconds. With two workspaces it still waits one second.
 - After the Mac sleeps several times during one Rex launch, with brief wakes between the sleeps, a `summon status` that runs before the launch continues now reads its launch lock as held. Before, it counted the earlier sleeps as awake time, because the kernel reports only the last sleep. It could then record that launch as an earlier launch or print the `rex kill` hint for its session. A launch now writes the Mac's total sleep since it started into its launch lock, and a status read subtracts the sleep since then. A launch lock of 2.3.8 or older, and a Mac that does not report its total sleep, keep the rule of 2.3.8.
 
+### Known issues
+
+- (S4) New in 2.3.9: when the Rex server does not answer, or only the combined read is slow, `summon status` and the monitor's first frame can take up to about seven seconds longer than in 2.3.8 before they show the same states, because the combined read now waits up to eight seconds. The states shown stay correct, and Ctrl-C ends the read at once. Planned for a later release.
+
 ## [2.3.8] - 2026-12-20
 
 This patch fixes three of the five known issues that 2.3.7 listed, and four observations of its release charters. The status read after a sleep is narrower than before, and one limit of the combined status read remains. Both are listed under known issues.
