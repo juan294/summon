@@ -31,10 +31,11 @@ This patch fixes three of the five known issues that 2.3.7 listed, and four obse
 
 ### Known issues
 
-Both were present in 2.3.7, the second in a wider form. The states shown stay correct. Each is planned for a later release.
+All three were present in 2.3.7, the second in a wider form. The states shown stay correct. Each is planned for a later release.
 
 - (S4) When the Rex server is slow to answer, the combined read can add about one second before Summon uses separate calls.
 - (S4) Narrower than in 2.3.7: a Mac can sleep in several short sleeps with brief wakes between them, and the kernel reports only the last one. When a Rex launch did not continue during those brief wakes, a `summon status` that runs before the launch continues can still read its launch lock as expired. It can record that launch as an earlier launch, or print the `rex kill` hint for its session. The launch then continues and publishes its own record. Do not close that session; run `summon status` again after the launch ends.
+- (S3) When a launch holds its launch lock for more than five minutes without progress, and three or more `summon <project>` commands for that project start at the same moment, one or more of them can fail with `EINVAL: invalid argument, rename`. The other commands create one workspace and switch to it, and no file is lost. Run the command again.
 
 ## [2.3.7] - 2026-12-20
 
