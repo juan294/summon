@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.10] - 2026-12-21
+
+This patch fixes the known issue that 2.3.9 listed.
+
 ### Fixed
 
 - When the Rex server does not answer, or only the combined read is slow, `summon status` and the monitor's first frame no longer take up to about seven seconds longer than in 2.3.8 (the known issue of 2.3.9). The combined read waits one second again. When it runs past that second, Summon lists the server, as the separate calls that follow would do first anyway. Only when that listing also takes a second or more, so the server is slow for every call, is the combined read tried again with the longer wait of 2.3.9: one second for each two calls it replaces, up to eight seconds.
@@ -1300,7 +1304,8 @@ Found by the release charters on this candidate. None loses data or blocks norma
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.9...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.3.10...develop
+[2.3.10]: https://github.com/juan294/summon/compare/v2.3.9...v2.3.10
 [2.3.9]: https://github.com/juan294/summon/compare/v2.3.8...v2.3.9
 [2.3.8]: https://github.com/juan294/summon/compare/v2.3.7...v2.3.8
 [2.3.7]: https://github.com/juan294/summon/compare/v2.3.6...v2.3.7
