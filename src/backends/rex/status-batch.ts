@@ -2,7 +2,7 @@ import { REX_READ_TIMEOUT_MS } from "./cli.js";
 import type { RexCli } from "./cli.js";
 import { asRecord, isKindId } from "./types.js";
 import { mostSevereProgramStatus, parseSessionView, viewBlockIds } from "./status.js";
-import type { ProgramStatus, SessionView } from "./status.js";
+import type { ProgramStatus, SessionListing, SessionView } from "./status.js";
 
 // A connection must attach before it can read another session. No implicit targets,
 // commands or interpolated script text. Only the requested identities go to stdin.
@@ -152,15 +152,31 @@ function closedRoots(
 /** The bounds of one read: the sessions it reads and the earlier roots it looks up. Its reply then fits the 1 MiB output limit. */
 const MAX_ROWS = 64;
 const MAX_QUERIES = 128;
+/** Rex's own deadline for a read on a server that answers at its usual pace. */
+const QUICK_READ_MS = 1000;
+
 /**
- * Rex's own deadline for one read: one second for each two calls that the ordinary reader makes in its place (one
- * `session.view` for each session, one lookup for each earlier root), from one second up to the deadline of one
- * ordinary read. A server that is slow for every call is as slow for each of those calls, so a combined read cut off
- * sooner would cost more than it saves (known issue S4 of v2.3.8). Whole seconds: `rex --timeout` takes seconds.
+ * Rex's own deadline for a read on a server that is slow for every call: one second for each two calls that the
+ * ordinary reader makes in its place (one `session.view` for each session, one lookup for each earlier root), from one
+ * second up to the deadline of one ordinary read. Each of those calls is as slow, so a combined read cut off sooner
+ * would cost more than it saves (known issue S4 of v2.3.8). Whole seconds: `rex --timeout` takes seconds.
  */
-function readDeadlineMs(sessions: number, roots: number): number {
+function slowReadDeadlineMs(sessions: number, roots: number): number {
   return Math.min(REX_READ_TIMEOUT_MS, 1000 * Math.max(1, Math.ceil((sessions + roots) / 2)));
 }
+
+/**
+ * How a read learns the pace of its server: the ordinary reader's listing of it and a monotonic clock. That reader
+ * lists the server before its first row, so after a failed combined read the listing is the same call made sooner.
+ * A listing that takes a second or more is taken to mean a server slow for every call. A server still busy with the
+ * read that was cut off, or a loaded Mac, can also list that slowly: the read is then tried once more in vain, at most
+ * eight seconds and a quarter, on a server where the ordinary reader needs a second or more for each of its calls.
+ */
+export interface BatchPace {
+  list(cli: RexCli): SessionListing;
+  now?: () => number;
+}
+const SLOW_LISTING_MS = 1000;
 
 /**
  * Every failure of a read means the ordinary reader, so nothing waits for Rex's own report of a timeout: a server
@@ -205,13 +221,19 @@ function reads(rows: readonly BatchTarget[]): BatchTarget[][] {
   return groups.filter(group => group.length >= 2);
 }
 
-/** One read in one process; `undefined` when the call failed or its reply cannot be trusted as a whole. */
-function readOnce(cli: RexCli, rows: readonly BatchTarget[]): Map<string, BatchObservation> | undefined {
+const slowDeadlineOf = (rows: readonly BatchTarget[]): number => slowReadDeadlineMs(rows.length, distinctHistory(rows).length);
+
+/**
+ * One read in one process; `"timeout"` when it ran past its deadline, `undefined` when the call failed otherwise or its
+ * reply cannot be trusted as a whole.
+ */
+function readOnce(cli: RexCli, rows: readonly BatchTarget[], slow: boolean): Map<string, BatchObservation> | "timeout" | undefined {
   const expected = new Map(rows.map(({ sid, bid }) => [sid, bid]));
   const queries = distinctHistory(rows);
   const input = serializeBatch({ rows: rows.map(({ sid, bid }) => ({ sid, bid })), ...(queries.length ? { queries } : {}) });
   if (!input) return;
-  const reply = cli.call("status-batch", ["do", "-e", STATUS_SCRIPT, "--args", "-", "--json"], { input, timeoutMs: readDeadlineMs(rows.length, queries.length), graceMs: READ_GRACE_MS });
+  const reply = cli.call("status-batch", ["do", "-e", STATUS_SCRIPT, "--args", "-", "--json"], { input, timeoutMs: slow ? slowDeadlineOf(rows) : QUICK_READ_MS, graceMs: READ_GRACE_MS });
+  if (!reply.ok && reply.kind === "timeout") return "timeout";
   const result = reply.ok ? asRecord(reply.json) : undefined;
   if (result?.["version"] !== 1 || !Array.isArray(result["rows"])) return;
   const observations = new Map<string, BatchObservation>();
@@ -237,10 +259,16 @@ function readOnce(cli: RexCli, rows: readonly BatchTarget[]): Map<string, BatchO
  *
  * A session, a root or an earlier root that is not in its full form (`batchable`; the status reader never passes such
  * a row), and a session or a root that two rows share, end the read for the whole endpoint before anything is sent
- * (P2-R1). The rows then go out in as many reads as their number needs. A read that fails is not followed by another one: what was read stays, and the other rows go to the
+ * (P2-R1). The rows then go out in as many reads as their number needs. Apart from the one retry below, a read that fails is not followed by another one: what was read stays, and the other rows go to the
  * ordinary reader at once.
+ *
+ * Each read waits one second, as a server that answers at its usual pace needs, so a server that does not answer costs
+ * that second before the ordinary reader takes over (2.3.9 waited up to eight: charter status-deadline F1 of v2.3.9).
+ * A read that runs past it lists the server once through `pace`: when that listing is slow too, the server is slow for
+ * every call, and this read and the ones after it get the deadline of the calls they replace. When the listing fails
+ * or is quick, or that deadline is one second as well (two sessions, no earlier root), the read is not tried again.
  */
-export function batchStatus(cli: RexCli, rows: readonly BatchTarget[]): Map<string, BatchObservation> {
+export function batchStatus(cli: RexCli, rows: readonly BatchTarget[], pace?: BatchPace): Map<string, BatchObservation> {
   const observations = new Map<string, BatchObservation>();
   if (rows.length < 2 || !cli.server.startsWith("unix://")) return observations;
   const sessions = new Set<string>();
@@ -250,9 +278,17 @@ export function batchStatus(cli: RexCli, rows: readonly BatchTarget[]): Map<stri
     sessions.add(sid);
     roots.add(bid);
   }
+  let slow = false;
   for (const part of reads(rows)) {
-    const read = readOnce(cli, part);
-    if (!read) break;
+    let read = readOnce(cli, part, slow);
+    // Once the server is known to be slow, a read past the longer deadline ends the reads like any other failure.
+    if (read === "timeout" && !slow && pace && slowDeadlineOf(part) > QUICK_READ_MS) {
+      const now = pace.now ?? (() => performance.now());
+      const started = now();
+      slow = pace.list(cli).ok && now() - started >= SLOW_LISTING_MS;
+      if (slow) read = readOnce(cli, part, true);
+    }
+    if (!read || read === "timeout") break;
     for (const [sid, value] of read) observations.set(sid, value);
   }
   return observations;
