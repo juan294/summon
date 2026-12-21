@@ -1,3 +1,4 @@
+import { REX_READ_TIMEOUT_MS } from "./cli.js";
 import type { RexCli } from "./cli.js";
 import { asRecord, isKindId } from "./types.js";
 import { mostSevereProgramStatus, parseSessionView, viewBlockIds } from "./status.js";
@@ -151,8 +152,16 @@ function closedRoots(
 /** The bounds of one read: the sessions it reads and the earlier roots it looks up. Its reply then fits the 1 MiB output limit. */
 const MAX_ROWS = 64;
 const MAX_QUERIES = 128;
-/** Rex's own deadline for one read. */
-const READ_TIMEOUT_MS = 1000;
+/**
+ * Rex's own deadline for one read: one second for each two calls that the ordinary reader makes in its place (one
+ * `session.view` for each session, one lookup for each earlier root), from one second up to the deadline of one
+ * ordinary read. A server that is slow for every call is as slow for each of those calls, so a combined read cut off
+ * sooner would cost more than it saves (known issue S4 of v2.3.8). Whole seconds: `rex --timeout` takes seconds.
+ */
+function readDeadlineMs(sessions: number, roots: number): number {
+  return Math.min(REX_READ_TIMEOUT_MS, 1000 * Math.max(1, Math.ceil((sessions + roots) / 2)));
+}
+
 /**
  * Every failure of a read means the ordinary reader, so nothing waits for Rex's own report of a timeout: a server
  * that does not answer costs this deadline and a quarter of a second, not the two seconds of grace of other calls.
@@ -202,7 +211,7 @@ function readOnce(cli: RexCli, rows: readonly BatchTarget[]): Map<string, BatchO
   const queries = distinctHistory(rows);
   const input = serializeBatch({ rows: rows.map(({ sid, bid }) => ({ sid, bid })), ...(queries.length ? { queries } : {}) });
   if (!input) return;
-  const reply = cli.call("status-batch", ["do", "-e", STATUS_SCRIPT, "--args", "-", "--json"], { input, timeoutMs: READ_TIMEOUT_MS, graceMs: READ_GRACE_MS });
+  const reply = cli.call("status-batch", ["do", "-e", STATUS_SCRIPT, "--args", "-", "--json"], { input, timeoutMs: readDeadlineMs(rows.length, queries.length), graceMs: READ_GRACE_MS });
   const result = reply.ok ? asRecord(reply.json) : undefined;
   if (result?.["version"] !== 1 || !Array.isArray(result["rows"])) return;
   const observations = new Map<string, BatchObservation>();

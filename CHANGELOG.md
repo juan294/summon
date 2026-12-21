@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - When three or more `summon <project>` commands for one project start at the same moment and the launch lock has expired while its owner still runs, none of them fails any more with `EINVAL: invalid argument, rename`. macOS can give this error when two commands take over the same lock at once; Summon now waits and tries again, as it already did when the lock was gone. The status, config, projects and trust locks use the same takeover step.
+- When the Rex server is slow for every call, `summon status` and the monitor no longer cut off the combined read of several workspaces after one second and then make one slow call for each workspace. The combined read now waits one second for each two calls that it replaces, up to eight seconds. With two workspaces it still waits one second.
 
 ## [2.3.8] - 2026-12-20
 
