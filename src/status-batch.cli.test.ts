@@ -36,6 +36,7 @@ if(fs.existsSync(HOME+"/new-session")) {
 const answer = x=>console.log(JSON.stringify(x));
 const input = ()=>JSON.parse(fs.readFileSync(0,"utf8"));
 fs.appendFileSync(HOME+"/calls",cmd+" "+args[6]+"\n");
+if(MODE==="slow") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1500);
 if(args[4]!=="--autostart=false" || args[5]!=="-S") process.exit(2);
 const program = {records:[{state:"working"},JSON.parse(process.env.PROGRAM)]};
 if(MODE==="failure") process.exit(4);
@@ -228,17 +229,27 @@ it("reads two sessions once and preserves active and partial rows in the product
 });
 
 // Known issue S4 of v2.3.8: with a server that is slow for every call, the one-second deadline cut off a combined read
-// that would have answered, and every row then paid the same slowness in separate calls. The deadline now grows with
-// the calls the combined read replaces: two sessions keep one second, six get three (1.5 s of margin under load).
+// that would have answered, and every row then paid the same slowness in separate calls. A combined read that runs past
+// one second now lists the server: when the listing is slow as well, the read is tried again with the deadline of the
+// calls it replaces (six sessions get three seconds, 1.5 s of margin under load). When the listing is quick, only the
+// combined read was slow and the ordinary reader takes over at once, as in 2.3.8 (charter status-deadline F1 of v2.3.9).
+const six = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
 it.each([
-  { projects: ["alpha", "beta"], combined: false },
-  { projects: ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"], combined: true },
-])("gives a combined read of $projects.length sessions on a slow server the deadline of the calls it replaces", ({ projects, combined }) => {
+  { mode: "slow", projects: six, combined: true },
+  { mode: "slow-do", projects: six, combined: false },
+  { mode: "slow-do", projects: ["alpha", "beta"], combined: false },
+])("with $mode, reads $projects.length sessions in one combined read only when every call of the server is slow", ({ mode, projects, combined }) => {
   for (const project of projects) seed(project);
-  const { calls } = run([child], "slow-do");
-  expect(calls[0]).toBe("do " + endpoint);
-  if (combined) expect(calls).toEqual(["do " + endpoint]);
-  else expect(calls.slice(1).map(call => call.split(" ")[0])).toContain("api");
+  const { calls, stdout } = run([child], mode);
+  if (projects.length === 2) expect(calls[0]).toBe("do " + endpoint);
+  else expect(calls.slice(0, 2)).toEqual(["do " + endpoint, "ls " + endpoint]);
+  // The ordinary reader uses that listing: the server is listed once (2.3.8 listed it once as well).
+  expect(calls.filter(call => call.startsWith("ls "))).toEqual(["ls " + endpoint]);
+  if (combined) expect(calls).toEqual(["do ", "ls ", "do "].map(c => c + endpoint));
+  else expect(calls.map(call => call.split(" ")[0])).toContain("api");
+  // The same states and notes as the ordinary reader gives on the same server (the uptime moves between the reads).
+  const rows = (out: string) => (JSON.parse(out) as ResolvedStatus[]).map(({ uptime: _uptime, ...row }) => row);
+  expect(rows(stdout)).toEqual(rows(run([child], "legacy").stdout));
 });
 
 it("keeps single and Ghostty-only reads ordinary", () => {

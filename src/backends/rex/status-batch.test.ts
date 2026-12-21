@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { createRexCli, type RexExec } from "./cli.js";
+import { createRexCli, rawResult, type RexCli, type RexExec } from "./cli.js";
 import { batchStatus, serializeBatch } from "./status-batch.js";
+import type { SessionListing } from "./status.js";
 
 const binary = "/opt/rex";
 const server = "unix:///tmp/rex%20test/server.sock";
@@ -44,6 +45,20 @@ function answering(sent: { rows: { sid: string; bid: string }[]; queries?: strin
   };
 }
 
+/** Rex's own report when a call runs past its `--timeout`, as `execFileSync` throws it. */
+function timedOut() {
+  return Object.assign(new Error("spawnSync /opt/rex ETIMEDOUT"), { code: "ETIMEDOUT", signal: "SIGKILL" });
+}
+
+/** The listing of a server that does not answer it either. */
+const unanswered: SessionListing = { ok: false, op: "ls", kind: "timeout", outcome: "none", reason: "timed out", raw: rawResult({ timedOut: true }) };
+
+/** A listing of the server that takes `ms` on a clock of its own. */
+function slowListing(ms: number, listing: SessionListing = { ok: true, sessions: [] }) {
+  let clock = 0;
+  return { list: vi.fn((_cli: RexCli): SessionListing => { clock += ms; return listing; }), now: () => clock };
+}
+
 function observe(...answers: unknown[]) {
   return batchStatus(createRexCli(binary, server, () => JSON.stringify({ version: 1, rows: answers, results: [] })), rows);
 }
@@ -70,31 +85,115 @@ describe("Rex status batch request", () => {
     expect(JSON.parse(String(options?.input))).toEqual({ rows });
   });
 
-  // Known issue S4 of v2.3.8: the deadline grows with the calls that the read replaces (one per session and one per
-  // earlier root), one second for each two, from one second up to the eight seconds of an ordinary read.
+  // Known issue S4 of v2.3.8: on a server slow for every call, the read is tried again with the deadline of the calls
+  // it replaces (one per session and one per earlier root), one second for each two, up to the eight seconds of an
+  // ordinary read. 2.3.9 gave every read that deadline at once, so a server that did not answer cost it in full
+  // before the ordinary reader ran (charter status-deadline F1 of v2.3.9).
   it.each([
-    { sessions: 2, roots: 0, seconds: 1 },
+    { sessions: 2, roots: 1, seconds: 2 },
     { sessions: 3, roots: 0, seconds: 2 },
     { sessions: 5, roots: 0, seconds: 3 },
     { sessions: 4, roots: 4, seconds: 4 },
     { sessions: 15, roots: 0, seconds: 8 },
     { sessions: 64, roots: 0, seconds: 8 },
-  ])("gives a read of $sessions sessions and $roots earlier roots a deadline of $seconds s", ({ sessions, roots, seconds }) => {
+  ])("reads $sessions sessions and $roots earlier roots in one second, then in $seconds s on a server slow for every call", ({ sessions, roots, seconds }) => {
     const targets = Array.from({ length: sessions }, (_, i) => ({ ...target(i + 1), ...(i === 0 && roots ? { history: Array.from({ length: roots }, (_, j) => target(500 + j).bid) } : {}) }));
-    const exec = vi.fn<RexExec>(() => "{}");
-    batchStatus(createRexCli(binary, server, exec), targets);
-    expect(exec).toHaveBeenCalledTimes(1);
-    const [, args, options] = exec.mock.calls[0]!;
+    const exec = vi.fn<RexExec>(() => { if (exec.mock.calls.length === 1) throw timedOut(); return "{}"; });
+    const pace = slowListing(1500);
+    batchStatus(createRexCli(binary, server, exec), targets, pace);
+    expect(exec).toHaveBeenCalledTimes(2);
+    expect(pace.list).toHaveBeenCalledTimes(1);
+    expect(exec.mock.calls[0]![1].slice(2, 4)).toEqual(["--timeout", "1s"]);
+    expect(exec.mock.calls[0]![2]).toMatchObject({ timeout: 1250 });
+    const [, args, options] = exec.mock.calls[1]!;
     expect(args.slice(2, 4)).toEqual(["--timeout", `${seconds}s`]);
     expect(options).toMatchObject({ timeout: seconds * 1000 + 250 });
   });
 
   it("counts an earlier root that two sessions share once, as the read looks it up once", () => {
     const shared = Array.from({ length: 4 }, (_, j) => target(500 + j).bid);
-    const exec = vi.fn<RexExec>(() => "{}");
-    batchStatus(createRexCli(binary, server, exec), [{ ...target(1), history: shared }, { ...target(2), history: shared }]);
+    const exec = vi.fn<RexExec>(() => { if (exec.mock.calls.length === 1) throw timedOut(); return "{}"; });
+    batchStatus(createRexCli(binary, server, exec), [{ ...target(1), history: shared }, { ...target(2), history: shared }], slowListing(1500));
     // Two sessions and four distinct roots: three seconds, where counting each row's roots would give five.
-    expect(exec.mock.calls[0]![1].slice(2, 4)).toEqual(["--timeout", "3s"]);
+    expect(exec.mock.calls[1]![1].slice(2, 4)).toEqual(["--timeout", "3s"]);
+  });
+
+  it.each([
+    { case: "a server that does not answer its listing either (the ordinary reader then uses that failure)", listing: unanswered, ms: 8000 },
+    { case: "a server that lists its sessions in under a second (only the combined read was slow)", listing: { ok: true, sessions: [] }, ms: 999 },
+  ] satisfies { case: string; listing: SessionListing; ms: number }[])("reads once in one second on $case", ({ listing, ms }) => {
+    const exec = vi.fn<RexExec>(() => { throw timedOut(); });
+    const pace = slowListing(ms, listing);
+    expect(batchStatus(createRexCli(binary, server, exec), Array.from({ length: 16 }, (_, i) => target(i + 1)), pace).size).toBe(0);
+    expect(pace.list).toHaveBeenCalledTimes(1);
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(exec.mock.calls[0]![1].slice(2, 4)).toEqual(["--timeout", "1s"]);
+  });
+
+  it("lists nothing and reads once when two sessions without earlier roots would get one second again", () => {
+    const exec = vi.fn<RexExec>(() => { throw timedOut(); });
+    const pace = slowListing(1500);
+    batchStatus(createRexCli(binary, server, exec), rows, pace);
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(pace.list).not.toHaveBeenCalled();
+  });
+
+  it("lists nothing and reads once when the read fails for another reason than its deadline", () => {
+    for (const fault of [{ status: 4 }, { status: 1 }, { code: "ENOBUFS" }]) {
+      const exec = vi.fn<RexExec>(() => { throw Object.assign(new Error("failed"), fault); });
+      const pace = slowListing(1500);
+      batchStatus(createRexCli(binary, server, exec), rows, pace);
+      expect(exec).toHaveBeenCalledTimes(1);
+      expect(pace.list).not.toHaveBeenCalled();
+    }
+  });
+
+  it("reads once in one second when it cannot list the server", () => {
+    const exec = vi.fn<RexExec>(() => { throw timedOut(); });
+    batchStatus(createRexCli(binary, server, exec), rows);
+    expect(exec).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists a slow server once: the reads after it get the longer deadline at once, and a retry that fails ends the reads", () => {
+    const targets = Array.from({ length: 130 }, (_, i) => target(i + 1));
+    const sent: { rows: typeof targets }[] = [];
+    const answer = answering(sent);
+    const exec = vi.fn<RexExec>((...args) => { if (exec.mock.calls.length === 1) throw timedOut(); return answer(...args); });
+    const pace = slowListing(1500);
+    const result = batchStatus(createRexCli(binary, server, exec), targets, pace);
+    expect(pace.list).toHaveBeenCalledTimes(1);
+    expect(exec.mock.calls.map(([, args]) => args[3])).toEqual(["1s", "8s", "8s", "8s"]);
+    expect(result.size).toBe(130);
+
+    const failing = vi.fn<RexExec>(() => { throw timedOut(); });
+    const again = slowListing(1500);
+    expect(batchStatus(createRexCli(binary, server, failing), targets, again).size).toBe(0);
+    expect(failing.mock.calls.map(([, args]) => args[3])).toEqual(["1s", "8s"]);
+    expect(again.list).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists a slow server once, and ends the reads when a later read runs past the longer deadline as well", () => {
+    const targets = Array.from({ length: 130 }, (_, i) => target(i + 1));
+    const sent: { rows: typeof targets }[] = [];
+    const answer = answering(sent);
+    const exec = vi.fn<RexExec>((...args) => { if ([1, 3].includes(exec.mock.calls.length)) throw timedOut(); return answer(...args); });
+    const pace = slowListing(1500);
+    const result = batchStatus(createRexCli(binary, server, exec), targets, pace);
+    expect(exec.mock.calls.map(([, args]) => args[3])).toEqual(["1s", "8s", "8s"]);
+    expect(pace.list).toHaveBeenCalledTimes(1);
+    expect(result.size).toBe(44);
+  });
+
+  it("lists the server only when a read after a quick one runs past its deadline", () => {
+    const targets = Array.from({ length: 130 }, (_, i) => target(i + 1));
+    const sent: { rows: typeof targets }[] = [];
+    const answer = answering(sent);
+    const exec = vi.fn<RexExec>((...args) => { if (exec.mock.calls.length === 2) throw timedOut(); return answer(...args); });
+    const pace = slowListing(1500);
+    const result = batchStatus(createRexCli(binary, server, exec), targets, pace);
+    expect(exec.mock.calls.map(([, args]) => args[3])).toEqual(["1s", "1s", "8s", "8s"]);
+    expect(pace.list).toHaveBeenCalledTimes(1);
+    expect(result.size).toBe(130);
   });
 
   it.each([2, 15, 64])("reads %i sessions in one process", (count) => {

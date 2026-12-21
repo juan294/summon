@@ -155,7 +155,9 @@ export function prepareRexStatuses(records: StatusCandidate[], read: StatusRead)
       sid: rex.sessionId, bid: rex.rootBlockId, history: history.map(h => h.bid),
     }));
     const cli = createRexCli(binary, server);
-    const observations = batchStatus(cli, targets);
+    // The listing is the ordinary reader's own (`listings.of`), which that reader would take next. A row whose session
+    // is missing from it still lists the server again (BE-M1): the listing can predate that row's record.
+    const observations = batchStatus(cli, targets, { list: (c) => rexState(read).listings.of(c) });
     for (const candidate of group) {
       const observation = observations.get(candidate.record.rex.sessionId);
       if (observation) prepared.set(candidate.record.project, { ...candidate, observation, cli });

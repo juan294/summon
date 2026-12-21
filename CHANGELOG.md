@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.10] - 2026-12-21
+
+This patch fixes the known issue that 2.3.9 listed.
+
+### Fixed
+
+- When the Rex server does not answer, or only the combined read is slow, `summon status` and the monitor's first frame no longer take up to about seven seconds longer than in 2.3.8 (the known issue of 2.3.9). The combined read waits one second again. When it runs past that second, Summon lists the server, as the separate calls that follow would do first anyway. Only when that listing also takes a second or more, so the server is slow for every call, is the combined read tried again with the longer wait of 2.3.9: one second for each two calls it replaces, up to eight seconds.
+
 ## [2.3.9] - 2026-12-21
 
 This patch fixes the three known issues that 2.3.8 listed.
@@ -16,6 +24,10 @@ This patch fixes the three known issues that 2.3.8 listed.
 - When three or more `summon <project>` commands for one project start at the same moment and the launch lock has expired while its owner still runs, none of them fails any more with `EINVAL: invalid argument, rename`. macOS can give this error when two commands take over the same lock at once; Summon now waits and tries again, as it already did when the lock was gone. The status, config, projects and trust locks use the same takeover step.
 - When the Rex server is slow for every call, `summon status` and the monitor no longer cut off the combined read of several workspaces after one second and then make one slow call for each workspace. The combined read now waits one second for each two calls that it replaces, up to eight seconds. With two workspaces it still waits one second.
 - After the Mac sleeps several times during one Rex launch, with brief wakes between the sleeps, a `summon status` that runs before the launch continues now reads its launch lock as held. Before, it counted the earlier sleeps as awake time, because the kernel reports only the last sleep. It could then record that launch as an earlier launch or print the `rex kill` hint for its session. A launch now writes the Mac's total sleep since it started into its launch lock, and a status read subtracts the sleep since then. A launch lock of 2.3.8 or older, and a Mac that does not report its total sleep, keep the rule of 2.3.8.
+
+### Known issues
+
+- (S4) New in 2.3.9: when the Rex server does not answer, or only the combined read is slow, `summon status` and the monitor's first frame can take up to about seven seconds longer than in 2.3.8 before they show the same states, because the combined read now waits up to eight seconds. The states shown stay correct, and Ctrl-C ends the read at once. Planned for a later release.
 
 ## [2.3.8] - 2026-12-20
 
@@ -1292,7 +1304,8 @@ Found by the release charters on this candidate. None loses data or blocks norma
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.9...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.3.10...develop
+[2.3.10]: https://github.com/juan294/summon/compare/v2.3.9...v2.3.10
 [2.3.9]: https://github.com/juan294/summon/compare/v2.3.8...v2.3.9
 [2.3.8]: https://github.com/juan294/summon/compare/v2.3.7...v2.3.8
 [2.3.7]: https://github.com/juan294/summon/compare/v2.3.6...v2.3.7
