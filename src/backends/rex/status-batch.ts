@@ -167,13 +167,17 @@ function slowReadDeadlineMs(sessions: number, roots: number): number {
 
 /**
  * How a read learns the pace of its server: the ordinary reader's listing of it and a monotonic clock. That reader
- * lists the server before its first row, so after a failed combined read the listing is the same call made sooner.
+ * lists the server before its first row, so after a failed combined read the listing is the same call made sooner, unless the read is tried again (below).
  * A listing that takes a second or more is taken to mean a server slow for every call. A server still busy with the
  * read that was cut off, or a loaded Mac, can also list that slowly: the read is then tried once more in vain, at most
  * eight seconds and a quarter, on a server where the ordinary reader needs a second or more for each of its calls.
+ * A retry runs after that listing, so the listing is dropped first (`forget`): the ordinary reader lists the server
+ * again after the retry, as it listed after the combined read in 2.3.9. A session that ends during the retry then
+ * reads stopped, not unknown (charter status-parity F1 of v2.3.10).
  */
 export interface BatchPace {
   list(cli: RexCli): SessionListing;
+  forget(cli: RexCli): void;
   now?: () => number;
 }
 const SLOW_LISTING_MS = 1000;
@@ -286,7 +290,10 @@ export function batchStatus(cli: RexCli, rows: readonly BatchTarget[], pace?: Ba
       const now = pace.now ?? (() => performance.now());
       const started = now();
       slow = pace.list(cli).ok && now() - started >= SLOW_LISTING_MS;
-      if (slow) read = readOnce(cli, part, true);
+      if (slow) {
+        pace.forget(cli);
+        read = readOnce(cli, part, true);
+      }
     }
     if (!read || read === "timeout") break;
     for (const [sid, value] of read) observations.set(sid, value);

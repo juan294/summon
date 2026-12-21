@@ -56,7 +56,7 @@ const unanswered: SessionListing = { ok: false, op: "ls", kind: "timeout", outco
 /** A listing of the server that takes `ms` on a clock of its own. */
 function slowListing(ms: number, listing: SessionListing = { ok: true, sessions: [] }) {
   let clock = 0;
-  return { list: vi.fn((_cli: RexCli): SessionListing => { clock += ms; return listing; }), now: () => clock };
+  return { list: vi.fn((_cli: RexCli): SessionListing => { clock += ms; return listing; }), forget: vi.fn((_cli: RexCli) => {}), now: () => clock };
 }
 
 function observe(...answers: unknown[]) {
@@ -103,6 +103,9 @@ describe("Rex status batch request", () => {
     batchStatus(createRexCli(binary, server, exec), targets, pace);
     expect(exec).toHaveBeenCalledTimes(2);
     expect(pace.list).toHaveBeenCalledTimes(1);
+    // The listing predates the retry: the ordinary reader lists the server again after it (status-parity F1 of v2.3.10).
+    expect(pace.forget).toHaveBeenCalledTimes(1);
+    expect(pace.forget.mock.invocationCallOrder[0]).toBeGreaterThan(pace.list.mock.invocationCallOrder[0]!);
     expect(exec.mock.calls[0]![1].slice(2, 4)).toEqual(["--timeout", "1s"]);
     expect(exec.mock.calls[0]![2]).toMatchObject({ timeout: 1250 });
     const [, args, options] = exec.mock.calls[1]!;
@@ -126,6 +129,8 @@ describe("Rex status batch request", () => {
     const pace = slowListing(ms, listing);
     expect(batchStatus(createRexCli(binary, server, exec), Array.from({ length: 16 }, (_, i) => target(i + 1)), pace).size).toBe(0);
     expect(pace.list).toHaveBeenCalledTimes(1);
+    // Without a retry, the listing follows the last read, as the ordinary reader's own listing would: it is kept.
+    expect(pace.forget).not.toHaveBeenCalled();
     expect(exec).toHaveBeenCalledTimes(1);
     expect(exec.mock.calls[0]![1].slice(2, 4)).toEqual(["--timeout", "1s"]);
   });
@@ -164,12 +169,15 @@ describe("Rex status batch request", () => {
     expect(pace.list).toHaveBeenCalledTimes(1);
     expect(exec.mock.calls.map(([, args]) => args[3])).toEqual(["1s", "8s", "8s", "8s"]);
     expect(result.size).toBe(130);
+    expect(pace.forget).toHaveBeenCalledTimes(1);
 
     const failing = vi.fn<RexExec>(() => { throw timedOut(); });
     const again = slowListing(1500);
     expect(batchStatus(createRexCli(binary, server, failing), targets, again).size).toBe(0);
     expect(failing.mock.calls.map(([, args]) => args[3])).toEqual(["1s", "8s"]);
     expect(again.list).toHaveBeenCalledTimes(1);
+    // A retry that fails also follows the listing: the ordinary reader lists the server again after it.
+    expect(again.forget).toHaveBeenCalledTimes(1);
   });
 
   it("lists a slow server once, and ends the reads when a later read runs past the longer deadline as well", () => {
@@ -181,6 +189,7 @@ describe("Rex status batch request", () => {
     const result = batchStatus(createRexCli(binary, server, exec), targets, pace);
     expect(exec.mock.calls.map(([, args]) => args[3])).toEqual(["1s", "8s", "8s"]);
     expect(pace.list).toHaveBeenCalledTimes(1);
+    expect(pace.forget).toHaveBeenCalledTimes(1);
     expect(result.size).toBe(44);
   });
 
@@ -193,6 +202,7 @@ describe("Rex status batch request", () => {
     const result = batchStatus(createRexCli(binary, server, exec), targets, pace);
     expect(exec.mock.calls.map(([, args]) => args[3])).toEqual(["1s", "1s", "8s", "8s"]);
     expect(pace.list).toHaveBeenCalledTimes(1);
+    expect(pace.forget).toHaveBeenCalledTimes(1);
     expect(result.size).toBe(130);
   });
 

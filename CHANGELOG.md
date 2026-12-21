@@ -13,7 +13,7 @@ This patch fixes the known issue that 2.3.9 listed.
 
 ### Fixed
 
-- When the Rex server does not answer, or only the combined read is slow, `summon status` and the monitor's first frame no longer take up to about seven seconds longer than in 2.3.8 (the known issue of 2.3.9). The combined read waits one second again. When it runs past that second, Summon lists the server, as the separate calls that follow would do first anyway. Only when that listing also takes a second or more, so the server is slow for every call, is the combined read tried again with the longer wait of 2.3.9: one second for each two calls it replaces, up to eight seconds.
+- When the Rex server does not answer, or only the combined read is slow, `summon status` and the monitor's first frame no longer take up to about seven seconds longer than in 2.3.8 (the known issue of 2.3.9). The combined read waits one second again. When it runs past that second, Summon lists the server, as the separate calls that follow would do first anyway. Only when that listing also takes a second or more, so the server is slow for every call, is the combined read tried again with the longer wait of 2.3.9: one second for each two calls it replaces, up to eight seconds. After that retry, the server is listed again, so a workspace that ends during the retry shows as stopped and its launch ends in the same read, as in 2.3.9.
 
 ## [2.3.9] - 2026-12-21
 

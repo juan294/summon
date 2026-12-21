@@ -36,7 +36,8 @@ if(fs.existsSync(HOME+"/new-session")) {
 const answer = x=>console.log(JSON.stringify(x));
 const input = ()=>JSON.parse(fs.readFileSync(0,"utf8"));
 fs.appendFileSync(HOME+"/calls",cmd+" "+args[6]+"\n");
-if(MODE==="slow") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1500);
+const count=c=>fs.readFileSync(HOME+"/calls","utf8").split("\n").filter(l=>l.startsWith(c+" ")).length;
+if(MODE==="slow" || MODE==="slow-end" || (MODE==="slow-end-hang" && ["do","ls"].includes(cmd) && count(cmd)===1)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1500);
 if(args[4]!=="--autostart=false" || args[5]!=="-S") process.exit(2);
 const program = {records:[{state:"working"},JSON.parse(process.env.PROGRAM)]};
 if(MODE==="failure") process.exit(4);
@@ -51,6 +52,13 @@ if(cmd==="do"){
   if(["legacy","publish","adopt"].includes(MODE)) process.exit(2);
   if(MODE==="malformed") { console.log("{"); process.exit(); }
   if(MODE==="slow-do") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1500);
+  // The workspace gamma ends while the combined read is tried again; with slow-end-hang that retry then runs past its deadline.
+  if((MODE==="slow-end" || MODE==="slow-end-hang") && count("do")===2) {
+    const r=records.find(r=>r.project==="gamma");
+    fs.writeFileSync(HOME+"/gone",r.rex.sessionId);
+    records.splice(records.indexOf(r),1);
+    if(MODE==="slow-end-hang") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,4500);
+  }
   if(MODE==="stall"){
     fs.writeFileSync(HOME+"/waiting",String(process.pid));
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10000);
@@ -250,6 +258,29 @@ it.each([
   // The same states and notes as the ordinary reader gives on the same server (the uptime moves between the reads).
   const rows = (out: string) => (JSON.parse(out) as ResolvedStatus[]).map(({ uptime: _uptime, ...row }) => row);
   expect(rows(stdout)).toEqual(rows(run([child], "legacy").stdout));
+});
+
+// Charter status-parity F1 of v2.3.10: the listing that decides the retry was taken before it. A session that ended
+// during the retry was still in that listing, so the ordinary reader viewed a gone session and showed it unknown. The
+// server is listed again after the retry, as 2.3.9 listed it after its combined read: the workspace reads stopped and
+// its launch ends in the same read.
+it.each([
+  // The retry answers the other rows, and gamma's own listing is the first after it.
+  { mode: "slow-end", retry: "answers", listings: 2 },
+  // Every row goes to the ordinary reader: its listing comes first, and gamma, gone from it, lists once more (BE-M1, as in 2.3.9).
+  { mode: "slow-end-hang", retry: "runs past its deadline", listings: 3 },
+])("shows a workspace that ends during a retry that $retry as stopped and ends its launch in the same read", ({ mode, listings }) => {
+  for (const project of six) seed(project);
+  const gamma = readFileSync(join(dir, "gamma.json"), "utf8");
+  const prefix = manifest(JSON.parse(gamma) as ReturnType<typeof seed>);
+  writeFileSync(prefix + ".active", JSON.parse(gamma).launchId);
+  const { stdout, calls } = run(["status", "--once"], mode);
+  expect(stdout).toMatch(/gamma.*stopped/);
+  expect(stdout).toMatch(/alpha.*active/);
+  expect(calls.slice(0, 3)).toEqual(["do ", "ls ", "do "].map(c => c + endpoint));
+  expect(calls.filter(call => call.startsWith("ls "))).toEqual(Array.from({ length: listings }, () => "ls " + endpoint));
+  expect(JSON.parse(readFileSync(join(dir, "gamma.json"), "utf8")).endedAt).toEqual(expect.any(String));
+  expect(existsSync(prefix + ".active")).toBe(false);
 });
 
 it("keeps single and Ghostty-only reads ordinary", () => {
