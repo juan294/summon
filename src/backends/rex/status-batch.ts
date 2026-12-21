@@ -171,6 +171,10 @@ function slowReadDeadlineMs(sessions: number, roots: number): number {
  * A listing that takes a second or more is taken to mean a server slow for every call. A server still busy with the
  * read that was cut off, or a loaded Mac, can also list that slowly: the read is then tried once more in vain, at most
  * eight seconds and a quarter, on a server where the ordinary reader needs a second or more for each of its calls.
+ * A listing that takes the longer deadline or more gives no retry, and in slow mode a later read whose longer deadline
+ * is not above that time is not sent: a read costs at least one call, so it is taken to run out of time as well
+ * (charter slow-retry F1 of v2.3.10). This assumes a server whose cost is per call. A server still busy with the read
+ * that was cut off can list slowly for that reason alone; its rows then go to the ordinary reader, as in 2.3.8.
  * A retry runs after that listing, so the listing is dropped first (`forget`): the ordinary reader lists the server
  * again after the retry, as it listed after the combined read in 2.3.9. A session that ends during the retry then
  * reads stopped, not unknown (charter status-parity F1 of v2.3.10).
@@ -283,13 +287,20 @@ export function batchStatus(cli: RexCli, rows: readonly BatchTarget[], pace?: Ba
     roots.add(bid);
   }
   let slow = false;
+  // In slow mode, how long one listing of the server took.
+  let callMs = 0;
   for (const part of reads(rows)) {
+    if (slow && slowDeadlineOf(part) <= callMs) continue;
     let read = readOnce(cli, part, slow);
     // Once the server is known to be slow, a read past the longer deadline ends the reads like any other failure.
     if (read === "timeout" && !slow && pace && slowDeadlineOf(part) > QUICK_READ_MS) {
       const now = pace.now ?? (() => performance.now());
       const started = now();
-      slow = pace.list(cli).ok && now() - started >= SLOW_LISTING_MS;
+      const listed = pace.list(cli).ok;
+      callMs = now() - started;
+      // A retry costs at least one more call: when one listing takes the longer deadline or more, the retry is taken
+      // to run out of time too.
+      slow = listed && callMs >= SLOW_LISTING_MS && callMs < slowDeadlineOf(part);
       if (slow) {
         pace.forget(cli);
         read = readOnce(cli, part, true);

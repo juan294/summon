@@ -38,6 +38,7 @@ const input = ()=>JSON.parse(fs.readFileSync(0,"utf8"));
 fs.appendFileSync(HOME+"/calls",cmd+" "+args[6]+"\n");
 const count=c=>fs.readFileSync(HOME+"/calls","utf8").split("\n").filter(l=>l.startsWith(c+" ")).length;
 if(MODE==="slow" || MODE==="slow-end" || (MODE==="slow-end-hang" && ["do","ls"].includes(cmd) && count(cmd)===1)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1500);
+if(MODE==="slow-ls" && cmd==="ls") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,3200);
 if(args[4]!=="--autostart=false" || args[5]!=="-S") process.exit(2);
 const program = {records:[{state:"working"},JSON.parse(process.env.PROGRAM)]};
 if(MODE==="failure") process.exit(4);
@@ -51,7 +52,7 @@ if(cmd==="do"){
   const req=input();
   if(["legacy","publish","adopt"].includes(MODE)) process.exit(2);
   if(MODE==="malformed") { console.log("{"); process.exit(); }
-  if(MODE==="slow-do") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1500);
+  if(MODE==="slow-do" || MODE==="slow-ls") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1500);
   // The workspace gamma ends while the combined read is tried again; with slow-end-hang that retry then runs past its deadline.
   if((MODE==="slow-end" || MODE==="slow-end-hang") && count("do")===2) {
     const r=records.find(r=>r.project==="gamma");
@@ -281,6 +282,17 @@ it.each([
   expect(calls.filter(call => call.startsWith("ls "))).toEqual(Array.from({ length: listings }, () => "ls " + endpoint));
   expect(JSON.parse(readFileSync(join(dir, "gamma.json"), "utf8")).endedAt).toEqual(expect.any(String));
   expect(existsSync(prefix + ".active")).toBe(false);
+});
+
+// Charter slow-retry F1 of v2.3.10: six sessions get three seconds on retry, and a listing of 3.2 s says one call takes
+// longer than that. The retry is skipped, and the ordinary reader uses that listing, as 2.3.8 did.
+it("skips the retry when one listing takes longer than the retry's deadline", () => {
+  for (const project of six) seed(project);
+  const { calls, stdout } = run([child], "slow-ls");
+  expect(calls.filter(call => call.startsWith("do "))).toEqual(["do " + endpoint]);
+  expect(calls.filter(call => call.startsWith("ls "))).toEqual(["ls " + endpoint]);
+  const rows = (out: string) => (JSON.parse(out) as ResolvedStatus[]).map(({ uptime: _uptime, ...row }) => row);
+  expect(rows(stdout)).toEqual(rows(run([child], "legacy").stdout));
 });
 
 it("keeps single and Ghostty-only reads ordinary", () => {

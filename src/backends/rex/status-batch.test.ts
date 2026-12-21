@@ -135,6 +135,40 @@ describe("Rex status batch request", () => {
     expect(exec.mock.calls[0]![1].slice(2, 4)).toEqual(["--timeout", "1s"]);
   });
 
+  // Charter slow-retry F1 of v2.3.10: a retry is one more call to the server, so when one listing already takes the
+  // longer deadline or more, the retry runs out of time as well. The ordinary reader then takes the rows and uses that
+  // listing, as 2.3.8 did after its one-second read.
+  it.each([
+    { sessions: 3, ms: 2000, retried: false },
+    { sessions: 3, ms: 1999, retried: true },
+    { sessions: 16, ms: 8000, retried: false },
+    { sessions: 16, ms: 7999, retried: true },
+  ])("with $sessions sessions and a listing of $ms ms, tries the read again: $retried", ({ sessions, ms, retried }) => {
+    const exec = vi.fn<RexExec>(() => { throw timedOut(); });
+    const pace = slowListing(ms);
+    batchStatus(createRexCli(binary, server, exec), Array.from({ length: sessions }, (_, i) => target(i + 1)), pace);
+    expect(pace.list).toHaveBeenCalledTimes(1);
+    expect(exec).toHaveBeenCalledTimes(retried ? 2 : 1);
+    expect(pace.forget).toHaveBeenCalledTimes(retried ? 1 : 0);
+  });
+
+  // The same holds for a later part: in slow mode, a part whose longer deadline is not above that listing's time is
+  // left to the ordinary reader instead of being read in vain.
+  it.each([
+    { ms: 7000, deadlines: ["1s", "8s"] },
+    { ms: 6000, deadlines: ["1s", "8s"] },
+    { ms: 5999, deadlines: ["1s", "8s", "6s"] },
+  ])("in slow mode after a listing of $ms ms, reads the later parts whose deadline is longer: $deadlines", ({ ms, deadlines }) => {
+    const roots = (from: number, count: number) => Array.from({ length: count }, (_, j) => target(from + j).bid);
+    // Two parts: 2 sessions and 128 roots (8 s), 2 sessions and 10 roots (6 s).
+    const targets = [{ ...target(1), history: roots(1000, 128) }, { ...target(2), history: roots(2000, 10) }, target(3), target(4)];
+    const sent: { rows: { sid: string; bid: string }[] }[] = [];
+    const answer = answering(sent);
+    const exec = vi.fn<RexExec>((...args) => { if (exec.mock.calls.length === 1) throw timedOut(); return answer(...args); });
+    batchStatus(createRexCli(binary, server, exec), targets, slowListing(ms));
+    expect(exec.mock.calls.map(([, args]) => args[3])).toEqual(deadlines);
+  });
+
   it("lists nothing and reads once when two sessions without earlier roots would get one second again", () => {
     const exec = vi.fn<RexExec>(() => { throw timedOut(); });
     const pace = slowListing(1500);
