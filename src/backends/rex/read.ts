@@ -156,8 +156,10 @@ export function prepareRexStatuses(records: StatusCandidate[], read: StatusRead)
     }));
     const cli = createRexCli(binary, server);
     // The listing is the ordinary reader's own (`listings.of`), which that reader would take next. A row whose session
-    // is missing from it still lists the server again (BE-M1): the listing can predate that row's record.
-    const observations = batchStatus(cli, targets, { list: (c) => rexState(read).listings.of(c) });
+    // is missing from it still lists the server again (BE-M1): the listing can predate that row's record. A retry
+    // drops it (`forget`), so the ordinary reader lists after the retry.
+    const { listings } = rexState(read);
+    const observations = batchStatus(cli, targets, { list: (c) => listings.of(c), forget: (c) => listings.forget(c.server) });
     for (const candidate of group) {
       const observation = observations.get(candidate.record.rex.sessionId);
       if (observation) prepared.set(candidate.record.project, { ...candidate, observation, cli });
