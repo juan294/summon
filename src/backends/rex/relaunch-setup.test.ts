@@ -189,6 +189,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
   function treeInput(dsl: string): SessionCreateInput {
     const commands = new Map([["editor", "vim"]]);
     if (dsl.includes("side")) commands.set("side", "sleep 60");
+    if (dsl.includes("shell")) commands.set("shell", "");
     const tree = resolveTreeCommands(parseTreeDSL(dsl), commands, new Map(), DIR);
     return input({ layout: { kind: "tree", plan: buildTreePlan(tree, {}) } });
   }
@@ -276,11 +277,17 @@ describe("D6 relaunch: the panes it types into and records", () => {
   type Cli = import("./cli.js").RexCli;
   type Answer = { ok: true; json: unknown } | { ok: false; reason: string; outcome: "none" | "unknown" };
   /** A fake `RexCli`: `process` answers per block, `write` per block (default: written). */
-  function fakeCli(processes: Record<string, Answer>, writes: Record<string, Answer> = {}, swallowRoot = false): Cli & { written: string[] } {
+  function fakeCli(processes: Record<string, Answer>, writes: Record<string, Answer> = {}, swallowRoot = false, present: () => number[] | undefined = () => [1, 2, 3, 4, 5, 6]): Cli & { written: string[] } {
     const written: string[] = [];
     return {
       binary: "/mock/rex", server: "unix:///tmp/rex.sock", written,
       call(op: string, argv: string[]) {
+        if (op === "session-view") {
+          const numbers = present();
+          if (!numbers) return { ok: false, op, kind: "unreachable", outcome: "none", reason: "server stopped", raw: { code: 1, signal: null, timedOut: false, enoent: false, stdout: "", stderr: "" } };
+          const json = { session_id: SESSION, label: "chapa", revision: 1, windows: [{ window_id: "window:0000aaaa-0000-0000-0000-000000000099", label: "[chapa]", layers: [{ layer_id: "layer:1", kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks: numbers.map((n) => ({ block_id: block(n), host_id: "host-1" })) }] }] };
+          return { ok: true, op, stdout: JSON.stringify(json), json };
+        }
         const blockId = argv[argv.indexOf("-b") + 1]!;
         const answer = op === "block-write" ? (writes[blockId] ?? { ok: true, json: {} }) : (processes[blockId] ?? { ok: true, json: { foreground: { pid: 7, name: "-zsh" } } });
         if (op === "block-write" && answer.ok) {
@@ -345,6 +352,70 @@ describe("D6 relaunch: the panes it types into and records", () => {
     const sleep = async (ms: number) => { now += ms; if (now > 400) for (const id of [block(1), block(2)]) delete processes[id]; };
     await relaunchRestored(cli, decision.target, treeInput("editor | side"), ["editor", "side"], { clock: { now: () => now, sleep }, intervalMs: 100, timeoutMs: 8000 }).catch(() => undefined);
     expect(cli.written).toContain(block(1));
+  });
+
+  it("delivers an interrupt that ends a pane's read before it starts another pane (O1 of the v2.3.11 charter on d46d0a8)", async () => {
+    const order: string[] = [];
+    const cli = fakeCli({});
+    const decision = planRelaunch(cli, target(["editor", "side", "shell"]).record, ALL, undefined);
+    if (!decision.ok) throw new Error(decision.reason);
+    const call = cli.call.bind(cli);
+    cli.call = ((op: string, argv: string[]) => {
+      const pane = argv[argv.indexOf("-b") + 1];
+      order.push(`${op} ${pane === block(2) ? "side" : pane === block(3) ? "shell" : "root"}`);
+      if (op === "block-call" && pane === block(2)) {
+        setImmediate(() => order.push("SIGINT"));
+        return { ok: false, op, kind: "failed", outcome: "none", reason: "interrupted", raw: { code: null, signal: "SIGINT", timedOut: false, enoent: false, stdout: "", stderr: "" } };
+      }
+      return call(op as never, argv);
+    }) as typeof cli.call;
+    await relaunchRestored(cli, decision.target, treeInput("editor | side | shell"), ["editor", "side", "shell"]);
+    expect(order.indexOf("SIGINT")).toBeGreaterThan(-1);
+    expect(order.indexOf("SIGINT")).toBeLessThan(order.indexOf("block-call shell"));
+  });
+
+  // The v2.3.11 charter on 826130b: D2 (server stopped), D3 and D4 (a pane closed) while the restart waits for a pane.
+  it("tells a pane that was closed meanwhile from one that does not answer, and a server that is gone from a restart", async () => {
+    const silent: Answer = { ok: false, reason: "no such block", outcome: "none" };
+    const layout = treeInput("editor | side");
+    const restart = (present: number[] | undefined) => {
+      const processes: Record<string, Answer> = {};
+      const cli = fakeCli(processes, {}, false, () => present);
+      const decision = planRelaunch(cli, target(["editor", "side"]).record, ALL, undefined);
+      if (!decision.ok) throw new Error(decision.reason);
+      processes[block(2)] = silent;
+      return relaunchRestored(cli, decision.target, layout, ["editor", "side"]);
+    };
+    expect(await restart([1])).toMatchObject({ notices: ["closed during the restart: side; summon chapa --new-window starts the full layout"], notRestarted: ["side"] });
+    expect(await restart([1, 2])).toMatchObject({ notices: ["left as is: side (its program could not be read)"], notRestarted: ["side"] });
+    // Returned with the identity of every pane, so the launch is recorded before the failure is reported (E1 on c5f5a0e).
+    expect(await restart(undefined)).toMatchObject({
+      failure: "could not finish the restart of [chapa] in its restored Rex session: server stopped. Not restarted: side. Run summon chapa again; if the workspace still runs, summon chapa --new-window starts the full layout",
+      notices: [], panes: ["editor", "side"], identity: { blocks: [{ name: "editor" }, { name: "side" }] },
+    });
+    // The v2.3.11 charter on d3bc8df: F1 (gone after the last line), F2 (gone before the root pane ran its line).
+    const all = () => target(["editor", "side"]);
+    const gone = await relaunchRestored(fakeCli({}, {}, false, () => undefined), all(), layout, ["editor", "side"]);
+    expect(gone).toMatchObject({ notRestarted: [], failure: "could not finish the restart of [chapa] in its restored Rex session: server stopped. Run summon chapa again; if the workspace still runs, summon chapa --new-window starts the full layout" });
+    rmSync(launchArtifactPaths("chapa", ID).pane("editor").file);
+    await expect(relaunchRestored(fakeCli({}, {}, true, () => undefined), all(), layout, ["editor", "side"], { clock: { now: () => Date.now(), sleep: async () => {} }, intervalMs: 1, timeoutMs: 5 }))
+      .rejects.toThrow("server stopped. Its root pane did not run the restart line. Run summon chapa again.");
+    // G1 of the charter on 342c36b: the root pane itself was closed before it ran its line.
+    const brief = { clock: { now: () => Date.now(), sleep: async () => {} }, intervalMs: 1, timeoutMs: 5 };
+    await expect(relaunchRestored(fakeCli({}, {}, true, () => [2]), all(), layout, ["editor", "side"], brief)).rejects.toThrow("the root pane of [chapa] was closed before it ran the restart line. Run summon chapa --new-window.");
+    await expect(relaunchRestored(fakeCli({}, {}, true), all(), layout, ["editor", "side"], brief)).rejects.toThrow("Press Ctrl+C in that pane");
+    // F3: Rex ran the line of the side pane and answered too late.
+    const receipt = launchArtifactPaths("chapa", ID).pane("side").file;
+    const slow = fakeCli({}, { [block(2)]: { ok: false, reason: "rex did not answer in time", outcome: "unknown" } });
+    writeFileSync(receipt, `${SESSION}\n${block(2)}\n`);
+    expect(await relaunchRestored(slow, all(), layout, ["editor", "side"])).toMatchObject({ notRestarted: [], notices: [] });
+    rmSync(receipt);
+    // E2 on c5f5a0e: closed between its read and its line.
+    const late = fakeCli({}, { [block(2)]: silent }, false, () => [1]);
+    expect(await relaunchRestored(late, target(["editor", "side"]), layout, ["editor", "side"])).toMatchObject({ notices: ["closed during the restart: side; summon chapa --new-window starts the full layout"], notRestarted: ["side"] });
+    const plan = (present: number[], gone: number) => planRelaunch(fakeCli({ [block(gone)]: silent }, {}, false, () => present), target(["editor", "side"]).record, ALL, undefined);
+    expect(plan([2], 1)).toEqual({ ok: false, reason: "Workspace [chapa] was restored by Rex, but its root pane was closed. Run summon chapa --new-window." });
+    expect(plan([1], 2)).toMatchObject({ ok: true, target: { panes: [{ shell: true }, { closed: true }] } });
   });
 
   it("justStarted reads the age of a process from ps", () => {

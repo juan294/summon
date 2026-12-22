@@ -115,7 +115,14 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
     // Rex restores a pane with the owner's home, so ZDOTDIR brings its shell to these files and keeps the lines typed
     // here out of the owner's history. Restored shells start slowly, with a helper in the foreground, as real ones do.
     for (const file of [".zprofile", ".zshenv"]) writeFileSync(join(root, file), "");
-    writeFileSync(join(root, ".zshrc"), `[ -e '${join(root, "slow")}' ] && /bin/sleep 3\n`);
+    // With `hold-<block>` that pane is ready at first and busy again from the moment another pane gets a line.
+    writeFileSync(join(root, ".zshrc"), [
+      `[ -e '${join(root, "slow")}' ] && /bin/sleep 3`,
+      `if [ -e "${root}/hold-$REX_BLOCK" ]; then`,
+      `  TMOUT=1; TRAPALRM() { while [ -e '${join(root, "held")}' ]; do /bin/sleep 0.2; done }`,
+      `else preexec() { [ -n "$(echo '${root}'/hold-*(N))" ] && { : > '${join(root, "held")}'; /bin/sleep 1.5; } }`,
+      "fi", "",
+    ].join("\n"));
     // Each pane prints its name and launch id, then waits: a rerun prints the new id.
     const ran = join(root, "ran.sh");
     writeFileSync(ran, '#!/bin/sh\necho "summon-ran-$1-$SUMMON_LAUNCH_ID"\nexec sleep 600\n');
@@ -211,6 +218,37 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
     for (const block of before.rex.blocks) await waitFor(() => paneContains(sessionId, block.blockId, `summon-ran-${block.name}-${after.launchId}`), 20_000, `pane ${block.name} to recover`);
     expect(readdirSync(launches()).some((name) => name.startsWith(attempt))).toBe(false);
   }, 60_000);
+
+  it("restarts every pane on the retry after the server stopped while the restart waited for the side pane", async () => {
+    const side = before.rex.blocks.find((block) => block.name === "side")!;
+    await stopServer();
+    rmSync(join(root, "slow"));
+    writeFileSync(join(root, `hold-${side.blockId}`), "");
+    server = startServer();
+    await waitFor(serverReady, 20_000, "the server that holds the side pane");
+    const run = spawn(process.execPath, [cliBuild("production"), PROJECT, "--layout", "restore"], { cwd: join(root, "project"), env: env(), stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    for (const stream of [run.stdout, run.stderr]) stream.on("data", (chunk) => { output += String(chunk); });
+    const newReceipt = () => readdirSync(launches()).some((name) => name.endsWith(".pane.editor") && !name.startsWith(before.launchId));
+    await waitFor(newReceipt, 15_000, "the root pane to restart");
+    await stopServer();
+    await waitFor(() => run.exitCode !== null, 20_000, "the interrupted restart to end");
+    expect(run.exitCode, output).toBe(1);
+    expect(output).toContain("Not restarted: side.");
+    expect(output).not.toContain("restarted in its restored Rex session");
+    expect(record().rex.blocks.map((block) => block.name)).toEqual(["editor", "side"]);
+
+    for (const file of ["held", `hold-${side.blockId}`]) rmSync(join(root, file));
+    server = startServer();
+    await waitFor(serverReady, 20_000, "the server again");
+    const retry = summon(PROJECT, "--layout", "restore");
+    expect(retry.status, retry.stderr).toBe(0);
+    expect(retry.stdout).toContain(`Workspace [${PROJECT}] restarted in its restored Rex session.`);
+    const after = record();
+    expect(after.rex.sessionId).toBe(before.rex.sessionId);
+    for (const block of before.rex.blocks) await waitFor(() => paneContains(after.rex.sessionId, block.blockId, `summon-ran-${block.name}-${after.launchId}`), 20_000, `pane ${block.name} to run after the retry`);
+    expect(readdirSync(launches()).filter((name) => !name.startsWith(after.launchId) || name.includes(".setup."))).toEqual([]);
+  }, 150_000);
 
   it("refuses a root shell running a bash script and leaves that script waiting", async () => {
     const { sessionId, rootBlockId } = before.rex;

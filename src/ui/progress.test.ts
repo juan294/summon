@@ -218,6 +218,20 @@ describe("progress output in narrow terminals and around warnings", () => {
     expect(frameWidths()).toEqual([]);
   });
 
+  it("holds the spinner while a launch shows its own line (D1 of the v2.3.11 charter on 826130b)", async () => {
+    await spinWhile("Working", async () => {
+      vi.advanceTimersByTime(80);
+      const line = transientLine();
+      line.show("Waiting for something much longer");
+      const drawn = writes.length;
+      vi.advanceTimersByTime(400);
+      expect(writes).toHaveLength(drawn);
+      line.clear();
+      vi.advanceTimersByTime(80);
+      expect(writes.at(-1)!.text).toContain("Working");
+    });
+  });
+
   it("cuts a transient line to the terminal width, measured at each show (N4)", () => {
     Object.defineProperty(process.stdout, "columns", { configurable: true, value: 30 });
     const line = transientLine();

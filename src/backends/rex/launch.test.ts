@@ -1974,6 +1974,7 @@ describe("maybeSwitchToExisting (plan P2) and showWorkspace", () => {
     withOwnedRecord("chapa", "replace", liveRecord);
     const cli = fakeCli({ "ls": lsPresent, "session-view": () => ok("session-view", viewJson([blockId(5)])), "client-ls": () => ok("client-ls", { clients: [CLIENT] }), "focus": () => ok("focus", {}), "do-select": () => ok("do-select", {}) });
     expect(maybeSwitchToExisting("chapa", false, { targetDir: "/Users/me/code/chapa", cliFor: () => cli })).toEqual({ kind: "switched" });
+    expect(stderrText).toContain("the root pane of chapa is closed; summon chapa --new-window starts the full layout"); // D4
     expect(cli.calls.map((c) => c.op)).toEqual(["ls", "session-view", "client-ls", "focus", "do-select"]);
     expect(cli.calls.find((c) => c.op === "focus")!.argv).toEqual(["focus", "-s", SESSION, blockId(5)]);
   });

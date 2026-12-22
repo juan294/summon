@@ -622,6 +622,41 @@ describe("createRexBackend", () => {
       expect(stdoutText).toContain(`Workspace [chapa] restarted in its restored Rex session${why === "a write that failed" ? ", without side" : ""}.`);
     });
 
+    // O2 of the v2.3.11 charter on d46d0a8: up to 10 s without a word.
+    it("says once that it waits for restored shells that are still starting", () => {
+      const isTTY = process.stdout.isTTY;
+      vi.stubEnv("NO_COLOR", "1");
+      const previous = newerRecord();
+      const root = { name: "editor", blockId: blockId(1), label: "editor" };
+      previous.rex = { ...previous.rex, sessionId: SESSION, rootBlockId: root.blockId, blocks: [root] };
+      previous.panes = ["editor"];
+      writeFileSync(join(STATUS_DIR, "chapa.json"), JSON.stringify(previous));
+      const paths = launchArtifactPaths("chapa", ID2);
+      mkdirSync(paths.dir, { recursive: true });
+      writeFileSync(paths.pane("editor").file, `${SESSION}\n${root.blockId}\n`);
+      const base = server({ [SESSION]: [root.blockId] });
+      try {
+        for (const [tty, dryRun, lines, notes] of [[true, false, 1, 0], [false, false, 0, 0], [false, true, 0, 1]] as const) {
+          Object.defineProperty(process.stdout, "isTTY", { value: tty, configurable: true });
+          let reads = 0;
+          let text = "";
+          stderrText = "";
+          const spy = vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => { text += String(chunk); return true; });
+          try {
+            const { backend } = backendWith({ ...base, call: (op, argv, opts) => op === "block-call" ? ok(op, ++reads < 3 ? {} : { foreground: { pid: 7, name: "zsh" } }) : base.call(op, argv, opts) });
+            expect(backend.beforeLaunch!("chapa", TARGET, { dryRun })).toMatchObject({ kind: "proceed" });
+          } finally {
+            spy.mockRestore();
+          }
+          expect(reads).toBe(3);
+          expect(text.split("waiting for its restored shells to start")).toHaveLength(lines + 1);
+          expect(stderrText.split("waiting for the restored shells of chapa to start")).toHaveLength(notes + 1);
+        }
+      } finally {
+        Object.defineProperty(process.stdout, "isTTY", { value: isTTY, configurable: true });
+      }
+    });
+
     // Charter locks-reads O11 of v2.3.7: with NO_COLOR the wait printed nothing and looked like a hang.
     it("says once that it waits for another launch in a terminal without animation, and nothing when piped", async () => {
       const isTTY = process.stdout.isTTY;
