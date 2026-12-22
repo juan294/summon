@@ -26,10 +26,12 @@ it("tells what is in the way of a layout before the builder asks anything", () =
 it("a layouts directory that cannot be written is found before the builder asks anything (N2 of the v2.3.11 final check)", () => {
   const layouts = join(HOME, "layouts");
   mkdirSync(layouts, { recursive: true });
-  expect(() => assertLayoutsWritable()).not.toThrow();
+  expect(() => assertLayoutsWritable("new")).not.toThrow();
   chmodSync(layouts, 0o500);
   try {
-    expect(() => assertLayoutsWritable()).toThrow(`the layouts directory ${layouts} cannot be written (EACCES).`);
+    expect(() => assertLayoutsWritable("new")).toThrow(`the layouts directory ${layouts} cannot be written (EACCES).`);
+    // A link is written at its target.
+    expect(() => assertLayoutsWritable("broken")).not.toThrow();
   } finally {
     chmodSync(layouts, 0o700);
   }

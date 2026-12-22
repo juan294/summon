@@ -437,9 +437,12 @@ export async function handleDoctorCommand({
   }
 
   // What makes writes of the configuration fail, and every launch of a project refuse because its status could not be saved.
-  console.log();
-  console.log("Checking state files...\n");
   const problems = [...configProblems(), ...(statusDirNamed ? [] : statusProblems(detection.ok && detection.backend === "rex"))];
+  // Without a problem of its own, the section would be empty when the lock check already named the status directory.
+  if (problems.length > 0 || !statusDirNamed) {
+    console.log();
+    console.log("Checking state files...\n");
+  }
   for (const problem of problems) {
     record(false);
     console.log(`  ${FAIL}  ${escapeControlChars(problem)}`);

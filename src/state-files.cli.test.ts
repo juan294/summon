@@ -198,6 +198,16 @@ describe("what the v2.3.11 recheck found", () => {
       chmodSync(layouts, 0o700);
     }
     writeFileSync(join(layouts, "mine"), "editor=vim\n");
+    const target = join(config, "linked-target");
+    writeFileSync(target, "editor=vim\n");
+    symlinkSync(target, join(layouts, "linked"));
+    chmodSync(layouts, 0o300);
+    try {
+      expect(run("doctor").out).toContain(`the layouts directory ${layouts} cannot be read (EACCES).`);
+      expect(run("layout", "save", "third").status).toBe(0);
+    } finally {
+      chmodSync(layouts, 0o700);
+    }
     chmodSync(layouts, 0o500);
     try {
       const reason = `the layouts directory ${layouts} cannot be written (EACCES). Fix its permissions, then retry.`;
@@ -205,6 +215,8 @@ describe("what the v2.3.11 recheck found", () => {
         expect([args, run(...args)]).toEqual([args, { status: 1, out: expect.stringContaining(reason) }]);
       }
       expect(run("doctor").out).toContain(reason);
+      expect(run("layout", "save", "linked").status).toBe(0);
+      expect(readFileSync(target, "utf8")).toContain("editor=sleep 1");
       expect(run(project, "--dry-run").status).toBe(0);
     } finally {
       chmodSync(layouts, 0o700);
@@ -226,6 +238,10 @@ describe("what the v2.3.11 recheck found", () => {
     chmodSync(status, 0o500);
     try {
       expect(run("doctor").out).toContain(`the status directory ${status} cannot be used (EACCES).`);
+      chmodSync(status, 0o000); // the lock check names it, so no empty section follows
+      const { out: named } = run("doctor");
+      expect(named).toContain(status);
+      expect(named).not.toContain("Checking state files...");
     } finally {
       chmodSync(status, 0o700);
     }

@@ -1529,7 +1529,7 @@ export async function runLayoutBuilder(name: string): Promise<void> {
     process.exit(1);
   }
 
-  assertLayoutsWritable();
+  assertLayoutsWritable(name);
 
   // --- Check existing ---
   if (isStoredLayout(name)) {
