@@ -113,18 +113,22 @@ export interface TransientLine {
  */
 export function transientLine(): TransientLine {
   let shown = false;
+  // The spinner of `summon session` would draw over a longer line and leave its end (D1 of the v2.3.11 charter on 826130b).
+  let release: (() => void) | undefined;
   return {
     show(label) {
       if (isStaticLaunchSpinner()) return;
+      release ??= holdProgress();
       const text = frameText(LAUNCH_SPINNER_FRAMES[0], label);
       const erase = shown ? "\r\x1b[K" : "";
       if (erase || text) process.stdout.write(erase + text);
       shown = text !== "";
     },
     clear() {
-      if (!shown) return;
-      process.stdout.write("\r\x1b[K");
+      if (shown) process.stdout.write("\r\x1b[K");
       shown = false;
+      release?.();
+      release = undefined;
     },
   };
 }

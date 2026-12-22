@@ -1333,6 +1333,12 @@ export function maybeSwitchToExisting(project: string, newWindow: boolean, deps:
     if (deps.dryRun) realRunReports(message);
     else note(message);
   }
+  // The switch starts nothing in the panes that are gone (D4 of the v2.3.11 charter on 826130b).
+  if (state.state === "partial") {
+    const message = `the root pane of ${project} is closed; summon ${project} --new-window starts the full layout`;
+    if (deps.dryRun) realRunReports(message);
+    else note(message, { routine: true });
+  }
   // R2 K2: a dry run shows, focuses and selects nothing; the launcher prints the preview. R2-S2: it lists the app
   // clients as the real show does (a read), so it previews the real outcome when none is connected.
   if (deps.dryRun) {
