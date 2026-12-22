@@ -6,7 +6,7 @@ import type { LayoutOptions } from "./layout.js";
 import { listProjects } from "./config.js";
 import { COMMAND_CONFIG_KEYS, readTrustedSummonFile, resolveConfig } from "./config-resolve.js";
 import type { CLIOverrides, CommandConfigKey, ResolvedConfig } from "./config-resolve.js";
-import { publishStatus, readStatusRecord } from "./status-record.js";
+import { publishStatus, readStatusRecord, recordDirectoryInTheWay } from "./status-record.js";
 import type { WorkspaceStatus } from "./status-record.js";
 import { newLaunchId } from "./launch-identity.js";
 import { resolveBackendForLaunch } from "./backend.js";
@@ -245,6 +245,8 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
   const backend: TerminalBackend = await createTerminalBackend(launchContext, { newWindow: cliOverrides?.["new-window"] === "true" });
   const refusal = backend.preflight?.(projectName, { dryRun });
   if (refusal) refuseLaunch(refusal.reason, dryRun);
+  const inTheWay = recordDirectoryInTheWay(projectName);
+  if (inTheWay !== undefined) refuseLaunch(`${escapeControlChars(inTheWay)} is a directory, so the status of [${projectName}] cannot be saved. Move it away, then retry.`, dryRun);
 
   // Trust gate before any .summon value is used: one read, hashed and parsed from the same bytes.
   // SummonError is rethrown so callers (e.g. `session --all`) can choose to skip

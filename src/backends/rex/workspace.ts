@@ -152,13 +152,15 @@ function reviewOrphan(project: string, manifest: LaunchManifest, record: Workspa
   // root pane's file (`removeLaunchFileSet`), so both are gone. It never was a launch without a confirmed session
   // (the rule of `planAdoption`, charter finding apps-names F1 of v2.3.7).
   if (root === "absent" && !existsSync(paths.manifest)) return `${where}: another command removed it during the review; nothing left to do.`;
-  const unconfirmed = typeof root === "string" || readPaneMapping(manifest, root, lookup).malformed.length > 0;
-  if (unconfirmed) {
-    const files = launchArtifactFiles(project, id, manifest.paneOrder);
-    const present = launchFileList(files).filter((file) => existsSync(file));
+  const mapping = typeof root === "string" ? undefined : readPaneMapping(manifest, root, lookup);
+  const leftInPlace = (reason: string): string => {
+    const present = launchFileList(launchArtifactFiles(project, id, manifest.paneOrder)).filter((file) => existsSync(file));
+    return withRecoveryCommand(`${where}: ${reason}; left in place as evidence.`, `rm -f ${present.map((file) => shellQuote(file)).join(" ")}`);
+  };
+  if (typeof root === "string" || mapping === undefined || mapping.malformed.length > 0) {
     const reason = root === "absent" ? "never confirmed its session"
       : root === "block-gone" ? "its root block closed before its session was recorded" : "has an unreadable pane file";
-    return withRecoveryCommand(`${where}: ${reason}; left in place as evidence.`, `rm -f ${present.map((file) => shellQuote(file)).join(" ")}`);
+    return leftInPlace(reason);
   }
   if (!manifest.server || !cli) return `${where}: manifest names no server; left in place.`;
   // BE-M1: never decide "gone" from a listing taken before this launch's pane file was read, nor while a launch is in progress.
@@ -180,7 +182,11 @@ function reviewOrphan(project: string, manifest: LaunchManifest, record: Workspa
   // D6 (R3): the current record's session itself. While the record still reads restored, this launch is its restart that
   // adoption has yet to publish; otherwise a later launch restarted the session and this launch's files are left over.
   if (record?.rex && record.rex.sessionId === root.sessionId) {
-    if (checkRestored(stateFromView(fate.view, record.rex, project), record, project).state === "restored") return `${where}: restarted Rex session ${root.sessionId} but is not adopted yet; left in place. Run summon status to adopt it or see why not.`;
+    if (checkRestored(stateFromView(fate.view, record.rex, project), record, project).state === "restored") {
+      // Adoption refuses such files and names this review: it must not send the user back (charter rex-launch-files of v2.3.5).
+      if (mapping.foreign.length > 0) return leftInPlace(`has pane files that do not belong to its session (${mapping.foreign.join(", ")}), so its restart cannot be adopted`);
+      return `${where}: restarted Rex session ${root.sessionId} but is not adopted yet; left in place. Run summon status to adopt it or see why not.`;
+    }
     return removed(`Summon restarted its Rex session ${root.sessionId} (now launch ${gen ?? "unknown"})`);
   }
   const blocks = viewBlockIds(fate.view).size;

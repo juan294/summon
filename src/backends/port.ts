@@ -166,6 +166,8 @@ export interface RecordReader {
     notices: string[];
     /** A read that does not reconcile: the record late adoption would publish, held in memory only (R2 K1). */
     record?: WorkspaceStatus;
+    /** A read that does not reconcile: the launches whose files late adoption would remove. */
+    removes?: string[];
   };
 }
 

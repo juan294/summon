@@ -990,7 +990,8 @@ describe("per-launch liveness (plan P12)", () => {
       expect(result.rex!.sessionId).toBe(sessionB);
       expect(result.reason).toBeUndefined();
       expect(rexMocks.sessionState).toHaveBeenCalledTimes(2);
-      expect(rexMocks.listSessions).toHaveBeenCalledTimes(2);
+      // Each of the two generations is missing from the mocked listing, so each is listed once more.
+      expect(rexMocks.listSessions).toHaveBeenCalledTimes(4);
       expect(readStatusRecord("myapp")!.endedAt).toBeUndefined();
     });
 
@@ -1565,8 +1566,9 @@ describe("readAllStatuses discovery of unverified launches (plan P13 §6)", () =
   it("keeps all orphan launches when their directory retained a different spelling", ({ skip }) => {
     mkdirSync(launchDir("Orphan"), { recursive: true });
     if (!existsSync(launchDir("orphan"))) skip();
-    writeLaunchManifest(manifest("orphan", GEN_A));
-    writeLaunchManifest(manifest("orphan", GEN_B));
+    const startedAt = new Date().toISOString();
+    writeLaunchManifest({ ...manifest("orphan", GEN_A), startedAt });
+    writeLaunchManifest({ ...manifest("orphan", GEN_B), startedAt });
     const rows = readAllStatuses({ reconcile: false });
     expect(rows.map((row) => row.launchId).sort()).toEqual([GEN_A, GEN_B]);
     expect(rows.every((row) => row.reason === "unverified launch")).toBe(true);

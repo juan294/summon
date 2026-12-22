@@ -2,24 +2,26 @@ import { readLaunchManifest } from "../../launch-identity.js";
 import { dirname, resolve } from "node:path";
 import { traditionalPaneNames } from "../../layout.js";
 import type { PlannedLayout } from "../../tree.js";
-import { transientLine } from "../../ui/progress.js";
+import { isStaticLaunchSpinner, staticProgressLine, transientLine } from "../../ui/progress.js";
+import type { TransientLine } from "../../ui/progress.js";
 import type { BackendLaunchContext, BackendLaunchResult, LaunchDecision, LaunchRefusal, TerminalBackend } from "../port.js";
 import { REX_UNHONORED_FLAGS } from "../../backend.js";
 import type { LaunchContext } from "../../backend.js";
 import type { CLIOverrides } from "../../config-resolve.js";
 import type { LaunchManifest } from "../../launch-identity.js";
 import { LAUNCH_LOCK_STALE_MS, launchLockFile, readStatusRecord } from "../../status-record.js";
-import { lockPermissionFix, withFileLockAsync } from "../../file-lock.js";
+import { inspectLock, lockPermissionFix, recoverStaleLock, withFileLockAsync } from "../../file-lock.js";
 import { sleepStamp, totalSleepMs } from "../../system-sleep.js";
 import { note, out, warn } from "../../ui/output.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
+import { SummonError } from "../../errors.js";
 import { sym } from "../../ui/symbols.js";
 import { createRexCli, probeWhoami } from "./cli.js";
 import type { RexCli } from "./cli.js";
 import type { PollOptions } from "./app.js";
 import { discoverRexApp, openRexApp } from "./app.js";
 import { buildSessionCreateRequest } from "./layout.js";
-import { adoptDeps, adoptOrphansForLaunch, createWorkspace, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace, showWorkspace } from "./launch.js";
+import { adoptDeps, adoptOrphansForLaunch, awaitInterruptedLaunch, createWorkspace, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace, showWorkspace } from "./launch.js";
 import { endPreviousLaunch, predecessorFiles, layoutRootMismatch, relaunchPreview, relaunchRestored, unconfirmedRestarts } from "./relaunch.js";
 import type { RelaunchTarget } from "./relaunch.js";
 import type { CreateContext, LaunchOutcome, SwitchDecision } from "./launch.js";
@@ -104,7 +106,7 @@ async function rexLaunchLock(project: string, action: (refresh: () => void) => P
       stamp: () => sleepStamp(totalSleepMs()),
       releaseOnSignals: true,
       timeoutMessage: `Timed out waiting for another summon launch of ${project} to finish. Retry when it is done; summon doctor names a lock that stays.`,
-      onWait: () => line.show(`Summoning ${project}… waiting for another launch of ${project}`),
+      onWait: () => showWait(line, `Summoning ${project}… waiting for another launch of ${project}`),
     });
   } catch (error) {
     if (acquired) throw error;
@@ -119,6 +121,25 @@ async function rexLaunchLock(project: string, action: (refresh: () => void) => P
   } finally {
     line.clear();
   }
+}
+
+/** A terminal without animation (NO_COLOR) got nothing, so a wait looked like a hang (charter locks-reads O11 of v2.3.7): it gets one plain line. */
+function showWait(line: TransientLine, label: string): void {
+  const still = process.stdout.isTTY && isStaticLaunchSpinner() ? staticProgressLine(label) : "";
+  if (still) out(still);
+  else line.show(label);
+}
+
+/**
+ * A launcher that was killed leaves its launch lock. A launch that adopts or switches to the workspace never takes the
+ * lock, so `summon doctor` reported it as stale until some later launch did (charter locks-reads O1 of v2.3.7). Only a
+ * lock whose owner is proven gone; a lock that cannot be read is named by the launch itself (`lockDecision`).
+ */
+function removeDeadLaunchLock(project: string): void {
+  try {
+    const lock = `${launchLockFile(project)}.lock`;
+    if (inspectLock(lock, LAUNCH_LOCK_STALE_MS).kind === "dead") recoverStaleLock(lock, LAUNCH_LOCK_STALE_MS);
+  } catch { /* the launch reports a lock it cannot use */ }
 }
 
 /**
@@ -213,7 +234,10 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     for (const line of result.notices) note(line);
     const shown = showWorkspace(cli, { ...target.record, rex: result.identity }, [], deps.callerSession);
     if (!shown.shown) note(`Restarted in Rex but could not show it (${shown.reason}); pick [${project}] in Rex or run summon open ${project}`);
-    out(`${sym.ok} Workspace [${project}] restarted in its restored Rex session.`);
+    // A workspace without one of its panes is not wholly restarted: the last line says so too (charter rex-restored-relaunch of v2.3.2).
+    out(result.notRestarted.length === 0
+      ? `${sym.ok} Workspace [${project}] restarted in its restored Rex session.`
+      : `${sym.warn} Workspace [${project}] restarted in its restored Rex session, without ${result.notRestarted.join(", ")}.`);
     const previous = target.record;
     const pendingPredecessor = previous.launchId && !readLaunchManifest(project, previous.launchId) ? predecessorFiles(project, previous, null) : undefined;
     return { backend: "rex", rex: result.identity, panes: result.panes, restarted: true, ...(pendingPredecessor ? { pendingPredecessor } : {}) };
@@ -318,6 +342,10 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
         return lockDecision(project, settle(maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings, dryRun: true, record: adoption.record })), true);
       }
       startLauncherTabWatch(context);
+      removeDeadLaunchLock(project);
+      const waitLine = transientLine();
+      awaitInterruptedLaunch(project, { cliFor: serverCli }, () => showWait(waitLine, `Summoning ${project}… waiting for its interrupted launch`));
+      waitLine.clear();
       const listings = sessionListings();
       // An adoption that minimizes background panes can take a while when Rex is slow: the transient line says so, and is gone before any notice.
       const progress = transientLine();
@@ -359,7 +387,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     checkLayout(paneNames) {
       // D6 (R-4): refuse a layout the restored session cannot restart before the prompts and on-start, not inside create.
       const mismatch = relaunch && layoutRootMismatch(relaunch, paneNames()[0]);
-      if (mismatch) throw new Error(mismatch);
+      if (mismatch) throw new SummonError(mismatch);
     },
     applyLaunchOptions({ overrides, dryRun }) {
       if (dryRun) return;

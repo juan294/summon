@@ -655,6 +655,21 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     expect(existsSync(lock)).toBe(false);
   });
 
+  it("refuses a directory in the place of the status record before it creates a session, in the preview too", () => {
+    const { launch, status } = earlierLaunchFixture("missing");
+    const inTheWay = join(status, "repair.json");
+    rmSync(inTheWay, { recursive: true, force: true });
+    mkdirSync(inTheWay);
+    const reason = `${inTheWay} is a directory, so the status of [repair] cannot be saved. Move it away, then retry.`;
+    const preview = launch("--dry-run");
+    expect(preview.status, preview.stderr).toBe(2);
+    expect(preview.stdout).toContain(`-- summon dry-run: a real run refuses: ${reason}`);
+    const real = launch();
+    expect(real.status, real.stderr).toBe(2);
+    expect(real.stderr).toContain(`summon: error: ${reason}\n`);
+    expect(opsOf(rexCalls())).not.toContain("api call session.create");
+  });
+
   it("previews recovery of an unreadable record without changing the home or Rex session", () => {
     const { launch, adoption, homeTree } = earlierLaunchFixture("unreadable");
     const before = homeTree();

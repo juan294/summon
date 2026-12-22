@@ -184,7 +184,7 @@ describe("createRexBackend", () => {
     expect(create.mock.calls[0]![0]).not.toHaveProperty("keeps");
     plan.newWindow = true;
     // PE-L1: the launch's shared listing reaches the kept-session check (createWorkspace still lists for itself, P13).
-    const listings = { of: vi.fn(), has: vi.fn(), refresh: vi.fn(), forget: vi.fn() };
+    const listings = { of: vi.fn(), has: vi.fn(), refresh: vi.fn(), keep: vi.fn(), forget: vi.fn() };
     await createRexBackend(CONTEXT, { ...d, newWindow: true, listings }).launch({ kind: "traditional", plan }, ctx());
     expect(keptSession).toHaveBeenCalledWith("x", expect.any(Function), listings);
     expect(create.mock.calls[1]![2]).not.toHaveProperty("listings");
@@ -501,6 +501,20 @@ describe("createRexBackend", () => {
       expect(records.readStatusRecord("chapa")).toEqual(newer);
     });
 
+    // Charter locks-reads O1 of v2.3.7: a launch that only switches never takes the lock.
+    it("a switch removes the launch lock of a killed launcher, and leaves a live one", () => {
+      const record = newerRecord();
+      writeFileSync(join(STATUS_DIR, "chapa.json"), JSON.stringify(record));
+      const switchTo = () => backendWith(server({ [record.rex.sessionId]: record.rex.rootBlockId })).backend.beforeLaunch!("chapa", TARGET);
+      const dead = spawnSync(process.execPath, ["-e", ""], { timeout: 5000 }).pid;
+      for (const [pid, stays] of [[dead, false], [process.pid, true]] as const) {
+        mkdirSync(lockDir());
+        writeFileSync(join(lockDir(), `${pid}-${randomUUID()}.owner`), "");
+        expect(switchTo()).toMatchObject({ kind: "switched" });
+        expect(existsSync(lockDir())).toBe(stays);
+      }
+    });
+
     it("lock preflight refuses a mode-000 directory, allows a readable lock, and never contacts Rex", () => {
       const cli = server({});
       const { backend } = backendWith(cli);
@@ -573,6 +587,61 @@ describe("createRexBackend", () => {
       const { backend, previous, layout, context } = backendForRestoredEditor();
       expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "proceed" });
       expect(await backend.launch(layout, context)).toMatchObject({ restarted: true, backend: "rex", rex: { sessionId: previous.rex.sessionId } });
+    });
+
+    // Charter rex-restored-relaunch of v2.3.2: the last line said that the workspace restarted, although a pane had not.
+    it.each(["a write that failed", "a program that runs there"])("names a pane that could not restart in the last line of the restart, and not one left on purpose: %s", async (why) => {
+      const blocks = ["editor", "side"].map((name, i) => ({ name, blockId: blockId(i + 1), label: name }));
+      const [root, side] = blocks as [typeof blocks[0], typeof blocks[0]];
+      const previous = newerRecord();
+      previous.rex = { ...previous.rex, sessionId: SESSION, rootBlockId: root.blockId, blocks };
+      previous.panes = ["editor", "side"];
+      writeFileSync(join(STATUS_DIR, "chapa.json"), JSON.stringify(previous));
+      const paths = launchArtifactPaths("chapa", ID2);
+      mkdirSync(paths.dir, { recursive: true });
+      writeFileSync(paths.pane("editor").file, `${SESSION}\n${root.blockId}\n`);
+      const base = server({ [SESSION]: blocks.map((b) => b.blockId) });
+      const { backend } = backendWith({ ...base, call(op, argv, opts) {
+        if (op === "block-call") return ok(op, { foreground: { pid: 7, name: why === "a program that runs there" && argv.includes(side.blockId) ? "claude" : "zsh" } });
+        if (op === "block-write") {
+          if (argv.includes(side.blockId)) return { ok: false, op, kind: "failed", outcome: "unknown", reason: "write failed", raw: { code: 1, signal: null, timedOut: false, enoent: false, stdout: "", stderr: "" } };
+          writeFileSync(launchArtifactPaths("chapa", ID).pane("editor").file, `${SESSION}\n${root.blockId}\n`);
+          return ok(op, {});
+        }
+        return base.call(op, argv, opts);
+      } });
+      let stdoutText = "";
+      vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => { stdoutText += String(chunk); return true; });
+      const tree = resolveTreeCommands(parseTreeDSL("editor | side"), new Map([["editor", "sleep 60"], ["side", "sleep 60"]]), undefined, TARGET);
+      expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "proceed" });
+      await backend.launch({ kind: "tree", plan: buildTreePlan(tree) }, ctx({ projectName: "chapa", targetDir: TARGET }));
+      expect(stderrText).toContain(why === "a write that failed" ? "could not restart pane side (write failed); it stays at its shell prompt" : "left as is: side runs claude");
+      expect(stdoutText).toContain(`Workspace [chapa] restarted in its restored Rex session${why === "a write that failed" ? ", without side" : ""}.`);
+    });
+
+    // Charter locks-reads O11 of v2.3.7: with NO_COLOR the wait printed nothing and looked like a hang.
+    it("says once that it waits for another launch in a terminal without animation, and nothing when piped", async () => {
+      const isTTY = process.stdout.isTTY;
+      vi.stubEnv("NO_COLOR", "1");
+      try {
+        for (const [tty, lines] of [[true, 1], [false, 0]] as const) {
+          Object.defineProperty(process.stdout, "isTTY", { value: tty, configurable: true });
+          mkdirSync(lockDir());
+          writeFileSync(join(lockDir(), `${process.pid}-${randomUUID()}.owner`), "");
+          setTimeout(() => rmSync(lockDir(), { recursive: true }), 180);
+          let text = "";
+          const spy = vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => { text += String(chunk); return true; });
+          try {
+            await backendWith(server({})).backend.exclusiveLaunch!("chapa", TARGET, async () => {});
+          } finally {
+            spy.mockRestore();
+          }
+          expect(text.split("waiting for another launch of chapa")).toHaveLength(lines + 1);
+        }
+      } finally {
+        Object.defineProperty(process.stdout, "isTTY", { value: isTTY, configurable: true });
+        vi.unstubAllEnvs();
+      }
     });
 
     it("keeps the real launch lock live through a many-pane restart longer than its stale bound", async () => {

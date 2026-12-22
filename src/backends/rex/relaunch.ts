@@ -1,3 +1,4 @@
+import { SummonError } from "../../errors.js";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, matchesLaunchProject, paneSetupInput, readLaunchManifest, removePaneSetup, writeLaunchManifest, writePaneSetup } from "../../launch-identity.js";
@@ -122,9 +123,9 @@ function restartPanes(target: RelaunchTarget, input: SessionCreateInput): { type
   const typed = planned.flatMap((pane) => { const restored = byName.get(pane.name); return restored?.shell ? [{ pane, restored }] : []; });
   const [first, ...rest] = typed;
   const mismatch = layoutRootMismatch(target, planned[0]?.name);
-  if (mismatch) throw new Error(mismatch);
+  if (mismatch) throw new SummonError(mismatch);
   // The root pane is a shell (planRelaunch refused it otherwise), so it is the first typed pane.
-  if (!first) throw new Error(layoutRootMismatch(target, undefined));
+  if (!first) throw new SummonError(layoutRootMismatch(target, undefined) ?? "");
   const project = target.record.project;
   const plannedNames = new Set(planned.map((pane) => pane.name));
   const left = target.panes.filter((pane) => !pane.shell && plannedNames.has(pane.block.name));
@@ -159,6 +160,8 @@ interface RelaunchResult {
   identity: RexIdentity;
   /** The pane names the record lists: the launcher's panes that the restored session has. */
   panes: string[];
+  /** The panes of the layout that did not restart: no line could be sent, or the session lacks them. One that runs a program is left on purpose. */
+  notRestarted: string[];
   notices: string[];
 }
 
@@ -209,6 +212,7 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
   writeLaunchManifest(manifest);
 
   const notices: string[] = [];
+  const restarted = new Set<string>();
   try {
     typed.forEach(({ pane, restored }, i) => writePaneSetup(project, launchId, pane.name, paneSetupScript(input, pane, i === 0, restored.fish)));
   } catch (error) {
@@ -220,15 +224,15 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
   const rootNow = restoredPane(cli, identity.sessionId, root.restored.block);
   if (!rootNow.shell || rootNow.fish !== root.restored.fish) {
     const leftover = removeFailedRelaunch(manifest);
-    throw new Error(`${rootRefusal(project, rootNow)}${leftover ? ` Also, ${leftover}.` : ""}`);
+    throw new SummonError(`${rootRefusal(project, rootNow)}${leftover ? ` Also, ${leftover}.` : ""}`);
   }
   const rootWrite = typeInto(cli, identity.sessionId, root.restored.block.blockId, paneSetupInput(project, launchId, root.pane.name, root.restored.fish));
   if (!rootWrite.ok) {
     if (rootWrite.outcome !== "none") {
-      throw new Error(`could not confirm the restart of [${project}] in its restored Rex session: ${rootWrite.reason}. If its root pane restarted, the next summon status adopts it; otherwise retry, and summon clean --orphans removes the files of launch ${launchId}`);
+      throw new SummonError(`could not confirm the restart of [${project}] in its restored Rex session: ${rootWrite.reason}. If its root pane restarted, the next summon status adopts it; otherwise retry, and summon clean --orphans removes the files of launch ${launchId}`);
     }
     const leftover = removeFailedRelaunch(manifest);
-    throw new Error(`could not restart [${project}] in its restored Rex session: ${rootWrite.reason}${leftover ? `; ${leftover}` : ""}`);
+    throw new SummonError(`could not restart [${project}] in its restored Rex session: ${rootWrite.reason}${leftover ? `; ${leftover}` : ""}`);
   }
   // An interrupt during the write ends the relaunch here: the root pane restarts, the record still names the earlier
   // launch, and the next status read adopts this one from its receipt (P13).
@@ -236,8 +240,9 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
   const receipt = launchArtifactPaths(project, launchId).pane(root.pane.name).file;
   const ran = await pollUntil(() => existsSync(receipt) ? true : undefined, receiptWait);
   if (!ran) {
-    throw new Error(`the root pane of [${project}] did not run the restart line within ${receiptWait.timeoutMs / 1000} s; it may be at a continuation prompt (for example after an unclosed quote). Press Ctrl+C in that pane, then run summon ${project} again.`);
+    throw new SummonError(`the root pane of [${project}] did not run the restart line within ${receiptWait.timeoutMs / 1000} s; it may be at a continuation prompt (for example after an unclosed quote). Press Ctrl+C in that pane, then run summon ${project} again.`);
   }
+  restarted.add(root.pane.name);
   for (const { pane, restored } of others) {
     // The receipt wait and earlier writes can outlast the first process check. The setup syntax must still match.
     const current = restoredPane(cli, identity.sessionId, restored.block);
@@ -250,14 +255,16 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
     if (!written.ok) {
       removePaneSetup(project, launchId, pane.name);
       notices.push(`could not restart pane ${pane.name} (${written.reason}); it stays at its shell prompt`);
+      continue;
     }
+    restarted.add(pane.name);
   }
   if (left.length > 0) {
     const descriptions = left.map((pane) => pane.program ? `${pane.block.name} runs ${pane.program}` : `${pane.block.name} (its program could not be read)`);
     notices.push(`left as is: ${descriptions.join(", ")}`);
   }
   notices.push(...notes);
-  return { identity: { ...identity, blocks: identity.blocks.filter((block) => recorded.includes(block.name)) }, panes: recorded, notices };
+  return { identity: { ...identity, blocks: identity.blocks.filter((block) => recorded.includes(block.name)) }, panes: recorded, notRestarted: panes.filter((name) => !restarted.has(name) && !left.some((pane) => pane.block.name === name)), notices };
 }
 
 /** The newest live restart of the same session, if adoption has yet to publish it. */

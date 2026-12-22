@@ -3,6 +3,7 @@ import type { LayoutPlan } from "../../layout.js";
 import type { LayoutNode, PlannedLayout } from "../../tree.js";
 import { formatTitle } from "../../layout.js";
 import { shellQuote } from "../../shell-escape.js";
+import { REX_LABEL_MAX } from "./types.js";
 import { isBackgroundCommand } from "../../background-command.js";
 import { bootstrapLine, buildEnvVarsList, cleanupTrapLine, exportLine, isFishShell, launchArtifactPaths, paneFileLine, removeSetupLine, resolveLoginShell } from "../../launch-identity.js";
 
@@ -141,13 +142,13 @@ function treeTree(node: LayoutNode, targetDir: string): Node {
 
 // --- Block construction ---
 
-/** Rex refuses a whole `session.create` when one block label is longer (characters, not bytes; preview.21 and .23). */
-const BLOCK_LABEL_MAX = 128;
-
-/** The pane title as a block label. Only the label is cut: the pane runs its whole command. */
+/**
+ * The pane title as a block label. Rex refuses a whole `session.create` when one label is longer than its limit
+ * (characters, not bytes). Only the label is cut: the pane runs its whole command.
+ */
 function blockLabel(title: string): string {
   const characters = [...title];
-  return characters.length <= BLOCK_LABEL_MAX ? title : `${characters.slice(0, BLOCK_LABEL_MAX - 1).join("")}…`;
+  return characters.length <= REX_LABEL_MAX ? title : `${characters.slice(0, REX_LABEL_MAX - 1).join("")}…`;
 }
 
 /** A pane as its startup lines need it: name, working directory and command (empty for a bare shell). */

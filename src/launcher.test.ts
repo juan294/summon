@@ -73,6 +73,7 @@ vi.mock("./backends/rex/backend.js", async (original) => {
 });
 vi.mock("./backends/rex/launch.js", () => ({
   launchLockHold: () => ({ kind: "free" }),
+  awaitInterruptedLaunch: () => {},
   adoptOrphansForLaunch: (project: string, _deps: unknown) => ({ notices: mockAdoptOrphansForLaunch(project) }),
   adoptDeps: (...args: unknown[]) => mockAdoptDeps(...args),
   maybeSwitchToExisting: (...args: unknown[]) => mockMaybeSwitch(...args),
@@ -104,6 +105,7 @@ const mockReadStatusRecord = vi.fn((_project: string): unknown => null);
 vi.mock("./status-record.js", async (original) => ({
   publishStatus: vi.fn(() => "published"),
   readStatusRecord: (project: string) => mockReadStatusRecord(project),
+  recordDirectoryInTheWay: () => undefined,
   // The real rule (D6 added `restored`), so this mock cannot drift from it.
   isLiveState: ((await original()) as typeof import("./status-record.js")).isLiveState,
   // Read when the Rex backend module loads (its waiter timeout); the lock itself is replaced by mockLaunchLock.

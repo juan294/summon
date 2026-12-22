@@ -15,7 +15,7 @@ import { checkRestored, SESSION_GONE, stateFromView, NO_LIVE_PANES, listingAfter
 import type { ProgramStatus, RexSessionState, SessionListings } from "./status.js";
 import type { RexIdentity } from "./types.js";
 import { needsReconciliation, adoptOnce, reconcileStoppedLaunch, refreshUnverifiedPanes } from "./reconcile.js";
-import { launchLockHold, adoptDeps, adoptionPreview, closedRootNotice, earlierLaunchOwner, planAdoption, readPaneFile } from "./launch.js";
+import { launchLockHold, adoptDeps, adoptionPreview, adoptionRemovals, closedRootNotice, earlierLaunchOwner, planAdoption, readPaneFile } from "./launch.js";
 import { liveUptime, ownDirectory, readStatusRecord, rexIdentityMissing, unknownRow, unverifiedMessage, unverifiedPanes } from "../../status-record.js";
 import type { RexWorkspaceStatus, WorkspaceStatus } from "../../status-record.js";
 import type { ResolvedStatus } from "../../status.js";
@@ -195,6 +195,8 @@ export function prepareRexStatuses(records: StatusCandidate[], read: StatusRead)
     const notices = saved.history.map(h => closedRootNotice(earlierLaunchOwner(project, h, ownDirectoryOnce), h.launchId));
     if (state.state !== "active") return statusRow(current, state, notices);
     const { sessionId, rootBlockId } = current.rex;
+    // A read that did not ask for the program status (`ports`, `briefing`) gets none, as from the ordinary reader.
+    if (!read.options.programStatus) return statusRow(current, state, notices);
     const report = programFailed ? programStatusOf(saved.cli, sessionId, rootBlockId) : program;
     return statusRow(current, state, notices, report);
   };
@@ -218,14 +220,14 @@ export function resolveRexStatus(projectName: string, record: WorkspaceStatus, r
     // A manifest-only project was already adopted by the discovery pass. Both
     // that record and one adopted below can postdate this read's first listing.
     const wasUnrecorded = state.adopted.has(projectName);
-    notices.push(...adoptOnce(projectName, binary, state.adopted));
+    notices.push(...adoptOnce(projectName, binary, state.adopted, state.listings));
     if (notices.length > carried.length) current = readStatusRecord(projectName) ?? record;
     if (current.rex && (wasUnrecorded || current.launchId !== record.launchId || current.rex.sessionId !== record.rex.sessionId)) {
       state.listings.forget(current.rex.server);
     }
   } else {
     // R2 K1: a read that writes nothing resolves the record late adoption would publish, in memory only.
-    current = previewOnce(projectName, binary, state) ?? record;
+    current = previewOnce(projectName, binary, state).record ?? record;
   }
   for (let attempt = 0; attempt < 2; attempt++) {
     // The newer generation belongs to whichever backend launched it.
@@ -259,8 +261,9 @@ function resolveRexGeneration(projectName: string, record: WorkspaceStatus, bina
   if (!identity) return { kind: "resolved", status: unknownRow(current, rexIdentityMissing(projectName), notices) };
   const cli = createRexCli(binary, identity.server);
   // D6: a session Rex restored after a server restart reads `restored` (its launch markers are gone).
-  // A listing taken for an earlier row can predate this record: nothing is ended or removed on its word alone (F1).
-  const listed = state.listings.has(identity.server) && needsReconciliation(projectName, current, true)
+  // Nothing is ended or removed on the word of one listing: it can predate this record (F1), or answer without a
+  // session that is live (charter slow-retry of v2.3.10). A session that is missing is listed once more.
+  const listed = needsReconciliation(projectName, current, true)
     ? listingAfterRead(state.listings, cli, identity.sessionId) : state.listings.of(cli);
   const probed = recordedSessionState(cli, { rex: identity, launchId: current.launchId }, projectName, listed);
   // Blocks remain and a recorded pane is unverified: one of them may be ours, so the launch is not ended here (P13 next-read recovery).
@@ -294,23 +297,24 @@ function statusRow(current: WorkspaceStatus, probed: RexSessionState, notices: s
  * adopts (the reader then reads the published record); one that writes nothing returns the record adoption would
  * publish, in memory only (R2 K1). `attempted` is false without a `rex` binary, so the reader looks for no adopted record.
  */
-export function adoptUnrecordedRex(projectName: string, read: StatusRead): { attempted: boolean; notices: string[]; record?: WorkspaceStatus } {
+export function adoptUnrecordedRex(projectName: string, read: StatusRead): { attempted: boolean; notices: string[]; record?: WorkspaceStatus; removes?: string[] } {
   const binary = rexBinaryPath();
   if (!binary) return { attempted: false, notices: [] };
   const state = rexState(read);
-  if (read.options.reconcile) return { attempted: true, notices: adoptOnce(projectName, binary, state.adopted) };
-  const record = previewOnce(projectName, binary, state);
-  return { attempted: true, notices: [], ...(record ? { record } : {}) };
+  if (read.options.reconcile) return { attempted: true, notices: adoptOnce(projectName, binary, state.adopted, state.listings) };
+  return { attempted: true, notices: [], ...previewOnce(projectName, binary, state) };
 }
 
 /**
  * R2 K1: late adoption's decision without its writes, at most once per project and read (the `adopted` set of a
  * reconciling read). The adoption shares the read's listings, so it lists no server the read would not list.
  */
-function previewOnce(projectName: string, binary: string, state: RexReadState): WorkspaceStatus | undefined {
-  if (state.adopted.has(projectName)) return undefined;
+function previewOnce(projectName: string, binary: string, state: RexReadState): { record?: WorkspaceStatus; removes?: string[] } {
+  if (state.adopted.has(projectName)) return {};
   state.adopted.add(projectName);
-  return adoptionPreview(planAdoption(projectName, adoptDeps(binary, state.listings)));
+  const plan = planAdoption(projectName, adoptDeps(binary, state.listings));
+  const record = adoptionPreview(plan);
+  return { ...(record ? { record } : {}), removes: adoptionRemovals(plan) };
 }
 
 // --- Rex workspace commands: the shared pre-flight (plan P10 reader rules) ---

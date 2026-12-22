@@ -50,7 +50,7 @@ function view(sid){
 }
 if(cmd==="do"){
   const req=input();
-  if(["legacy","publish","adopt"].includes(MODE)) process.exit(2);
+  if(["legacy","publish","adopt","blank","blank-all"].includes(MODE)) process.exit(2);
   if(MODE==="malformed") { console.log("{"); process.exit(); }
   if(MODE==="slow-do" || MODE==="slow-ls") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1500);
   // The workspace gamma ends while the combined read is tried again; with slow-end-hang that retry then runs past its deadline.
@@ -132,6 +132,8 @@ if(cmd==="do"){
   answer(unavailable ? {version:1,rows,results:{},unavailable:true} : {version:1,rows,results});
 } else if(cmd==="ls"){
   if(MODE==="adopt" && fs.existsSync(HOME+"/pending-session")) fs.renameSync(HOME+"/pending-session",HOME+"/new-session");
+  // One answer without any session, from a server that holds them all; "blank-all": every answer.
+  if(MODE==="blank-all" || (MODE==="blank" && count("ls")===1)) { answer({sessions:[]}); process.exit(); }
   if(MODE==="relist-failure") {
     if(fs.existsSync(HOME+"/listed")) process.exit(4);
     fs.writeFileSync(HOME+"/listed","");
@@ -200,7 +202,7 @@ function calls() {
   return readFileSync(join(home, "calls"), "utf8").split("\n").filter(Boolean);
 }
 
-function run(args: string[], mode = "") {
+function run(args: string[], mode = "", status = 0) {
   writeFileSync(join(home, "calls"), "");
   const entry = cliBuild("production");
   const tty = mode === "tty";
@@ -210,7 +212,7 @@ function run(args: string[], mode = "") {
     ...process.env, HOME: home, PATH: home + ":" + process.env["PATH"], NO_COLOR: "1", MODE: mode, PROGRAM: JSON.stringify(program),
   } });
   expect(result.error).toBeUndefined();
-  expect(result.status, result.stderr).toBe(0);
+  expect(result.status, result.stderr).toBe(status);
   return { stdout: result.stdout, stderr: result.stderr, calls: calls() };
 }
 
@@ -266,8 +268,8 @@ it.each([
 // server is listed again after the retry, as 2.3.9 listed it after its combined read: the workspace reads stopped and
 // its launch ends in the same read.
 it.each([
-  // The retry answers the other rows, and gamma's own listing is the first after it.
-  { mode: "slow-end", retry: "answers", listings: 2 },
+  // The retry answers the other rows, and gamma, gone from its own first listing after it, lists once more.
+  { mode: "slow-end", retry: "answers", listings: 3 },
   // Every row goes to the ordinary reader: its listing comes first, and gamma, gone from it, lists once more (BE-M1, as in 2.3.9).
   { mode: "slow-end-hang", retry: "runs past its deadline", listings: 3 },
 ])("shows a workspace that ends during a retry that $retry as stopped and ends its launch in the same read", ({ mode, listings }) => {
@@ -393,7 +395,8 @@ it.each(["current restart", "prior restart", "other endpoint", "invalid UUID", "
     expect(calls()[0]).toBe("ls " + endpoint);
     expect(rows.find(row => row.project === r.project)?.notices?.[0]).toBe(first.notice);
     expect(readFileSync(first.receipt, "utf8")).toBe("\n" + first.bid + "\n");
-    expect(existsSync(old.prefix + ".json")).toBe(mode !== "session line");
+    // "missing": no root pane file, months old and no session of its name in Rex, so it never had one.
+    expect(existsSync(old.prefix + ".json")).toBe(mode !== "session line" && mode !== "missing");
   },
 );
 
@@ -553,7 +556,7 @@ it("keeps earlier files on inconclusive lookup while independently ending the st
   const current = manifest(a);
   const old = history(a);
   const result = readChild("orphan-stop");
-  expect(result.ops).toEqual(["do", "ls", "block", "ls"]);
+  expect(result.ops).toEqual(["do", "ls", "ls", "block", "ls", "ls"]);
   expect(result.rows.find(r => r.project === "alpha")).toMatchObject({
     state: "stopped", endedAt: expect.any(String),
     notices: [expect.stringContaining("nothing adopted or removed"), expect.stringContaining("workspace ended outside Summon")],
@@ -576,7 +579,7 @@ it("adopts a session that gains a session ID in its receipt after the batch list
   writeFileSync(join(home, "late"), JSON.stringify({ record: { ...next, launchId: old.launchId }, prefix: old.prefix }));
   const read = readChild("late");
   expect(read.ops[0]).toBe("do");
-  expect(read.ops.filter(o => o === "ls")).toHaveLength(2);
+  expect(read.ops.filter(o => o === "ls")).toHaveLength(3);
   expect(read.rows.find(r => r.project === "alpha")).toMatchObject({
     state: "active", launchId: old.launchId, rex: next.rex, notices: [expect.stringContaining("adopted earlier launch")],
   });
@@ -733,9 +736,10 @@ it.each(["failed batch", "warnings only"])("re-lists a replacement published aft
 });
 
 it.each([
-  { command: ["ports"] },
-  { command: ["briefing"] },
-  { command: ["briefing"], endedAt: "2026-12-16T00:00:00.000Z" },
+  // SUMMON_DEBUG sends these reads to the ordinary reader too, which is the one that lists the server first.
+  { command: ["ports"], debug: "1" },
+  { command: ["briefing"], debug: "1" },
+  { command: ["briefing"], endedAt: "2026-12-16T00:00:00.000Z", debug: "1" },
   { command: ["status", "--once"], debug: "1" },
 ])("keeps a launch that starts after the first listing of summon $command (F1, endedAt $endedAt)", ({ command, debug = "0", endedAt }) => {
   seed("alpha");
@@ -760,6 +764,40 @@ it.each([
   for (const [file, text] of published) expect(existsSync(file) && readFileSync(file, "utf8"), file).toBe(text);
   expect(result.stdout + result.stderr).not.toContain("workspace ended outside Summon");
   if (command[0] !== "ports") expect(result.stdout).toMatch(/zulu.*active/);
+});
+
+// Charter slow-retry of v2.3.10: the first row of the ordinary reader took one empty listing as proof, ended the launch
+// and removed its files, while the workspace was live.
+it("one empty listing ends no launch, on a status read and in summon clean; two in a row do", () => {
+  const seeded = [seed("alpha"), seed("bravo")];
+  const prefixes = seeded.map(manifest);
+  const records = () => seeded.map(r => readFileSync(join(dir, r.project + ".json"), "utf8"));
+  const before = records();
+  const read = readChild("blank");
+  expect(read.ops.slice(0, 3)).toEqual(["do", "ls", "ls"]);
+  expect(read.rows.map(row => row.state)).toEqual(["active", "active"]);
+  // The workspace is live, so clean refuses it (exit 2) instead of ending its record.
+  expect(run(["clean", "alpha"], "blank", 2).stdout).not.toContain("gone");
+  expect(records()).toEqual(before);
+  for (const prefix of prefixes) expect(existsSync(prefix + ".json")).toBe(true);
+  expect(readChild("blank-all").rows.map(row => row.state)).toEqual(["stopped", "stopped"]);
+  for (const prefix of prefixes) expect(existsSync(prefix + ".json")).toBe(false);
+});
+
+it("the read that removes a launch without a session shows no unverified workspace, and says what it removed", () => {
+  const lost = seed("lost");
+  seed("alpha");
+  const prefix = manifest({ ...lost, startedAt: new Date(1700000000000).toISOString() });
+  rmSync(join(dir, "lost.json"));
+  const read = readChild();
+  expect(read.rows.find(row => row.project === "lost")).toMatchObject({ state: "stopped", notices: [expect.stringContaining("it ended before it had a Rex session")] });
+  expect(existsSync(prefix + ".json")).toBe(false);
+  expect(readChild().rows.some(row => row.project === "lost")).toBe(false);
+});
+
+it("a directory in the place of a record is listed as an unreadable record that must be moved", () => {
+  mkdirSync(join(dir, "alpha.json"));
+  expect(readChild().rows).toMatchObject([{ project: "alpha", state: "unknown", reason: `record unreadable; move the directory '${join(dir, "alpha.json")}' away` }]);
 });
 
 it("ends a workspace whose session is gone from a second listing, then lists once per read", async () => {
@@ -842,12 +880,12 @@ it("retries cleanup for an ended record without touching other generations or re
   writeFileSync(other, "keep");
   mkdirSync(artifact);
   const first = readChild();
-  expect(first.ops).toEqual(["do", "ls"]);
+  expect(first.ops).toEqual(["do", "ls", "ls"]);
   expect(first.rows.find(r => r.project === "alpha")?.notices).toContainEqual(expect.stringContaining("could not be removed"));
   expect(readFileSync(path, "utf8")).toBe(ended);
   rmSync(artifact, { recursive: true });
   writeFileSync(artifact, a.launchId);
-  expect(readChild().ops).toEqual(["do", "ls"]);
+  expect(readChild().ops).toEqual(["do", "ls", "ls"]);
   expect(existsSync(artifact)).toBe(false);
   expect(readFileSync(path, "utf8")).toBe(ended);
   expect(readFileSync(other, "utf8")).toBe("keep");
@@ -936,18 +974,24 @@ it("confirms old blocks on each read and falls back without leaking notices on a
   }
 });
 
-it("requires explicit opt-in, reconciliation, program data and debug off for each read", async () => {
+it("requires explicit opt-in, reconciliation and debug off for each read, and reads program data only when asked", async () => {
   seed("alpha");
   seed("beta");
   const readAllStatuses = await inProcessReader();
   const batch = { batch: true, programStatus: true };
-  for (const opts of [{ programStatus: true }, { batch: true }, { ...batch, reconcile: false }, batch]) {
+  for (const opts of [{ programStatus: true }, { ...batch, reconcile: false }, batch]) {
     vi.stubEnv("SUMMON_DEBUG", opts === batch ? "1" : "0");
     writeFileSync(join(home, "calls"), "");
     expect(readAllStatuses(opts)).toHaveLength(2);
     expect(calls()[0]).toBe("ls " + endpoint);
   }
   vi.stubEnv("SUMMON_DEBUG", "0");
+  // `ports` and `briefing` do not ask for the program status: the combined read answers them without one.
+  writeFileSync(join(home, "calls"), "");
+  const plain = readAllStatuses({ batch: true });
+  expect(plain).toMatchObject([{ state: "active" }, { state: "partial" }]);
+  expect(plain.some(row => row.programStatus)).toBe(false);
+  expect(calls()).toEqual(["do " + endpoint]);
   for (const mode of ["", "program", "same", "absent", "partial", "held"]) {
     vi.stubEnv("MODE", mode);
     writeFileSync(join(home, "calls"), "");

@@ -442,12 +442,13 @@ describe("summon clean <project> (plan P17)", () => {
 describe("summon clean --orphans <project>", () => {
   it("prints the rm command for an unconfirmed or unreadable launch and never deletes it", async () => {
     writeStatus(record());
-    writeLaunchManifest(manifest(GEN2));
+    const startedAt = new Date().toISOString(); // recent: its root pane may still write its file
+    writeLaunchManifest(manifest(GEN2, { startedAt }));
     writeLaunchManifest(manifest(GEN3, { startedAt: "2026-10-29T08:30:00.000Z" }));
     writePane(GEN3, SESSION2, "half");
     server({ [SESSION]: [BLOCK] });
     await handleCleanCommand(context(["chapa"], { orphans: true }));
-    expect(stdout()).toContain(`launch ${GEN2} of [chapa] (started 2026-10-29T08:00:00.000Z, server ${SERVER}): never confirmed its session; left in place as evidence.`);
+    expect(stdout()).toContain(`launch ${GEN2} of [chapa] (started ${startedAt}, server ${SERVER}): never confirmed its session; left in place as evidence.`);
     expect(stdout()).toContain(`launch ${GEN3} of [chapa] (started 2026-10-29T08:30:00.000Z, server ${SERVER}): has an unreadable pane file; left in place as evidence.`);
     expect(stdout()).toContain(`Remove it with:\n  rm -f '${paths(GEN2).manifest}'`);
     expect(existsSync(paths(GEN2).manifest)).toBe(true);
@@ -513,6 +514,22 @@ describe("summon clean --orphans <project>", () => {
     server({ [SESSION]: [BLOCK], [SESSION3]: [BLOCK] });
     await handleCleanCommand(context(["chapa"], { orphans: true }));
     expect(stderr()).toContain(`earlier launch ${GEN3} of chapa has pane files that do not belong to its session (shell)`);
+  });
+
+  // Charter rex-launch-files of v2.3.5: this review said "Run summon status", and status said "summon clean --orphans names it".
+  it("gives the command for a restart that adoption refuses for its foreign pane files", async () => {
+    writeStatus(record());
+    mkdirSync(launchArtifactPaths("chapa", GEN).dir, { recursive: true });
+    writePane(GEN, SESSION); // the receipt of the recorded launch, without its markers: restored
+    writeLaunchManifest(manifest(GEN3, { panes: ["editor", "shell"], paneOrder: ["editor", "shell"], blockLabels: { editor: "editor", shell: "shell" }, restarts: SESSION }));
+    writePane(GEN3, SESSION);
+    writeFileSync(launchArtifactPaths("chapa", GEN3).pane("shell").file, `${SESSION2}\nblock:0000aaaa-0000-0000-0000-000000000032\n`);
+    server({ [SESSION]: [BLOCK] });
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stdout()).toContain("has pane files that do not belong to its session (shell), so its restart cannot be adopted; left in place as evidence.");
+    expect(stdout()).toMatch(/Remove it with:\n {2}rm -f '/);
+    expect(stdout()).toContain(`'${paths(GEN3).manifest}'`);
+    expect(stdout()).not.toContain("Run summon status");
   });
 
   it("removes the files of a gone orphan, reports an unreachable manifest server, and never touches the current launch", async () => {

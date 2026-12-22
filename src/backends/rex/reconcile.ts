@@ -14,8 +14,8 @@ import { collectSnapshot, writeSnapshotFile } from "../../snapshot.js";
 import { RecordWriteError, readStatusRecord, removeLaunchFileSet, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import type { WorkspaceStatus } from "../../status-record.js";
 import { createRexCli, resolveBlockSession } from "./cli.js";
-import { SESSION_GONE } from "./status.js";
-import type { RexSessionState } from "./status.js";
+import { SESSION_GONE, listingsAfterTimeout } from "./status.js";
+import type { RexSessionState, SessionListings } from "./status.js";
 import { adoptDeps, adoptOrphans, refreshPaneMapping } from "./launch.js";
 
 /**
@@ -24,11 +24,11 @@ import { adoptDeps, adoptOrphans, refreshPaneMapping } from "./launch.js";
  */
 export type ReconcileStep = { kind: "current"; record: WorkspaceStatus } | { kind: "superseded"; record: WorkspaceStatus };
 
-/** Late adoption (P13) for a project, at most once per read (`adopted` is the read's set). */
-export function adoptOnce(projectName: string, binary: string, adopted: Set<string>): string[] {
+/** Late adoption (P13) for a project, at most once per read (`adopted` is the read's set, `listings` its listings). */
+export function adoptOnce(projectName: string, binary: string, adopted: Set<string>, listings: SessionListings): string[] {
   if (adopted.has(projectName)) return [];
   adopted.add(projectName);
-  return adoptOrphans(projectName, adoptDeps(binary));
+  return adoptOrphans(projectName, adoptDeps(binary, listingsAfterTimeout(listings)));
 }
 
 /**

@@ -320,7 +320,7 @@ describe("summon open --dry-run lists the rows summon open lists (review D2, D4)
   it("keeps the Rex advice for a refused Rex unverified launch", () => {
     const run = runOpen(["--dry-run"], "1", ({ root, status }) => {
       mkdirSync(join(root, "lost"));
-      manifest(status, "lost", "00000000-0000-4000-8000-0000000000b1", join(root, "lost"), "rex", "2026-12-02T10:00:00.000Z");
+      manifest(status, "lost", "00000000-0000-4000-8000-0000000000b1", join(root, "lost"), "rex", new Date().toISOString());
     });
     expect(run.status, run.stderr).toBe(2);
     expect(run.stdout).toContain("-- summon dry-run: a real run refuses: [lost] could not be verified: unverified launch. Open the Rex app and retry, or run summon doctor.");
@@ -425,11 +425,22 @@ describe("summon open --dry-run lists the rows summon open lists (review D2, D4)
   it("a Rex launch without a record is an unknown row; the dry run runs no rex for it and writes nothing", () => {
     const run = runOpen(["--dry-run"], "1", ({ root, status }) => {
       mkdirSync(join(root, "lost"));
-      manifest(status, "lost", "00000000-0000-4000-8000-0000000000b1", join(root, "lost"), "rex", "2026-12-02T10:00:00.000Z");
+      manifest(status, "lost", "00000000-0000-4000-8000-0000000000b1", join(root, "lost"), "rex", new Date().toISOString());
     });
     expect(pickerRows(run.stdout)).toEqual(["1 ○ lost unknown"]);
     expect(run.status, run.stderr).toBe(2);
     expect(run.stdout).toContain("-- summon dry-run: a real run refuses: [lost] could not be verified: unverified launch");
+    expect(run.rexMutated).toBe(false);
+    expect(run.wrote).toBe(false);
+  });
+
+  it("previews a launch over an old one that never had a session, as the real run removes its files first", () => {
+    const run = runOpen(["--dry-run"], "1", ({ root, status }) => {
+      mkdirSync(join(root, "lost"));
+      manifest(status, "lost", "00000000-0000-4000-8000-0000000000b1", join(root, "lost"), "rex", "2026-12-02T10:00:00.000Z");
+    });
+    expect(pickerRows(run.stdout)).toEqual(["1 ○ lost stopped"]);
+    expect(run.stdout).not.toContain("a real run refuses");
     expect(run.rexMutated).toBe(false);
     expect(run.wrote).toBe(false);
   });

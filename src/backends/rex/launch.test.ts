@@ -31,7 +31,7 @@ const { launchArtifactPaths, launchArtifactFiles, writeLaunchManifest, listLaunc
 const { readStatusRecord, withOwnedRecord, removeLaunchFileSet, statusTestHooks, launchLockFile, LAUNCH_LOCK_STALE_MS } = await import("../../status-record.js");
 const { withFileLock, STALE_LOCK_MS } = await import("../../file-lock.js");
 const { STATUS_DIR } = await import("../../paths.js");
-const { createWorkspace, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, planAdoption, adoptionPreview, previewAdoptionForLaunch, realRunReports, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
+const { createWorkspace, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, awaitInterruptedLaunch, planAdoption, adoptionPreview, previewAdoptionForLaunch, realRunReports, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
 const { selectInApp } = await import("./app.js");
 const { sessionListings, sessionState } = await import("./status.js");
 const { writingRoutine } = await import("../../ui/output.js");
@@ -1242,6 +1242,7 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     });
 
     it("still reports a launch whose manifest stays and whose root pane file is absent", () => {
+      writeLaunchManifest(manifestFor(ID, { startedAt: new Date().toISOString() }));
       const onlyRootFile = (): void => rmSync(launchArtifactPaths("chapa", ID).pane("editor").file);
       expect(adoptOrphans("chapa", depsFor({ [SERVER]: serverWith(onlyRootFile) }))).toEqual([`earlier launch ${ID} of chapa never confirmed its session; summon clean --orphans names it`]);
     });
@@ -1422,7 +1423,7 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     });
 
     it("keeps the name typed for a launch that spells it so, and for one that ran in its directory", ({ skip }) => {
-      writeLaunchManifest(manifestFor(ID));
+      writeLaunchManifest(manifestFor(ID, { startedAt: new Date().toISOString() }));
       if (!existsSync(join(STATUS_DIR, "CHAPA.launches"))) skip();
       const quiet = fakeCli({ ls: () => ok("ls", { sessions: [] }) });
       expect(adoptOrphans("chapa", depsFor({ [SERVER]: quiet }))).toEqual([`earlier launch ${ID} of chapa never confirmed its session; summon clean --orphans names it`]);
@@ -1573,7 +1574,8 @@ describe("adoptOrphans: background panes (plan D9, S6)", () => {
     expect(read()).toEqual([`earlier launch ${ID2} of chapa could not be verified on ${SERVER}: the root block could not be resolved; nothing adopted or removed`]);
     expect(readStatusRecord("chapa")).toEqual(ended);
     expect(files()).toEqual(before);
-    expect(ops(cli)).toEqual(["ls", "block-inspect", live ? "session-view" : "ls"]);
+    // The recorded session is missing, so it is listed twice before it counts as gone.
+    expect(ops(cli)).toEqual(["ls", "ls", "block-inspect", live ? "session-view" : "ls"]);
 
     reason = `session scope: no open block has ID ${blockId(8)}`;
     const closed = `earlier launch ${ID2} of chapa has a closed root block without a recorded session; summon clean --orphans names it`;
@@ -2303,11 +2305,119 @@ describe("PE-L1: one session listing per server per launch", () => {
     writePane(ID, "editor", SESSION, blockId(1));
   }
 
-  it("adoption lists each server once for the current record and every earlier launch", () => {
+  // Charter locks-reads O3 of v2.3.7.
+  describe("a launch that ended before it had a Rex session", () => {
+    const named = (...labels: string[]) => ({ sessions: labels.map((label, i) => ({ session_id: `session:0000dddd-0000-0000-0000-00000000000${i}`, label })) });
+    const read = (listing: unknown, overrides: Partial<LaunchManifest> = {}) => {
+      writeLaunchManifest(manifestFor(ID, overrides));
+      const cli = fakeCli({ ls: () => ok("ls", listing) });
+      return { notices: adoptOrphans("chapa", depsFor({ [SERVER]: cli })), kept: existsSync(launchArtifactPaths("chapa", ID).manifest), cli };
+    };
+
+    it("is removed when it is old and two listings have no session of its name", () => {
+      const { notices, kept, cli } = read(named("other"));
+      expect(notices).toEqual([`removed the files of earlier launch ${ID} (it ended before it had a Rex session)`]);
+      expect(kept).toBe(false);
+      expect(cli.calls.map((c) => c.op)).toEqual(["ls", "ls"]);
+    });
+
+    it.each([
+      ["a session of its name exists", named("other", "chapa"), {}],
+      ["the listing is empty", named(), {}],
+      ["it started a moment ago", named("other"), { startedAt: new Date().toISOString() }],
+    ])("is kept and reported when %s", (_why, listing, overrides) => {
+      const { notices, kept } = read(listing, overrides);
+      expect(notices).toEqual([`earlier launch ${ID} of chapa never confirmed its session; summon clean --orphans names it`]);
+      expect(kept).toBe(true);
+    });
+
+    it("is kept when a session created at its start was renamed since, and removed when that session is of another time", () => {
+      const startedAt = new Date(Date.now() - 3_600_000);
+      const v7 = (ms: number) => { const hex = ms.toString(16).padStart(12, "0"); return `session:${hex.slice(0, 8)}-${hex.slice(8)}-7000-8000-000000000001`; };
+      const listing = (ms: number) => ({ sessions: [{ session_id: v7(ms), label: "renamed" }] });
+      expect(read(listing(startedAt.getTime() + 900), { startedAt: startedAt.toISOString() }).kept).toBe(true);
+      expect(read(listing(startedAt.getTime() + 1_800_000), { startedAt: startedAt.toISOString() }).kept).toBe(false);
+    });
+
+    it("is kept while its launcher lives, also when the launch lock has expired (Ctrl+Z)", () => {
+      const lock = `${launchLockFile("chapa")}.lock`;
+      mkdirSync(lock, { recursive: true });
+      const token = join(lock, `${process.pid}-0f8fad5b-d9cb-469f-a165-70867728950e.owner`);
+      writeFileSync(token, "");
+      utimesSync(token, new Date(0), new Date(0));
+      expect(read(named("other"))).toMatchObject({ kept: true, notices: [expect.stringContaining("never confirmed its session")] });
+    });
+
+    it("is kept when only the first listing lacks a session of its name", () => {
+      writeLaunchManifest(manifestFor());
+      let asked = 0;
+      const cli = fakeCli({ ls: () => ok("ls", ++asked === 1 ? named("other") : named("other", "chapa")) });
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([expect.stringContaining("never confirmed its session")]);
+    });
+  });
+
+  // Charter locks-reads O2 of v2.3.7.
+  describe("awaitInterruptedLaunch", () => {
+    const run = (labels: string[], startedAt = new Date().toISOString(), arrivesAfter = 3) => {
+      writeLaunchManifest(manifestFor(ID, { startedAt }));
+      const cli = fakeCli({ ls: () => ok("ls", { sessions: labels.map((label) => ({ session_id: SESSION, label })) }) });
+      let waits = 0;
+      awaitInterruptedLaunch("chapa", { cliFor: () => cli }, () => {}, () => { if (++waits === arrivesAfter) writePane(ID, "editor", SESSION, blockId(1)); });
+      return { waits, calls: cli.calls.length };
+    };
+
+    it("waits until the root pane of the interrupted launch writes its file", () => {
+      expect(run(["chapa"])).toEqual({ waits: 3, calls: 1 });
+    });
+
+    it("gives up after five seconds", () => {
+      expect(run(["chapa"], undefined, Infinity)).toEqual({ waits: 50, calls: 1 });
+    });
+
+    it("waits five seconds in all for several interrupted launches, and says so once", () => {
+      const startedAt = new Date().toISOString();
+      for (const id of [ID, ID2]) writeLaunchManifest(manifestFor(id, { startedAt }));
+      const cli = fakeCli({ ls: () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] }) });
+      let waits = 0;
+      const said = vi.fn();
+      awaitInterruptedLaunch("chapa", { cliFor: () => cli }, said, () => { waits++; });
+      expect(waits).toBe(50);
+      expect(said).toHaveBeenCalledTimes(1);
+      expect(cli.calls).toHaveLength(1);
+    });
+
+    it("does not wait for a session that another launch's pane file names", () => {
+      writeLaunchManifest(manifestFor(ID2));
+      writePane(ID2, "editor", SESSION, blockId(1));
+      expect(run(["chapa"])).toEqual({ waits: 0, calls: 1 });
+    });
+
+    it("asks Rex once whose block a pane file without a session names, and does not wait for that session", () => {
+      writeLaunchManifest(manifestFor(ID, { startedAt: new Date().toISOString() }));
+      writeLaunchManifest(manifestFor(ID2));
+      writePane(ID2, "editor", "", blockId(1));
+      const cli = fakeCli({
+        ls: () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] }),
+        "block-inspect": () => ok("block-inspect", { session_id: SESSION, block: { block_id: blockId(1) } }),
+      });
+      const said = vi.fn();
+      awaitInterruptedLaunch("chapa", { cliFor: () => cli }, said, () => {});
+      expect(said).not.toHaveBeenCalled();
+      expect(cli.calls).toHaveLength(2);
+    });
+
+    it("does not wait without a session of its name, for an older launch, or while another launch holds the lock", () => {
+      expect(run(["other"])).toEqual({ waits: 0, calls: 1 });
+      expect(run(["chapa"], "2026-10-29T09:00:00.000Z")).toEqual({ waits: 0, calls: 0 });
+      expect(withFileLock(launchLockFile("chapa"), "launch", () => run(["chapa"]))).toEqual({ waits: 0, calls: 0 });
+    });
+  });
+
+  it("adoption shares its listings between the current record and every earlier launch, and lists a missing session twice", () => {
     seedRelaunch();
     const cli = relaunchCli();
     expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([`adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`]);
-    expect(cli.calls.filter((c) => c.op === "ls")).toHaveLength(1);
+    expect(cli.calls.filter((c) => c.op === "ls")).toHaveLength(2);
   });
 
   it("adoption, the P2 switch and the kept-session check share one listing; the switch still views the session itself", () => {
@@ -2319,10 +2429,10 @@ describe("PE-L1: one session listing per server per launch", () => {
     expect(notices.map((n) => n.text)).toEqual([`adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`]);
     expect(maybeSwitchToExisting("chapa", false, { targetDir: "/Users/me/code/chapa", cliFor: () => cli, listings })).toEqual({ kind: "switched" });
     expect(keptSession("chapa", () => cli, listings)?.keeps).toEqual([ID]);
-    expect(cli.calls.map((c) => c.op)).toEqual(["ls", "session-view", "session-view", "client-ls", "do-select", "session-view"]);
+    expect(cli.calls.map((c) => c.op)).toEqual(["ls", "ls", "session-view", "session-view", "client-ls", "do-select", "session-view"]);
     // Without a shared listing each probe lists again (the earlier behavior stays available to other callers).
     expect(sessionState(cli, readStatusRecord("chapa")!.rex!, "chapa").state).toBe("active");
-    expect(cli.calls.filter((c) => c.op === "ls")).toHaveLength(2);
+    expect(cli.calls.filter((c) => c.op === "ls")).toHaveLength(3);
   });
 
   it("P13: createWorkspace never reuses the launch's listing; its `before` snapshot is listed right before session.create", async () => {

@@ -272,7 +272,7 @@ export function liveNoteLines(notes: readonly LiveNote[]): string[] {
 
 export async function detectAllPorts(): Promise<PortsReport> {
   const projects = listProjects();
-  const statuses = readAllStatuses();
+  const statuses = readAllStatuses({ batch: true });
   const statusMap = new Map(statuses.map((status) => [status.project, status.state]));
 
   const entries = [...projects];
