@@ -189,6 +189,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
   function treeInput(dsl: string): SessionCreateInput {
     const commands = new Map([["editor", "vim"]]);
     if (dsl.includes("side")) commands.set("side", "sleep 60");
+    if (dsl.includes("shell")) commands.set("shell", "");
     const tree = resolveTreeCommands(parseTreeDSL(dsl), commands, new Map(), DIR);
     return input({ layout: { kind: "tree", plan: buildTreePlan(tree, {}) } });
   }
@@ -345,6 +346,26 @@ describe("D6 relaunch: the panes it types into and records", () => {
     const sleep = async (ms: number) => { now += ms; if (now > 400) for (const id of [block(1), block(2)]) delete processes[id]; };
     await relaunchRestored(cli, decision.target, treeInput("editor | side"), ["editor", "side"], { clock: { now: () => now, sleep }, intervalMs: 100, timeoutMs: 8000 }).catch(() => undefined);
     expect(cli.written).toContain(block(1));
+  });
+
+  it("delivers an interrupt that ends a pane's read before it starts another pane (O1 of the v2.3.11 charter on d46d0a8)", async () => {
+    const order: string[] = [];
+    const cli = fakeCli({});
+    const decision = planRelaunch(cli, target(["editor", "side", "shell"]).record, ALL, undefined);
+    if (!decision.ok) throw new Error(decision.reason);
+    const call = cli.call.bind(cli);
+    cli.call = ((op: string, argv: string[]) => {
+      const pane = argv[argv.indexOf("-b") + 1];
+      order.push(`${op} ${pane === block(2) ? "side" : pane === block(3) ? "shell" : "root"}`);
+      if (op === "block-call" && pane === block(2)) {
+        setImmediate(() => order.push("SIGINT"));
+        return { ok: false, op, kind: "failed", outcome: "none", reason: "interrupted", raw: { code: null, signal: "SIGINT", timedOut: false, enoent: false, stdout: "", stderr: "" } };
+      }
+      return call(op as never, argv);
+    }) as typeof cli.call;
+    await relaunchRestored(cli, decision.target, treeInput("editor | side | shell"), ["editor", "side", "shell"]);
+    expect(order.indexOf("SIGINT")).toBeGreaterThan(-1);
+    expect(order.indexOf("SIGINT")).toBeLessThan(order.indexOf("block-call shell"));
   });
 
   it("justStarted reads the age of a process from ps", () => {

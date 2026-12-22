@@ -24,7 +24,7 @@ import type { RexBlockIdentity, RexFailure } from "./types.js";
 import type { SessionCreateRequest } from "./layout.js";
 import { minimizePanes, minimizePanesForLaunch } from "./minimize.js";
 import type { MinimizeTarget } from "./minimize.js";
-import { planRelaunch, predecessorFiles, runningRestart } from "./relaunch.js";
+import { planRelaunch, predecessorFiles, realPaneWait, runningRestart } from "./relaunch.js";
 import type { RelaunchTarget } from "./relaunch.js";
 
 // The background-pane pass lives in minimize.ts; its entry points are part of this module's surface (the launch and adoption call it).
@@ -1235,6 +1235,8 @@ export interface SwitchDeps {
   dryRun?: boolean;
   /** R2-S2, dry run only: the record late adoption would publish (`previewAdoptionForLaunch`); the decision is taken on it. */
   record?: WorkspaceStatus | undefined;
+  /** Called while the decision waits for restored shells that are still starting. */
+  onShellWait?: (() => void) | undefined;
 }
 
 /** What a launch's late adoption would report and publish (R2-S2), decided without a write. */
@@ -1323,7 +1325,7 @@ export function maybeSwitchToExisting(project: string, newWindow: boolean, deps:
   if (state.state === "restored") {
     const restart = runningRestart(project, identity, record.launchId);
     if (!restart) {
-      const planned = planRelaunch(cli, { ...record, rex: identity }, state.liveBlocks);
+      const planned = planRelaunch(cli, { ...record, rex: identity }, state.liveBlocks, undefined, { ...realPaneWait, onWait: deps.onShellWait });
       if (!planned.ok) return { kind: "refused", reason: planned.reason };
       return { kind: "relaunch", target: planned.target };
     }

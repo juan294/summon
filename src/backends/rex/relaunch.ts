@@ -86,9 +86,9 @@ function* paneReads(cli: RexCli, sessionId: string, block: RexBlockIdentity, now
 }
 
 const pause = new Int32Array(new SharedArrayBuffer(4));
-/** The time a pane read takes (tests inject a fake). */
-export interface PaneWait { now: () => number; block: (ms: number) => void; isNew: (pid: number) => boolean }
-const realPaneWait: PaneWait = { now: () => Date.now(), block: (ms) => { Atomics.wait(pause, 0, 0, ms); }, isNew: justStarted };
+/** The time a pane read takes (tests inject a fake); `onWait` is called before each pause. */
+export interface PaneWait { now: () => number; block: (ms: number) => void; isNew: (pid: number) => boolean; onWait?: (() => void) | undefined }
+export const realPaneWait: PaneWait = { now: () => Date.now(), block: (ms) => { Atomics.wait(pause, 0, 0, ms); }, isNew: justStarted };
 
 /** `block call process` for one recorded pane: its foreground program and whether it is a shell. */
 function restoredPane(cli: RexCli, sessionId: string, block: RexBlockIdentity, wait: PaneWait): RestoredPane {
@@ -96,16 +96,19 @@ function restoredPane(cli: RexCli, sessionId: string, block: RexBlockIdentity, w
   for (;;) {
     const step = reads.next();
     if (step.done) return step.value;
+    wait.onWait?.();
     wait.block(step.value);
   }
 }
 
-/** The same read during the restart, where an interrupt can arrive. */
-async function restoredPaneNow(cli: RexCli, sessionId: string, block: RexBlockIdentity, clock: WaitClock): Promise<RestoredPane> {
+/** The same read during the restart. An interrupt also ends the `rex` call it hits: it is delivered before that answer counts, so no further pane starts. */
+async function restoredPaneNow(cli: RexCli, sessionId: string, block: RexBlockIdentity, clock: WaitClock, onWait: () => void): Promise<RestoredPane> {
   const reads = paneReads(cli, sessionId, block, clock.now, justStarted);
   for (;;) {
     const step = reads.next();
+    await deliverPendingSignals();
     if (step.done) return step.value;
+    onWait();
     await clock.sleep(step.value);
   }
 }
@@ -279,7 +282,7 @@ const RESTART_RUNNING_MS = 30_000;
  * then the next status read adopts this launch from its receipt. A later pane that fails is named and left.
  * `panes` are the pane names the launcher planned (its `paneNames`).
  */
-export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, input: SessionCreateInput, panes: string[], receiptWait: PollOptions = { clock: realClock, intervalMs: 100, timeoutMs: 8000 }): Promise<RelaunchResult> {
+export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, input: SessionCreateInput, panes: string[], receiptWait: PollOptions = { clock: realClock, intervalMs: 100, timeoutMs: 8000 }, onShellWait: () => void = () => {}): Promise<RelaunchResult> {
   const { project, launchId } = input;
   const identity = target.record.rex;
   const { typed, left, notes } = restartPanes(target, input);
@@ -320,7 +323,7 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
   }
   const [root, ...others] = typed;
   // The decision read the root pane first, then every other pane: a program may have started in it since (v2.3.3 S3).
-  const rootNow = await restoredPaneNow(cli, identity.sessionId, root.restored.block, receiptWait.clock);
+  const rootNow = await restoredPaneNow(cli, identity.sessionId, root.restored.block, receiptWait.clock, onShellWait);
   if (!rootNow.shell || rootNow.fish !== root.restored.fish) {
     const leftover = removeFailedRelaunch(manifest);
     throw new SummonError(`${rootRefusal(project, rootNow)}${leftover ? ` Also, ${leftover}.` : ""}`);
@@ -346,7 +349,7 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
   const unsent: string[] = [];
   for (const { pane, restored } of others) {
     // The receipt wait and earlier writes can outlast the first process check. The setup syntax must still match.
-    const current = await restoredPaneNow(cli, identity.sessionId, restored.block, receiptWait.clock);
+    const current = await restoredPaneNow(cli, identity.sessionId, restored.block, receiptWait.clock, onShellWait);
     if (!current.shell || current.fish !== restored.fish) {
       unsent.push(pane.name);
       left.push(current);

@@ -23,7 +23,7 @@ This release fixes everything that the audits of 2.3.0 to 2.3.10 noted and left 
 - `summon open <project>`, `summon ports` and `summon briefing` say on stderr what their status read changed: a launch adopted, ended or removed. `summon open --dry-run` forecasts it. `summon ports` no longer counts a launch that the same read removed.
 - The notes about an earlier launch name a command that works: `summon clean <project> --orphans`.
 - A launch that waits for another launch of the project says so in a terminal with `NO_COLOR` or `SUMMON_NO_SPINNER`.
-- `summon <project>` right after a Rex server restart waits up to 10 seconds for shells that still run their startup files. Before, it could refuse because the root pane ran a program such as `grep`, or leave a pane out.
+- `summon <project>` right after a Rex server restart waits up to 10 seconds for shells that still run their startup files, and says so. Before, it could refuse because the root pane ran a program such as `grep`, or leave a pane out.
 - When a restored workspace restarts without some of its panes (the restart line could not be sent, the program could not be read, or the pane was closed), the last line names them, and a closed pane is reported as closed. The next launch names them too when Ctrl+C interrupted the restart. A restart that Rex refuses no longer ends with the hint about `SUMMON_DEBUG`.
 - `summon clean --orphans` prints the `rm` command for a restart whose pane files belong to another session. Before, it sent you to `summon status`, which sent you back.
 - A running Rex workspace no longer shows as restored when one of its marker files is a named pipe or a directory.

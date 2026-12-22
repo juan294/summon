@@ -24,7 +24,7 @@ import { buildSessionCreateRequest } from "./layout.js";
 import { adoptDeps, adoptOrphansForLaunch, awaitDiedLauncher, awaitInterruptedLaunch, awaitOrphanedCreate, createWorkspace, findsRunning, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace, showWorkspace } from "./launch.js";
 import { endPreviousLaunch, predecessorFiles, layoutRootMismatch, relaunchPreview, relaunchRestored, unconfirmedRestarts } from "./relaunch.js";
 import type { RelaunchTarget } from "./relaunch.js";
-import type { CreateContext, LaunchOutcome, SwitchDecision } from "./launch.js";
+import type { CreateContext, LaunchOutcome, SwitchDecision, SwitchDeps } from "./launch.js";
 import { sessionListings } from "./status.js";
 import type { SessionListings } from "./status.js";
 import { closeLauncherTabAfterRexLaunch, startLauncherTabWatch } from "./launcher-tab.js";
@@ -263,6 +263,25 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     };
   }
 
+  /** O2 of the v2.3.11 charter on d46d0a8: the wait for restored shells that still start says so, once where nothing animates. */
+  let shellWaitSaid = false;
+  function sayShellWait(project: string, line: TransientLine, dryRun = false): void {
+    if (shellWaitSaid) return;
+    shellWaitSaid = true;
+    if (dryRun) note(`waiting for the restored shells of ${project} to start`);
+    else showWait(line, `Summoning ${project}… waiting for its restored shells to start`);
+  }
+
+  function decideExisting(project: string, options: Omit<SwitchDeps, "cliFor" | "callerSession" | "onShellWait">): LaunchDecision {
+    const line = transientLine();
+    try {
+      return settle(maybeSwitchToExisting(project, newWindow, { ...options, cliFor: serverCli, callerSession: deps.callerSession, onShellWait: () => sayShellWait(project, line, options.dryRun === true) }));
+    } finally {
+      line.clear();
+      shellWaitSaid &&= isStaticLaunchSpinner() || options.dryRun === true;
+    }
+  }
+
   /**
    * D6 (R3, R7): restart the pane commands in the restored session the decision under the launch lock found, then show
    * it as a switch does. The launcher publishes the record with the new launch id; `exclusiveLaunch` then ends the
@@ -274,7 +293,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     for (const message of ctx.paneBackgroundWarnings ?? []) warn(message);
     const progress = transientLine();
     progress.show(`Summoning ${project}… restarting its restored Rex session`);
-    const result = await relaunchRestored(cli, target, requestInput(layout, ctx, ctx.resolveStarship()), panes, deps.receiptWait).finally(() => progress.clear());
+    const result = await relaunchRestored(cli, target, requestInput(layout, ctx, ctx.resolveStarship()), panes, deps.receiptWait, () => sayShellWait(project, progress)).finally(() => progress.clear());
     for (const id of result.removed) note(removedRestartNotice(id), { routine: true });
     for (const line of result.notices) note(line);
     const shown = showWorkspace(cli, { ...target.record, rex: result.identity }, [], deps.callerSession);
@@ -399,7 +418,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
         if (adoption.refusal) return { kind: "refused", reason: adoption.refusal };
         // What the read finds about a launch that the real run waits for is not what that run will find.
         for (const text of adoption.notices) if (!waitedFor.some((id) => text.includes(id))) realRunReports(text);
-        return lockDecision(project, settle(maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings, dryRun: true, record: adoption.record })), true);
+        return lockDecision(project, decideExisting(project, { targetDir, listings, dryRun: true, record: adoption.record }), true);
       }
       startLauncherTabWatch(context);
       const waitLine = transientLine();
@@ -432,7 +451,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
       if (adopted.refusal) return { kind: "refused", reason: adopted.refusal };
       for (const notice of adopted.notices) note(notice.text, { routine: notice.routine === true });
       decidedOn = readStatusRecord(project)?.launchId ?? null;
-      return lockDecision(project, settle(maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings })), false);
+      return lockDecision(project, decideExisting(project, { targetDir, listings }), false);
     },
 
     /**
@@ -446,7 +465,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
         if (died.kind === "refused") return died;
         // D6: a relaunch is always decided again here: the panes' programs may have changed during the prompts.
         if (decidedOn === undefined || relaunch || (readStatusRecord(project)?.launchId ?? null) !== decidedOn) {
-          const decision = settle(maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession }));
+          const decision = decideExisting(project, { targetDir });
           if (decision.kind !== "proceed") return decision;
         }
         const restarted = relaunch;
