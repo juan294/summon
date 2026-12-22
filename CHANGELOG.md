@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.11] - 2026-12-22
+
 This release fixes everything that the audits of 2.3.0 to 2.3.10 noted and left open, including observations that were not listed as known issues.
 
 ### Fixed
@@ -1331,7 +1333,8 @@ Found by the release charters on this candidate. None loses data or blocks norma
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.10...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.3.11...develop
+[2.3.11]: https://github.com/juan294/summon/compare/v2.3.10...v2.3.11
 [2.3.10]: https://github.com/juan294/summon/compare/v2.3.9...v2.3.10
 [2.3.9]: https://github.com/juan294/summon/compare/v2.3.8...v2.3.9
 [2.3.8]: https://github.com/juan294/summon/compare/v2.3.7...v2.3.8
