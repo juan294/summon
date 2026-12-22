@@ -361,6 +361,7 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
     // F2 of the v2.3.11 charter on d3bc8df: Rex can have stopped meanwhile, and then no prompt is to blame.
     const viewed = viewSession(cli, identity.sessionId);
     if (!viewed.ok) throw new SummonError(`could not finish the restart of [${project}] in its restored Rex session: ${viewed.reason}. Its root pane did not run the restart line. Run summon ${project} again.`);
+    if (!viewBlockIds(viewed.view).has(root.restored.block.blockId)) throw new SummonError(`the root pane of [${project}] was closed before it ran the restart line. Run summon ${project} --new-window.`);
     throw new SummonError(`the root pane of [${project}] did not run the restart line within ${receiptWait.timeoutMs / 1000} s; it may be at a continuation prompt (for example after an unclosed quote). Press Ctrl+C in that pane, then run summon ${project} again.`);
   }
   restarted.add(root.pane.name);

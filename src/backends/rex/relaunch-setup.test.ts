@@ -400,6 +400,10 @@ describe("D6 relaunch: the panes it types into and records", () => {
     rmSync(launchArtifactPaths("chapa", ID).pane("editor").file);
     await expect(relaunchRestored(fakeCli({}, {}, true, () => undefined), all(), layout, ["editor", "side"], { clock: { now: () => Date.now(), sleep: async () => {} }, intervalMs: 1, timeoutMs: 5 }))
       .rejects.toThrow("server stopped. Its root pane did not run the restart line. Run summon chapa again.");
+    // G1 of the charter on 342c36b: the root pane itself was closed before it ran its line.
+    const brief = { clock: { now: () => Date.now(), sleep: async () => {} }, intervalMs: 1, timeoutMs: 5 };
+    await expect(relaunchRestored(fakeCli({}, {}, true, () => [2]), all(), layout, ["editor", "side"], brief)).rejects.toThrow("the root pane of [chapa] was closed before it ran the restart line. Run summon chapa --new-window.");
+    await expect(relaunchRestored(fakeCli({}, {}, true), all(), layout, ["editor", "side"], brief)).rejects.toThrow("Press Ctrl+C in that pane");
     // F3: Rex ran the line of the side pane and answered too late.
     const receipt = launchArtifactPaths("chapa", ID).pane("side").file;
     const slow = fakeCli({}, { [block(2)]: { ok: false, reason: "rex did not answer in time", outcome: "unknown" } });
