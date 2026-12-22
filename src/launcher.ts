@@ -6,7 +6,7 @@ import type { LayoutOptions } from "./layout.js";
 import { listProjects } from "./config.js";
 import { COMMAND_CONFIG_KEYS, readTrustedSummonFile, resolveConfig } from "./config-resolve.js";
 import type { CLIOverrides, CommandConfigKey, ResolvedConfig } from "./config-resolve.js";
-import { publishStatus, readStatusRecord } from "./status-record.js";
+import { launchFilesUnreachable, publishFailureReason, publishStatus, readStatusRecord, statusObstacle } from "./status-record.js";
 import type { WorkspaceStatus } from "./status-record.js";
 import { newLaunchId } from "./launch-identity.js";
 import { resolveBackendForLaunch } from "./backend.js";
@@ -27,6 +27,7 @@ import { PROJECT_NAME_RE, sanitizeProjectName } from "./validation.js";
 import { canonicalDirectory, registeredProjectName } from "./project-directory.js";
 import { isStarshipInstalled, ensurePresetConfig } from "./starship.js";
 import { SummonError } from "./trust.js";
+import { ProjectBlockedError } from "./errors.js";
 import { escapeControlChars } from "./ui/sanitize.js";
 // command-spec is a pure utility module with no imports from this file.
 // Dependency direction: launcher -> command-spec (one-way, no circular risk).
@@ -227,24 +228,33 @@ export type LaunchOutcome = "launched" | "restarted" | "switched" | "unshown" | 
 
 /** Launch once. Named sessions use this entry point and skip projects that require trust. */
 export async function launch(targetDir: string, cliOverrides?: CLIOverrides, options: { projectName?: string } = {}): Promise<LaunchOutcome> {
-  const attempt = prepareLaunch(targetDir, cliOverrides, options);
+  const attempt = prepareLaunch(targetDir, cliOverrides, { ...options, skippable: true });
   return attempt();
 }
 
-/** Resolve terminal and project once. Each attempt rechecks the lock and reads the current .summon bytes. */
-export function prepareLaunch(targetDir: string, cliOverrides?: CLIOverrides, options: { projectName?: string } = {}): () => Promise<LaunchOutcome> {
+/**
+ * Resolve terminal and project once. Each attempt rechecks the lock and reads the current .summon bytes. `skippable`: a
+ * project whose own state files block it throws `ProjectBlockedError` instead of ending the process.
+ */
+export function prepareLaunch(targetDir: string, cliOverrides?: CLIOverrides, options: { projectName?: string; skippable?: boolean } = {}): () => Promise<LaunchOutcome> {
   if (!existsSync(targetDir)) throw new Error(`Directory not found: ${targetDir}`);
   const launchContext = resolveLaunchBackend(cliOverrides?.dryRun);
   for (const notice of launchContext.notices) err(notice);
   const projectName = resolveProjectName(targetDir, options.projectName);
-  return () => launchWorkspace(targetDir, projectName, launchContext, cliOverrides);
+  return () => launchWorkspace(targetDir, projectName, launchContext, cliOverrides, options.skippable === true);
 }
 
-async function launchWorkspace(targetDir: string, projectName: string, launchContext: LaunchContext, cliOverrides?: CLIOverrides): Promise<LaunchOutcome> {
+async function launchWorkspace(targetDir: string, projectName: string, launchContext: LaunchContext, cliOverrides: CLIOverrides | undefined, skippable: boolean): Promise<LaunchOutcome> {
   const dryRun = cliOverrides?.dryRun === true;
   const backend: TerminalBackend = await createTerminalBackend(launchContext, { newWindow: cliOverrides?.["new-window"] === "true" });
+  const unsaved = statusObstacle(projectName, { dryRun, launchFiles: backend.id === "rex" });
   const refusal = backend.preflight?.(projectName, { dryRun });
-  if (refusal) refuseLaunch(refusal.reason, dryRun);
+  const obstacle = unsaved ?? refusal?.reason;
+  const blocked = (reason: string): never => {
+    if (skippable) throw new ProjectBlockedError(escapeControlChars(reason));
+    return refuseLaunch(escapeControlChars(reason), dryRun);
+  };
+  if (obstacle !== undefined && ((refusal && !refusal.unlessRunning) || !backend.findsRunning?.(projectName, targetDir))) blocked(obstacle);
 
   // Trust gate before any .summon value is used: one read, hashed and parsed from the same bytes.
   // SummonError is rethrown so callers (e.g. `session --all`) can choose to skip
@@ -260,6 +270,11 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
   // refusal exits 2, and only a launch goes on to the editor check.
   const before: LaunchDecision = backend.beforeLaunch?.(projectName, targetDir, { dryRun }) ?? { kind: "proceed" };
   if (before.kind === "refused") refuseLaunch(before.reason, dryRun);
+  if (obstacle !== undefined) {
+    // The workspace ended since it was found running: this would be a launch after all.
+    if (before.kind === "proceed") blocked(obstacle);
+    note(escapeControlChars(launchFilesUnreachable(projectName) ?? obstacle));
+  }
   if (dryRun) {
     if (before.kind !== "proceed") {
       printDryRunSwitch(projectName, targetDir, backend, before);
@@ -419,10 +434,11 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
     // A user-initiated launch always publishes (expectation "replace", plan P12); a failed write
     // discards only the record observed under the publication's own lock.
     const published = verifyOwnership ? publishStatus(status, verifyOwnership) : publishStatus(status);
+    const why = published === "published" ? "" : ` (${escapeControlChars(publishFailureReason())})`;
     if (published === "discarded") {
-      warn("workspace launched, but status could not be saved; exact targeting is unavailable. Check config directory permissions and run summon doctor.");
+      warn(`workspace launched, but status could not be saved${why}; exact targeting is unavailable. Run summon doctor.`);
     } else if (published === "unsaved") {
-      warn("workspace launched, but status could not be saved or invalidated. Previous metadata may remain and target an older workspace; select manually in Ghostty, repair config directory permissions and run summon doctor before using exact commands.");
+      warn(`workspace launched, but status could not be saved or invalidated${why}. Previous metadata may remain and target an older workspace; select the workspace manually in ${launched.backend === "rex" ? "Rex" : "Ghostty"} and run summon doctor before using exact commands.`);
     }
   };
 

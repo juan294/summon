@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 const TEST_STATUS_DIR = join(tmpdir(), `summon-clean-test-${process.pid}`);
 const TEST_SNAPSHOTS_DIR = join(tmpdir(), `summon-clean-snapshots-${process.pid}`);
-vi.mock("../paths.js", () => ({ STATUS_DIR: TEST_STATUS_DIR, CONFIG_DIR: join(tmpdir(), `summon-clean-config-${process.pid}`), SNAPSHOTS_DIR: TEST_SNAPSHOTS_DIR }));
+vi.mock("../paths.js", () => ({ STATUS_DIR: TEST_STATUS_DIR, CONFIG_DIR: join(tmpdir(), `summon-clean-config-${process.pid}`), SNAPSHOTS_DIR: TEST_SNAPSHOTS_DIR, LAYOUTS_DIR: join(tmpdir(), `summon-clean-config-${process.pid}`, "layouts") }));
 
 // The stranded-token tests make one unlink fail with the BSD user-immutable flag. Linux has no
 // `chflags` (its `chattr +i` needs root), so those tests run only where the command exists.
@@ -345,7 +345,7 @@ describe("summon clean <project> (plan P17)", () => {
     server(sessions);
     let views = 0;
     const base = rex.answers["session-view"]!;
-    rex.answers["session-view"] = (argv, s, input) => { views += 1; if (views === 2) sessions[SESSION] = ["block:0000aaaa-0000-0000-0000-000000000077"]; return base(argv, s, input); };
+    rex.answers["session-view"] = (argv, s, input) => { views += 1; if (views === 3) sessions[SESSION] = ["block:0000aaaa-0000-0000-0000-000000000077"]; return base(argv, s, input); };
     await expect(handleCleanCommand(context(["chapa"]))).rejects.toThrow("exit:2");
     expect(stderr()).toContain("1 unrecorded block");
     expect(rex.calls.some((c) => c.op === "kill")).toBe(false);
@@ -357,7 +357,7 @@ describe("summon clean <project> (plan P17)", () => {
     server(sessions);
     let views = 0;
     const base = rex.answers["session-view"]!;
-    rex.answers["session-view"] = (argv, s, input) => { views += 1; if (views === 2) sessions[SESSION] = []; return base(argv, s, input); };
+    rex.answers["session-view"] = (argv, s, input) => { views += 1; if (views === 3) sessions[SESSION] = []; return base(argv, s, input); };
     await expect(handleCleanCommand(context(["chapa"]))).rejects.toThrow("exit:2");
     expect(stderr()).toContain("[chapa] was not empty when checked (no live panes); run summon clean chapa again.");
     expect(stderr()).not.toContain("live panes ()");
@@ -373,7 +373,7 @@ describe("summon clean <project> (plan P17)", () => {
     await handleCleanCommand(context(["chapa"]));
     const kill = rex.calls.find((c) => c.op === "kill")!;
     expect(kill).toEqual({ server: SERVER, op: "kill", argv: ["kill", SESSION] });
-    expect(viewCalls()).toBe(2); // the state probe and the recheck immediately before the destroy
+    expect(viewCalls()).toBe(3); // the state probe (two views that agree) and the recheck immediately before the destroy
     expect(stdout()).toContain(`Closed empty Rex session [chapa] (${SESSION}). Rex has no conditional destroy: anything added to it after the check was closed with it.`);
     expect(readStatusRecord("chapa")!.endedAt).toBeDefined();
     const p = paths();
@@ -442,12 +442,13 @@ describe("summon clean <project> (plan P17)", () => {
 describe("summon clean --orphans <project>", () => {
   it("prints the rm command for an unconfirmed or unreadable launch and never deletes it", async () => {
     writeStatus(record());
-    writeLaunchManifest(manifest(GEN2));
+    const startedAt = new Date().toISOString(); // recent: its root pane may still write its file
+    writeLaunchManifest(manifest(GEN2, { startedAt }));
     writeLaunchManifest(manifest(GEN3, { startedAt: "2026-10-29T08:30:00.000Z" }));
     writePane(GEN3, SESSION2, "half");
     server({ [SESSION]: [BLOCK] });
     await handleCleanCommand(context(["chapa"], { orphans: true }));
-    expect(stdout()).toContain(`launch ${GEN2} of [chapa] (started 2026-10-29T08:00:00.000Z, server ${SERVER}): never confirmed its session; left in place as evidence.`);
+    expect(stdout()).toContain(`launch ${GEN2} of [chapa] (started ${startedAt}, server ${SERVER}): never confirmed its session; left in place as evidence.`);
     expect(stdout()).toContain(`launch ${GEN3} of [chapa] (started 2026-10-29T08:30:00.000Z, server ${SERVER}): has an unreadable pane file; left in place as evidence.`);
     expect(stdout()).toContain(`Remove it with:\n  rm -f '${paths(GEN2).manifest}'`);
     expect(existsSync(paths(GEN2).manifest)).toBe(true);
@@ -501,7 +502,7 @@ describe("summon clean --orphans <project>", () => {
     expect(stdout()).toContain(`Rex session ${SESSION3} still has 1 block; close it yourself with: rex -S '${SERVER}' kill ${SESSION3}`);
     expect(stdout()).toContain(`launch ${GEN2} of [chapa] (started 2026-10-29T08:00:00.000Z, server ${SERVER}): never confirmed its session; left in place as evidence.`);
     expect(stderr()).not.toContain("extra Rex session");
-    expect(stderr()).not.toContain("never confirmed its session; summon clean --orphans names it");
+    expect(stderr()).not.toContain("never confirmed its session; summon clean chapa --orphans names it");
   });
 
   it("still reports pane files that do not belong to the launch's session, which the review does not check (F12)", async () => {
@@ -513,6 +514,22 @@ describe("summon clean --orphans <project>", () => {
     server({ [SESSION]: [BLOCK], [SESSION3]: [BLOCK] });
     await handleCleanCommand(context(["chapa"], { orphans: true }));
     expect(stderr()).toContain(`earlier launch ${GEN3} of chapa has pane files that do not belong to its session (shell)`);
+  });
+
+  // Charter rex-launch-files of v2.3.5: this review said "Run summon status", and status said "summon clean chapa --orphans names it".
+  it("gives the command for a restart that adoption refuses for its foreign pane files", async () => {
+    writeStatus(record());
+    mkdirSync(launchArtifactPaths("chapa", GEN).dir, { recursive: true });
+    writePane(GEN, SESSION); // the receipt of the recorded launch, without its markers: restored
+    writeLaunchManifest(manifest(GEN3, { panes: ["editor", "shell"], paneOrder: ["editor", "shell"], blockLabels: { editor: "editor", shell: "shell" }, restarts: SESSION }));
+    writePane(GEN3, SESSION);
+    writeFileSync(launchArtifactPaths("chapa", GEN3).pane("shell").file, `${SESSION2}\nblock:0000aaaa-0000-0000-0000-000000000032\n`);
+    server({ [SESSION]: [BLOCK] });
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stdout()).toContain("has pane files that do not belong to its session (shell), so its restart cannot be adopted; left in place as evidence.");
+    expect(stdout()).toMatch(/Remove it with:\n {2}rm -f '/);
+    expect(stdout()).toContain(`'${paths(GEN3).manifest}'`);
+    expect(stdout()).not.toContain("Run summon status");
   });
 
   it("removes the files of a gone orphan, reports an unreachable manifest server, and never touches the current launch", async () => {
@@ -547,7 +564,7 @@ describe("summon clean --orphans <project>", () => {
       chmodSync(paths().dir, 0o700);
     }
     // With one pane and a read-only directory the first unlink that can fail is the manifest's (the token comes after it).
-    expect(stdout()).toMatch(new RegExp(`its Rex session is gone; a file could not be removed \\(.*${GEN2}\\.json: .*\\); the manifest is kept, run summon clean --orphans again\\.`));
+    expect(stdout()).toMatch(new RegExp(`its Rex session is gone; a file could not be removed \\(.*${GEN2}\\.json: .*\\); the manifest is kept, run summon clean chapa --orphans again\\.`));
     expect(stdout()).not.toContain("files removed.");
     expect(existsSync(paths(GEN2).manifest)).toBe(true);
     expect(existsSync(paths(GEN2).pane("editor").file)).toBe(true);

@@ -132,7 +132,7 @@ describe("stopped reader with the real snapshot writer and a real repository", (
 
   it.each(["single", "batch"])("preserves the launch after a snapshot write failure and retries on the next %s read", { timeout: 15_000 }, (mode) => {
     seed(["editor"], [["editor", EDITOR]]);
-    const read = mode === "batch" ? () => readBatch(SESSION, 1) : () => readStatus(PROJECT, { reconcile: true })!;
+    const read = mode === "batch" ? () => readBatch(SESSION, 2) : () => readStatus(PROJECT, { reconcile: true })!;
     if (mode === "batch") seedControls();
     else server([], []);
     const before = configTree(STATUS_DIR);
@@ -257,7 +257,7 @@ describe("reconciliation after a batched Rex read", () => {
     statusTestHooks.beforeWrite = () => { steps.push({ snapshot: readSnapshot(PROJECT), files: files() }); };
     let row;
     try {
-      row = readBatch(SESSION, 1);
+      row = readBatch(SESSION, 2);
     } finally {
       delete statusTestHooks.beforeLock;
       delete statusTestHooks.beforeWrite;
@@ -285,7 +285,7 @@ describe("reconciliation after a batched Rex read", () => {
     statusTestHooks.beforeWrite = () => { throw new Error("disk full"); };
     let first;
     try {
-      first = readBatch(SESSION, 1);
+      first = readBatch(SESSION, 2);
     } finally {
       delete statusTestHooks.beforeWrite;
     }
@@ -298,7 +298,7 @@ describe("reconciliation after a batched Rex read", () => {
     const tracked = join(repoDir, "tracked.txt");
     try {
       writeFileSync(tracked, "changed between reads\n");
-      const retry = readBatch(SESSION, 1);
+      const retry = readBatch(SESSION, 2);
       const fresh = readSnapshot(PROJECT)!;
       expect(fresh.git.dirty).toHaveLength(1);
       expect(retry.notices).toEqual([`workspace ended outside Summon; snapshot saved ${fresh.timestamp}`]);
@@ -331,7 +331,7 @@ describe("reconciliation after a batched Rex read", () => {
     };
     let first;
     try {
-      first = readBatch(original.rex.sessionId, 2);
+      first = readBatch(original.rex.sessionId, 4);
     } finally {
       delete statusTestHooks.beforeLock;
     }
@@ -404,6 +404,42 @@ describe("late adoption of a launch with a background pane through a status read
     const view = { session_id: SESSION, label: ORPHAN, revision: 1, windows: [{ window_id: WINDOW, label: `[${ORPHAN}]`, layers: [{ layer_id: TILED, kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks }] }] };
     writeFileSync(fixture, JSON.stringify({ sessions: [{ session_id: SESSION, label: ORPHAN }], view, layers: true }));
   }
+
+  it("a record lock that cannot be taken ends neither the read nor the other rows, and is named", () => {
+    lostLaunch();
+    const lock = join(orphanPaths.dir, "..", `${ORPHAN}.json.lock`);
+    writeFileSync(lock, "");
+    const row = readProjectStatus(ORPHAN);
+    expect(row).toMatchObject({ project: ORPHAN, state: "unknown", notices: [expect.stringContaining("is not a directory, so it cannot serve as a lock.")] });
+    rmSync(lock);
+    expect(readProjectStatus(ORPHAN)).toMatchObject({ state: "active" });
+  });
+
+  it("a read that writes nothing gives the state a reconciling read leaves when every launch would be removed", () => {
+    lostLaunch();
+    writeFileSync(fixture, JSON.stringify({ sessions: [{ session_id: "session:01a00000-0000-7000-8000-00000000ffff", label: "other" }] }));
+    rmSync(orphanPaths.pane("editor").file);
+    const before = configTree();
+    expect(readProjectStatus(ORPHAN, READ_ONLY)).toMatchObject({ project: ORPHAN, state: "stopped" });
+    expect(configTree()).toEqual(before);
+    expect(readProjectStatus(ORPHAN)).toMatchObject({ state: "stopped", notices: [expect.stringContaining("it ended before it had a Rex session")] });
+    expect(readProjectStatus(ORPHAN)).toBeNull();
+  });
+
+  it("a read lists only the launches it left, and tells a command that prints no notices what it removed", () => {
+    lostLaunch();
+    writeFileSync(fixture, JSON.stringify({ sessions: [{ session_id: "session:01a00000-0000-7000-8000-00000000ffff", label: "other" }] }));
+    rmSync(orphanPaths.pane("editor").file);
+    const FRESH = "9f9f9f9f-9f9f-4f9f-8f9f-9f9f9f9f9f9f";
+    writeLaunchManifest({ version: 1, launchId: FRESH, project: ORPHAN, directory: repoDir, layout: "custom", panes: ["editor"], paneOrder: ["editor"], blockLabels: { editor: "editor" }, backend: "rex", server: SERVER, startedAt: new Date().toISOString() });
+    const forecast: string[] = [];
+    expect(readProjectStatus(ORPHAN, { ...READ_ONLY, onChange: (text) => forecast.push(text) })).toMatchObject({ launchId: FRESH, state: "unknown" });
+    const changes: string[] = [];
+    const rows = readAllStatuses({ onChange: (text) => changes.push(text) }).filter((row) => row.project === ORPHAN);
+    expect(rows.map((row) => row.launchId)).toEqual([FRESH]);
+    expect(changes).toEqual([`removed the files of earlier launch ${GEN} (it ended before it had a Rex session)`]);
+    expect(forecast).toEqual(changes);
+  });
 
   it("a reconciling read adopts the launch and minimizes its background pane; a non-reconciling read adopts it in memory only and sends nothing", { timeout: 15_000 }, () => {
     lostLaunch();

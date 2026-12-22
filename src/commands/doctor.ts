@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { probeGhostty, type GhosttyConfigKey } from "../backends/ghostty/probe.js";
 import { homedir } from "node:os";
-import { listConfig } from "../config.js";
+import { configProblems, listConfig } from "../config.js";
 import {
   probeAccessibility,
   resolveCommand,
@@ -10,6 +10,7 @@ import {
   ACCESSIBILITY_REQUIRED_MSG,
   ACCESSIBILITY_SETTINGS_PATH,
   ACCESSIBILITY_ENABLE_HINT,
+  assertDirectoryPlace,
   getErrorMessage,
 } from "../utils.js";
 import { commandExecutable } from "../command-spec.js";
@@ -19,7 +20,7 @@ import { CONFIG_DIR, STATUS_DIR, TRUST_FILE } from "../paths.js";
 import { trustedProjectCount } from "../trust.js";
 import { describeLock, inspectLock, lockPermissionFix, recoverStaleLock, type LockState } from "../file-lock.js";
 import { GHOSTTY_ONLY_CONFIG_KEYS, resolveBackendForLaunch } from "../backend.js";
-import { lockStaleBound } from "../status-record.js";
+import { lockStaleBound, statusProblems } from "../status-record.js";
 import { discoverRex, printRexChecks } from "../backends/rex/doctor.js";
 import { escapeControlChars } from "../ui/sanitize.js";
 import { detectAllPorts, heldLine, liveNoteLines } from "../ports.js";
@@ -61,8 +62,16 @@ export function livePortsCheck(report: PortsReport): LivePortsCheck {
   if (report.readWorkspaces === 0) return { counted: false, issues: 0, lines: notes };
   if (report.held.length > 0) return { counted: true, issues: report.held.length, lines: [...report.held.map((held) => ({ level: "FAIL" as const, text: heldLine(held) })), ...notes] };
   const read = `${report.live.length} live port${report.live.length === 1 ? "" : "s"} read`;
-  return { counted: true, issues: 0, lines: [{ level: "PASS", text: `No running workspace holds a port another project claims (${read})` }, ...notes] };
+  // With a note, a workspace or a pane was not read: the line speaks only for the ports that were.
+  const holder = notes.length > 0 ? "None of the live ports that could be read is one another project claims" : "No running workspace holds a port another project claims";
+  return { counted: true, issues: 0, lines: [{ level: "PASS", text: `${holder} (${read})` }, ...notes] };
 }
+
+/** The locks Summon takes, per directory: config, projects and the trust database; a status record and a Rex launch. Another name is not Summon's. */
+const LOCK_PLACES: ReadonlyArray<readonly [string, RegExp]> = [
+  [CONFIG_DIR, /^(?:config|projects|trust\.json)\.lock$/],
+  [STATUS_DIR, /.\.(?:json|launch)\.lock$/],
+];
 
 export async function handleDoctorCommand({
   values,
@@ -89,7 +98,17 @@ export async function handleDoctorCommand({
 
   // Read once: listConfig warns about unknown keys on every read. The first read stays where it was (Rex section or command checks).
   let configRead: Map<string, string> | undefined;
-  const userConfig = (): Map<string, string> => (configRead ??= listConfig());
+  const userConfig = (): Map<string, string> => {
+    if (configRead) return configRead;
+    try {
+      return (configRead = listConfig());
+    } catch (error) {
+      // The rest of the report does not need it: the checks of locks and ports still run.
+      record(false);
+      console.log(`  ${FAIL}  Could not read the configuration: ${escapeControlChars(getErrorMessage(error))}`);
+      return (configRead = new Map());
+    }
+  };
 
   let allGood = true;
   const record = (ok: boolean): void => {
@@ -358,18 +377,22 @@ export async function handleDoctorCommand({
   console.log();
   console.log("Checking lock files...\n");
   let lockFindings = 0;
-  const lockDirs = [CONFIG_DIR, STATUS_DIR].flatMap((dir) => {
+  let statusDirNamed = false;
+  const lockDirs = LOCK_PLACES.flatMap(([dir, isLock]) => {
     try {
-      return readdirSync(dir, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory() && entry.name.endsWith(".lock"))
-        .map((entry) => join(dir, entry.name));
+      assertDirectoryPlace(dir, dir === STATUS_DIR ? "its status records" : "its files");
+      // Whatever has the name of a lock Summon takes blocks the writes that need it, also when it is no directory.
+      return readdirSync(dir).filter((name) => isLock.test(name)).map((name) => join(dir, name));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         lockFindings++;
+        statusDirNamed ||= dir === STATUS_DIR;
         record(false);
-        console.log(`  ${FAIL}  Could not inspect lock directory ${escapeControlChars(dir)}: ${escapeControlChars(getErrorMessage(error))}`);
         // A config or status directory holds every record: its fix never says to remove it.
-        if (lockPermissionFix((error as NodeJS.ErrnoException).code)) console.log("    Fix its permissions, then retry.");
+        const { code } = error as NodeJS.ErrnoException;
+        const denied = lockPermissionFix(code) !== undefined;
+        console.log(`  ${FAIL}  Could not inspect lock directory ${escapeControlChars(dir)}: ${denied ? `permission denied (${code})` : escapeControlChars(getErrorMessage(error))}`);
+        if (denied) console.log("    Fix its permissions, then retry.");
       }
       return [];
     }
@@ -411,6 +434,22 @@ export async function handleDoctorCommand({
   if (lockFindings === 0) {
     record(true);
     console.log(`  ${PASS}  No stale lock files`);
+  }
+
+  // What makes writes of the configuration fail, and every launch of a project refuse because its status could not be saved.
+  const problems = [...configProblems(), ...(statusDirNamed ? [] : statusProblems(detection.ok && detection.backend === "rex"))];
+  // Without a problem of its own, the section would be empty when the lock check already named the status directory.
+  if (problems.length > 0 || !statusDirNamed) {
+    console.log();
+    console.log("Checking state files...\n");
+  }
+  for (const problem of problems) {
+    record(false);
+    console.log(`  ${FAIL}  ${escapeControlChars(problem)}`);
+  }
+  if (problems.length === 0 && !statusDirNamed) {
+    record(true);
+    console.log(`  ${PASS}  State files can be written`);
   }
 
   console.log();

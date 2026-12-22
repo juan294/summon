@@ -78,6 +78,13 @@ describe("a status read never opens a state file that is not a regular file", ()
     expect(await withPipeAt(paths().active, () => readProjectStatus("demo"))).toMatchObject({ project: "demo", state: "stopped" });
     rmSync(paths().active);
     expect(await withPipeAt(paths().active, () => launchRestored("demo", ID, "editor"))).toBe(false);
+    // A marker in place that is no file says nothing about a stop: a running workspace read as restored.
+    writeFileSync(paths().pane("editor").file, "session\nblock\n");
+    rmSync(paths().active);
+    rmSync(paths().pid);
+    expect(launchRestored("demo", ID, "editor")).toBe(true);
+    opened.length = 0;
+    expect(await withPipeAt(paths().pid, () => launchRestored("demo", ID, "editor"))).toBe(false);
   });
 
   it("the `.pid` file as a named pipe: the launch is not alive", async () => {
@@ -134,7 +141,7 @@ describe("a named pipe in the config directory", () => {
       vi.spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => { warnings.push(String(chunk)); return true; });
       return isTrusted(project);
     })).toBe(false);
-    expect(warnings).toEqual([`summon: warning: could not read trust database at ${file}: ${file} is not a regular file\n`]);
+    expect(warnings).toEqual([`summon: warning: could not read trust database at ${file}: ${file} is not a regular file. No project is trusted until it is repaired; trusting a project now replaces it.\n`]);
   });
 
   it("a snapshot reads as absent", async () => {
@@ -161,7 +168,7 @@ describe("readRegularFile", () => {
   it("refuses a directory, a symlink to a device and a file over the cap without opening them", () => {
     writeFileSync(file(), "x".repeat(65));
     symlinkSync("/dev/zero", `${file()}.dev`);
-    expect(() => readRegularFile(statusDir())).toThrow("not a regular file");
+    expect(() => readRegularFile(statusDir())).toThrow("is a directory, not a file. Move it away, then retry.");
     expect(() => readRegularFile(`${file()}.dev`)).toThrow("not a regular file");
     expect(() => readRegularFile(file(), 64)).toThrow("larger than 64 bytes");
     expect(readRegularFile(file(), 65)).toBe("x".repeat(65));

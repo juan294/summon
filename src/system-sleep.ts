@@ -77,7 +77,7 @@ export function totalSleepMs(read: () => string = readKernelTotalSleep): number 
   }
 }
 
-const SLEEP_STAMP_RE = /^slept-ms=(\d+)\n?$/;
+const SLEEP_STAMP_RE = /^slept-ms=(0|[1-9]\d*)\n?$/;
 
 /** The content of a launch lock token: its owner's total sleep when it took or renewed the lock; empty when unknown. */
 export function sleepStamp(total: number | undefined): string {

@@ -6,6 +6,7 @@
  * refresh, end of a launch) live in backends/rex/reconcile.ts. The record layer is status-record.ts, imported directly.
  */
 import { existsSync, readdirSync } from "node:fs";
+import type { Dirent } from "node:fs";
 import { STATUS_DIR } from "./paths.js";
 import { gitOutput, isDebug } from "./utils.js";
 import { listLaunchManifests, matchesLaunchProject } from "./launch-identity.js";
@@ -14,7 +15,7 @@ import type { BackendId } from "./backend-detect.js";
 import type { ProgramStatus } from "./backends/rex/status.js";
 import type { RecordReader, StatusCandidate, StatusRead } from "./backends/port.js";
 import { recordReaderFor } from "./backends/read.js";
-import { readBatchRecord, readRecordFile, readStatusRecord, recordUnreadable, registryLookup, unknownRow } from "./status-record.js";
+import { assertStatusDir, readBatchRecord, readRecordFile, readStatusRecord, recordUnreadable, registryLookup, unknownRow } from "./status-record.js";
 import type { RecordFile, UnknownCause, WorkspaceState, WorkspaceStatus } from "./status-record.js";
 
 // The monitor passes the `rex` binary its parent resolved to its child read (PE-H1); the memo is the Rex reader's.
@@ -58,6 +59,11 @@ export interface ReadOptions {
    * shows the record late adoption would publish, held in memory (R2 K1).
    */
   reconcile?: boolean;
+  /**
+   * Told of each change the read made (a launch adopted, ended or removed), for a command that prints no row notices;
+   * a read that writes nothing tells what a reconciling one would change. `routine`: nothing the user must read (D1).
+   */
+  onChange?: (text: string, options?: { routine?: boolean }) => void;
 }
 
 /** One read: its options, each backend's per-read state, and dispatch of every record to its own backend. */
@@ -67,6 +73,7 @@ function newStatusRead(options: ReadOptions): StatusRead {
     options: {
       ...(options.programStatus ? { programStatus: true } : {}),
       ...(options.reconcile !== false ? { reconcile: true } : {}),
+      ...(options.onChange ? { onChange: options.onChange } : {}),
     },
     scratch<T>(id: BackendId, create: () => T): T {
       if (!scratch.has(id)) scratch.set(id, create());
@@ -157,20 +164,31 @@ function unverifiedLaunchRows(projectName: string, read: StatusRead, firstOnly =
   const notices: string[] = [];
   // R2 K1: a read that writes nothing gets the record adoption would publish, in memory; a reconciling read reads it back.
   let preview: WorkspaceStatus | undefined;
+  const removes = new Set<string>();
   for (const backend of new Set(manifests.map((m) => m.backend))) {
     const adoption = recordReaderFor(backend).adoptUnrecorded?.(projectName, read);
     if (!adoption) continue;
     attempted ||= adoption.attempted;
     notices.push(...adoption.notices);
     preview ??= adoption.record;
+    for (const launchId of adoption.removes ?? []) removes.add(launchId);
   }
   const adoptedRecord = preview ?? (attempted ? readStatusRecord(projectName) : null);
   if (adoptedRecord) {
     const adopted = read.resolveRecord(projectName, adoptedRecord, []);
     return [{ ...adopted, ...(notices.length > 0 ? { notices: [...notices, ...(adopted.notices ?? [])] } : {}) }];
   }
+  // Adoption can remove the only launches there were: the row then carries what it did, once, and nothing is unverified.
+  // A read that writes nothing gives the state that a reconciling read would leave.
+  const kept = attempted && read.options.reconcile ? new Set(manifestsOf(projectName).map((manifest) => manifest.launchId)) : undefined;
+  const left = manifests.filter(({ launchId }) => kept ? kept.has(launchId) : !removes.has(launchId));
+  const [removed] = left.length === 0 ? manifestRows(manifests, () => "", notices) : [];
+  if (removed) {
+    const { reason: _reason, cause: _cause, ...row } = removed;
+    return [{ ...row, state: "stopped" }];
+  }
   // A one-project read selects the earliest launch. The full listing displays the newest first.
-  const visible = firstOnly ? manifests.slice(0, 1) : manifests.sort(newestFirst);
+  const visible = firstOnly ? left.slice(0, 1) : left.sort(newestFirst);
   return manifestRows(visible, () => UNVERIFIED_LAUNCH, notices);
 }
 
@@ -188,14 +206,26 @@ export function readProjectStatus(projectName: string, options: ReadOptions = {}
   return rows[0] ?? null;
 }
 
+function listStatusDir(): Dirent[] {
+  try {
+    return readdirSync(STATUS_DIR, { withFileTypes: true });
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code !== "EACCES" && code !== "EPERM") throw error;
+    throw new Error(`the status directory ${STATUS_DIR} cannot be read (${code}). Fix its permissions, then retry.`, { cause: error });
+  }
+}
+
 /** The projects with a record and the projects with a launches directory, from one listing of STATUS_DIR. */
 function scanStatusDir(): { recorded: string[]; launchDirProjects: string[] } {
+  assertStatusDir();
   if (!existsSync(STATUS_DIR)) return { recorded: [], launchDirProjects: [] };
   // BE-M4 #605: filter out .tmp and dotfiles so orphans never appear as phantom entries
-  const entries = readdirSync(STATUS_DIR, { withFileTypes: true });
+  const entries = listStatusDir();
   return {
     recorded: entries
-      .filter((entry) => entry.isFile() && entry.name.endsWith(".json") && !entry.name.startsWith(".") && !entry.name.endsWith(".tmp"))
+      // Whatever has a record's name is listed: what cannot be read is an unreadable record, never no workspace.
+      .filter((entry) => entry.name.endsWith(".json") && !entry.name.startsWith(".") && !entry.name.endsWith(".tmp"))
       .map((entry) => entry.name.slice(0, -".json".length)),
     launchDirProjects: entries
       .filter((entry) => entry.isDirectory() && entry.name.endsWith(".launches"))
@@ -260,7 +290,7 @@ export function readAllStatuses(options: ReadOptions & { batch?: boolean } = {})
   const read = newStatusRead(options);
   const registered = registryLookup();
 
-  const prepared = options.batch && read.options.reconcile && read.options.programStatus && recorded.length > 1 && !isDebug()
+  const prepared = options.batch && read.options.reconcile && recorded.length > 1 && !isDebug()
     ? prepareReads(recorded, read) : undefined;
   const exactNames = new Set<string>();
   const namesByCase = new Map<string, string>();

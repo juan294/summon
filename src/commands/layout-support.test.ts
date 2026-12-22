@@ -16,6 +16,8 @@ vi.mock("../layout.js", () => ({
 
 vi.mock("../config.js", () => ({
   isCustomLayout: (...args: unknown[]) => mockIsCustomLayout(...args),
+  layoutObstacle: () => undefined,
+  readCustomLayout: () => new Map(),
   isValidLayoutName: (...args: unknown[]) => mockIsValidLayoutName(...args),
   listCustomLayouts: (...args: unknown[]) => mockListCustomLayouts(...args),
 }));

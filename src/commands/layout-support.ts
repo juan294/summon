@@ -1,10 +1,13 @@
 import { getPresetNames, isPresetName } from "../layout.js";
 import {
+  layoutObstacle,
+  readCustomLayout,
   isCustomLayout,
   isValidLayoutName,
   listCustomLayouts,
 } from "../config.js";
-import { exitWithUsageHint } from "../utils.js";
+import { exitWithUsageHint, getErrorMessage } from "../utils.js";
+import { escapeControlChars } from "../ui/sanitize.js";
 import { fail, err } from "../ui/output.js";
 import type { LayoutNode } from "../tree.js";
 
@@ -58,6 +61,16 @@ export function validateLayoutNameOrExit(name: string): void {
   }
 }
 
+/** Why a layout that is there cannot be read (a directory, no permission); a launch with it would fail the same way. */
+function unreadableLayout(name: string): string | undefined {
+  try {
+    readCustomLayout(name);
+    return undefined;
+  } catch (error) {
+    return `layout ${name} could not be read: ${escapeControlChars(getErrorMessage(error))}`;
+  }
+}
+
 /**
  * Exit with a usage error unless `value` names a preset or custom layout. `label` names the value in messages (`--layout`
  * for the flag, `layout` for `summon set`); `command` is the subcommand whose help the hint points to (P5).
@@ -66,18 +79,25 @@ export function validateLayoutOrExit(value: string, label: string, command?: str
   if (value === "") {
     exitWithUsageHint(`${label.startsWith("-") ? `Flag '${label}'` : label} needs a layout name.`, command);
   }
+  if (isPresetName(value)) return;
   let customMatch = false;
+  let broken: string | undefined;
   try {
     customMatch = isCustomLayout(value);
+    broken = customMatch ? unreadableLayout(value) : layoutObstacle(value);
   } catch {
     exitWithUsageHint(`${label} is not a valid layout name.`, command);
   }
-  if (!isPresetName(value) && !customMatch) {
-    fail(`${label} must be a valid preset or custom layout name, got "${value}".`);
+  if (broken !== undefined) {
+    fail(broken);
+    process.exit(1);
+  }
+  if (!customMatch) {
+    fail(`${label} must be a valid preset or custom layout name, got "${escapeControlChars(value)}".`);
     err(`Valid presets: ${getPresetNames().join(", ")}`);
     const custom = listCustomLayouts();
     if (custom.length > 0) {
-      err(`Custom layouts: ${custom.join(", ")}`);
+      err(`Custom layouts: ${custom.map(escapeControlChars).join(", ")}`);
     }
     exitWithUsageHint(undefined, command);
   }

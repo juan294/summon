@@ -171,3 +171,6 @@ export interface RexSuccess {
 }
 
 export type RexResult = RexSuccess | RexFailure;
+
+/** The longest pane or window label Rex accepts, in characters (measured on 1.0.1). */
+export const REX_LABEL_MAX = 128;

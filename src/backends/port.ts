@@ -75,6 +75,9 @@ export type BackendLaunchResult =
 
 export interface LaunchRefusal { kind: "refused"; reason: string }
 
+/** `unlessRunning`: it stops only a launch; a workspace found running is still shown. */
+export interface PreflightRefusal extends LaunchRefusal { unlessRunning?: true }
+
 /**
  * What a backend decides before a launch creates anything: go on, show the running workspace instead (P2), or refuse (exit 2).
  * A dry run's switch carries `preview`, the header lines naming what a real run would show (R2 K2).
@@ -103,8 +106,10 @@ export interface TerminalBackend {
   readonly splitsCallerWindow: boolean;
   /** `summon session`: each project after the first opens as a new tab of the first one's window (Ghostty). */
   readonly opensSessionTabs: boolean;
-  /** Read-only checks before reading the project's .summon or asking for trust. */
-  preflight?(project: string, options: { dryRun: boolean }): LaunchRefusal | undefined;
+  /** Checks before reading the project's .summon or asking for trust. A dry run only looks; a real run also removes a stale lock. */
+  preflight?(project: string, options: { dryRun: boolean }): PreflightRefusal | undefined;
+  /** Whether a launch finds the project's recorded workspace running and so only shows it: state files that nothing can be saved in do not stop that. */
+  findsRunning?(project: string, targetDir: string): boolean;
   /**
    * After detection and before the wizard, the pane probe and on-start: may switch or refuse (Rex P13, P2). A dry run
    * (R2 K2) takes the same decision read-only: no writing backend command, no file written, no late adoption.
@@ -166,6 +171,8 @@ export interface RecordReader {
     notices: string[];
     /** A read that does not reconcile: the record late adoption would publish, held in memory only (R2 K1). */
     record?: WorkspaceStatus;
+    /** A read that does not reconcile: the launches whose files late adoption would remove. */
+    removes?: string[];
   };
 }
 

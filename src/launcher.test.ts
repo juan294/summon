@@ -29,6 +29,7 @@ vi.mock("./config.js", () => ({
   readKVFromString: (text: string) => new Map(text.split("\n").filter((line) => line.includes("=")).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)] as [string, string])),
   readCustomLayout: (name: string) => mockReadCustomLayout(name),
   isCustomLayout: (name: string) => mockIsCustomLayout(name),
+  layoutObstacle: () => undefined,
   CONFIG_DIR: "/mock/.config/summon",
   STATUS_DIR: "/mock/.config/summon/status",
   LAYOUT_NAME_RE: /^[a-zA-Z][a-zA-Z0-9_-]*$/,
@@ -73,12 +74,18 @@ vi.mock("./backends/rex/backend.js", async (original) => {
 });
 vi.mock("./backends/rex/launch.js", () => ({
   launchLockHold: () => ({ kind: "free" }),
+  findsRunning: () => mockFindsRunning(),
+  awaitInterruptedLaunch: () => {},
+  awaitOrphanedCreate: () => undefined,
+  awaitDiedLauncher: async () => undefined,
   adoptOrphansForLaunch: (project: string, _deps: unknown) => ({ notices: mockAdoptOrphansForLaunch(project) }),
   adoptDeps: (...args: unknown[]) => mockAdoptDeps(...args),
   maybeSwitchToExisting: (...args: unknown[]) => mockMaybeSwitch(...args),
   previewAdoptionForLaunch: (project: string, ...rest: unknown[]) => mockPreviewAdoption(project, ...rest),
   realRunReports: (text: string) => mockRealRunReports(text),
 }));
+const mockStatusObstacle = vi.fn((): string | undefined => undefined);
+const mockFindsRunning = vi.fn(() => false);
 const mockPreviewAdoption = vi.fn((_project: string, ..._rest: unknown[]): unknown => ({ notices: [] }));
 const mockRealRunReports = vi.fn((_text: string) => {});
 const mockAdoptDeps = vi.fn((..._args: unknown[]) => ({}));
@@ -104,6 +111,10 @@ const mockReadStatusRecord = vi.fn((_project: string): unknown => null);
 vi.mock("./status-record.js", async (original) => ({
   publishStatus: vi.fn(() => "published"),
   readStatusRecord: (project: string) => mockReadStatusRecord(project),
+  statusObstacle: () => mockStatusObstacle(),
+  launchFilesUnreachable: () => undefined,
+  launchLockFile: (project: string) => `/tmp/summon-no-such-directory/${project}.launch`,
+  publishFailureReason: () => "no space left",
   // The real rule (D6 added `restored`), so this mock cannot drift from it.
   isLiveState: ((await original()) as typeof import("./status-record.js")).isLiveState,
   // Read when the Rex backend module loads (its waiter timeout); the lock itself is replaced by mockLaunchLock.
@@ -129,6 +140,9 @@ vi.mock("node:fs", () => ({
   statSync: (path: string) => mockStatSync(path),
   accessSync: () => {},
   constants: { X_OK: 1 },
+  // No lock exists here.
+  lstatSync: () => undefined,
+  readdirSync: () => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); },
   // The Ghostty launch writes the root pane's setup script (SE-M2); nothing reaches the disk here.
   mkdirSync: vi.fn(),
   chmodSync: vi.fn(),
@@ -4023,11 +4037,11 @@ describe("P2 capture failure isolation",()=>{
     await expect(launch("/tmp/workspace",{layout:"minimal"})).resolves.toBe("launched");
     expect(status.publishStatus).toHaveBeenCalledWith(expect.objectContaining({native:expect.objectContaining({rootTerminalId:id})}));
     expect(Object.keys(vi.mocked(status.publishStatus).mock.calls[0]![0])).toEqual(["project","directory","pid","startedAt","layout","panes","native","source","version","launchId","backend"]);
-    expect(err).toHaveBeenCalledWith(expect.stringContaining("status could not be saved; exact targeting is unavailable"));
+    expect(err).toHaveBeenCalledWith(expect.stringContaining("status could not be saved (no space left); exact targeting is unavailable"));
     // The publication layer owns the discard (bound to the record observed under its lock); the launcher only words the outcome.
     vi.mocked(status.publishStatus).mockReturnValueOnce("unsaved");
     await expect(launch("/tmp/workspace",{layout:"minimal"})).resolves.toBe("launched");
-    expect(err).toHaveBeenCalledWith(expect.stringContaining("could not be saved or invalidated. Previous metadata may remain"));
+    expect(err).toHaveBeenCalledWith(expect.stringContaining("could not be saved or invalidated (no space left). Previous metadata may remain and target an older workspace; select the workspace manually in Ghostty"));
     err.mockRestore();
   });
 });
@@ -4304,7 +4318,7 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
     const output = vi.spyOn(console, "log").mockImplementation(() => {});
     const exit = vi.spyOn(process, "exit").mockImplementation((code) => { throw new Error(`exit:${code}`); });
     try {
-      await expect(launch("/tmp/workspace", { dryRun })).rejects.toThrow("exit:2");
+      await expect(prepareLaunch("/tmp/workspace", { dryRun })()).rejects.toThrow("exit:2");
       expect(preflight).toHaveBeenCalledWith("workspace", { dryRun });
       expect(mockAssertTrustedContent).not.toHaveBeenCalled();
       expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
@@ -4320,6 +4334,34 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
     } finally {
       exit.mockRestore();
       output.mockRestore();
+    }
+  });
+
+  it.each([false, true])("a session's launch throws a blocked project instead of ending the process (dry run %s)", async (dryRun) => {
+    const { ProjectBlockedError } = await import("./errors.js");
+    const factory = mockCreateRexBackend.getMockImplementation()!;
+    mockCreateRexBackend.mockImplementationOnce((context, deps) => ({ ...factory(context, deps), preflight: () => ({ kind: "refused" as const, reason: "lock in the way" }) }));
+    await expect(launch("/tmp/workspace", { dryRun })).rejects.toThrow(new ProjectBlockedError("lock in the way"));
+    expect(mockAssertTrustedContent).not.toHaveBeenCalled();
+  });
+
+  it("state files that cannot be written stop a launch, and not the switch to a running workspace (N2 of the v2.3.11 recheck)", async () => {
+    const { ProjectBlockedError } = await import("./errors.js");
+    const denied = new ProjectBlockedError("status directory denied");
+    mockStatusObstacle.mockReturnValue(denied.message);
+    try {
+      await expect(launch("/tmp/workspace", {})).rejects.toThrow(denied);
+      expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
+      mockFindsRunning.mockReturnValue(true);
+      mockMaybeSwitch.mockReturnValueOnce({ kind: "switched" });
+      await expect(launch("/tmp/workspace", {})).resolves.toBe("switched");
+      expect(stderrText).toContain("note: status directory denied");
+      // It ended between the two looks: a launch after all.
+      mockMaybeSwitch.mockReturnValueOnce({ kind: "proceed" });
+      await expect(launch("/tmp/workspace", {})).rejects.toThrow(denied);
+    } finally {
+      mockStatusObstacle.mockReset();
+      mockFindsRunning.mockReset();
     }
   });
 

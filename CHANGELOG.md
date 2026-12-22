@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.11] - 2026-12-22
+
+This release fixes everything that the audits of 2.3.0 to 2.3.10 noted and left open, including observations that were not listed as known issues.
+
+### Fixed
+
+- One answer from the Rex server without a live session no longer ends its launch. In 2.3.10 and older, when the combined read failed and the first session list came back empty, `summon status` showed that workspace as stopped, wrote the end into its record and removed its launch files; `summon clean <project>` did the same. One list that lacks a session is never enough now: a second answer from Rex must confirm that it is gone.
+- The same rule holds for the view of one session: a single view without the panes of a workspace no longer ends its launch.
+- A Rex session that closes while Summon reads it shows as stopped, not as unknown with a raw Rex error.
+- Ctrl+C right after a Rex launch starts, then the same command again, no longer opens a second session: the second launch says that it waits, at most five seconds, until the first one can be adopted. A dry run says that a real run waits. After `kill -9` on a launcher, each later launch that would create a session also waits for the `rex` process that it left, and refuses when that process does not end. A launch that already waited for the killed launcher adopts its session instead of creating a second one.
+- Ctrl+C while `summon <project>` restarts a restored workspace, then the same command again, no longer types a second restart line that the program in the root pane could receive as input.
+- A launch that ended before it had a Rex session no longer leaves a note in every status read until its files are removed by hand. Summon removes them after five minutes, when Rex lists sessions and none of them can belong to that launch (by its name or by the time it was created). While Rex has no session at all, the note stays.
+- `summon <project>` removes the launch lock of a killed launcher also when it only switches to the workspace, so `summon doctor` no longer reports it.
+- `summon open <project>`, `summon ports` and `summon briefing` say on stderr what their status read changed: a launch adopted, ended or removed. `summon open --dry-run` forecasts it. `summon ports` no longer counts a launch that the same read removed.
+- The notes about an earlier launch name a command that works: `summon clean <project> --orphans`.
+- A launch that waits for another launch of the project says so in a terminal with `NO_COLOR` or `SUMMON_NO_SPINNER`.
+- When a restored workspace restarts without some of its panes (the restart line could not be sent, the program could not be read, or the pane was closed), the last line names them, and a closed pane is reported as closed. The next launch names them too when Ctrl+C interrupted the restart. A restart that Rex refuses no longer ends with the hint about `SUMMON_DEBUG`.
+- `summon clean --orphans` prints the `rm` command for a restart whose pane files belong to another session. Before, it sent you to `summon status`, which sent you back.
+- A running Rex workspace no longer shows as restored when one of its marker files is a named pipe or a directory.
+- `summon title --set` on Rex refuses a title of more than 128 characters, the limit of Rex, and a title of spaces only, with a clear message. Ghostty still takes 256.
+- The refusal for a project name that differs only in letter case names the project that owns the workspace.
+- The trust database counts only SHA-256 values as trusted projects. Its warning escapes control characters and says what to do, and that trusting a project replaces a damaged database. A symbolic link that leads to no file gives a warning too and is never replaced.
+- A file in the place of a lock is named by the command that needs the lock and by `summon doctor`, which reported no stale locks. The same holds for a symbolic link there and for a lock that holds a file Summon did not write (such as `.DS_Store`), which made a launch wait for five and a half minutes. `summon doctor` leaves lock names alone that Summon does not use. `set`, `add` and `trust` say what to do about a lock without permission. An expired lock that macOS refuses to rename fails at once with the real error instead of a wait of up to five and a half minutes. A symbolic link in the place of a lock's token is not followed.
+- A directory in the place of a config, trust or status file, and a file in the place of the status directory, give a message that says what to move. `summon status` shows a workspace whose status file is a directory as unknown, not as stopped, and a launch refuses, before `on-start` and also in a dry run, when it could not save the status of the workspace. `summon session` skips such a project with a warning and launches the others, and does the same for a stale lock that cannot be removed. A workspace that runs is still shown, with a note about the problem. `summon doctor` names each of these problems, and a broken link of `config` or `projects` or an unusable layouts directory. One project with such a problem, or with launch files that cannot be reached, no longer ends `summon status` for the others. A record that is a named pipe or a link to itself reads as unknown.
+- `config`, `projects`, `trust.json` and layouts can be symbolic links, for example into a dotfiles checkout: a write goes to the target, keeps the link and the permissions of the target (its owner can always read it afterwards), and refuses a link to a directory. A read of `config` or `projects` names a link that leads to no file. Before, `summon set`, `add`, `trust` and `layout save` replaced the link with a file.
+- A write no longer empties a `config` or `projects` file of more than 1 MiB, and no longer deletes a line that Summon ignores because it has no `=`.
+- Temporary files that a killed command left beside a config, trust or status file are removed by the next write of that file.
+- `summon layout list` names a layout that it cannot read, a broken symbolic link included, and lists the others. `show`, `delete` and `summon set layout` give the real reason, a launch with a configured layout that is a broken symbolic link, or with a layouts directory that cannot be used, says so and uses the defaults, a layouts directory that cannot be written is named before the layout builder asks anything, shell completion offers only layouts that can be read, a warning about a malformed line names the layout, and the refusal of an unknown layout escapes control characters in names.
+- `summon doctor` goes on with its other checks when the configuration cannot be read.
+- `summon status --once` prints project names of more than 16 characters in full when the terminal is wide enough, and its rows fit a terminal of 40 columns.
+- `summon doctor` no longer says that no workspace holds a claimed port when some live ports could not be read.
+
+### Changed
+
+- `summon ports` and `summon briefing` use the combined read of `summon status` for several Rex workspaces: 0.29 s instead of 0.45 s, and 0.12 s instead of 0.31 s, with 4 workspaces. When the Rex server does not answer, each takes about one second longer, as `summon status` does.
+
 ## [2.3.10] - 2026-12-21
 
 This patch fixes the known issue that 2.3.9 listed.
@@ -1304,7 +1340,8 @@ Found by the release charters on this candidate. None loses data or blocks norma
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.10...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.3.11...develop
+[2.3.11]: https://github.com/juan294/summon/compare/v2.3.10...v2.3.11
 [2.3.10]: https://github.com/juan294/summon/compare/v2.3.9...v2.3.10
 [2.3.9]: https://github.com/juan294/summon/compare/v2.3.8...v2.3.9
 [2.3.8]: https://github.com/juan294/summon/compare/v2.3.7...v2.3.8

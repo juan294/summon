@@ -39,6 +39,8 @@ vi.mock("node:fs", () => {
   // mtime counter — increment to simulate file changes
   const mtimes = new Map<string, number>();
   return {
+    constants: { R_OK: 4, W_OK: 2, X_OK: 1 },
+    accessSync: () => {},
     existsSync: (path: string) => store.has(path) || dirs.has(path),
     mkdirSync: vi.fn((_path: string, opts?: { recursive?: boolean }) => {
       if (dirs.has(_path) && !opts?.recursive) throw Object.assign(new Error("EEXIST"), { code: "EEXIST" });
@@ -62,13 +64,22 @@ vi.mock("node:fs", () => {
       }
       return store.get(path) ?? "";
     }),
-    statSync: vi.fn((path: string) => {
+    lstatSync: (path: string, opts?: { throwIfNoEntry?: boolean }) => {
+      if (!store.has(path) && !dirs.has(path)) {
+        if (opts?.throwIfNoEntry === false) return undefined;
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      }
+      return { mtimeMs: mtimes.get(path) ?? 1000, isSymbolicLink: () => false, isDirectory: () => dirs.has(path) };
+    },
+    statSync: vi.fn((path: string, opts?: { throwIfNoEntry?: boolean }) => {
+      if (dirs.has(path)) return { mtimeMs: 1000, isDirectory: () => true };
       if (!store.has(path)) {
+        if (opts?.throwIfNoEntry === false) return undefined;
         const error = new Error("ENOENT") as NodeJS.ErrnoException;
         error.code = "ENOENT";
         throw error;
       }
-      return { mtimeMs: mtimes.get(path) ?? 1000 };
+      return { mtimeMs: mtimes.get(path) ?? 1000, isDirectory: () => false };
     }),
     writeFileSync: vi.fn((path: string, data: string, opts?: { flag?: string }) => {
       if (opts?.flag === "wx" && store.has(path)) throw Object.assign(new Error("EEXIST"), { code: "EEXIST" });

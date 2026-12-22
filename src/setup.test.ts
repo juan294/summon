@@ -29,6 +29,9 @@ vi.mock("./config.js", () => ({
   CONFIG_DIR: "/mock/.config/summon",
   isValidLayoutName: (name: string) => mockIsValidLayoutName(name),
   isCustomLayout: (name: string) => mockIsCustomLayout(name),
+  isStoredLayout: (name: string) => mockIsCustomLayout(name),
+  assertLayoutsWritable: () => {},
+  layoutObstacle: (name: string) => (name === "dangling" ? "layouts/dangling is a symbolic link that leads to no file." : undefined),
   saveCustomLayout: (name: string, entries: Map<string, string>) => mockSaveCustomLayout(name, entries),
 }));
 
@@ -2243,6 +2246,20 @@ describe("runLayoutBuilder", () => {
     const allOutput = getLogOutput(logSpy);
     expect(allOutput.some((s: string) => s.includes("Saved!"))).toBe(true);
     expect(allOutput.some((s: string) => s.includes("summon . --layout myname"))).toBe(true);
+  });
+
+  it("refuses a layout whose link leads nowhere before the first question (review D of v2.3.11)", async () => {
+    mockIsCustomLayout.mockReturnValue(true);
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation(((code: number) => { throw new Error(`exit:${code}`); }) as never);
+    try {
+      await expect(runLayoutBuilder("dangling")).rejects.toThrow("exit:1");
+      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("layouts/dangling is a symbolic link that leads to no file."));
+    } finally {
+      errSpy.mockRestore();
+      exitSpy.mockRestore();
+      mockIsCustomLayout.mockReset();
+    }
   });
 
   it("prompts for overwrite when layout already exists and user confirms", async () => {

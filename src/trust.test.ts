@@ -36,6 +36,8 @@ vi.mock("node:fs", () => ({
   readSync: (fd: number, buffer: Buffer, offset: number, length: number) => fakeRead(fd, buffer, offset, length),
   closeSync: (fd: number) => { openFiles.delete(fd); },
   existsSync: (path: string) => mockExistsSync(path),
+  lstatSync: () => undefined, // nothing at the path; trust.file.test.ts covers a symlink on the real file system
+  readdirSync: () => [],
   readFileSync: (path: string, encoding: string) => mockReadFileSync(path, encoding),
   writeFileSync: (path: string, data: string, opts: string | object) => mockWriteFileSync(path, data, opts),
   renameSync: (src: string, dest: string) => mockRenameSync(src, dest),
@@ -701,7 +703,7 @@ describe("loadTrustDb corrupt JSON warning (BE-M4 #493)", () => {
       content = "[]"; // another fault: said
       refuse("/some/dir");
       expect(warnings()).toHaveLength(2);
-      expect(warnings()[1]).toContain("has unexpected shape");
+      expect(warnings()[1]).toContain("has an unexpected shape");
 
       content = "{}"; // readable: nothing to say, and the next fault is news again
       refuse("/some/dir");
@@ -999,10 +1001,10 @@ describe("BE-L3: trust values must be strings", () => {
     expect(() => assertTrustedContent("/some/dir", "editor = vim\n")).toThrow(/^This project has a \.summon file\./);
   });
 
-  it("trustProject keeps the string entries and drops the others", () => {
-    onDisk({ "/a": "aaaa", "/b": { nested: true }, "/c": null, "/d": 7 });
+  it("trustProject keeps the hashes and drops the other entries", () => {
+    onDisk({ "/a": sha256("a"), "/b": { nested: true }, "/c": null, "/d": 7, "/e": "", "/f": " ", "/g": "aaaa", "/h": sha256("h").toUpperCase() });
     trustProject("/myproject");
-    expect(writtenTrustDb()).toEqual({ "/a": "aaaa", "/myproject": sha256("editor = vim\n") });
+    expect(writtenTrustDb()).toEqual({ "/a": sha256("a"), "/myproject": sha256("editor = vim\n") });
   });
 });
 

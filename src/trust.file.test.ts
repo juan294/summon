@@ -20,7 +20,7 @@ const home = realpathSync(mkdtempSync(join(tmpdir(), "summon-trust-file-")));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 // paths.ts reads the home directory when it loads: stub HOME before importing trust.ts.
 vi.stubEnv("HOME", home);
-const { hashSummonFile, isTrusted, assertTrusted, clearTrustCache, readSummonFile } = await import("./trust.js");
+const { hashSummonFile, isTrusted, assertTrusted, clearTrustCache, readSummonFile, trustProject } = await import("./trust.js");
 
 const MIB = 1_048_576;
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -36,6 +36,51 @@ function trust(entries: Record<string, string>): void {
   writeFileSync(join(home, ".config", "summon", "trust.json"), JSON.stringify(entries));
   clearTrustCache();
 }
+
+describe("a trust database that cannot be used", () => {
+  const file = join(home, ".config", "summon", "trust.json");
+  function warningsOf(): string {
+    clearTrustCache();
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(isTrusted(project((path) => writeFileSync(path, "editor = vim\n")))).toBe(false);
+      return spy.mock.calls.flat().join("");
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it("says to restore or remove a symbolic link to a missing file, and a grant never replaces it", () => {
+    mkdirSync(join(home, ".config", "summon"), { recursive: true });
+    rmSync(file, { force: true });
+    symlinkSync(join(home, "unmounted.json"), file);
+    try {
+      expect(warningsOf()).toContain(`trust database: ${file} is a symbolic link that leads to no file. Restore that file or remove the link, then retry. No project is trusted until then.`);
+      expect(() => trustProject(project((path) => writeFileSync(path, "editor = vim\n")))).toThrow("leads to no file");
+    } finally {
+      rmSync(file, { force: true });
+    }
+  });
+
+  it("says to move a directory away, and never that a grant replaces it", () => {
+    rmSync(file, { force: true });
+    mkdirSync(file, { recursive: true });
+    try {
+      const text = warningsOf();
+      expect(text).toContain(`${file} is a directory, not a file. Move it away, then retry. No project is trusted until then.`);
+      expect(text).not.toContain("replaces it");
+    } finally {
+      rmSync(file, { recursive: true });
+    }
+  });
+
+  it("never sends the control characters of a damaged file to the terminal", () => {
+    writeFileSync(file, "\u001b[2Jbroken");
+    const text = warningsOf();
+    expect(text).toContain("could not read trust database");
+    expect(text).not.toContain("\u001b");
+  });
+});
 
 describe("SE-L1: reading .summon (in process)", () => {
   it("follows a symlink to a regular file and keeps the trust hash format", () => {

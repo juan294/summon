@@ -241,6 +241,9 @@ function readOnce(cli: RexCli, rows: readonly BatchTarget[], slow: boolean): Map
   const input = serializeBatch({ rows: rows.map(({ sid, bid }) => ({ sid, bid })), ...(queries.length ? { queries } : {}) });
   if (!input) return;
   const reply = cli.call("status-batch", ["do", "-e", STATUS_SCRIPT, "--args", "-", "--json"], { input, timeoutMs: slow ? slowDeadlineOf(rows) : QUICK_READ_MS, graceMs: READ_GRACE_MS });
+  // Not for a connection that rex gave up on (exit 4, "timed out after 1s"): that server delays every answer, and the
+  // script waits for one answer per call, so a longer read runs out of time too (8 sessions, 0.5 s per answer: 58 s with
+  // the retry, 52 s without).
   if (!reply.ok && reply.kind === "timeout") return "timeout";
   const result = reply.ok ? asRecord(reply.json) : undefined;
   if (result?.["version"] !== 1 || !Array.isArray(result["rows"])) return;

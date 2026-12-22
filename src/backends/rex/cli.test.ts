@@ -106,6 +106,14 @@ describe("runRex", () => {
     expect(calls2[0]!.args.slice(0, 7)).toEqual(["--color", "never", "--timeout", "3s", "--autostart=true", "-S", "tcp://host:7777"]);
   });
 
+  it("adds the given variables to the inherited environment, and passes none otherwise", () => {
+    const { calls, exec } = fakeExec(() => "{}");
+    runRex("session-create", ["api", "call", "session.create", "-"], { ...opts, input: "{}", env: { SUMMON_REX_CREATE: "id" } }, exec);
+    runRex("ls", ["ls", "--json"], opts, exec);
+    expect(calls[0]!.options).toMatchObject({ env: { PATH: process.env["PATH"], SUMMON_REX_CREATE: "id" } });
+    expect(calls[1]!.options).not.toHaveProperty("env");
+  });
+
   it("writes input to stdin only when given, never runs through a shell and kills with SIGKILL", () => {
     const { exec, calls } = fakeExec(() => "{}");
     runRex("session-create", ["api", "call", "session.create", "-"], { ...opts, input: '{"label":"x"}' }, exec);

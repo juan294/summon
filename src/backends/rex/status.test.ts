@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { listSessions, viewSession, sessionState, recordedSessionState, RESTORED_REASON, parseSessionView, parseBlockLayers, blockLayers } from "./status.js";
+import { listSessions, listingsAfterTimeout, sessionListings, viewSession, sessionState, recordedSessionState, RESTORED_REASON, parseSessionView, parseBlockLayers, blockLayers } from "./status.js";
 import type { RexCli } from "./cli.js";
 import type { RexIdentity, RexResult } from "./types.js";
 
@@ -109,6 +109,40 @@ describe("sessionState (plan P10 table)", () => {
     expect(sessionState(fakeCli({ ls: ls(false) }), IDENTITY, "chapa")).toEqual({ state: "stopped", reason: "Rex session no longer exists", liveBlocks: [] });
   });
 
+  it("one listing without the session is not enough: the second one that has it decides", () => {
+    let asked = 0;
+    const cli = fakeCli({ ls: () => ls(++asked > 1)(), "session-view": () => ({ ok: true, op: "session-view", stdout: "", json: view([IDENTITY.rootBlockId]) }) });
+    expect(sessionState(cli, IDENTITY, "chapa")).toMatchObject({ state: "active" });
+    expect(cli.calls.map((c) => c.op)).toEqual(["ls", "ls", "session-view"]);
+  });
+
+  // Charter status-parity of v2.3.10: a session that ended between the two calls read unknown, with the raw Rex error.
+  it("a session that ends between the listing and its view is stopped, when a new listing confirms it", () => {
+    const viewed = () => failure("session-view", "not-found", "session not found");
+    let asked = 0;
+    const ended = fakeCli({ ls: () => ls(++asked === 1)(), "session-view": viewed });
+    expect(sessionState(ended, IDENTITY, "chapa")).toEqual({ state: "stopped", reason: "Rex session no longer exists", liveBlocks: [] });
+    expect(ended.calls.map((c) => c.op)).toEqual(["ls", "session-view", "ls"]);
+    expect(sessionState(fakeCli({ ls: ls(true), "session-view": viewed }), IDENTITY, "chapa")).toMatchObject({ state: "unknown", reason: "session not found" });
+  });
+
+  it("listingsAfterTimeout asks a server that ran out of time once per read, and any other server again", () => {
+    const late = (): RexResult => ({ ok: false, op: "ls", kind: "timeout", outcome: "none", reason: "timed out", raw: { code: null, signal: "SIGKILL", timedOut: true, enoent: false, stdout: "", stderr: "" } });
+    for (const [answer, calls] of [[late, 1], [() => failure("ls"), 3], [ls(true), 3]] as const) {
+      const cli = fakeCli({ ls: answer });
+      const known = sessionListings();
+      known.of(cli);
+      for (let row = 0; row < 2; row++) listingsAfterTimeout(known).of(cli);
+      expect(cli.calls).toHaveLength(calls);
+    }
+    // The first to find the server silent tells the rest of the read.
+    const cli = fakeCli({ ls: late });
+    const known = sessionListings();
+    listingsAfterTimeout(known).of(cli);
+    expect(known.of(cli)).toMatchObject({ ok: false, kind: "timeout" });
+    expect(cli.calls).toHaveLength(1);
+  });
+
   it("view failure is unknown", () => {
     const cli = fakeCli({ ls: ls(true), "session-view": () => failure("session-view", "failed", "boom") });
     expect(sessionState(cli, IDENTITY, "chapa")).toMatchObject({ state: "unknown", reason: "boom" });
@@ -118,6 +152,26 @@ describe("sessionState (plan P10 table)", () => {
     const json = { session_id: IDENTITY.sessionId, revision: 1, windows: [{ window_id: IDENTITY.windowId, layers }] };
     const cli = fakeCli({ ls: ls(true), "session-view": () => ({ ok: true, op: "session-view", stdout: JSON.stringify(json), json }) });
     expect(sessionState(cli, IDENTITY, "chapa")).toMatchObject({ state: "unknown", liveBlocks: [] });
+  });
+
+  it("ends nothing on one view without the panes: a second view decides (charter status-truth F1 of v2.3.11)", () => {
+    const answers = (...views: Array<string[] | null>) => {
+      let n = 0;
+      return fakeCli({ ls: ls(true), "session-view": () => { const next = views[n++]; return next ? { ok: true, op: "session-view", stdout: "", json: view(next) } : failure("session-view"); } });
+    };
+    for (const wrong of [[], ["block:0000aaaa-0000-0000-0000-0000000000ff"]]) {
+      expect(sessionState(answers(wrong, [IDENTITY.rootBlockId]), IDENTITY, "chapa")).toMatchObject({ state: "active" });
+      expect(sessionState(answers(wrong, wrong), IDENTITY, "chapa")).toMatchObject({ state: "stopped" });
+      expect(sessionState(answers(wrong, null), IDENTITY, "chapa")).toMatchObject({ state: "unknown" });
+    }
+  });
+
+  it("a session that ends between the two views is stopped, when a new listing confirms it (review D1 of v2.3.11)", () => {
+    let lists = 0;
+    let views = 0;
+    const cli = fakeCli({ ls: () => ls(++lists === 1)(), "session-view": () => (++views === 1 ? { ok: true, op: "session-view", stdout: "", json: view([]) } : failure("session-view", "not-found", "session not found")) });
+    expect(sessionState(cli, IDENTITY, "chapa")).toEqual({ state: "stopped", reason: "Rex session no longer exists", liveBlocks: [] });
+    expect(cli.calls.map((c) => c.op)).toEqual(["ls", "session-view", "session-view", "ls"]);
   });
 
   it("no blocks is stopped with the clean hint", () => {
@@ -496,6 +550,7 @@ describe("titleRex", async () => {
       "session-view": () => ({ ok: true, op: "session-view", stdout: "", json: view([IDENTITY.rootBlockId]) }),
       "window-rename": () => ({ ok: true, op: "window-rename", stdout: "", json: { revision: 10 } }),
     });
+    expect(titleRex(cli, IDENTITY, PANES, "chapa", "tab", { kind: "set", text: "   " })).toEqual({ kind: "failed", code: "unavailable", reason: "Empty title is invalid; use --reset to clear the override." });
     expect(titleRex(cli, IDENTITY, PANES, "chapa", "tab", { kind: "read" })).toEqual({ kind: "title", terminalId: IDENTITY.windowId, scope: "tab", override: "[chapa]" });
     expect(titleRex(cli, IDENTITY, PANES, "chapa", "tab", { kind: "set", text: "work" })).toEqual({ kind: "title", terminalId: IDENTITY.windowId, scope: "tab", override: "work" });
     expect(titleRex(cli, IDENTITY, PANES, "chapa", "tab", { kind: "reset" })).toEqual({ kind: "title", terminalId: IDENTITY.windowId, scope: "tab", override: "[chapa]" });
@@ -506,10 +561,12 @@ describe("titleRex", async () => {
   });
 
   it("refuses unknown or unverified panes and reports server failures", () => {
-    const cli = fakeCli({ "block-label": () => failure("block-label", "failed", "bad_request: label too long") });
+    const cli = fakeCli({ "block-label": () => failure("block-label", "failed", "bad_request: refused") });
     expect(titleRex(cli, IDENTITY, PANES, "chapa", "pane", { kind: "read" }, "nope")).toEqual({ kind: "unavailable", code: "missing", reason: "Unknown pane. Valid panes: editor, sidebar, shell. Run summon inspect chapa." });
     expect(titleRex(cli, IDENTITY, ["editor", "late"], "chapa", "pane", { kind: "read" }, "late")).toEqual({ kind: "unavailable", code: "missing", reason: "pane late could not be verified after recovery; run summon inspect chapa" });
-    expect(titleRex(cli, IDENTITY, PANES, "chapa", "pane", { kind: "set", text: "x".repeat(200) }, "editor")).toEqual({ kind: "failed", code: "unavailable", reason: "bad_request: label too long" });
+    expect(titleRex(cli, IDENTITY, PANES, "chapa", "pane", { kind: "set", text: "\u{1F47B}".repeat(128) }, "editor")).toEqual({ kind: "failed", code: "unavailable", reason: "bad_request: refused" });
+    // Rex takes 128 characters: a longer title is refused here, before the call, for a pane and for the window.
+    for (const scope of ["pane", "tab"] as const) expect(titleRex(cli, IDENTITY, PANES, "chapa", scope, { kind: "set", text: "x".repeat(129) })).toEqual({ kind: "failed", code: "unavailable", reason: "Rex accepts a title of at most 128 characters" });
     expect(cli.calls.map((c) => c.op)).toEqual(["block-label"]);
   });
 });

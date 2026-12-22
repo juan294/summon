@@ -10,7 +10,7 @@ import {
   EDITOR_SIZE_DEFAULT,
 } from "./layout.js";
 import type { LayoutOptions } from "./layout.js";
-import { listConfig, readKVFromString, readCustomLayout, isCustomLayout, LAYOUT_NAME_RE } from "./config.js";
+import { listConfig, readKVFromString, readCustomLayout, isCustomLayout, layoutObstacle, LAYOUT_NAME_RE } from "./config.js";
 import { parseTreeDSL, extractPaneDefinitions, extractPaneCwds, extractPaneBackground, assertPaneCwdContained } from "./tree.js";
 import type { LayoutNode } from "./tree.js";
 import { warn } from "./ui/output.js";
@@ -339,7 +339,8 @@ function resolveLayoutBase(
     return { base, paneBackground, backgroundWarnings };
   }
 
-  warn(
+  const broken = LAYOUT_NAME_RE.test(layoutKey) ? layoutObstacle(layoutKey) : undefined;
+  warn(broken !== undefined ? `Layout "${layoutKey}" cannot be used: ${broken} Using defaults.` :
     `Unknown layout preset: "${layoutKey}". Valid presets: ${getPresetNames().join(", ")}. Using defaults.`,
   );
   return { base: {} };

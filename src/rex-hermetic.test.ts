@@ -583,6 +583,35 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     }
   });
 
+  it("still shows a running workspace beside a stale launch lock that cannot be removed; without the workspace the launch refuses", () => {
+    const project = "live-stale";
+    mkdirSync(projectDir(project), { recursive: true });
+    expect(summon(project).status).toBe(0);
+    markRunning(project);
+    const lock = join(statusDir, project + ".launch.lock");
+    mkdirSync(lock);
+    writeFileSync(join(lock, `${spawnSync("/usr/bin/true").pid}-11111111-1111-4111-8111-111111111111.owner`), "");
+    chmodSync(lock, 0o500);
+    const reason = `${lock} is a stale lock that cannot be removed (EACCES).`;
+    try {
+      writeFileSync(logFile, "");
+      const shown = summon(project);
+      expect(shown.status, shown.stderr).toBe(0);
+      expect(shown.stderr).toContain(reason);
+      expect(opsOf(rexCalls())).toContain("do session.select");
+      expect(opsOf(rexCalls())).not.toContain("api call session.create");
+      writeState({ ...readState(), sessions: [] });
+      writeFileSync(logFile, "");
+      const refused = summon(project);
+      expect(refused.status, refused.stderr).toBe(2);
+      expect(refused.stderr).toContain(reason);
+      expect(opsOf(rexCalls())).not.toContain("api call session.create");
+    } finally {
+      chmodSync(lock, 0o700);
+      rmSync(lock, { recursive: true });
+    }
+  });
+
   it.each(["held", "unreadable"])("status preserves a late receipt under a %s launch lock and adopts the session on retry", (kind) => {
     const { run, status, earlier, file, sessionId, launches, adoption, homeTree } = earlierLaunchFixture("missing");
     const lock = join(status, "repair.launch.lock");
@@ -653,6 +682,21 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     expect(existsSync(marker)).toBe(true);
     expect(opsOf(rexCalls()).filter(op => op === "api call session.create")).toHaveLength(1);
     expect(existsSync(lock)).toBe(false);
+  });
+
+  it("refuses a directory in the place of the status record before it creates a session, in the preview too", () => {
+    const { launch, status } = earlierLaunchFixture("missing");
+    const inTheWay = join(status, "repair.json");
+    rmSync(inTheWay, { recursive: true, force: true });
+    mkdirSync(inTheWay);
+    const reason = `${inTheWay} is a directory, so the status of [repair] cannot be saved. Move it away, then retry.`;
+    const preview = launch("--dry-run");
+    expect(preview.status, preview.stderr).toBe(2);
+    expect(preview.stdout).toContain(`-- summon dry-run: a real run refuses: ${reason}`);
+    const real = launch();
+    expect(real.status, real.stderr).toBe(2);
+    expect(real.stderr).toContain(`summon: error: ${reason}\n`);
+    expect(opsOf(rexCalls())).not.toContain("api call session.create");
   });
 
   it("previews recovery of an unreadable record without changing the home or Rex session", () => {

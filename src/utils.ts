@@ -1,6 +1,6 @@
-import { closeSync, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync, writeFileSync, renameSync, unlinkSync, statSync, accessSync, constants as fsConstants } from "node:fs";
+import { chmodSync, closeSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, writeFileSync, renameSync, unlinkSync, statSync, accessSync, constants as fsConstants } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { homedir, availableParallelism } from "node:os";
 import { randomBytes } from "node:crypto";
 import { supportsColor } from "./ui/color-support.js";
@@ -24,6 +24,40 @@ export function matchesProjectEntry(requested: string, stored: string, entry: st
 /** The largest file Summon reads from its own state directories (as the cap of a config file). */
 export const MAX_STATE_FILE_BYTES = 1_048_576;
 
+/** A directory, or a link to one, where Summon keeps a file. */
+export function directoryInTheWay(path: string): string {
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return linkToDirectory(path);
+  return `${path} is a directory, not a file. Move it away, then retry.`;
+}
+
+/** A symbolic link whose target is missing, or that leads back to itself. */
+export function brokenLink(path: string): string {
+  return `${path} is a symbolic link that leads to no file. Restore that file or remove the link, then retry.`;
+}
+
+/** A symbolic link to a directory where Summon keeps a file. */
+export function linkToDirectory(path: string): string {
+  return `${path} is a symbolic link to a directory (${realpathSync(path)}), not to a file. Replace the link, then retry.`;
+}
+
+/** Whether a symbolic link at `path` leads nowhere (missing target, or a loop). */
+export function isBrokenLink(path: string): boolean {
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+  try {
+    statSync(path);
+    return false;
+  } catch (error) {
+    return ["ENOENT", "ELOOP", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "");
+  }
+}
+
+/** Something that is no directory stands where Summon keeps `what`: the message says what to move. An absent directory is fine. */
+export function assertDirectoryPlace(directory: string, what: string): void {
+  if (isBrokenLink(directory)) throw new Error(`${directory} is a symbolic link that leads to no directory, so Summon has no place for ${what}. Restore that directory or remove the link, then retry.`);
+  const stat = statSync(directory, { throwIfNoEntry: false });
+  if (stat && !stat.isDirectory()) throw new Error(`${directory} is not a directory, so Summon has no place for ${what}. Move it away, then retry.`);
+}
+
 /**
  * The read of a file Summon keeps in its own directories: a record, a launch manifest, a liveness marker, a pane file,
  * the project registry, the config and projects files, the trust database, a snapshot. SE-L1, as config.ts
@@ -34,7 +68,8 @@ export const MAX_STATE_FILE_BYTES = 1_048_576;
  * cannot be read; a file of another kind, or larger than `maxBytes`, throws an error that has no code.
  */
 export function readRegularFile(path: string, maxBytes = MAX_STATE_FILE_BYTES): string {
-  const check = (stat: { isFile(): boolean; size: number }): void => {
+  const check = (stat: { isFile(): boolean; isDirectory(): boolean; size: number }): void => {
+    if (!stat.isFile() && stat.isDirectory()) throw new Error(directoryInTheWay(path));
     if (!stat.isFile()) throw new Error(`${path} is not a regular file`);
     if (stat.size > maxBytes) throw new Error(`${path} is larger than ${maxBytes} bytes`);
   };
@@ -82,8 +117,50 @@ export function atomicWrite(path: string, content: string, options?: Parameters<
   } catch (err) {
     // BE-M4 #605: clean up orphaned temp file on rename failure (best-effort)
     try { unlinkSync(tmpPath); } catch { /* ignore cleanup errors */ }
+    if ((err as NodeJS.ErrnoException).code === "EISDIR") throw new Error(directoryInTheWay(path), { cause: err });
     throw err;
   }
+  sweepAbandonedWrites(path);
+}
+
+/**
+ * `atomicWrite` for a file the user may keep elsewhere (`config`, `projects`, `trust.json`, a layout): a symbolic link
+ * into a dotfiles checkout stays a link, and its target gets the content and keeps its mode. A link that leads nowhere
+ * or to a directory is refused.
+ */
+export function atomicWriteUserFile(path: string, content: string, options?: Parameters<typeof writeFileSync>[2]): void {
+  if (isBrokenLink(path)) throw new Error(brokenLink(path));
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return atomicWrite(path, content, options);
+  const target = realpathSync(path);
+  const stat = statSync(target);
+  if (stat.isDirectory()) throw new Error(linkToDirectory(path));
+  try {
+    atomicWrite(target, content, options);
+    // A mode that keeps the owner from reading would hide what was just written.
+    if (stat.mode & 0o400) chmodSync(target, stat.mode & 0o777);
+    sweepAbandonedWrites(path);
+  } catch (error) {
+    if (!["EACCES", "EPERM", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    throw new Error(`${path} is a symbolic link to ${target}, which Summon cannot write (${(error as NodeJS.ErrnoException).code}). Fix its permissions or replace the link with a file, then retry.`, { cause: error });
+  }
+}
+
+/**
+ * Remove the temporary files that writers of `path` left when they were killed before their rename. Only a file of this
+ * exact form whose process is proven gone. Best effort: the write itself is done.
+ */
+function sweepAbandonedWrites(path: string): void {
+  try {
+    const prefix = `${basename(path)}.`;
+    for (const name of readdirSync(dirname(path))) {
+      const pid = name.startsWith(prefix) ? /^([1-9]\d*)\.[0-9a-f]{12}\.tmp$/.exec(name.slice(prefix.length))?.[1] : undefined;
+      if (pid === undefined) continue;
+      try { process.kill(Number(pid), 0); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue;
+        try { unlinkSync(join(dirname(path), name)); } catch { /* one that cannot go must not keep the others */ }
+      }
+    }
+  } catch { /* best effort */ }
 }
 
 /**

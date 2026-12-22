@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("./config.js", async (importOriginal) => {
-  const original = await importOriginal<typeof import("./config.js")>();
+  const original = (await importOriginal()) as typeof import("./config.js");
   return { ...original, listProjects: vi.fn().mockReturnValue([]) };
 });
 vi.mock("./status.js", async (importOriginal) => {
-  const original = await importOriginal<typeof import("./status.js")>();
+  const original = (await importOriginal()) as typeof import("./status.js");
   return {
     ...original,
     readAllStatuses: vi.fn().mockReturnValue([]),
@@ -76,7 +76,7 @@ const execFileSync = {
 };
 
 vi.mock("node:child_process", async (importOriginal) => {
-  const original = await importOriginal<typeof import("node:child_process")>();
+  const original = (await importOriginal()) as typeof import("node:child_process");
   return {
     ...original,
     execFile: mockExecFile,
@@ -456,7 +456,7 @@ describe("collectBriefingData", () => {
     expect(summary.totalProjects).toBe(1);
     expect(summary.activeCount).toBe(1);
     // AR-M3: the briefing reads with reconciliation, as every status read did before the reader split.
-    expect(readAllStatuses).toHaveBeenCalledWith();
+    expect(readAllStatuses).toHaveBeenCalledWith({ batch: true, onChange: expect.any(Function) });
   });
 
   it("reports a project with no record as stopped, not as unverified", async () => {

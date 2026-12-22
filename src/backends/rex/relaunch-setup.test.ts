@@ -14,8 +14,9 @@ vi.mock("../../paths.js", () => ({
 }));
 
 const { buildSessionCreateRequest, paneSetupScript, paneStartupLines, startupPanes } = await import("./layout.js");
-const { launchArtifactPaths, paneSetupInput, readLaunchManifest, removePaneSetup, writeLaunchManifest, writePaneSetup } = await import("../../launch-identity.js");
+const { claimSetupLine, launchArtifactPaths, paneSetupInput, readLaunchManifest, removePaneSetup, writeLaunchManifest, writePaneSetup } = await import("../../launch-identity.js");
 const { endPreviousLaunch, planRelaunch, relaunchRestored, relaunchPreview } = await import("./relaunch.js");
+const { withOwnedRecord } = await import("../../status-record.js");
 const { planLayout, getPreset } = await import("../../layout.js");
 const { parseTreeDSL, resolveTreeCommands, buildTreePlan } = await import("../../tree.js");
 import type { SessionCreateInput, RexBlockNode, RexLayoutNode } from "./layout.js";
@@ -69,7 +70,8 @@ describe("D6 pane setup scripts (R4)", () => {
   it("bash and zsh: removes itself, exports the workspace environment, then the pane's startup lines", () => {
     const script = paneSetupScript(input(), root!, true, false);
     const lines = script.trimEnd().split("\n");
-    expect(lines[0]).toBe(`rm -f '${launchArtifactPaths("chapa", ID).paneSetup("editor")}'`);
+    const file = launchArtifactPaths("chapa", ID).paneSetup("editor");
+    expect(lines[0]).toBe(`command rm '${file}' 2>/dev/null || [ -e '${file}' ] || return 0`);
     expect(lines.slice(1, 6)).toEqual([
       "export SUMMON_WORKSPACE='1'",
       "export SUMMON_TAB_TITLE='chapa'",
@@ -153,6 +155,20 @@ describe("D6 pane setup scripts (R4)", () => {
   }
 });
 
+describe("a line that the next restart takes back (review D6 of v2.3.11)", () => {
+  it.each([["zsh", ["/bin/zsh", "-f"]], ["bash", ["/bin/bash", "--norc"]], ["sh", ["/bin/sh"]]])("%s: a script that the shell opened before its file went runs nothing", (_name, shell) => {
+    mkdirSync(HOME, { recursive: true });
+    const file = join(HOME, "setup.editor");
+    const run = (first: string): string => {
+      writeFileSync(file, `${first}${claimSetupLine(file, false)}\necho ran\n`);
+      return spawnSync(shell[0]!, [...shell.slice(1), "-c", `. '${file}'; echo "after $?"`], { encoding: "utf8", timeout: 10_000 }).stdout;
+    };
+    expect(run("")).toBe("ran\nafter 0\n");
+    expect(existsSync(file)).toBe(false);
+    expect(run(`/bin/rm '${file}'\n`)).toBe("after 0\n"); // the file goes after the shell opened it
+  });
+});
+
 describe("D6 relaunch: the panes it types into and records", () => {
   const SESSION = "session:0000aaaa-0000-0000-0000-000000000001";
   const block = (n: number) => `block:0000aaaa-0000-0000-0000-0000000000${n.toString().padStart(2, "0")}`;
@@ -215,6 +231,42 @@ describe("D6 relaunch: the panes it types into and records", () => {
     expect(preview.notes).toEqual(result.notices);
   });
 
+  it("names a closed pane and one whose program cannot be read as not restarted; one that runs a program is left", async () => {
+    const layout = treeInput("editor | side");
+    const run = async (live: string[], side: Answer) => {
+      const cli = fakeCli({ [block(2)]: side });
+      const decision = planRelaunch(cli, target(["editor", "side"]).record, live, undefined);
+      if (!decision.ok) throw new Error(decision.reason);
+      const preview = relaunchPreview(decision.target, layout);
+      const result = await relaunchRestored(cli, decision.target, layout, ["editor", "side"]);
+      // Its manifest names them before the first line, for a launch that adopts it after an interrupt (N7 of the v2.3.11 recheck).
+      expect(readLaunchManifest("chapa", layout.launchId)?.notRestarted ?? []).toEqual(result.notRestarted);
+      return { preview: preview.notes, notices: result.notices, notRestarted: result.notRestarted };
+    };
+    const closed = ["closed in the restored session: side; summon chapa --new-window starts the full layout"];
+    expect(await run(["editor"], { ok: false, reason: "gone", outcome: "none" })).toEqual({ preview: closed, notices: closed, notRestarted: ["side"] });
+    expect(await run(["editor", "side"], { ok: false, reason: "timed out", outcome: "none" })).toMatchObject({ notices: ["left as is: side (its program could not be read)"], notRestarted: ["side"] });
+    expect(await run(["editor", "side"], { ok: true, json: { foreground: { pid: 9, name: "vim" } } })).toMatchObject({ notRestarted: [] });
+  });
+
+  it("takes back the line of an interrupted restart that no shell has read, and refuses while one runs", async () => {
+    const EARLIER = "2e2e2e2e-2e2e-4e2e-8e2e-2e2e2e2e2e2e";
+    const layout = treeInput("editor");
+    const restored = target(["editor"]);
+    const paths = launchArtifactPaths("chapa", EARLIER);
+    const attempt = (startedAt: string): void => writeLaunchManifest({ version: 1, launchId: EARLIER, project: "chapa", directory: DIR, layout: "x", panes: ["editor"], paneOrder: ["editor"], blockLabels: { editor: "editor" }, backend: "rex", server: restored.record.rex.server, startedAt, restarts: SESSION });
+    withOwnedRecord("chapa", "replace", () => restored.record);
+    attempt(new Date().toISOString());
+    const refused = fakeCli({});
+    await expect(relaunchRestored(refused, restored, layout, ["editor"])).rejects.toThrow("an interrupted restart of [chapa] is running in its root pane. Run summon chapa again to switch to it.");
+    expect(refused.written).toEqual([]);
+    expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(false);
+    writeFileSync(paths.paneSetup("editor"), "");
+    const result = await relaunchRestored(fakeCli({}), restored, layout, ["editor"]);
+    expect(result.removed).toEqual([EARLIER]);
+    expect([existsSync(paths.paneSetup("editor")), existsSync(paths.manifest)]).toEqual([false, false]);
+  });
+
   it("a layout whose first pane is not the restored root cannot restart there: the dry run says so as the real run does", () => {
     const [root, other] = startupPanes(input()).map((pane) => pane.name);
     const swapped = target([other!, root!]);
@@ -240,6 +292,8 @@ describe("D6 relaunch: the panes it types into and records", () => {
     } as unknown as Cli & { written: string[] };
   }
   const NEW_ID = ID;
+  /** Every pane the fixtures name is still in the restored session. */
+  const ALL = ["editor", "side", "sidebar", "shell", "right-1", "editor-2"];
   const names = () => startupPanes(input()).map((pane) => pane.name) as [string, string, ...string[]];
 
   it("refuses a root shell running a script and leaves a side pane running one alone", async () => {
@@ -248,10 +302,10 @@ describe("D6 relaunch: the panes it types into and records", () => {
     const login = { pid: 3, name: "login" };
     const foreground = { pid: 8, name: "bash" };
     const script = { ok: true, json: { foreground, child: login, ancestors: [{ pid: 4, name: "zsh" }, login] } } as const;
-    expect(planRelaunch(fakeCli({ [block(1)]: script }), restored.record)).toMatchObject({ ok: false, reason: expect.stringContaining("its root pane runs bash") });
+    expect(planRelaunch(fakeCli({ [block(1)]: script }), restored.record, ALL)).toMatchObject({ ok: false, reason: expect.stringContaining("its root pane runs bash") });
     for (const ownShell of [{ foreground, child: login, ancestors: [login] }, { foreground, child: foreground, ancestors: [] }, { foreground }]) {
       const cli = fakeCli({ [block(1)]: { ok: true, json: ownShell }, [block(2)]: script });
-      const decision = planRelaunch(cli, restored.record);
+      const decision = planRelaunch(cli, restored.record, ALL);
       if (!decision.ok) throw new Error(decision.reason);
       const result = await relaunchRestored(cli, decision.target, layout, ["editor", "side"]);
       expect(cli.written).toEqual([block(1)]);
@@ -267,18 +321,18 @@ describe("D6 relaunch: the panes it types into and records", () => {
     { child: { pid: 3 }, ancestors: [{}] },
   ])("falls back to the shell name when Rex supplies unusable ancestry %#", (ancestry) => {
     const cli = fakeCli({ [block(1)]: { ok: true, json: { foreground: { pid: 7, name: "zsh" }, ...ancestry } } });
-    expect(planRelaunch(cli, target(["editor"]).record)).toMatchObject({ ok: true });
+    expect(planRelaunch(cli, target(["editor"]).record, ALL)).toMatchObject({ ok: true });
   });
 
   it("planRelaunch refuses a record without a root pane, and a root pane whose program cannot be read, naming the way on", () => {
     const [root, other] = names();
     const noRoot = target([root, other]);
     noRoot.record.rex.rootBlockId = block(9);
-    expect(planRelaunch(fakeCli({}), noRoot.record, undefined)).toEqual({ ok: false, reason: "Workspace [chapa] was restored by Rex, but its root pane is not recorded. Run summon chapa --new-window." });
+    expect(planRelaunch(fakeCli({}), noRoot.record, ALL, undefined)).toEqual({ ok: false, reason: "Workspace [chapa] was restored by Rex, but its root pane is not recorded. Run summon chapa --new-window." });
     const unreadable = fakeCli({ [block(1)]: { ok: false, reason: "timed out", outcome: "none" } });
-    expect(planRelaunch(unreadable, target([root, other]).record, undefined)).toEqual({ ok: false, reason: "Workspace [chapa] was restored by Rex, but its root pane's program could not be read (timed out). Retry, or run summon chapa --new-window." });
+    expect(planRelaunch(unreadable, target([root, other]).record, ALL, undefined)).toEqual({ ok: false, reason: "Workspace [chapa] was restored by Rex, but its root pane's program could not be read (timed out). Retry, or run summon chapa --new-window." });
     // A non-root pane whose program cannot be read is planned as left, never typed into.
-    const planned = planRelaunch(fakeCli({ [block(2)]: { ok: true, json: { foreground: {} } } }), target([root, other]).record, undefined);
+    const planned = planRelaunch(fakeCli({ [block(2)]: { ok: true, json: { foreground: {} } } }), target([root, other]).record, ALL, undefined);
     expect(planned.ok && planned.target.panes.map((pane) => [pane.block.name, pane.shell, pane.unreadable])).toEqual([[root, true, undefined], [other, false, "Rex named no foreground program"]]);
   });
 
@@ -291,7 +345,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
     const panes = ["editor", "side"];
     const processes: Record<string, Answer> = {};
     const cli = fakeCli(processes);
-    const decision = planRelaunch(cli, target(panes).record, undefined);
+    const decision = planRelaunch(cli, target(panes).record, ALL, undefined);
     if (!decision.ok) throw new Error(decision.reason);
     processes[block(1)] = current;
     const paths = launchArtifactPaths("chapa", ID);
@@ -358,7 +412,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
     const paths = launchArtifactPaths("chapa", NEW_ID);
     // The path that blocks the write cannot be removed either: the manifest stays (it goes last) and the error names it.
     await expect(relaunchRestored(cli, target([root, other]), input(), [root, other])).rejects.toThrow(
-      new RegExp(`^could not write the setup files of \\[chapa\\]: .*; could not remove the files of failed launch ${NEW_ID}: .*; summon clean --orphans names it$`),
+      new RegExp(`^could not write the setup files of \\[chapa\\]: .*; could not remove the files of failed launch ${NEW_ID}: .*; summon clean chapa --orphans names it$`),
     );
     expect(cli.written).toEqual([]);
     expect(existsSync(paths.manifest)).toBe(true);
@@ -380,7 +434,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
     writeFileSync(recordFile, JSON.stringify({ ...previous, launchId: NEW_ID }));
     chmodSync(prev.dir, 0o500);
     try {
-      expect(endPreviousLaunch("chapa", NEW_ID, previous).failure).toMatch(new RegExp(`^could not remove the files of the earlier launch ${previous.launchId} of \\[chapa\\]: .*EACCES.*; summon clean --orphans removes them$`));
+      expect(endPreviousLaunch("chapa", NEW_ID, previous).failure).toMatch(new RegExp(`^could not remove the files of the earlier launch ${previous.launchId} of \\[chapa\\]: .*EACCES.*; summon clean chapa --orphans removes them$`));
     } finally {
       chmodSync(prev.dir, 0o700);
     }

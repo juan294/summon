@@ -1,25 +1,27 @@
-import { readLaunchManifest } from "../../launch-identity.js";
+import { listLaunchManifests, readLaunchManifest } from "../../launch-identity.js";
 import { dirname, resolve } from "node:path";
 import { traditionalPaneNames } from "../../layout.js";
 import type { PlannedLayout } from "../../tree.js";
-import { transientLine } from "../../ui/progress.js";
+import { isStaticLaunchSpinner, staticProgressLine, transientLine } from "../../ui/progress.js";
+import type { TransientLine } from "../../ui/progress.js";
 import type { BackendLaunchContext, BackendLaunchResult, LaunchDecision, LaunchRefusal, TerminalBackend } from "../port.js";
 import { REX_UNHONORED_FLAGS } from "../../backend.js";
 import type { LaunchContext } from "../../backend.js";
 import type { CLIOverrides } from "../../config-resolve.js";
 import type { LaunchManifest } from "../../launch-identity.js";
 import { LAUNCH_LOCK_STALE_MS, launchLockFile, readStatusRecord } from "../../status-record.js";
-import { lockPermissionFix, withFileLockAsync } from "../../file-lock.js";
+import { concernsLock, inspectLock, lockDenied, lockObstacle, lockPermissionFix, recoverStaleLock, withFileLockAsync } from "../../file-lock.js";
 import { sleepStamp, totalSleepMs } from "../../system-sleep.js";
 import { note, out, warn } from "../../ui/output.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
+import { SummonError } from "../../errors.js";
 import { sym } from "../../ui/symbols.js";
 import { createRexCli, probeWhoami } from "./cli.js";
 import type { RexCli } from "./cli.js";
 import type { PollOptions } from "./app.js";
 import { discoverRexApp, openRexApp } from "./app.js";
 import { buildSessionCreateRequest } from "./layout.js";
-import { adoptDeps, adoptOrphansForLaunch, createWorkspace, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace, showWorkspace } from "./launch.js";
+import { adoptDeps, adoptOrphansForLaunch, awaitDiedLauncher, awaitInterruptedLaunch, awaitOrphanedCreate, createWorkspace, findsRunning, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace, showWorkspace } from "./launch.js";
 import { endPreviousLaunch, predecessorFiles, layoutRootMismatch, relaunchPreview, relaunchRestored, unconfirmedRestarts } from "./relaunch.js";
 import type { RelaunchTarget } from "./relaunch.js";
 import type { CreateContext, LaunchOutcome, SwitchDecision } from "./launch.js";
@@ -67,6 +69,15 @@ function permissionRefusal(path: string, code: string | undefined): LaunchRefusa
   return { kind: "refused", reason: `launch lock unreadable: ${escapeControlChars(path)} (${code}). ${fix}` };
 }
 
+/** Why the launch lock can never be taken: no permission, or something no wait can end (a file or a link in its place, foreign content). */
+function lockRefusal(hold: ReturnType<typeof launchLockHold>): LaunchRefusal | undefined {
+  if (hold.kind !== "unreadable") return undefined;
+  const denied = permissionRefusal(hold.path, hold.code);
+  if (denied) return denied;
+  const reason = lockObstacle(hold.path, { staleMs: LAUNCH_LOCK_STALE_MS });
+  return reason === undefined ? undefined : { kind: "refused", reason: escapeControlChars(reason) };
+}
+
 /**
  * N1, N2: the launch lock as a decision to launch finds it, before the prompts and on-start. An unreadable lock refuses
  * both a real run and a dry run (the late check in `rexLaunchLock` stays: a prompt can wait minutes). A lock another
@@ -77,7 +88,7 @@ function lockDecision(project: string, decision: LaunchDecision, dryRun: boolean
   // The forecast of a real run, which takes the lock over by its plain age (`withFileLockAsync`): the readers' rule
   // for a lock that expired while the Mac slept does not apply, so the kernel is never asked here.
   const hold = launchLockHold(project, () => undefined, () => undefined);
-  if (hold.kind === "unreadable") return permissionRefusal(hold.path, hold.code) ?? decision;
+  if (hold.kind === "unreadable") return lockRefusal(hold) ?? decision;
   if (hold.kind === "held" && dryRun) note(`a real run waits for the launch of ${project} in progress, then switches to it or launches`);
   return decision;
 }
@@ -104,7 +115,7 @@ async function rexLaunchLock(project: string, action: (refresh: () => void) => P
       stamp: () => sleepStamp(totalSleepMs()),
       releaseOnSignals: true,
       timeoutMessage: `Timed out waiting for another summon launch of ${project} to finish. Retry when it is done; summon doctor names a lock that stays.`,
-      onWait: () => line.show(`Summoning ${project}… waiting for another launch of ${project}`),
+      onWait: () => showWait(line, `Summoning ${project}… waiting for another launch of ${project}`),
     });
   } catch (error) {
     if (acquired) throw error;
@@ -115,10 +126,31 @@ async function rexLaunchLock(project: string, action: (refresh: () => void) => P
       const refusal = permissionRefusal(lock, cause.code);
       if (refusal) return refusal;
     }
+    const denied = concernsLock(lock, error) ? lockDenied(lock, error) : undefined;
+    if (denied !== undefined) return { kind: "refused", reason: escapeControlChars(denied) };
     throw error;
   } finally {
     line.clear();
   }
+}
+
+/** A terminal without animation (NO_COLOR) got nothing, so a wait looked like a hang (charter locks-reads O11 of v2.3.7): it gets one plain line. */
+function showWait(line: TransientLine, label: string): void {
+  const still = process.stdout.isTTY && isStaticLaunchSpinner() ? staticProgressLine(label) : "";
+  if (still) out(still);
+  else line.show(label);
+}
+
+/**
+ * A launcher that was killed leaves its launch lock. A launch that adopts or switches to the workspace never takes the
+ * lock, so `summon doctor` reported it as stale until some later launch did (charter locks-reads O1 of v2.3.7). Only a
+ * lock whose owner is proven gone; a lock that cannot be read is named by the launch itself (`lockDecision`).
+ */
+function removeDeadLaunchLock(project: string): void {
+  try {
+    const lock = `${launchLockFile(project)}.lock`;
+    if (inspectLock(lock, LAUNCH_LOCK_STALE_MS).kind === "dead") recoverStaleLock(lock, LAUNCH_LOCK_STALE_MS);
+  } catch { /* the launch reports a lock it cannot use */ }
 }
 
 /**
@@ -177,6 +209,39 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
   let decidedOn: string | null | undefined;
   /** D6: set by a `relaunch` decision (the restored record and its panes' programs); the launch step then restarts it. */
   let relaunch: RelaunchTarget | undefined;
+  /** The launches that `beforeLaunch` decided on; `undefined` until it ran. */
+  let decidedLaunches: ReadonlySet<string> | undefined;
+  /** The launches that `beforeLaunch` found, decided or not. */
+  let presentLaunches: ReadonlySet<string> = new Set();
+
+  /**
+   * A launch that waited for the lock of another launcher gets it also when that launcher was killed, whose session may
+   * exist or still be created. Under the lock, such a launch is waited for and adopted as `beforeLaunch` does, so the
+   * decision that follows switches to it instead of creating a second session.
+   */
+  async function adoptDiedLauncher(project: string, targetDir: string): Promise<LaunchDecision> {
+    const known = decidedLaunches;
+    // A record that moved since is a launch that ended normally: the decision that follows switches to it.
+    const recorded = readStatusRecord(project)?.launchId ?? null;
+    if (newWindow || !known || recorded !== decidedOn || !listLaunchManifests(project).some(({ launchId }) => launchId !== recorded && !known.has(launchId))) return { kind: "proceed" };
+    const waitLine = transientLine();
+    const onWait = (): void => showWait(waitLine, `Summoning ${project}… waiting for its interrupted launch`);
+    let unfinished: string | undefined;
+    try {
+      unfinished = await awaitDiedLauncher(project, serverCli, onWait);
+    } finally {
+      waitLine.clear();
+    }
+    if (unfinished !== undefined) return { kind: "refused", reason: unfinished };
+    const adopted = adoptOrphansForLaunch(project, { ...adoptDeps(context.rexBinary, sessionListings()), ownsLock: true }, targetDir);
+    if (adopted.refusal) return { kind: "refused", reason: adopted.refusal };
+    // `beforeLaunch` named the launches that it left in place: only what changed about them is said here.
+    for (const notice of adopted.notices) {
+      if (notice.done || ![...presentLaunches].some((id) => notice.text.includes(id))) note(notice.text, { routine: notice.routine === true });
+    }
+    return { kind: "proceed" };
+  }
+
   /** The port's view of a decision: a relaunch is a launch (`proceed`) whose target this backend keeps. */
   const settle = (decision: SwitchDecision): LaunchDecision => {
     relaunch = decision.kind === "relaunch" ? decision.target : undefined;
@@ -210,10 +275,14 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     const progress = transientLine();
     progress.show(`Summoning ${project}… restarting its restored Rex session`);
     const result = await relaunchRestored(cli, target, requestInput(layout, ctx, ctx.resolveStarship()), panes, deps.receiptWait).finally(() => progress.clear());
+    for (const id of result.removed) note(removedRestartNotice(id), { routine: true });
     for (const line of result.notices) note(line);
     const shown = showWorkspace(cli, { ...target.record, rex: result.identity }, [], deps.callerSession);
     if (!shown.shown) note(`Restarted in Rex but could not show it (${shown.reason}); pick [${project}] in Rex or run summon open ${project}`);
-    out(`${sym.ok} Workspace [${project}] restarted in its restored Rex session.`);
+    // A workspace without one of its panes is not wholly restarted: the last line says so too (charter rex-restored-relaunch of v2.3.2).
+    out(result.notRestarted.length === 0
+      ? `${sym.ok} Workspace [${project}] restarted in its restored Rex session.`
+      : `${sym.warn} Workspace [${project}] restarted in its restored Rex session, without ${result.notRestarted.join(", ")}.`);
     const previous = target.record;
     const pendingPredecessor = previous.launchId && !readLaunchManifest(project, previous.launchId) ? predecessorFiles(project, previous, null) : undefined;
     return { backend: "rex", rex: result.identity, panes: result.panes, restarted: true, ...(pendingPredecessor ? { pendingPredecessor } : {}) };
@@ -293,9 +362,16 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     splitsCallerWindow: false,
     opensSessionTabs: false,
 
-    preflight(project) {
-      const hold = launchLockHold(project);
-      return hold.kind === "unreadable" ? permissionRefusal(hold.path, hold.code) : undefined;
+    findsRunning(project, targetDir) {
+      return !newWindow && findsRunning(project, targetDir, serverCli);
+    },
+
+    preflight(project, { dryRun }) {
+      const refusal = lockRefusal(launchLockHold(project));
+      if (refusal) return refusal;
+      // A stale lock goes now, so one that cannot be removed refuses before on-start; a dry run only looks.
+      const reason = lockObstacle(`${launchLockFile(project, { readOnly: true })}.lock`, { staleMs: LAUNCH_LOCK_STALE_MS, recover: !dryRun });
+      return reason === undefined ? undefined : { kind: "refused", reason: escapeControlChars(reason), unlessRunning: true };
     },
 
     /**
@@ -311,13 +387,39 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
      */
     beforeLaunch(project: string, targetDir: string, options = {}): LaunchDecision {
       if (options.dryRun) {
+        let waitedFor: string[] = [];
+        const waits = (launchIds: string[]): void => {
+          waitedFor = launchIds;
+          note(`a real run first waits for the interrupted launch of ${project}, then adopts it or launches`);
+        };
+        if (!newWindow) awaitOrphanedCreate(project, serverCli, waits, null);
+        if (waitedFor.length === 0) awaitInterruptedLaunch(project, { cliFor: serverCli }, waits, null);
         const listings = sessionListings();
         const adoption = previewAdoptionForLaunch(project, adoptDeps(context.rexBinary, listings), targetDir);
         if (adoption.refusal) return { kind: "refused", reason: adoption.refusal };
-        for (const text of adoption.notices) realRunReports(text);
+        // What the read finds about a launch that the real run waits for is not what that run will find.
+        for (const text of adoption.notices) if (!waitedFor.some((id) => text.includes(id))) realRunReports(text);
         return lockDecision(project, settle(maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings, dryRun: true, record: adoption.record })), true);
       }
       startLauncherTabWatch(context);
+      const waitLine = transientLine();
+      let waiting = false;
+      const onWait = (): void => {
+        if (!waiting) showWait(waitLine, `Summoning ${project}… waiting for its interrupted launch`);
+        waiting = true;
+      };
+      // A fresh session is asked for: waiting for another one would change nothing.
+      const unfinished = newWindow ? undefined : awaitOrphanedCreate(project, serverCli, onWait);
+      if (unfinished === undefined) {
+        removeDeadLaunchLock(project);
+        awaitInterruptedLaunch(project, { cliFor: serverCli }, onWait);
+      }
+      waitLine.clear();
+      if (unfinished !== undefined) return { kind: "refused", reason: unfinished };
+      // Launches that exist while no launcher holds the lock are decided here; any other is decided under the lock (D3 of the v2.3.11 review).
+      const present = listLaunchManifests(project).map(({ launchId }) => launchId);
+      presentLaunches = new Set(present);
+      decidedLaunches = launchLockHold(project).kind === "free" ? presentLaunches : new Set();
       const listings = sessionListings();
       // An adoption that minimizes background panes can take a while when Rex is slow: the transient line says so, and is gone before any notice.
       const progress = transientLine();
@@ -340,6 +442,8 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
      */
     async exclusiveLaunch(project: string, targetDir: string, create: (verifyOwnership?: () => void) => Promise<void>, launchId?: string): Promise<LaunchDecision> {
       return underLaunchLock(project, async (): Promise<LaunchDecision> => {
+        const died = await adoptDiedLauncher(project, targetDir);
+        if (died.kind === "refused") return died;
         // D6: a relaunch is always decided again here: the panes' programs may have changed during the prompts.
         if (decidedOn === undefined || relaunch || (readStatusRecord(project)?.launchId ?? null) !== decidedOn) {
           const decision = settle(maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession }));
@@ -359,7 +463,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     checkLayout(paneNames) {
       // D6 (R-4): refuse a layout the restored session cannot restart before the prompts and on-start, not inside create.
       const mismatch = relaunch && layoutRootMismatch(relaunch, paneNames()[0]);
-      if (mismatch) throw new Error(mismatch);
+      if (mismatch) throw new SummonError(mismatch);
     },
     applyLaunchOptions({ overrides, dryRun }) {
       if (dryRun) return;

@@ -133,13 +133,13 @@ function rowDetail(row: ProjectRow): string | undefined {
 }
 
 /** `leadingPad: false` drops the pad before the glyph (the picker); the row still fills `width`. */
-export function renderRow(row: ProjectRow, width: number, selected: boolean, { leadingPad = true } = {}): string {
+export function renderRow(row: ProjectRow, width: number, selected: boolean, { leadingPad = true, nameWidth = NAME_WIDTH } = {}): string {
   const pad = leadingPad ? (selected ? ">" : ROW_PAD) : "";
   const colorFn = stateColor(row.state);
   const dot = colorFn(stateDot(row.state));
   // SE-M1: names, directories, branches and reasons come from disk or repositories. Each is escaped before it is
   // truncated and padded, so the widths measure what the terminal shows.
-  const name = displayPadEnd(truncate(escapeControlChars(row.name), NAME_WIDTH), NAME_WIDTH);
+  const name = displayPadEnd(truncate(escapeControlChars(row.name), nameWidth), nameWidth);
   // UX-H2 (#599): active-long gets "active*" label so it is distinguishable without color
   const stateText = row.state === "active-long" ? "active*" : row.state;
   const stateLabel = colorFn(stateText);
@@ -147,7 +147,7 @@ export function renderRow(row: ProjectRow, width: number, selected: boolean, { l
   const statePad = " ".repeat(Math.max(0, STATE_WIDTH - stateText.length));
   const uptime = row.uptime.padEnd(UPTIME_WIDTH);
 
-  const branchWidth = Math.max(0, width - pad.length - PREFIX_COLS);
+  const branchWidth = Math.max(0, width - pad.length - PREFIX_COLS - (nameWidth - NAME_WIDTH));
   // For stopped/unknown workspaces, show the directory path (dimmed) instead of em dash;
   // any non-active state with a reason (Rex: partial, restored, stopped, unknown) shows the reason instead.
   const isStopped = row.state === "stopped" || row.state === "unknown";
@@ -478,11 +478,21 @@ export async function printStatusOnce(): Promise<void> {
   console.log(`Workspace status (${activeCount} active / ${rows.length} total):\n`);
 
   const width = process.stdout.columns || 80;
+  // Printed once, the name column can fit its rows: names that differ only in their last characters stay apart. The
+  // detail column keeps at least as many columns as a name has by default.
+  const longest = Math.max(...rows.map((row) => getDisplayWidth(escapeControlChars(row.name))));
+  // Below FIXED_COLS a row has no room for its detail: the name column gives up what the padding after the uptime does not.
+  const narrow = width <= FIXED_COLS;
+  const padding = 2 + UPTIME_WIDTH - Math.max(...rows.map((row) => row.uptime.length));
+  const nameWidth = narrow ? Math.max(4, Math.min(NAME_WIDTH, NAME_WIDTH + padding + width - FIXED_COLS)) : Math.max(NAME_WIDTH, Math.min(longest, width - FIXED_COLS));
+  const detailWidth = Math.max(0, width - FIXED_COLS - (nameWidth - NAME_WIDTH));
   for (const row of rows) {
-    console.log(renderRow(row, width, false));
+    // Without a detail the row ends in padding (and in styling around no text), which would wrap: the spaces go, the styling stays.
+    const line = renderRow(row, width, false, { nameWidth });
+    console.log(narrow ? line.replace(/(?: |\p{Cc}\[[0-9;]*m)+$/u, (end) => end.replaceAll(" ", "")) : line);
     // A reason the detail column cuts off is printed in full: it often ends with the command to run (F16).
     const detail = rowDetail(row);
-    if (detail && getDisplayWidth(detail) > Math.max(0, width - FIXED_COLS)) console.log(`      ${dim(`reason: ${detail}`)}`);
+    if (detail && getDisplayWidth(detail) > detailWidth) console.log(`      ${dim(`reason: ${detail}`)}`);
     for (const line of row.notices ?? []) console.log(`      ${dim(`note: ${escapeControlChars(line)}`)}`);
   }
 }

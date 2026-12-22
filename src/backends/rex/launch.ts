@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
 import type { LaunchArtifactPaths, LaunchFileSet, LaunchManifest } from "../../launch-identity.js";
@@ -7,7 +8,7 @@ import { deliverPendingSignals, inspectLock } from "../../file-lock.js";
 import { awakeMsSince, lastSystemSleep, parseSleepStamp, totalSleepMs, type SystemSleep } from "../../system-sleep.js";
 import type { ConditionalRecordExpectation, LaunchOwnership, LaunchRemoval, OwnedLaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
 import type { RecordFile, RexWorkspaceStatus, WorkspaceState, WorkspaceStatus } from "../../status-record.js";
-import { err, note } from "../../ui/output.js";
+import { alreadyForecast, err, note } from "../../ui/output.js";
 import { sameProjectDirectory, workspaceDirectoryConflict } from "../../project-directory.js";
 import { shellQuote } from "../../shell-escape.js";
 import { getErrorMessage, readRegularFile } from "../../utils.js";
@@ -17,7 +18,7 @@ import type { RexCli } from "./cli.js";
 import { appUnavailable, multipleAppsNotice, pickAppClient, pollUntil, realClock, showInApp, waitForAppClient } from "./app.js";
 import type { PollOptions } from "./app.js";
 import { NO_LIVE_PANES, listSessions, listingAfterRead, recordedSessionState, sessionListings, viewSession } from "./status.js";
-import type { SessionListings, SessionView } from "./status.js";
+import type { SessionListing, SessionListings, SessionView } from "./status.js";
 import { isKindId } from "./types.js";
 import type { RexBlockIdentity, RexFailure } from "./types.js";
 import type { SessionCreateRequest } from "./layout.js";
@@ -188,10 +189,12 @@ function removeManifestFiles(manifest: LaunchManifest): LaunchRemoval {
 }
 
 /** The end of a notice about files a launch left behind: the command that lists them. */
-const CLEAN_HINT = "summon clean --orphans names it";
+function cleanHint(project: string): string {
+  return `summon clean ${project} --orphans names it`;
+}
 
 export function closedRootNotice(project: string, id: string): string {
-  return `earlier launch ${id} of ${project} has a closed root block without a recorded session; ${CLEAN_HINT}`;
+  return `earlier launch ${id} of ${project} has a closed root block without a recorded session; ${cleanHint(project)}`;
 }
 
 /** Remove the files of a launch whose `session.create` definitely created nothing, under the status lock; a failure is returned as a notice. */
@@ -205,7 +208,7 @@ function removeFailedLaunch(manifest: LaunchManifest): string | undefined {
   } catch (error) {
     failures = [getErrorMessage(error)];
   }
-  return failures.length > 0 ? `could not remove the files of failed launch ${manifest.launchId}: ${failures[0]}; ${CLEAN_HINT}` : undefined;
+  return failures.length > 0 ? `could not remove the files of failed launch ${manifest.launchId}: ${failures[0]}; ${cleanHint(manifest.project)}` : undefined;
 }
 
 export async function createWorkspace(manifest: LaunchManifest, request: SessionCreateRequest, ctx: CreateContext): Promise<LaunchOutcome> {
@@ -230,7 +233,7 @@ export async function createWorkspace(manifest: LaunchManifest, request: Session
   // Both CLI calls block Node. Honor an interrupt from the listing before creating
   // anything, and one from creation before changing or showing the new session.
   await deliverPendingSignals();
-  const created = cli.call("session-create", ["api", "call", "session.create", "-"], { input: JSON.stringify(request), timeoutMs: 10_000, autostart: true });
+  const created = cli.call("session-create", ["api", "call", "session.create", "-"], { input: JSON.stringify(request), timeoutMs: 10_000, autostart: true, env: { [CREATE_MARK]: manifest.launchId } });
   await deliverPendingSignals();
   let ids: CreatedIds | undefined;
   /** Block id per pane name, from the create answer or else the panes' own files and the fresh layout's block order (for the background panes). */
@@ -372,8 +375,8 @@ export function paneMappingAdditions(record: RexWorkspaceStatus, lookup?: BlockS
   for (const name of missing) {
     const read = readPaneFile(paths.pane(name).file, lookup);
     if (read === "absent" || read === "unresolved" || read === "block-gone") continue;
-    if (read === "malformed") notices.push(`pane ${name} of ${record.project} has an unreadable pane file; ${CLEAN_HINT}`);
-    else if (read.sessionId !== identity.sessionId) notices.push(`pane ${name} of ${record.project} has a pane file from another session; ${CLEAN_HINT}`);
+    if (read === "malformed") notices.push(`pane ${name} of ${record.project} has an unreadable pane file; ${cleanHint(record.project)}`);
+    else if (read.sessionId !== identity.sessionId) notices.push(`pane ${name} of ${record.project} has a pane file from another session; ${cleanHint(record.project)}`);
     else found.push([name, read.blockId]);
   }
   if (found.length === 0) return { notices, additions: [] };
@@ -414,6 +417,8 @@ export interface AdoptDeps {
   lastSleep?: () => SystemSleep | undefined;
   /** The Mac's total sleep since it started, for the same age (`launchLockHold`); the kernel is asked without it. */
   totalSleep?: () => number | undefined;
+  /** The caller holds the project's launch lock itself, so no other launch is in progress. */
+  ownsLock?: boolean;
 }
 
 export function adoptDeps(binary: string, listings?: SessionListings): AdoptDeps {
@@ -442,7 +447,8 @@ export type Decision =
   | { kind: "remove-setups"; files: string[] }
   | AdoptDecision;
 
-type RemoveDecision = { kind: "remove"; manifest: Pick<LaunchManifest, "launchId" | "paneOrder">; restarted?: true };
+/** `restarted`: a later launch restarted its session. `uncreated`: it ended before Rex had a session for it (`neverCreated`). */
+type RemoveDecision = { kind: "remove"; manifest: Pick<LaunchManifest, "launchId" | "paneOrder">; restarted?: true; uncreated?: true };
 
 /**
  * The project an earlier launch found in `project`'s launches directory belongs to, for every note about it and for the
@@ -493,6 +499,8 @@ export function launchLockHold(project: string, lastSleep: () => SystemSleep | u
   try {
     const state = inspectLock(path, LAUNCH_LOCK_STALE_MS);
     if (state.kind === "live") return { kind: "held" };
+    // Content that Summon does not recognize proves nothing about a launch, so the files stay (as for an unreadable lock).
+    if (state.kind === "unrecognized") return { kind: "unreadable", path, code: undefined };
     // A token dated in the future is never the mark of a sleep: only a positive age is counted again.
     const asleep = state.kind === "expired" && state.ageMs > 0 && lockAwakeMs(join(path, state.token), state, lastSleep, totalSleep) <= LAUNCH_LOCK_STALE_MS;
     return asleep ? { kind: "held" } : { kind: "free" };
@@ -508,7 +516,8 @@ export function launchLockHold(project: string, lastSleep: () => SystemSleep | u
  */
 function lockAwakeMs(token: string, state: { ageMs: number; renewedAt: number }, lastSleep: () => SystemSleep | undefined, totalSleep: () => number | undefined): number {
   let stamped: number | undefined;
-  try { stamped = parseSleepStamp(readRegularFile(token, 64)); } catch { /* gone or not a regular file */ }
+  // The token itself, never a file that a symbolic link in its place names.
+  try { if (lstatSync(token).isFile()) stamped = parseSleepStamp(readRegularFile(token, 64)); } catch { /* gone or not a regular file */ }
   const now = stamped === undefined ? undefined : totalSleep();
   if (stamped !== undefined && now !== undefined && now >= stamped && now - stamped <= state.ageMs) return state.ageMs - (now - stamped);
   return awakeMsSince(state.renewedAt, lastSleep());
@@ -551,6 +560,242 @@ export function earlierSessionFate(project: string, listings: SessionListings, c
   const viewed = viewSession(cli, sessionId);
   if (!viewed.ok) return viewed.kind === "not-found" ? gone() : { kind: "unreadable", reason: viewed.reason };
   return { kind: "present", view: viewed.view };
+}
+
+/** The time since the launch wrote its manifest; NaN for a date that cannot be read. */
+function manifestAgeMs(manifest: Pick<LaunchManifest, "startedAt">): number {
+  return Date.now() - Date.parse(manifest.startedAt);
+}
+
+/** When Rex created a session: its ids are UUIDv7, whose first 48 bits are the time. NaN for an id of another form. */
+function sessionCreatedAt(sessionId: string): number {
+  const uuid = /^session:([0-9a-f]{8})-([0-9a-f]{4})-7[0-9a-f]{3}-/.exec(sessionId);
+  return uuid ? Number.parseInt(`${uuid[1]}${uuid[2]}`, 16) : NaN;
+}
+
+/** A launch sends `session.create` right after its manifest: a session created later than this is another launch's. */
+const CREATED_WITHIN_MS = 60_000;
+
+/** A process that still lives holds the project's launch lock, also when the lock has expired (a launcher stopped with Ctrl+Z). */
+function launcherAlive(project: string): boolean {
+  try {
+    return ["live", "expired", "unrecognized"].includes(inspectLock(`${launchLockFile(project, { readOnly: true })}.lock`, LAUNCH_LOCK_STALE_MS).kind);
+  } catch {
+    return true; // a lock that cannot be read proves nothing
+  }
+}
+
+/**
+ * Charter locks-reads O3 of v2.3.7: a launch interrupted before `session.create` reached Rex left a manifest that every
+ * read reported until the user removed it by hand. The caller has read the launch lock free and the root pane's file
+ * absent. When the launch is also old (a root pane writes its file within seconds), no launcher lives, and Rex lists,
+ * twice in a row, no session that may be this launch's, there is nothing to adopt or to close. A session may be its own
+ * under the project's name, or, renamed since, by the time it was created; the launch is then reported as before. A
+ * relaunch (`restarts`) has its own rules.
+ */
+function neverCreated(project: string, manifest: LaunchManifest, recordedSession: string | undefined, listings: SessionListings, cliOf: () => RexCli): boolean {
+  if (manifest.restarts !== undefined || !(manifestAgeMs(manifest) > LAUNCH_LOCK_STALE_MS) || launcherAlive(project)) return false;
+  const startedAt = Date.parse(manifest.startedAt);
+  const mayBeItsOwn = (s: { sessionId: string; label: string }): boolean =>
+    s.sessionId !== recordedSession && (s.label === manifest.project || Math.abs(sessionCreatedAt(s.sessionId) - startedAt) < CREATED_WITHIN_MS);
+  // An empty listing proves nothing here: a server that is up with no session at all may still be restoring them.
+  const noneOfIts = (listed: SessionListing): boolean => listed.ok && listed.sessions.length > 0 && !listed.sessions.some(mayBeItsOwn);
+  const cli = cliOf();
+  return noneOfIts(listings.of(cli)) && noneOfIts(listings.refresh(cli));
+}
+
+/** A server on this Mac shares its clock, so a session created before the launch started is another's; the second covers rounding. */
+function createdBefore(sessionId: string, manifest: LaunchManifest, server: string): boolean {
+  return server.startsWith("unix://") && sessionCreatedAt(sessionId) < Date.parse(manifest.startedAt) - 1000;
+}
+
+/**
+ * For a create process without `CREATE_MARK` (a launch of 2.3.10 or older): how long after its manifest a launch can still
+ * start it (one `rex` call that ran to its limit, a loaded Mac).
+ */
+const CREATE_STARTS_WITHIN_MS = 20_000;
+
+/** A system tool's answer; undefined when it finds nothing, fails or does not answer. */
+const systemAnswer = (file: string, args: string[]): string | undefined => {
+  try {
+    return execFileSync(file, args, { encoding: "utf8", timeout: 2000, env: { ...process.env, LC_ALL: "C" }, stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    return undefined;
+  }
+};
+
+/** Names the launch in the environment of its `session.create` process, so a later launch knows whose process is left. */
+const CREATE_MARK = "SUMMON_REX_CREATE";
+
+/** A `rex` process that can still create the session of a launch whose launcher was killed. */
+export interface OrphanedCreate {
+  pid: number;
+  launchId: string;
+}
+
+/**
+ * The `rex` process of a `session.create` of this project whose launcher was killed (its parent is then launchd), if
+ * one still runs. Its environment names its launch (`CREATE_MARK`). One without that name is this project's only when it
+ * started right after a launch of the project whose root pane has not reported yet; a start time that cannot be read
+ * leaves the process in.
+ */
+export function orphanedCreate(project: string, ask: (file: string, args: string[]) => string | undefined = systemAnswer): OrphanedCreate | undefined {
+  const recorded = readStatusRecord(project)?.launchId;
+  const launches = listLaunchManifests(project).filter((manifest) => {
+    const root = manifest.paneOrder[0];
+    return manifest.backend === "rex" && manifest.restarts === undefined && manifest.launchId !== recorded && root !== undefined
+      && !existsSync(launchArtifactPaths(project, manifest.launchId).pane(root).file);
+  });
+  if (launches.length === 0) return undefined;
+  const pids = (ask("/usr/bin/pgrep", ["-P", "1", "-U", String(process.getuid?.() ?? 0), "-f", "api call session[.]create -$"]) ?? "").split("\n").map(Number).filter((pid) => Number.isSafeInteger(pid) && pid > 1);
+  for (const pid of pids) {
+    // `-E` adds the environment to the command. It can hold secrets: only the mark is read, and nothing is kept or printed.
+    const answer = (ask("/bin/ps", ["-Eww", "-o", "lstart=", "-o", "command=", "-p", String(pid)]) ?? "").trim();
+    const mark = new RegExp(` ${CREATE_MARK}=(\\S+)`).exec(answer)?.[1];
+    // `ps` gives whole seconds, in 24 characters.
+    const startedAt = Date.parse(answer.slice(0, 24));
+    const launch = launches.find((manifest) => {
+      if (mark !== undefined) return manifest.launchId === mark;
+      const at = Date.parse(manifest.startedAt);
+      return Number.isNaN(startedAt) || (startedAt >= at - 1000 && startedAt <= at + CREATE_STARTS_WITHIN_MS);
+    });
+    if (launch) return { pid, launchId: launch.launchId };
+  }
+  return undefined;
+}
+
+/** A wait as steps: it yields the pause (ms) before its next look, and returns what it found. */
+type Waits<T> = Generator<number, T, void>;
+
+/** Run a wait with a blocking `wait`; with null, only look: a wait that would start has called its `onWait` by then. */
+function walkWaits<T>(waits: Waits<T>, wait: ((ms: number) => void) | null): T | undefined {
+  for (;;) {
+    const step = waits.next();
+    if (step.done) return step.value;
+    if (!wait) return undefined;
+    wait(step.value);
+  }
+}
+
+/** The create call ends by its own 10 s limit; a little more covers its start. */
+const ORPHANED_CREATE_WAIT_MS = 12_000;
+
+/** What a wait says once, before it starts: the launches it waits for. */
+type OnWait = (launchIds: string[]) => void;
+
+/**
+ * Charter launch-recovery F7 of v2.3.11: `kill -9` on a launcher leaves its `rex` process, which can still create the
+ * session after a repeat found none. The process itself is the sign: the dead lock goes with the first launch that takes
+ * it over. A launch that finds its workspace running switches to it and creates nothing, so it does not wait. Returns why
+ * the launch must stop when that process outlasts its own limit; `wait` null only looks.
+ */
+export function awaitOrphanedCreate(project: string, cliFor: AdoptDeps["cliFor"], onWait: OnWait, wait: ((ms: number) => void) | null = blockFor, find: () => OrphanedCreate | undefined = () => orphanedCreate(project)): string | undefined {
+  return walkWaits(orphanedCreateWaits(project, cliFor, onWait, find), wait);
+}
+
+/** The recorded session still exists (or Rex could not tell, which refuses the launch): this launch creates none. */
+function hasRecordedSession(project: string, cliFor: AdoptDeps["cliFor"]): boolean {
+  const record = readStatusRecord(project);
+  return record?.backend === "rex" && record.rex !== undefined && recordedSessionState(cliFor(record.rex.server), { rex: record.rex, launchId: record.launchId }, project).state !== "stopped";
+}
+
+/** `summon <project>` from `targetDir` will only show the recorded workspace, for which it writes nothing. */
+export function findsRunning(project: string, targetDir: string, cliFor: AdoptDeps["cliFor"]): boolean {
+  const record = readStatusRecord(project);
+  return record?.backend === "rex" && record.rex !== undefined && sameProjectDirectory(record.directory, targetDir)
+    && isLiveState(recordedSessionState(cliFor(record.rex.server), { rex: record.rex, launchId: record.launchId }, project).state);
+}
+
+function* orphanedCreateWaits(project: string, cliFor: AdoptDeps["cliFor"], onWait: OnWait, find: () => OrphanedCreate | undefined): Waits<string | undefined> {
+  let left = find();
+  if (left === undefined || hasRecordedSession(project, cliFor)) return undefined;
+  onWait([left.launchId]);
+  // The looks take time too, more than the pauses on a loaded Mac: the limit is on the clock, and on the pauses when the clock moves back.
+  const startedAt = Date.now();
+  for (let waited = 0; left !== undefined && Math.max(waited, Date.now() - startedAt) < ORPHANED_CREATE_WAIT_MS; waited += 250) {
+    yield 250;
+    left = find();
+  }
+  return left && `an earlier launch of ${project} was killed, and the rex process that it started (${left.pid}) still runs and can still create a session. Wait until it ends, or stop it with kill ${left.pid}, then retry.`;
+}
+
+/** How long after its start an interrupted launch is waited for, and how long a launch waits in all (`awaitInterruptedLaunch`). */
+const INTERRUPTED_LAUNCH_MS = 30_000;
+const INTERRUPTED_WAIT_MS = 5000;
+const pause = new Int32Array(new SharedArrayBuffer(4));
+const blockFor = (ms: number): void => { Atomics.wait(pause, 0, 0, ms); };
+
+/**
+ * Charter locks-reads O2 of v2.3.7: Ctrl+C right after `session.create`, then the same command again, gave a second
+ * session, because the first one's root pane had not written its file yet and late adoption could not see it. A launch
+ * therefore waits, at most five seconds in all, for the file of a launch that started moments ago and holds no lock any
+ * more, while Rex has a session of its project's name that no record or pane file names. It blocks (`beforeLaunch` is
+ * synchronous); Ctrl+C still ends the command, which holds no lock here. `onWait` runs once, before a wait; a dry run
+ * passes no `wait`, so it only learns that a real run would wait.
+ *
+ * A restart (`restarts`) types one line into a pane that exists: it is waited for only while that line runs, when its
+ * setup file is gone and its receipt has not come. A line that no shell has read yet is taken back by the next restart
+ * (`relaunchRestored`).
+ */
+export function awaitInterruptedLaunch(project: string, deps: Pick<AdoptDeps, "cliFor">, onWait: OnWait = () => {}, wait: ((ms: number) => void) | null = blockFor): void {
+  walkWaits(interruptedLaunchWaits(project, deps, onWait), wait);
+}
+
+function* interruptedLaunchWaits(project: string, deps: Pick<AdoptDeps, "cliFor" | "ownsLock">, onWait: OnWait): Waits<void> {
+  const record = readStatusRecord(project);
+  const launches = listLaunchManifests(project).flatMap((manifest) => {
+    const root = manifest.paneOrder[0];
+    return manifest.backend === "rex" && manifest.server && root !== undefined
+      ? [{ manifest, server: manifest.server, file: launchArtifactPaths(project, manifest.launchId).pane(root).file, setup: launchArtifactPaths(project, manifest.launchId).paneSetup(root) }] : [];
+  });
+  const recent = launches.filter(({ manifest, file }) => {
+    const age = manifestAgeMs(manifest);
+    return manifest.launchId !== record?.launchId && age >= 0 && age < INTERRUPTED_LAUNCH_MS && !existsSync(file);
+  });
+  if (recent.length === 0 || (!deps.ownsLock && launchLockHold(project).kind !== "free")) return;
+  const waiting = recent.filter(({ manifest }) => manifest.restarts === undefined);
+  const restarting = recent.filter(({ manifest, setup }) => manifest.restarts !== undefined && manifest.restarts === record?.rex?.sessionId && !existsSync(setup));
+  const found = [...new Set(waiting.map(({ server }) => server))].flatMap((server) => {
+    const listed = listSessions(deps.cliFor(server));
+    if (!listed.ok) return [];
+    return listed.sessions.filter((s) => waiting.some(({ manifest, server: on }) => on === server && s.label === manifest.project && !createdBefore(s.sessionId, manifest, server))).map((s) => s.sessionId);
+  });
+  // A pane file can hold a block without its session (the pane could not ask Rex): Rex is asked once per block.
+  const owners = new Map<string, ReturnType<typeof resolveBlockSession>>();
+  const ownerOf = (server: string) => (blockId: string): ReturnType<typeof resolveBlockSession> => {
+    if (!owners.has(blockId)) owners.set(blockId, resolveBlockSession(deps.cliFor(server), blockId));
+    return owners.get(blockId);
+  };
+  const unnamed = (): boolean => {
+    const named = new Set([record?.rex?.sessionId, ...launches.map(({ file, server }) => {
+      const pane = readPaneFile(file, ownerOf(server));
+      return typeof pane === "string" ? undefined : pane.sessionId;
+    })]);
+    return found.some((id) => !named.has(id));
+  };
+  const pending = (): boolean => restarting.some(({ file }) => !existsSync(file)) || (waiting.some(({ file }) => !existsSync(file)) && unnamed());
+  if (!pending()) return;
+  onWait([...waiting, ...restarting].filter(({ file }) => !existsSync(file)).map(({ manifest }) => manifest.launchId));
+  for (let waited = 0; waited < INTERRUPTED_WAIT_MS && pending(); waited += 100) yield 100;
+}
+
+/** Both waits for a launch that holds the lock itself. They leave the event loop free, so Ctrl+C ends the launch at once. */
+export async function awaitDiedLauncher(project: string, cliFor: AdoptDeps["cliFor"], onWait: OnWait, find: () => OrphanedCreate | undefined = () => orphanedCreate(project)): Promise<string | undefined> {
+  const walk = async <T>(waits: Waits<T>): Promise<T> => {
+    for (;;) {
+      const step = waits.next();
+      if (step.done) return step.value;
+      await new Promise((resolve) => setTimeout(resolve, step.value));
+    }
+  };
+  let said = false;
+  const sayOnce: OnWait = (launchIds) => {
+    if (!said) onWait(launchIds);
+    said = true;
+  };
+  const unfinished = await walk(orphanedCreateWaits(project, cliFor, sayOnce, find));
+  if (unfinished === undefined) await walk(interruptedLaunchWaits(project, { cliFor, ownsLock: true }, sayOnce));
+  return unfinished;
 }
 
 /**
@@ -606,13 +851,20 @@ function extraSessionNotice(project: string, sessionId: string, launchId: string
  * still reported, and status always says both.
  */
 export function adoptOrphans(project: string, deps: AdoptDeps, options: { reportLeftovers?: boolean; forLaunch?: boolean; owns?: LaunchOwnership } = {}): string[] {
-  return adoptNotices(project, deps, options).notices.map((notice) => notice.text);
+  return adoptEarlierLaunches(project, deps, options).map((notice) => notice.text);
+}
+
+/** `adoptOrphans` with each notice as an object: a status read tells apart what it did (`done`) from what it only found. */
+export function adoptEarlierLaunches(project: string, deps: AdoptDeps, options: AdoptOptions = {}): LaunchNotice[] {
+  return adoptNotices(project, deps, options).notices;
 }
 
 /** A notice of the launch path; `routine` is housekeeping that does not keep the D1 launcher tab open. */
 export interface LaunchNotice {
   text: string;
   routine?: true;
+  /** It names a change this pass made; no later read says it again. */
+  done?: true;
 }
 
 interface AdoptionResult {
@@ -699,7 +951,8 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
       // A Rex record whose identity was discarded cannot be verified (and must never reach the Ghostty resolver, which reads Rex records through this function).
       if (!current.rex) return settled(plain([`${project} record has no Rex identity; nothing adopted or removed`]));
       const cli = deps.cliFor(current.rex.server);
-      const state = recordedSessionState(cli, { rex: current.rex, launchId: current.launchId }, project, listings.of(cli));
+      // A live record that one listing lacks would be replaced by the launch adopted below: it is listed once more.
+      const state = recordedSessionState(cli, { rex: current.rex, launchId: current.launchId }, project, listingAfterRead(listings, cli, current.rex.sessionId));
       if (state.state === "unknown") return settled(plain([`${project} could not be verified on ${current.rex.server}: ${state.reason ?? "unknown"}; nothing adopted or removed`]));
       // A remaining block may belong to an unmapped pane. No adoption path can replace this record yet.
       live = isLiveState(state.state) || hasUnverifiedLiveBlocks(current, state.reason);
@@ -717,7 +970,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
   const unknowns: string[] = [];
   // `repeated`: the `clean --orphans` review says the same about this launch, so `reportLeftovers: false` drops it.
   const report = (notice: string, repeated = true): void => { if (reportLeftovers || !repeated) decisions.push({ kind: "report", notice }); };
-  const lock = launchLockOnce(project, deps.lastSleep, deps.totalSleep);
+  const lock = deps.ownsLock ? (): LaunchLockHold => ({ kind: "free" }) : launchLockOnce(project, deps.lastSleep, deps.totalSleep);
   // Charter F1 (v2.3.5): whether a launch published its record since PASS 1 read it. Read once, only after the lock read
   // free: a launch that held the lock when the manifests were listed has then published (or failed).
   let movedSinceRead: boolean | undefined;
@@ -742,9 +995,10 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     const hold = sessionUnconfirmed || restartingRecorded ? lock() : undefined;
     if (hold && hold.kind !== "free") { report(`earlier launch ${id} of ${ownerName}: ${leftForLock(project, hold)}`); continue; }
     if (root === "block-gone") { report(closedRootNotice(ownerName, id)); continue; }
-    if (root === "absent") { report(`earlier launch ${id} of ${ownerName} never confirmed its session; ${CLEAN_HINT}`); continue; }
-    if (root === "malformed" || mapping === undefined) { report(`earlier launch ${id} of ${ownerName} left an unreadable pane file (${rootName ?? "root"}); ${CLEAN_HINT}`); continue; }
-    if (mapping.malformed.length > 0) { report(`earlier launch ${id} of ${ownerName} left an unreadable pane file (${mapping.malformed.join(", ")}); ${CLEAN_HINT}`); continue; }
+    if (root === "absent" && neverCreated(project, manifest, recorded?.sessionId, listings, () => deps.cliFor(manifest.server))) { decisions.push({ kind: "remove", manifest, uncreated: true }); continue; }
+    if (root === "absent") { report(`earlier launch ${id} of ${ownerName} never confirmed its session; ${cleanHint(ownerName)}`); continue; }
+    if (root === "malformed" || mapping === undefined) { report(`earlier launch ${id} of ${ownerName} left an unreadable pane file (${rootName ?? "root"}); ${cleanHint(ownerName)}`); continue; }
+    if (mapping.malformed.length > 0) { report(`earlier launch ${id} of ${ownerName} left an unreadable pane file (${mapping.malformed.join(", ")}); ${cleanHint(ownerName)}`); continue; }
     const cli = deps.cliFor(manifest.server);
     const fate = earlierSessionFate(project, listings, cli, root.sessionId, lock);
     if (fate.kind === "unlisted" || fate.kind === "unreadable") { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: ${fate.reason}; nothing adopted or removed`); continue; }
@@ -752,7 +1006,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     // them too, and says so: no later read removes them until the lock is fixed (R2 K5).
     if (fate.kind === "in-progress") { if (fate.hold.kind === "unreadable") report(`earlier launch ${id} of ${ownerName}: ${leftForLock(project, fate.hold)}`); continue; }
     if (fate.kind === "gone") { decisions.push({ kind: "remove", manifest }); continue; }
-    if (mapping.foreign.length > 0) { report(`earlier launch ${id} of ${ownerName} has pane files that do not belong to its session (${mapping.foreign.join(", ")}); ${CLEAN_HINT}`, false); continue; }
+    if (mapping.foreign.length > 0) { report(`earlier launch ${id} of ${ownerName} has pane files that do not belong to its session (${mapping.foreign.join(", ")}); ${cleanHint(ownerName)}`, false); continue; }
     // D6 (R3): a launch of the recorded session itself is a relaunch of it. Interrupted before it published (the
     // record still reads restored), it is adopted; once a later launch of that session is the record, its files are left over.
     const sameSession = recorded?.sessionId === root.sessionId && recorded.server === manifest.server;
@@ -792,8 +1046,8 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
       if (pane) minimize.push({ name, blockId: pane });
       else unconfirmed.push(name);
     }
-    // An interrupted relaunch typed into its root pane only: a pane whose setup file is still there never ran its line.
-    const notRestarted = sameSession ? manifest.paneOrder.filter((name) => !mapping.blocks.has(name) && existsSync(paths.paneSetup(name))) : [];
+    // An interrupted relaunch: a pane whose setup file is still there never ran its line, and one its manifest names never had a line.
+    const notRestarted = sameSession ? manifest.paneOrder.filter((name) => !mapping.blocks.has(name) && (manifest.notRestarted?.includes(name) || existsSync(paths.paneSetup(name)))) : [];
     const previousManifest = currentManifest?.backend === "rex" ? currentManifest : undefined;
     const previous = sameSession && recorded?.restored && current?.rex ? predecessorFiles(project, current, previousManifest ?? null) : undefined;
     if (previous && !previousManifest) record.pendingPredecessor = previous;
@@ -825,6 +1079,12 @@ function chooseAdoption(plan: Extract<AdoptionPlan, { kind: "plan" }>, targetDir
 export function adoptionPreview(plan: AdoptionPlan): WorkspaceStatus | undefined {
   if (plan.kind === "settled" || plan.file.kind === "unreadable") return undefined;
   return chooseAdoption(plan).chosen?.record;
+}
+
+/** The launches whose files a reconciling read would remove, for a read that writes nothing. */
+export function adoptionRemovals(plan: AdoptionPlan): string[] {
+  if (plan.kind === "settled" || plan.file.kind === "unreadable") return [];
+  return plan.decisions.flatMap((decision) => decision.kind === "remove" ? [decision.manifest.launchId] : []);
 }
 
 /**
@@ -878,20 +1138,20 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
     if (steps.publish(null, expected) === "superseded") return { notices: [superseded()] };
     return { notices, refusal };
   }
-  function removeEarlier({ manifest, restarted }: RemoveDecision): boolean {
-    const why = restarted ? "Summon restarted its Rex session" : "its Rex session is gone";
+  function removeEarlier({ manifest, restarted, uncreated }: RemoveDecision): boolean {
+    const why = restarted ? "Summon restarted its Rex session" : uncreated ? "it ended before it had a Rex session" : "its Rex session is gone";
     const removal = steps.remove(launchArtifactFiles(project, manifest.launchId, manifest.paneOrder), expected, manifest.launchId);
     if (removal.outcome === "superseded") { notices.push(superseded()); return false; }
     if (removal.recordNotice) {
       acted = true;
-      notices.push({ text: removal.recordNotice });
+      notices.push({ text: removal.recordNotice, done: true });
       return true;
     }
     if (removal.failures.length === 0) {
       acted = true;
-      notices.push({ text: `removed the files of earlier launch ${manifest.launchId} (${why})`, routine: true });
+      notices.push({ text: `removed the files of earlier launch ${manifest.launchId} (${why})`, routine: true, done: true });
     } else {
-      notices.push({ text: `could not remove the files of earlier launch ${manifest.launchId} (${why}): ${strandedLine(removal) ?? `${removal.failures[0]}; ${CLEAN_HINT}`}` });
+      notices.push({ text: `could not remove the files of earlier launch ${manifest.launchId} (${why}): ${strandedLine(removal) ?? `${removal.failures[0]}; ${cleanHint(project)}`}` });
     }
     return true;
   }
@@ -917,9 +1177,9 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
     expected = { launchId: decision.manifest.launchId };
     acted = true;
     // The project that owns the launch, which the name typed may only resemble (known issue S4 of v2.3.6).
-    notices.push({ text: `adopted earlier launch ${decision.manifest.launchId} of ${decision.record.project} (Rex session ${decision.sessionId})` });
+    notices.push({ text: `adopted earlier launch ${decision.manifest.launchId} of ${decision.record.project} (Rex session ${decision.sessionId})`, done: true });
     if (decision.notRestarted) {
-      notices.push({ text: `its restart was interrupted: ${decision.notRestarted.join(", ")} did not restart; summon ${project} --new-window starts the full layout` });
+      notices.push({ text: `its restart was interrupted: ${decision.notRestarted.join(", ")} did not restart; summon ${project} --new-window starts the full layout`, done: true });
       if (!removeSetups(decision.notRestarted.map(launchArtifactPaths(project, decision.manifest.launchId).paneSetup))) return { notices };
     }
     if (decision.previous && !removeEarlier({ kind: "remove", manifest: decision.previous, restarted: true })) return { notices };
@@ -988,7 +1248,7 @@ export interface AdoptionForecast {
 
 /** R2-S2: a notice a real run prints, as a dry run shows it. */
 export function realRunReports(text: string): void {
-  note(`a real run reports: ${text}`);
+  if (!alreadyForecast(text)) note(`a real run reports: ${text}`);
 }
 
 /**
@@ -999,8 +1259,13 @@ export function realRunReports(text: string): void {
  */
 export function previewAdoptionForLaunch(project: string, deps: AdoptDeps, targetDir: string): AdoptionForecast {
   const options: AdoptOptions = { forLaunch: true, targetDir };
-  const plan = planAdoption(project, deps, options);
-  if (plan.kind === "settled") return { notices: plan.notices.map((notice) => notice.text) };
+  const { notices, ...rest } = forecastAdoption(project, planAdoption(project, deps, options), options);
+  return { ...rest, notices: notices.map((notice) => notice.text) };
+}
+
+/** PASS 2 of a plan without its writes: what a reconciling read or a launch would say and publish. */
+export function forecastAdoption(project: string, plan: AdoptionPlan, options: AdoptOptions = {}): Omit<AdoptionForecast, "notices"> & { notices: LaunchNotice[] } {
+  if (plan.kind === "settled") return { notices: plan.notices };
   let record: WorkspaceStatus | null = null;
   const result = walkAdoption(project, plan, options, {
     remove: () => ({ outcome: "removed", failures: [] }),
@@ -1010,7 +1275,7 @@ export function previewAdoptionForLaunch(project: string, deps: AdoptDeps, targe
     },
     minimize: () => [],
   });
-  return { ...result, notices: result.notices.map((notice) => notice.text), ...(record ? { record } : {}) };
+  return { ...result, ...(record ? { record } : {}) };
 }
 
 /**
@@ -1024,7 +1289,8 @@ export function maybeSwitchToExisting(project: string, newWindow: boolean, deps:
   if (!record || record.backend !== "rex") return { kind: "proceed" };
   const sameDirectory = sameProjectDirectory(record.directory, deps.targetDir);
   if (sameDirectory && newWindow) return { kind: "proceed" };
-  const conflict = () => workspaceDirectoryConflict(project, record.directory, deps.targetDir);
+  // The project that owns the record, which the name typed may only resemble: as `open`, `inspect` and `clean` name it.
+  const conflict = () => workspaceDirectoryConflict(record.project, record.directory, deps.targetDir);
   if (!record.rex) {
     return { kind: "refused", reason: sameDirectory ? `${project} is recorded in Rex but ${rexIdentityMissing(project)}` : conflict() };
   }
@@ -1057,7 +1323,7 @@ export function maybeSwitchToExisting(project: string, newWindow: boolean, deps:
   if (state.state === "restored") {
     const restart = runningRestart(project, identity, record.launchId);
     if (!restart) {
-      const planned = planRelaunch(cli, { ...record, rex: identity });
+      const planned = planRelaunch(cli, { ...record, rex: identity }, state.liveBlocks);
       if (!planned.ok) return { kind: "refused", reason: planned.reason };
       return { kind: "relaunch", target: planned.target };
     }
@@ -1095,7 +1361,7 @@ export function keptSession(project: string, cliFor: (server: string) => RexCli,
   // Only a Rex record carries a Rex identity (AR-L2).
   if (!record?.rex) return;
   const cli = cliFor(record.rex.server);
-  if (!isLiveState(recordedSessionState(cli, record, project, listings?.of(cli)).state)) return;
+  if (!isLiveState(recordedSessionState(cli, record, project, listings && listingAfterRead(listings, cli, record.rex.sessionId)).state)) return;
   const id = record.rex.sessionId;
   const keeps = record.launchId ? [record.launchId, ...(readLaunchManifest(project, record.launchId)?.keeps ?? [])] : [];
   return { notice: `the earlier [${project}] session ${id} stays open; summon ${project} now switches to this one, and rex kill ${id} closes the earlier one`, keeps };

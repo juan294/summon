@@ -235,12 +235,16 @@ describe("reconciliation of ended Rex launches (plan P12, Phase 5)", () => {
     it("step A (snapshot) fails: nothing else changes, then the next read completes everything", () => {
       seedStopped();
       snapshotMocks.collectSnapshot.mockImplementationOnce(() => { throw new Error("git exploded"); });
-      const first = readStatus("myapp", RECONCILE)!;
+      // A failed step is for the user to read, so `summon open` keeps the launcher tab; the normal end is routine (review N2 of v2.3.11).
+      const routine: unknown[] = [];
+      const read = { ...RECONCILE, onChange: (_text: string, options?: { routine?: boolean }) => routine.push(options?.routine) };
+      const first = readStatus("myapp", read)!;
       expect(first.notices).toEqual(["workspace ended outside Summon; snapshot failed: git exploded; will retry on the next read"]);
       expect(readStatusRecord("myapp")!.endedAt).toBeUndefined();
       expect(files()).toEqual({ pid: true, active: true, manifest: true, pane: true });
       expect(existsSync(snapshotFile("myapp"))).toBe(false);
-      const second = readStatus("myapp", RECONCILE)!;
+      const second = readStatus("myapp", read)!;
+      expect(routine).toEqual([false, true]);
       expect(second.notices).toEqual(["workspace ended outside Summon; snapshot saved 2026-10-29T12:00:00.000Z"]);
       expect(finalState()).toMatchObject(converged);
       expect(finalState().record.endedAt).toBeDefined();

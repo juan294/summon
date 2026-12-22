@@ -1,8 +1,8 @@
 import { rawResult } from "./cli.js";
 import type { RexCli } from "./cli.js";
-import { classifyRexFailure } from "./errors.js";
+import { classifyRexFailure, ranOutOfTime } from "./errors.js";
 import { appUnavailable, multipleAppsNotice, pickAppClient, showInApp } from "./app.js";
-import { asRecord } from "./types.js";
+import { REX_LABEL_MAX, asRecord } from "./types.js";
 import { launchRestored } from "../../status-record.js";
 import { isDisplaySafe } from "../../ui/sanitize.js";
 import type { RexFailure, RexIdentity, RexResult } from "./types.js";
@@ -194,8 +194,28 @@ export interface SessionListings {
   has(server: string): boolean;
   /** List the server again; a failed call answers only this caller and leaves the earlier answer for the others. */
   refresh(cli: RexCli): SessionListing;
+  /** Keep an answer another listing of this read got for the server. */
+  keep(server: string, listed: SessionListing): void;
   /** Drop a server's answer, so its next `of` lists it again (a session created since must be seen). */
   forget(server: string): void;
+}
+
+/**
+ * Listings for a step that must not reuse an earlier answer (late adoption) but shares the read's `known` ones when a
+ * server ran out of time: each further call to it would wait as long again, once for every row (charter slow-retry of
+ * v2.3.10). Any other failure is tried again.
+ */
+export function listingsAfterTimeout(known: SessionListings): SessionListings {
+  return sessionListings((cli) => {
+    if (known.has(cli.server)) {
+      const earlier = known.of(cli);
+      if (!earlier.ok && ranOutOfTime(earlier)) return earlier;
+      return listSessions(cli);
+    }
+    const listed = listSessions(cli);
+    if (!listed.ok && ranOutOfTime(listed)) known.keep(cli.server, listed);
+    return listed;
+  });
 }
 
 /**
@@ -216,6 +236,9 @@ export function sessionListings(list: (cli: RexCli) => SessionListing = listSess
       const listed = list(cli);
       if (listed.ok) byServer.set(cli.server, listed);
       return listed;
+    },
+    keep(server, listed) {
+      byServer.set(server, listed);
     },
     forget(server) {
       byServer.delete(server);
@@ -266,14 +289,28 @@ export function checkRestored(
 
 /**
  * The P10 state table over `ls` and `session.view`; `cli` must be bound to `identity.server`.
- * A caller that resolves several records on one server passes its own `listSessions` answer.
+ * A caller that resolves several records on one server passes its own `listSessions` answer. Without one, a session is
+ * gone only when two listings in a row lack it (`listingAfterRead`): one answer that lacks a live session would
+ * otherwise end its launch (`summon clean`). A session that ends between the listing and its view is not found by the
+ * view; one more listing then confirms that it is gone.
  */
-export function sessionState(cli: RexCli, identity: RexIdentity, project: string, listed: SessionListing = listSessions(cli)): RexSessionState {
+export function sessionState(cli: RexCli, identity: RexIdentity, project: string, listed: SessionListing = listingAfterRead(sessionListings(), cli, identity.sessionId)): RexSessionState {
   if (!listed.ok) return { state: "unknown", reason: listed.reason, liveBlocks: [] };
-  if (!listed.sessions.some((s) => s.sessionId === identity.sessionId)) return { state: "stopped", reason: SESSION_GONE, liveBlocks: [] };
-  const viewed = viewSession(cli, identity.sessionId);
-  if (!viewed.ok) return { state: "unknown", reason: viewed.reason, liveBlocks: [] };
-  return stateFromView(viewed.view, identity, project);
+  const lacks = (sessions: readonly RexSessionSummary[]): boolean => !sessions.some((s) => s.sessionId === identity.sessionId);
+  const gone: RexSessionState = { state: "stopped", reason: SESSION_GONE, liveBlocks: [] };
+  if (lacks(listed.sessions)) return gone;
+  const look = (): RexSessionState => {
+    const viewed = viewSession(cli, identity.sessionId);
+    if (viewed.ok) return stateFromView(viewed.view, identity, project);
+    if (viewed.kind === "not-found") {
+      const again = listSessions(cli);
+      if (again.ok && lacks(again.sessions)) return gone;
+    }
+    return { state: "unknown", reason: viewed.reason, liveBlocks: [] };
+  };
+  // Charter status-truth F1 of v2.3.11: one view without the panes ended a live launch. As for the list, two must agree.
+  const state = look();
+  return state.state === "stopped" && state !== gone ? look() : state;
 }
 
 export function stateFromView(view: SessionView, identity: RexIdentity, project: string): RexSessionState {
@@ -494,6 +531,10 @@ function portsNote(serverLacksPorts: boolean, replies: readonly PaneReply[], ski
  * the session's window through `session.set_window_label` (reset restores `[project]`).
  */
 export function titleRex(cli: RexCli, identity: RexIdentity, panes: readonly string[], project: string, scope: TitleScope, operation: TitleOperation, paneName?: string): TitleResult {
+  // Rex refuses a longer label with its own request error; Ghostty takes 256, which the shared check allows.
+  // Rex trims a title, so one of spaces only would leave none; Ghostty keeps it.
+  if (operation.kind === "set" && operation.text.trim() === "") return { kind: "failed", code: "unavailable", reason: "Empty title is invalid; use --reset to clear the override." };
+  if (operation.kind === "set" && [...operation.text].length > REX_LABEL_MAX) return { kind: "failed", code: "unavailable", reason: `Rex accepts a title of at most ${REX_LABEL_MAX} characters` };
   if (scope === "pane") {
     const resolved = blockOfPane(identity, panes, project, paneName ?? panes[0] ?? "");
     if (!resolved.ok) return resolved.failure;

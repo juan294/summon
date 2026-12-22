@@ -81,6 +81,15 @@ function serverErrorOf(raw: RexRawResult, stderrLine: string): string | undefine
   return parseServerError(raw.stdout) ?? parseServerError(raw.stderr) ?? (SERVER_ERROR_LINE_RE.test(stderrLine) ? stderrLine : undefined);
 }
 
+/**
+ * The call ran out of time: Summon ended the process, or rex gave up on its own `--timeout`. Rex 1.0.1 applies that
+ * flag to the connection and then exits 4 (`connecting to Rex server ... timed out after 1s`), the status of a server
+ * it cannot reach, so the kind alone reads a slow server as a missing one. The raw line is read: `reason` is capped.
+ */
+export function ranOutOfTime(failure: RexFailure): boolean {
+  return failure.kind === "timeout" || (failure.kind === "unreachable" && TIMED_OUT_RE.test(failure.raw.stderr));
+}
+
 export function classifyRexFailure(op: RexOp, raw: RexRawResult): RexFailure {
   const mutating = isMutatingOp(op);
   const unknownIfMutating: RexOutcome = mutating ? "unknown" : "none";

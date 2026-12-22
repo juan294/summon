@@ -21,6 +21,7 @@
  */
 
 import { formatUserError } from "../utils.js";
+import { escapeControlChars } from "./sanitize.js";
 
 /**
  * Write an informational message to stdout, followed by a newline.
@@ -34,6 +35,24 @@ export function out(msg: string): void {
 export interface StderrOptions {
   /** Housekeeping the user need not read: it does not keep the launcher tab open. */
   routine?: boolean;
+}
+
+/** `ReadOptions.onChange` of a command that prints no row notices (`open`, `ports`, `briefing`): what the read changed goes to stderr. */
+export function noteChange(text: string, options?: StderrOptions): void {
+  note(escapeControlChars(text), options);
+}
+
+const forecast = new Set<string>();
+
+/** `ReadOptions.onChange` of `open --dry-run`: what the read of a real run would change. The launch forecast that follows does not repeat it. */
+export function forecastChange(text: string): void {
+  forecast.add(text);
+  note(`a real run reports: ${escapeControlChars(text)}`);
+}
+
+/** Whether `forecastChange` printed this text already. */
+export function alreadyForecast(text: string): boolean {
+  return forecast.has(text);
 }
 
 let routineWrite = false;

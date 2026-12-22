@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, statSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { CONFIG_DIR, STATUS_DIR } from "./paths.js";
-import { debugLog, atomicWrite, confinedPath, matchesProjectEntry, readRegularFile } from "./utils.js";
+import { assertDirectoryPlace, debugLog, atomicWrite, getErrorMessage, confinedPath, matchesProjectEntry, readRegularFile } from "./utils.js";
 import { escapeControlChars, isDisplaySafe } from "./ui/sanitize.js";
 import { shellQuote } from "./shell-escape.js";
-import { withFileLock } from "./file-lock.js";
+import { lockObstacle, withFileLock } from "./file-lock.js";
 import { recordedDirectoryConflict, sameProjectDirectory } from "./project-directory.js";
 import { isLaunchId, isPaneNameList, launchArtifactPaths, listLaunchManifests } from "./launch-identity.js";
 import type { LaunchFileSet, LaunchManifest } from "./launch-identity.js";
@@ -146,9 +146,14 @@ export function registryLookup(): (project: string) => string | undefined {
  * check, a newer schema). A launch replaces it ("replace"); no other write treats it as absent. With the recorded
  * directory the fix is `summon <directory>`, which works whether or not the project is registered (a registered
  * directory launches under its registered name). A recorded directory that is not an absolute, display-safe path is
- * left out; the registered one takes its place when it is usable (WB M3), else the fix names the project.
+ * left out; the registered one takes its place when it is usable (WB M3), else the fix names the project. No launch can
+ * replace a directory in the place of the record: that one must be moved.
  */
 export function recordUnreadable(project: string, directory?: string, registered: (project: string) => string | undefined = registryLookup()): string {
+  if (statusDirProblem() !== undefined) return `record unreadable; ${shellQuote(STATUS_DIR)} is not a directory, move it away`;
+  if (statusDirDenied() !== undefined) return `record unreadable; fix the permissions of ${shellQuote(STATUS_DIR)}`;
+  const inTheWay = recordDirectoryInTheWay(project);
+  if (inTheWay !== undefined) return `record unreadable; move the directory ${shellQuote(inTheWay)} away`;
   const fix = usableDirectory(directory) ?? usableDirectory(registered(project));
   return fix !== undefined
     ? `record unreadable; run summon ${shellQuote(fix)} to replace it`
@@ -230,6 +235,105 @@ function statusFilePath(projectName: string): string {
   return statusArtifactPath(projectName, "json");
 }
 
+/** The path of the project's record when a directory is in its place (a link to one is replaced by a write). A path that cannot be examined is no answer. */
+function recordDirectoryInTheWay(projectName: string): string | undefined {
+  const path = statusFilePath(projectName);
+  try {
+    return lstatSync(path, { throwIfNoEntry: false })?.isDirectory() ? path : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Why STATUS_DIR cannot hold records, or undefined when it can or is not there yet. */
+function statusDirProblem(): string | undefined {
+  try { assertStatusDir(); } catch (error) { return getErrorMessage(error); }
+  return undefined;
+}
+
+/** The error code when STATUS_DIR is there but no record can be written or opened in it; undefined when it can or is not there yet. */
+function statusDirDenied(): string | undefined {
+  try {
+    if (existsSync(STATUS_DIR)) accessSync(STATUS_DIR, constants.W_OK | constants.X_OK);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code ?? "unknown";
+  }
+  return undefined;
+}
+
+/** The nearest existing directory that must take a new STATUS_DIR and cannot. */
+function deniedParent(): string | undefined {
+  let parent = dirname(STATUS_DIR);
+  while (!existsSync(parent) && dirname(parent) !== parent) parent = dirname(parent);
+  try { accessSync(parent, constants.W_OK | constants.X_OK); } catch { return parent; }
+  return undefined;
+}
+
+/**
+ * What would keep a launch from saving its status, found before it creates a workspace nobody could record: something
+ * else in the place of the status directory, the record, its lock or the launch files. A dry run only looks; a real run
+ * also removes a stale record lock, so one that cannot be removed is found as well. `launchFiles`: the launch cannot go
+ * on without its own files (Rex: the manifest).
+ */
+export function statusObstacle(projectName: string, options: { dryRun: boolean; launchFiles?: boolean }): string | undefined {
+  return statusDirObstacle()
+    ?? (existsSync(STATUS_DIR) ? recordObstacle(projectName, options.launchFiles === true) ?? lockObstacle(`${statusFilePath(projectName)}.lock`, { recover: !options.dryRun }) : undefined);
+}
+
+/** What `statusObstacle` finds without the locks, for every project with files in the status directory (`summon doctor`). `launchFiles` as there. */
+export function statusProblems(launchFiles: boolean): string[] {
+  const directory = statusDirObstacle();
+  if (directory !== undefined) return [directory];
+  if (!existsSync(STATUS_DIR)) return [];
+  const projects = new Set(readdirSync(STATUS_DIR).flatMap((name) => /^(.+)\.(?:json|launches)$/.exec(name)?.[1] ?? []));
+  return [...projects].sort().flatMap((project) => recordObstacle(project, launchFiles) ?? []);
+}
+
+function statusDirObstacle(): string | undefined {
+  const problem = statusDirProblem();
+  if (problem !== undefined) return problem;
+  const denied = statusDirDenied();
+  if (denied !== undefined) return `the status directory ${STATUS_DIR} cannot be used (${denied}). Fix its permissions, then retry.`;
+  if (!existsSync(STATUS_DIR)) {
+    const parent = deniedParent();
+    return parent === undefined ? undefined : `the status directory ${STATUS_DIR} cannot be created: ${parent} is not writable. Fix its permissions, then retry.`;
+  }
+  return undefined;
+}
+
+/**
+ * The launch files cannot be reached, so nothing tells a running Rex workspace from one that Rex restored after a server
+ * restart (`launchRestored`): the workspace reads active, and this says what that is worth.
+ */
+export function launchFilesUnreachable(projectName: string): string | undefined {
+  const launches = confinedPath(STATUS_DIR, `${projectName}.launches`, "status");
+  let why: string;
+  try {
+    assertDirectoryPlace(launches, `the launch files of [${projectName}]`);
+    if (existsSync(launches)) accessSync(launches, constants.X_OK);
+    return undefined;
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    why = code === undefined ? getErrorMessage(error) : `the launch files of [${projectName}] in ${launches} cannot be used (${code}). Fix its permissions, then retry.`;
+  }
+  return `${why} Until then Summon cannot tell whether Rex restored the workspace without its commands.`;
+}
+
+function recordObstacle(projectName: string, launchFiles: boolean): string | undefined {
+  const inTheWay = recordDirectoryInTheWay(projectName);
+  if (inTheWay !== undefined) return `${inTheWay} is a directory, so the status of [${projectName}] cannot be saved. Move it away, then retry.`;
+  const launches = confinedPath(STATUS_DIR, `${projectName}.launches`, "status");
+  try {
+    assertDirectoryPlace(launches, `the launch files of [${projectName}]`);
+    if (launchFiles && existsSync(launches)) accessSync(launches, constants.W_OK | constants.X_OK);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === undefined) return getErrorMessage(error);
+    if (launchFiles) return `the launch files of [${projectName}] in ${launches} cannot be used (${code}). Fix its permissions, then retry.`;
+  }
+  return undefined;
+}
+
 /**
  * A restore probes all recorded panes, waits up to 8 s for the root receipt, then probes and writes each side pane.
  * At up to 10 s per Rex call, total time grows with the layout and can exceed five minutes. The launch renews
@@ -244,12 +348,22 @@ export function lockStaleBound(directory: string): number | undefined {
   return directory.endsWith(".launch.lock") ? LAUNCH_LOCK_STALE_MS : undefined;
 }
 
+/** STATUS_DIR is there and is no directory: every record read and write needs it, so the message says what to do. */
+export function assertStatusDir(): void {
+  assertDirectoryPlace(STATUS_DIR, "its status records");
+}
+
+function makeStatusDir(): void {
+  assertStatusDir();
+  mkdirSync(STATUS_DIR, { recursive: true, mode: 0o700 });
+}
+
 /**
  * BE-L1: the file a backend's per-project launch lock is named after (`<project>.launch.lock/` once held), distinct
  * from the record lock (`<project>.json.lock/`). Only writers need the status directory created.
  */
 export function launchLockFile(projectName: string, options: { readOnly?: boolean } = {}): string {
-  if (!options.readOnly) mkdirSync(STATUS_DIR, { recursive: true, mode: 0o700 });
+  if (!options.readOnly) makeStatusDir();
   return statusArtifactPath(projectName, "launch");
 }
 
@@ -300,7 +414,8 @@ function loadRecord(projectName: string, diagnostic?: (line: string) => void): R
   try {
     raw = readRegularFile(filePath);
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "absent" } : unreadable();
+    // A status directory whose link leads nowhere is not a project without a record.
+    return (error as NodeJS.ErrnoException).code === "ENOENT" && statusDirProblem() === undefined ? { kind: "absent" } : unreadable();
   }
   let data: unknown;
   try {
@@ -408,7 +523,7 @@ export function withOwnedRecord(
   beforeRename?: () => void,
 ): OwnedRecordResult {
   const file = statusFilePath(projectName);
-  mkdirSync(STATUS_DIR, { recursive: true, mode: 0o700 });
+  makeStatusDir();
   statusTestHooks.beforeLock?.();
   try {
     return withFileLock(file, "status record", () => {
@@ -461,6 +576,13 @@ export function writeStatus(status: WorkspaceStatus): void {
   withOwnedRecord(status.project, "replace", () => status);
 }
 
+let publishFailure = "";
+
+/** Why the last `publishStatus` of this process did not save the record. */
+export function publishFailureReason(): string {
+  return publishFailure;
+}
+
 export type PublishOutcome = "published" | "discarded" | "unsaved";
 
 /**
@@ -468,7 +590,7 @@ export type PublishOutcome = "published" | "discarded" | "unsaved";
  * lock is discarded there (stale metadata must not target an older workspace, Phase 1), and a
  * record another launch publishes once the lock is released is never touched. `unsaved` means the
  * lock could not be taken or the discard failed: previous metadata may remain. A lost Rex launch
- * lock aborts publication before replacing or discarding a newer record.
+ * lock aborts publication before replacing or discarding a newer record. `publishFailureReason` tells why a write failed.
  */
 export function publishStatus(status: WorkspaceStatus, verifyOwnership?: () => void): PublishOutcome {
   const checkOwner = () => {
@@ -488,6 +610,7 @@ export function publishStatus(status: WorkspaceStatus, verifyOwnership?: () => v
   } catch (error) {
     if (error instanceof LaunchOwnershipError) throw error;
     checkOwner();
+    publishFailure = getErrorMessage(error);
     return discarded ? "discarded" : "unsaved";
   }
 }
@@ -572,6 +695,17 @@ function readPidFile(path: string): number | null {
   }
 }
 
+/** Something is at the marker's path, or nobody can tell, and it is not a file that can be read (`readRegularFile`). */
+function unreadableMarker(path: string): boolean {
+  try {
+    if (!lstatSync(path, { throwIfNoEntry: false })) return false;
+    readRegularFile(path);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 export type LaunchLiveness = "alive" | "dead" | "unknown";
 
 /** D6: how long a relaunch's typed root line may take to run before the launch counts as not restarted. */
@@ -589,6 +723,9 @@ export const RESTART_GRACE_MS = 10_000;
 export function launchRestored(projectName: string, launchId: string, rootPane: string, now = Date.now()): boolean {
   if (launchLiveness(projectName, launchId) === "alive") return false;
   const paths = launchArtifactPaths(projectName, launchId);
+  // The cleanup trap removes both markers, whatever they are. A marker in place that cannot be read as one (a named
+  // pipe, a directory) says nothing about a stop, so the running workspace is not called restored.
+  if (unreadableMarker(paths.pid) || unreadableMarker(paths.active)) return false;
   if (existsSync(paths.pane(rootPane).file)) return true;
   try {
     return now - statSync(paths.paneSetup(rootPane)).mtimeMs > RESTART_GRACE_MS;

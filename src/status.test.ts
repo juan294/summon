@@ -35,6 +35,7 @@ vi.mock("./backends/rex/status.js", async (original) => {
 vi.mock("./backends/rex/launch.js", async (original) => ({
   ...(await original<typeof import("./backends/rex/launch.js")>()),
   adoptOrphans: (...args: unknown[]) => rexMocks.adoptOrphans(...args),
+  adoptEarlierLaunches: (...args: unknown[]) => rexMocks.adoptOrphans(...args).map((text) => ({ text })),
   refreshPaneMapping: (...args: unknown[]) => rexMocks.refreshPaneMapping(...args),
   adoptDeps: () => ({}),
 }));
@@ -907,7 +908,7 @@ describe("per-launch liveness (plan P12)", () => {
     const refreshFindsShell = () => rexMocks.refreshPaneMapping.mockImplementation((record: unknown) => {
       const r = record as RexWorkspaceStatus;
       writeStatus({ ...r, rex: { ...r.rex, blocks: [...r.rex.blocks, { name: "shell", blockId: SHELL_BLOCK, label: "shell" }] } });
-      return { notices: ["pane x of myapp has an unreadable pane file; summon clean --orphans names it"], changed: true };
+      return { notices: ["pane x of myapp has an unreadable pane file; summon clean myapp --orphans names it"], changed: true };
     });
 
     it("refreshes the pane mapping of a record with unverified panes before the probe, which then sees the refreshed identity", () => {
@@ -920,7 +921,7 @@ describe("per-launch liveness (plan P12)", () => {
       expect(result.rex!.blocks.map((b) => b.name)).toEqual(["editor", "shell"]);
       // The returned liveness comes from the refreshed identity, never from a probe of the gap.
       expect(result.liveBlocks).toEqual(["editor", "shell"]);
-      expect(result.notices).toEqual(["pane x of myapp has an unreadable pane file; summon clean --orphans names it"]);
+      expect(result.notices).toEqual(["pane x of myapp has an unreadable pane file; summon clean myapp --orphans names it"]);
 
       // Complete record: no refresh. Ended record with a gap: no refresh either (its files are gone; the monitor reads it every tick).
       rexMocks.refreshPaneMapping.mockClear();
@@ -990,7 +991,8 @@ describe("per-launch liveness (plan P12)", () => {
       expect(result.rex!.sessionId).toBe(sessionB);
       expect(result.reason).toBeUndefined();
       expect(rexMocks.sessionState).toHaveBeenCalledTimes(2);
-      expect(rexMocks.listSessions).toHaveBeenCalledTimes(2);
+      // Each of the two generations is missing from the mocked listing, so each is listed once more.
+      expect(rexMocks.listSessions).toHaveBeenCalledTimes(4);
       expect(readStatusRecord("myapp")!.endedAt).toBeUndefined();
     });
 
@@ -1565,8 +1567,9 @@ describe("readAllStatuses discovery of unverified launches (plan P13 §6)", () =
   it("keeps all orphan launches when their directory retained a different spelling", ({ skip }) => {
     mkdirSync(launchDir("Orphan"), { recursive: true });
     if (!existsSync(launchDir("orphan"))) skip();
-    writeLaunchManifest(manifest("orphan", GEN_A));
-    writeLaunchManifest(manifest("orphan", GEN_B));
+    const startedAt = new Date().toISOString();
+    writeLaunchManifest({ ...manifest("orphan", GEN_A), startedAt });
+    writeLaunchManifest({ ...manifest("orphan", GEN_B), startedAt });
     const rows = readAllStatuses({ reconcile: false });
     expect(rows.map((row) => row.launchId).sort()).toEqual([GEN_A, GEN_B]);
     expect(rows.every((row) => row.reason === "unverified launch")).toBe(true);
