@@ -76,6 +76,7 @@ vi.mock("./backends/rex/launch.js", () => ({
   launchLockHold: () => ({ kind: "free" }),
   awaitInterruptedLaunch: () => {},
   awaitOrphanedCreate: () => undefined,
+  awaitDiedLauncher: async () => undefined,
   adoptOrphansForLaunch: (project: string, _deps: unknown) => ({ notices: mockAdoptOrphansForLaunch(project) }),
   adoptDeps: (...args: unknown[]) => mockAdoptDeps(...args),
   maybeSwitchToExisting: (...args: unknown[]) => mockMaybeSwitch(...args),

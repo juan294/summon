@@ -108,7 +108,8 @@ describe("a launch forecasts and refuses what the v2.3.11 review found", () => {
   });
 
   it("a stale record lock that cannot be removed; the names in a lock are printed escaped", () => {
-    const { status, refuses } = sandbox();
+    const { status, refuses, project, run: runHere } = sandbox();
+    const launchDry = () => runHere(project, "--editor", "sleep 1", "--layout", "minimal", "--dry-run").status;
     const lock = join(status, "p.json.lock");
     mkdirSync(lock);
     const dead = spawnSync("/usr/bin/true").pid;
@@ -119,22 +120,27 @@ describe("a launch forecasts and refuses what the v2.3.11 review found", () => {
     } finally {
       chmodSync(lock, 0o700);
     }
+    // An empty lock is an interrupted release: it goes without access to it, so both runs go on.
+    rmSync(lock, { recursive: true });
+    mkdirSync(lock, { mode: 0o500 });
+    expect(launchDry()).toBe(0);
     const { config, run } = sandbox();
     mkdirSync(join(config, "config.lock"));
     writeFileSync(join(config, "config.lock", "\u001b[31mZ"), "");
     expect(run("set", "panes", "2")).toEqual({ status: 1, out: expect.stringContaining("(\\u001b[31mZ)") });
   });
 
-  it("summon session skips a project that is blocked and goes on with the next one", () => {
+  it.each(["p.json", "p.launch.lock"])("summon session skips a project that %s blocks and goes on with the next one", (name) => {
     const { base, status, config, project, run } = sandbox();
     const other = join(base, "q");
     mkdirSync(other);
     writeFileSync(join(config, "projects"), `p=${project}\nq=${other}\n`);
     writeFileSync(join(config, "config"), "editor=sleep 1\nlayout=minimal\n");
-    mkdirSync(join(status, "p.json"));
+    if (name === "p.json") mkdirSync(join(status, name));
+    else writeFileSync(join(status, name), "");
     const { status: code, out } = run("session", "--all", "--dry-run");
     expect(code).toBe(0);
-    expect(out).toContain(`[1/2] Skipped p \u2014 its launch could not be recorded.\n  ${join(status, "p.json")} is a directory`);
+    expect(out).toContain(`[1/2] Skipped p \u2014 its launch could not be recorded.\n  ${join(status, name)} is ${name === "p.json" ? "a directory" : "not a directory"}`);
     expect(out).toContain("[2/2] Dry run printed for q");
     expect(out).toContain("1 skipped (blocked state files): p.");
   });
@@ -290,6 +296,7 @@ describe("summon layout with damaged layouts", () => {
     expect(run("layout", "show", "dangling").out).toContain("leads to no file");
     expect(run("set", "layout", "dangling")).toEqual({ status: 1, out: expect.stringContaining("leads to no file") });
     expect(run("completions", "fish").out).not.toContain("dangling");
+    expect(run("set", "layout", "folder")).toEqual({ status: 1, out: expect.stringContaining("layout folder could not be read: ") });
     // A configured layout that is not there now (dotfiles not mounted) does not stop a launch, as in v2.3.10.
     writeFileSync(join(config, "config"), "editor=sleep 1\nlayout=dangling\n");
     expect(run(project, "--dry-run")).toEqual({ status: 0, out: expect.stringMatching(/Layout "dangling" cannot be used: .* leads to no file\. .* Using defaults\./) });

@@ -9,9 +9,9 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { atomicWriteUserFile, brokenLink, confirm, isBrokenLink, isInteractiveTerminal, PromptCancelled, readRegularFile } from "./utils.js";
+import { atomicWriteUserFile, brokenLink, confirm, isBrokenLink, isInteractiveTerminal, linkToDirectory, PromptCancelled, readRegularFile } from "./utils.js";
 import { TRUST_FILE, CONFIG_DIR } from "./paths.js";
 import { readCappedRegularFile } from "./config.js";
 import type { CappedReadRefusal } from "./config.js";
@@ -129,6 +129,8 @@ function loadTrustDb(): Record<string, string> {
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ENOENT") return trustDbRead({}); // vanished between existsSync and the read — normal
+    // A link to a directory: the link is what is wrong, as the refusal of a grant says.
+    if (isDirectory(TRUST_FILE) && lstatSync(TRUST_FILE, { throwIfNoEntry: false })?.isSymbolicLink()) return trustDbRead({}, `trust database: ${linkToDirectory(TRUST_FILE)}`, true);
     // Corrupt JSON or permission denied — warn and return empty (BE-M4)
     return trustDbRead({}, `could not read trust database at ${TRUST_FILE}: ${(err as Error).message ?? String(err)}`, isDirectory(TRUST_FILE));
   }

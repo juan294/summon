@@ -878,6 +878,17 @@ describe("createRexBackend", () => {
       expect(stderrText).toContain(`adopted earlier launch ${ID2} of chapa (Rex session ${SESSION})`);
     });
 
+    it("an old launch that was named before the wait for the lock is not named again after it (review N3 of v2.3.11)", async () => {
+      const { backend } = backendWith(server({ "session:0000dddd-0000-0000-0000-000000000001": blockId(4) }));
+      mkdirSync(lockDir(), { recursive: true });
+      writeFileSync(join(lockDir(), `${process.pid}-${randomUUID()}.owner`), "");
+      writeLaunchManifest({ version: 1, launchId: ID2, project: "chapa", directory: TARGET, layout: "minimal", panes: ["editor"], paneOrder: ["editor"], blockLabels: { editor: "editor" }, backend: "rex", server: SERVER, startedAt: new Date(Date.now() - 15 * 60_000).toISOString() });
+      expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "proceed" });
+      rmSync(lockDir(), { recursive: true });
+      expect(await backend.exclusiveLaunch!("chapa", TARGET, async () => {})).toEqual({ kind: "proceed" });
+      expect(stderrText.split(ID2)).toHaveLength(2);
+    });
+
     it("V6d: a launch published after the unlocked decision is seen under the lock; exclusiveLaunch switches and never creates", async () => {
       const newer = newerRecord();
       const cli = server({ [newer.rex.sessionId]: newer.rex.rootBlockId });

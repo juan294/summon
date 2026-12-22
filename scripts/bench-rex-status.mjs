@@ -436,7 +436,7 @@ function historyReceipt(home, row, bid, index) {
   json(join(dir, launchId + ".json"), { version: 1, launchId, project: row.project, directory: row.directory, layout: "minimal",
     panes: ["editor"], paneOrder: ["editor"], blockLabels: { editor: "editor" }, startedAt, backend: "rex", server: endpoint });
   writeFileSync(join(dir, launchId + ".pane.editor"), "\n" + bid + "\n");
-  const notice = `earlier launch ${launchId} of ${row.project} has a closed root block without a recorded session; summon clean --orphans names it`;
+  const notice = `earlier launch ${launchId} of ${row.project} has a closed root block without a recorded session; summon clean ${row.project} --orphans names it`;
   return { launchId, bid, project: row.project, notice };
 }
 

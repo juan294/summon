@@ -386,9 +386,11 @@ export async function handleDoctorCommand({
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         lockFindings++;
         record(false);
-        console.log(`  ${FAIL}  Could not inspect lock directory ${escapeControlChars(dir)}: ${escapeControlChars(getErrorMessage(error))}`);
         // A config or status directory holds every record: its fix never says to remove it.
-        if (lockPermissionFix((error as NodeJS.ErrnoException).code)) console.log("    Fix its permissions, then retry.");
+        const { code } = error as NodeJS.ErrnoException;
+        const denied = lockPermissionFix(code) !== undefined;
+        console.log(`  ${FAIL}  Could not inspect lock directory ${escapeControlChars(dir)}: ${denied ? `permission denied (${code})` : escapeControlChars(getErrorMessage(error))}`);
+        if (denied) console.log("    Fix its permissions, then retry.");
       }
       return [];
     }

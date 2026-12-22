@@ -610,8 +610,8 @@ function createdBefore(sessionId: string, manifest: LaunchManifest, server: stri
   return server.startsWith("unix://") && sessionCreatedAt(sessionId) < Date.parse(manifest.startedAt) - 1000;
 }
 
-/** How long after its manifest a launch can still start its `session.create` process (a loaded Mac). */
-const CREATE_STARTS_WITHIN_MS = 10_000;
+/** How long after its manifest a launch can still start its `session.create` process (one `rex` call that ran to its limit, a loaded Mac). */
+const CREATE_STARTS_WITHIN_MS = 20_000;
 
 /** A system tool's answer; undefined when it finds nothing, fails or does not answer. */
 const systemAnswer = (file: string, args: string[]): string | undefined => {
@@ -644,25 +644,41 @@ export function orphanedCreate(project: string, ask: (file: string, args: string
   });
 }
 
+/** A wait as steps: it yields the pause (ms) before its next look, and returns what it found. */
+type Waits<T> = Generator<number, T, void>;
+
+/** Run a wait with a blocking `wait`; with null, only look: a wait that would start has called its `onWait` by then. */
+function walkWaits<T>(waits: Waits<T>, wait: ((ms: number) => void) | null): T | undefined {
+  for (;;) {
+    const step = waits.next();
+    if (step.done) return step.value;
+    if (!wait) return undefined;
+    wait(step.value);
+  }
+}
+
 /** The create call ends by its own 10 s limit; a little more covers its start. */
 const ORPHANED_CREATE_WAIT_MS = 12_000;
 
 /**
  * Charter launch-recovery F7 of v2.3.11: `kill -9` on a launcher leaves its `rex` process, which can still create the
  * session after a repeat found none. Only a lock whose owner died without releasing it is such a launch. Returns why the
- * launch must stop when that process outlasts its own limit; `wait` null only looks. `ownsLock`: this launch took the
- * lock itself, so its state says nothing about the launcher that held it before.
+ * launch must stop when that process outlasts its own limit; `wait` null only looks. `orphanedCreateWaits` with
+ * `ownsLock`: this launch took the lock itself, so its state says nothing about the launcher that held it before.
  */
-export function awaitOrphanedCreate(project: string, onWait: () => void, wait: ((ms: number) => void) | null = blockFor, find: () => number | undefined = () => orphanedCreate(project), ownsLock = false): string | undefined {
+export function awaitOrphanedCreate(project: string, onWait: () => void, wait: ((ms: number) => void) | null = blockFor, find: () => number | undefined = () => orphanedCreate(project)): string | undefined {
+  return walkWaits(orphanedCreateWaits(project, onWait, find, false), wait);
+}
+
+function* orphanedCreateWaits(project: string, onWait: () => void, find: () => number | undefined, ownsLock: boolean): Waits<string | undefined> {
   let lock: LockState["kind"] | undefined;
   try { lock = inspectLock(`${launchLockFile(project, { readOnly: true })}.lock`, LAUNCH_LOCK_STALE_MS).kind; } catch { /* the launch names a lock it cannot read */ }
   if (lock !== "dead" && !ownsLock) return undefined;
   let pid = find();
   if (pid === undefined) return undefined;
   onWait();
-  if (!wait) return undefined;
   for (let waited = 0; waited < ORPHANED_CREATE_WAIT_MS && pid !== undefined; waited += 250) {
-    wait(250);
+    yield 250;
     pid = find();
   }
   return pid === undefined ? undefined : `an earlier launch of ${project} was killed, and a rex process that started with it (${pid}) still runs and can still create a session. Wait until it ends, or stop it with kill ${pid}, then retry.`;
@@ -686,7 +702,11 @@ const blockFor = (ms: number): void => { Atomics.wait(pause, 0, 0, ms); };
  * setup file is gone and its receipt has not come. A line that no shell has read yet is taken back by the next restart
  * (`relaunchRestored`).
  */
-export function awaitInterruptedLaunch(project: string, deps: Pick<AdoptDeps, "cliFor" | "ownsLock">, onWait: () => void = () => {}, wait: ((ms: number) => void) | null = blockFor): void {
+export function awaitInterruptedLaunch(project: string, deps: Pick<AdoptDeps, "cliFor">, onWait: () => void = () => {}, wait: ((ms: number) => void) | null = blockFor): void {
+  walkWaits(interruptedLaunchWaits(project, deps, onWait), wait);
+}
+
+function* interruptedLaunchWaits(project: string, deps: Pick<AdoptDeps, "cliFor" | "ownsLock">, onWait: () => void): Waits<void> {
   const record = readStatusRecord(project);
   const launches = listLaunchManifests(project).flatMap((manifest) => {
     const root = manifest.paneOrder[0];
@@ -721,8 +741,21 @@ export function awaitInterruptedLaunch(project: string, deps: Pick<AdoptDeps, "c
   const pending = (): boolean => restarting.some(({ file }) => !existsSync(file)) || (waiting.some(({ file }) => !existsSync(file)) && unnamed());
   if (!pending()) return;
   onWait();
-  if (!wait) return;
-  for (let waited = 0; waited < INTERRUPTED_WAIT_MS && pending(); waited += 100) wait(100);
+  for (let waited = 0; waited < INTERRUPTED_WAIT_MS && pending(); waited += 100) yield 100;
+}
+
+/** Both waits for a launch that holds the lock itself. They leave the event loop free, so Ctrl+C ends the launch at once. */
+export async function awaitDiedLauncher(project: string, cliFor: AdoptDeps["cliFor"], onWait: () => void, find: () => number | undefined = () => orphanedCreate(project)): Promise<string | undefined> {
+  const walk = async <T>(waits: Waits<T>): Promise<T> => {
+    for (;;) {
+      const step = waits.next();
+      if (step.done) return step.value;
+      await new Promise((resolve) => setTimeout(resolve, step.value));
+    }
+  };
+  const unfinished = await walk(orphanedCreateWaits(project, onWait, find, true));
+  if (unfinished === undefined) await walk(interruptedLaunchWaits(project, { cliFor, ownsLock: true }, onWait));
+  return unfinished;
 }
 
 /**

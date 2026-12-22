@@ -1,11 +1,12 @@
 import { getPresetNames, isPresetName } from "../layout.js";
 import {
   brokenLayoutLink,
+  readCustomLayout,
   isCustomLayout,
   isValidLayoutName,
   listCustomLayouts,
 } from "../config.js";
-import { exitWithUsageHint } from "../utils.js";
+import { exitWithUsageHint, getErrorMessage } from "../utils.js";
 import { escapeControlChars } from "../ui/sanitize.js";
 import { fail, err } from "../ui/output.js";
 import type { LayoutNode } from "../tree.js";
@@ -60,6 +61,16 @@ export function validateLayoutNameOrExit(name: string): void {
   }
 }
 
+/** Why a layout that is there cannot be read (a directory, no permission); a launch with it would fail the same way. */
+function unreadableLayout(name: string): string | undefined {
+  try {
+    readCustomLayout(name);
+    return undefined;
+  } catch (error) {
+    return `layout ${name} could not be read: ${escapeControlChars(getErrorMessage(error))}`;
+  }
+}
+
 /**
  * Exit with a usage error unless `value` names a preset or custom layout. `label` names the value in messages (`--layout`
  * for the flag, `layout` for `summon set`); `command` is the subcommand whose help the hint points to (P5).
@@ -73,7 +84,7 @@ export function validateLayoutOrExit(value: string, label: string, command?: str
   let broken: string | undefined;
   try {
     customMatch = isCustomLayout(value);
-    broken = customMatch ? undefined : brokenLayoutLink(value);
+    broken = customMatch ? unreadableLayout(value) : brokenLayoutLink(value);
   } catch {
     exitWithUsageHint(`${label} is not a valid layout name.`, command);
   }

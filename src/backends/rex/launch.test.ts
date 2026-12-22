@@ -31,7 +31,7 @@ const { launchArtifactPaths, launchArtifactFiles, writeLaunchManifest, listLaunc
 const { readStatusRecord, withOwnedRecord, removeLaunchFileSet, statusTestHooks, launchLockFile, LAUNCH_LOCK_STALE_MS } = await import("../../status-record.js");
 const { withFileLock, STALE_LOCK_MS } = await import("../../file-lock.js");
 const { STATUS_DIR } = await import("../../paths.js");
-const { createWorkspace, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, awaitInterruptedLaunch, awaitOrphanedCreate, orphanedCreate, planAdoption, adoptionPreview, previewAdoptionForLaunch, realRunReports, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
+const { createWorkspace, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, awaitInterruptedLaunch, awaitDiedLauncher, awaitOrphanedCreate, orphanedCreate, planAdoption, adoptionPreview, previewAdoptionForLaunch, realRunReports, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
 const { selectInApp } = await import("./app.js");
 const { sessionListings, sessionState } = await import("./status.js");
 const { writingRoutine } = await import("../../ui/output.js");
@@ -2453,6 +2453,21 @@ describe("PE-L1: one session listing per server per launch", () => {
       } finally {
         rmSync(lock, { recursive: true });
       }
+    });
+
+    it("a launch that holds the lock waits with the event loop free, so Ctrl+C can end it (review N1 of v2.3.11)", async () => {
+      let looks = 0;
+      let fired = 0;
+      const timer = setInterval(() => { fired++; }, 20);
+      try {
+        const said = vi.fn();
+        expect(await awaitDiedLauncher("chapa", () => fakeCli({}), said, () => (++looks < 3 ? 4242 : undefined))).toBeUndefined();
+        expect(said).toHaveBeenCalledOnce();
+      } finally {
+        clearInterval(timer);
+      }
+      expect(looks).toBe(3);
+      expect(fired).toBeGreaterThan(2);
     });
 
     it("takes only a rex process that started with an unconfirmed launch of this project (review D2 of v2.3.11)", () => {

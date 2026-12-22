@@ -247,7 +247,7 @@ export function prepareLaunch(targetDir: string, cliOverrides?: CLIOverrides, op
 async function launchWorkspace(targetDir: string, projectName: string, launchContext: LaunchContext, cliOverrides: CLIOverrides | undefined, skippable: boolean): Promise<LaunchOutcome> {
   const dryRun = cliOverrides?.dryRun === true;
   const backend: TerminalBackend = await createTerminalBackend(launchContext, { newWindow: cliOverrides?.["new-window"] === "true" });
-  const obstacle = backend.preflight?.(projectName, { dryRun })?.reason ?? statusObstacle(projectName, { dryRun, launchFiles: backend.id === "rex" });
+  const obstacle = statusObstacle(projectName, { dryRun, launchFiles: backend.id === "rex" }) ?? backend.preflight?.(projectName, { dryRun })?.reason;
   if (obstacle !== undefined) {
     if (skippable) throw new ProjectBlockedError(escapeControlChars(obstacle));
     refuseLaunch(escapeControlChars(obstacle), dryRun);

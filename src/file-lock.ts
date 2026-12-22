@@ -78,8 +78,10 @@ export function lockObstacle(directory: string, options: { staleMs?: number; rec
   const read = (): LockState => {
     if (options.recover) return recoverStaleLock(directory, options.staleMs).state;
     const state = inspectLock(directory, options.staleMs);
-    // A recovery renames the directory and removes its token, which needs write access to it: only looked at here.
-    if (["released", "dead", "expired"].includes(state.kind)) accessSync(directory, constants.W_OK | constants.X_OK);
+    // A recovery removes the token, which needs write access to the directory: only looked at here. An empty one just goes.
+    if (state.kind === "dead" || state.kind === "expired") {
+      try { accessSync(directory, constants.W_OK | constants.X_OK); } catch (error) { if (code(error) !== "ENOENT") throw error; }
+    }
     return state;
   };
   try {

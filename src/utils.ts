@@ -33,6 +33,11 @@ export function brokenLink(path: string): string {
   return `${path} is a symbolic link that leads to no file. Restore that file or remove the link, then retry.`;
 }
 
+/** A symbolic link to a directory where Summon keeps a file. */
+export function linkToDirectory(path: string): string {
+  return `${path} is a symbolic link to a directory (${realpathSync(path)}), not to a file. Replace the link, then retry.`;
+}
+
 /** Whether a symbolic link at `path` leads nowhere (missing target, or a loop). */
 export function isBrokenLink(path: string): boolean {
   if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
@@ -126,7 +131,7 @@ export function atomicWriteUserFile(path: string, content: string, options?: Par
   if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return atomicWrite(path, content, options);
   const target = realpathSync(path);
   const stat = statSync(target);
-  if (stat.isDirectory()) throw new Error(`${path} is a symbolic link to a directory (${target}), not to a file. Replace the link, then retry.`);
+  if (stat.isDirectory()) throw new Error(linkToDirectory(path));
   try {
     atomicWrite(target, content, options);
     chmodSync(target, stat.mode & 0o777);

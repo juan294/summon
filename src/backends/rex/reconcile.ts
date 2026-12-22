@@ -76,11 +76,12 @@ export function reconcileStoppedLaunch(projectName: string, record: WorkspaceSta
   const gen = record.launchId;
   if (!endsLaunch(projectName, record, state, unverified)) return { kind: "current", record };
   const confirmedGone = state.reason === SESSION_GONE;
-  const notice = endRexLaunch(projectName, record, { confirmedGone });
+  let failed = false;
+  const notice = endRexLaunch(projectName, record, { confirmedGone, onFailure: () => { failed = true; } });
   if (notice) {
     notices.push(notice);
-    // Routine: the launch or the row that follows says the same, and a launch from this tab must still close it (D1).
-    onChange?.(`${projectName}: ${notice}`, { routine: true });
+    // Routine unless a step failed: the launch or the row that follows says the same, and a launch from this tab must still close it (D1).
+    onChange?.(`${projectName}: ${notice}`, { routine: !failed });
   }
   const latest = readStatusRecord(projectName) ?? record;
   return latest.launchId !== gen ? { kind: "superseded", record: latest } : { kind: "current", record: latest };
@@ -112,6 +113,8 @@ export interface EndLaunchOptions {
   confirmedGone: boolean;
   /** How the notice names the event (default: a workspace that ended outside Summon). */
   label?: string;
+  /** Called when a step failed (the notice names it): something the user must read. */
+  onFailure?: () => void;
 }
 
 /**
@@ -133,6 +136,7 @@ export function endRexLaunch(project: string, record: WorkspaceStatus, options: 
   try {
     snapshot = record.endedAt ? null : collectSnapshot(project, record.directory, record.layout);
   } catch (error) {
+    options.onFailure?.();
     return `${label}; snapshot failed: ${getErrorMessage(error)}; will retry on the next read`;
   }
   try {
@@ -155,9 +159,11 @@ export function endRexLaunch(project: string, record: WorkspaceStatus, options: 
     );
     if (outcome === "superseded") return undefined;
     const fileNote = fileFailures.length > 0 ? `${fileFailures.length} launch ${fileFailures.length === 1 ? "file" : "files"} of [${project}] ${outcome === "unchanged" ? "still " : ""}could not be removed: ${fileFailures[0]}; will retry` : undefined;
+    if (fileNote !== undefined) options.onFailure?.();
     if (outcome === "unchanged") return fileNote;
     return [label, ...completed, ...(fileNote ? [fileNote] : [])].join("; ");
   } catch (error) {
+    options.onFailure?.();
     const step = error instanceof SnapshotStepFailure ? "snapshot" : error instanceof RecordWriteError ? "record" : "lock";
     return [label, ...completed, `${step} failed: ${getErrorMessage(error)}`, "will retry on the next read"].join("; ");
   }
