@@ -16,7 +16,7 @@ import type { ProgramStatus, RexSessionState, SessionListings } from "./status.j
 import type { RexIdentity } from "./types.js";
 import { ENDED_OUTSIDE, endsLaunch, needsReconciliation, adoptOnce, reconcileStoppedLaunch, refreshUnverifiedPanes } from "./reconcile.js";
 import { launchLockHold, adoptDeps, adoptionPreview, adoptionRemovals, closedRootNotice, earlierLaunchOwner, forecastAdoption, planAdoption, readPaneFile } from "./launch.js";
-import { liveUptime, ownDirectory, readStatusRecord, rexIdentityMissing, unknownRow, unverifiedMessage, unverifiedPanes } from "../../status-record.js";
+import { launchFilesUnreachable, liveUptime, ownDirectory, readStatusRecord, rexIdentityMissing, unknownRow, unverifiedMessage, unverifiedPanes } from "../../status-record.js";
 import type { RexWorkspaceStatus, WorkspaceStatus } from "../../status-record.js";
 import type { ResolvedStatus } from "../../status.js";
 import type { NativeFailure, StatusCandidate, StatusRead } from "../port.js";
@@ -282,6 +282,8 @@ function resolveRexGeneration(projectName: string, record: WorkspaceStatus, bina
 }
 
 function statusRow(current: WorkspaceStatus, probed: RexSessionState, notices: string[], programStatus?: ProgramStatus, reason = probed.reason): ResolvedStatus {
+  const unreachable = probed.state === "active" && current.launchId ? launchFilesUnreachable(current.project) : undefined;
+  if (unreachable !== undefined) notices = [...notices, unreachable];
   return {
     ...current,
     state: probed.state,

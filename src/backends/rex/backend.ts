@@ -371,7 +371,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
       if (refusal) return refusal;
       // A stale lock goes now, so one that cannot be removed refuses before on-start; a dry run only looks.
       const reason = lockObstacle(`${launchLockFile(project, { readOnly: true })}.lock`, { staleMs: LAUNCH_LOCK_STALE_MS, recover: !dryRun });
-      return reason === undefined ? undefined : { kind: "refused", reason: escapeControlChars(reason) };
+      return reason === undefined ? undefined : { kind: "refused", reason: escapeControlChars(reason), unlessRunning: true };
     },
 
     /**

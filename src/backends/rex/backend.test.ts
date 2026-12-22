@@ -93,8 +93,8 @@ describe("createRexBackend", () => {
       const backend = createRexBackend(CONTEXT, { newWindow: true });
       const create = vi.fn(async () => {});
       const refusal = { kind: "refused", reason: `${lock} is a stale lock that cannot be removed (EACCES). Fix its permissions or remove it, then retry.` };
-      expect(backend.preflight!("proj", { dryRun: true })).toEqual(refusal);
-      expect(backend.preflight!("proj", { dryRun: false })).toEqual(refusal);
+      expect(backend.preflight!("proj", { dryRun: true })).toEqual({ ...refusal, unlessRunning: true });
+      expect(backend.preflight!("proj", { dryRun: false })).toEqual({ ...refusal, unlessRunning: true });
       expect(await backend.exclusiveLaunch!("proj", dir, create)).toEqual(refusal);
       expect(create).not.toHaveBeenCalled();
     } finally {

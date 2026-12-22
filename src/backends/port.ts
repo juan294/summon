@@ -75,6 +75,9 @@ export type BackendLaunchResult =
 
 export interface LaunchRefusal { kind: "refused"; reason: string }
 
+/** `unlessRunning`: it stops only a launch; a workspace found running is still shown. */
+export interface PreflightRefusal extends LaunchRefusal { unlessRunning?: true }
+
 /**
  * What a backend decides before a launch creates anything: go on, show the running workspace instead (P2), or refuse (exit 2).
  * A dry run's switch carries `preview`, the header lines naming what a real run would show (R2 K2).
@@ -104,7 +107,7 @@ export interface TerminalBackend {
   /** `summon session`: each project after the first opens as a new tab of the first one's window (Ghostty). */
   readonly opensSessionTabs: boolean;
   /** Checks before reading the project's .summon or asking for trust. A dry run only looks; a real run also removes a stale lock. */
-  preflight?(project: string, options: { dryRun: boolean }): LaunchRefusal | undefined;
+  preflight?(project: string, options: { dryRun: boolean }): PreflightRefusal | undefined;
   /** Whether a launch finds the project's recorded workspace running and so only shows it: state files that nothing can be saved in do not stop that. */
   findsRunning?(project: string, targetDir: string): boolean;
   /**

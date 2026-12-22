@@ -1,5 +1,5 @@
 import { holdProgress } from "./ui/progress.js";
-import { setConfig, isValidLayoutName, isCustomLayout, isStoredLayout, layoutObstacle, saveCustomLayout } from "./config.js";
+import { assertLayoutsWritable, setConfig, isValidLayoutName, isCustomLayout, isStoredLayout, layoutObstacle, saveCustomLayout } from "./config.js";
 // PE-L2 (#445): setup-gallery is lazy-imported inside wizard functions that need it.
 // Type-only re-export is cost-free (erased at compile time).
 export type { GridTemplate } from "./setup-gallery.js";
@@ -1528,6 +1528,8 @@ export async function runLayoutBuilder(name: string): Promise<void> {
     );
     process.exit(1);
   }
+
+  assertLayoutsWritable();
 
   // --- Check existing ---
   if (isStoredLayout(name)) {

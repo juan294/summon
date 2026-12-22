@@ -280,13 +280,13 @@ export function statusObstacle(projectName: string, options: { dryRun: boolean; 
     ?? (existsSync(STATUS_DIR) ? recordObstacle(projectName, options.launchFiles === true) ?? lockObstacle(`${statusFilePath(projectName)}.lock`, { recover: !options.dryRun }) : undefined);
 }
 
-/** What `statusObstacle` finds without the locks, for every project with files in the status directory (`summon doctor`). */
-export function statusProblems(): string[] {
+/** What `statusObstacle` finds without the locks, for every project with files in the status directory (`summon doctor`). `launchFiles` as there. */
+export function statusProblems(launchFiles: boolean): string[] {
   const directory = statusDirObstacle();
   if (directory !== undefined) return [directory];
   if (!existsSync(STATUS_DIR)) return [];
   const projects = new Set(readdirSync(STATUS_DIR).flatMap((name) => /^(.+)\.(?:json|launches)$/.exec(name)?.[1] ?? []));
-  return [...projects].sort().flatMap((project) => recordObstacle(project, true) ?? []);
+  return [...projects].sort().flatMap((project) => recordObstacle(project, launchFiles) ?? []);
 }
 
 function statusDirObstacle(): string | undefined {
@@ -299,6 +299,24 @@ function statusDirObstacle(): string | undefined {
     return parent === undefined ? undefined : `the status directory ${STATUS_DIR} cannot be created: ${parent} is not writable. Fix its permissions, then retry.`;
   }
   return undefined;
+}
+
+/**
+ * The launch files cannot be reached, so nothing tells a running Rex workspace from one that Rex restored after a server
+ * restart (`launchRestored`): the workspace reads active, and this says what that is worth.
+ */
+export function launchFilesUnreachable(projectName: string): string | undefined {
+  const launches = confinedPath(STATUS_DIR, `${projectName}.launches`, "status");
+  let why: string;
+  try {
+    assertDirectoryPlace(launches, `the launch files of [${projectName}]`);
+    if (existsSync(launches)) accessSync(launches, constants.X_OK);
+    return undefined;
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    why = code === undefined ? getErrorMessage(error) : `the launch files of [${projectName}] in ${launches} cannot be used (${code}). Fix its permissions, then retry.`;
+  }
+  return `${why} Until then Summon cannot tell whether Rex restored the workspace without its commands.`;
 }
 
 function recordObstacle(projectName: string, launchFiles: boolean): string | undefined {

@@ -34,13 +34,14 @@ if (a.includes("whoami")) console.log(JSON.stringify({ host_id: "host-1", api_re
 else if (/\\bls\\b/.test(a)) console.log(JSON.stringify({ sessions: [] }));
 else process.exit(1);
 `);
-  const run = (...args: string[]) => {
+  const runIn = (terminal: "rex" | "ghostty", ...args: string[]) => {
     const result = spawnSync(process.execPath, [cli, ...args], {
       cwd: base, encoding: "utf8", input: "", timeout: 20_000,
-      env: { HOME: join(base, "home"), PATH: `${join(base, "bin")}:/usr/bin:/bin`, REX_BIN_DIR: join(base, "bin"), SHELL: "/bin/zsh", TERM_PROGRAM: "rex", REX_SERVER: `unix://${join(base, "s.sock")}`, NO_COLOR: "1" },
+      env: { HOME: join(base, "home"), PATH: `${join(base, "bin")}:/usr/bin:/bin`, REX_BIN_DIR: join(base, "bin"), SHELL: "/bin/zsh", TERM_PROGRAM: terminal, REX_SERVER: `unix://${join(base, "s.sock")}`, NO_COLOR: "1" },
     });
     return { status: result.status, out: result.stdout + result.stderr };
   };
+  const run = (...args: string[]) => runIn("rex", ...args);
   const created = () => existsSync(calls) && readFileSync(calls, "utf8").includes("session.create");
   /** A launch and its dry run refuse with `reason`, before on-start and before a session. */
   const refuses = (reason: string) => {
@@ -51,7 +52,7 @@ else process.exit(1);
     expect(real).toEqual({ status: 2, out: expect.stringContaining(`summon: error: ${reason}`) });
     expect([existsSync(marker), created()]).toEqual([false, false]);
   };
-  return { base, config, status, project, run, refuses };
+  return { base, config, status, project, run, runIn, refuses };
 }
 
 describe("a launch refuses before on-start when it could not save its status", () => {
@@ -196,11 +197,27 @@ describe("what the v2.3.11 recheck found", () => {
     } finally {
       chmodSync(layouts, 0o700);
     }
+    writeFileSync(join(layouts, "mine"), "editor=vim\n");
+    chmodSync(layouts, 0o500);
+    try {
+      const reason = `the layouts directory ${layouts} cannot be written (EACCES). Fix its permissions, then retry.`;
+      for (const args of [["layout", "save", "other"], ["layout", "delete", "mine"], ["freeze", "other"]]) {
+        expect([args, run(...args)]).toEqual([args, { status: 1, out: expect.stringContaining(reason) }]);
+      }
+      expect(run("doctor").out).toContain(reason);
+      expect(run(project, "--dry-run").status).toBe(0);
+    } finally {
+      chmodSync(layouts, 0o700);
+    }
   });
 
   it("summon doctor names what makes every launch refuse (R6)", () => {
-    const { status, run } = sandbox();
-    expect(run("doctor").out).toContain("Status files can be written");
+    const { status, run, runIn } = sandbox();
+    expect(run("doctor").out).toContain("State files can be written");
+    // Only a Rex launch needs its own files (N4).
+    mkdirSync(join(status, "c.launches"), { mode: 0o500 });
+    expect(run("doctor").out).toContain(`the launch files of [c] in ${join(status, "c.launches")} cannot be used (EACCES).`);
+    expect(runIn("ghostty", "doctor").out).toContain("State files can be written");
     mkdirSync(join(status, "a.json"));
     writeFileSync(join(status, "b.launches"), "");
     const { out } = run("doctor");
@@ -249,7 +266,11 @@ else process.exit(1);
 `);
     const launches = join(status, "p.launches");
     writeFileSync(launches, "");
-    const read = () => expect(run("status", "--once")).toEqual({ status: 0, out: expect.stringMatching(/p\s.*active/) });
+    const read = () => {
+      const { status: code, out } = run("status", "--once");
+      expect([code, out]).toEqual([0, expect.stringMatching(/p\s.*active/)]);
+      expect(out.replace(/\s+/g, " ")).toContain("Until then Summon cannot tell whether Rex restored the workspace without its commands."); // N3
+    };
     read();
     rmSync(launches);
     mkdirSync(launches, { mode: 0o000 });

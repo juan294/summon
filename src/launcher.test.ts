@@ -112,6 +112,7 @@ vi.mock("./status-record.js", async (original) => ({
   publishStatus: vi.fn(() => "published"),
   readStatusRecord: (project: string) => mockReadStatusRecord(project),
   statusObstacle: () => mockStatusObstacle(),
+  launchFilesUnreachable: () => undefined,
   launchLockFile: (project: string) => `/tmp/summon-no-such-directory/${project}.launch`,
   publishFailureReason: () => "no space left",
   // The real rule (D6 added `restored`), so this mock cannot drift from it.
@@ -4354,6 +4355,7 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
       mockFindsRunning.mockReturnValue(true);
       mockMaybeSwitch.mockReturnValueOnce({ kind: "switched" });
       await expect(launch("/tmp/workspace", {})).resolves.toBe("switched");
+      expect(stderrText).toContain("note: status directory denied");
       // It ended between the two looks: a launch after all.
       mockMaybeSwitch.mockReturnValueOnce({ kind: "proceed" });
       await expect(launch("/tmp/workspace", {})).rejects.toThrow(denied);

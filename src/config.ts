@@ -435,8 +435,21 @@ function assertLayoutsDir(access: number = constants.X_OK): void {
   try {
     if (existsSync(LAYOUTS_DIR)) accessSync(LAYOUTS_DIR, access);
   } catch (error) {
-    throw new Error(`the layouts directory ${LAYOUTS_DIR} cannot be read (${(error as NodeJS.ErrnoException).code}). Fix its permissions, then retry.`, { cause: error });
+    const use = access & constants.W_OK ? "written" : "read";
+    throw new Error(`the layouts directory ${LAYOUTS_DIR} cannot be ${use} (${(error as NodeJS.ErrnoException).code}). Fix its permissions, then retry.`, { cause: error });
   }
+}
+
+/** Throws when no layout can be saved or deleted: asked before the builder's first question, and by both writes. */
+export function assertLayoutsWritable(): void {
+  assertLayoutsDir(constants.W_OK | constants.X_OK);
+}
+
+/** What makes reads and writes of the configuration fail, for `summon doctor`. */
+export function configProblems(): string[] {
+  const problems = [CONFIG_FILE, PROJECTS_FILE].filter(isBrokenLink).map(brokenLink);
+  try { assertLayoutsDir(constants.R_OK | constants.W_OK | constants.X_OK); } catch (error) { problems.push(getErrorMessage(error)); }
+  return problems;
 }
 
 export function listCustomLayouts(): string[] {
@@ -459,14 +472,14 @@ export function readCustomLayout(name: string): Map<string, string> | null {
 }
 
 export function saveCustomLayout(name: string, entries: Map<string, string>): void {
-  assertLayoutsDir();
+  assertLayoutsWritable();
   mkdirSync(LAYOUTS_DIR, { recursive: true, mode: 0o700 });
   atomicWriteUserFile(layoutPath(name), formatKVLines(entries), { mode: 0o600 });
 }
 
 export function deleteCustomLayout(name: string): boolean {
   const filePath = layoutPath(name);
-  assertLayoutsDir();
+  assertLayoutsWritable();
   try {
     unlinkSync(filePath);
     return true;

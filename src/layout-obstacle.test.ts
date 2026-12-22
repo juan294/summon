@@ -1,11 +1,11 @@
 import { afterAll, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const HOME = realpathSync(mkdtempSync(join(tmpdir(), "summon-layout-obstacle-")));
 vi.mock("./paths.js", async (original) => ({ ...((await original()) as typeof import("./paths.js")), LAYOUTS_DIR: join(HOME, "layouts") }));
-const { layoutObstacle } = await import("./config.js");
+const { assertLayoutsWritable, layoutObstacle } = await import("./config.js");
 
 afterAll(() => rmSync(HOME, { recursive: true, force: true }));
 
@@ -21,4 +21,16 @@ it("tells what is in the way of a layout before the builder asks anything", () =
   expect(layoutObstacle("dir")).toBe(`${at("dir")} is a directory, not a file. Move it away, then retry.`);
   expect(layoutObstacle("link")).toBe(`${at("link")} is a symbolic link to a directory (${at("dir")}), not to a file. Replace the link, then retry.`);
   expect(layoutObstacle("broken")).toContain("leads to no file");
+});
+
+it("a layouts directory that cannot be written is found before the builder asks anything (N2 of the v2.3.11 final check)", () => {
+  const layouts = join(HOME, "layouts");
+  mkdirSync(layouts, { recursive: true });
+  expect(() => assertLayoutsWritable()).not.toThrow();
+  chmodSync(layouts, 0o500);
+  try {
+    expect(() => assertLayoutsWritable()).toThrow(`the layouts directory ${layouts} cannot be written (EACCES).`);
+  } finally {
+    chmodSync(layouts, 0o700);
+  }
 });

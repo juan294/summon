@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { probeGhostty, type GhosttyConfigKey } from "../backends/ghostty/probe.js";
 import { homedir } from "node:os";
-import { listConfig } from "../config.js";
+import { configProblems, listConfig } from "../config.js";
 import {
   probeAccessibility,
   resolveCommand,
@@ -436,19 +436,17 @@ export async function handleDoctorCommand({
     console.log(`  ${PASS}  No stale lock files`);
   }
 
-  // What makes every launch of a project refuse, because its status could not be saved.
-  if (!statusDirNamed) {
-    console.log();
-    console.log("Checking status files...\n");
-    const problems = statusProblems();
-    for (const problem of problems) {
-      record(false);
-      console.log(`  ${FAIL}  ${escapeControlChars(problem)}`);
-    }
-    if (problems.length === 0) {
-      record(true);
-      console.log(`  ${PASS}  Status files can be written`);
-    }
+  // What makes writes of the configuration fail, and every launch of a project refuse because its status could not be saved.
+  console.log();
+  console.log("Checking state files...\n");
+  const problems = [...configProblems(), ...(statusDirNamed ? [] : statusProblems(detection.ok && detection.backend === "rex"))];
+  for (const problem of problems) {
+    record(false);
+    console.log(`  ${FAIL}  ${escapeControlChars(problem)}`);
+  }
+  if (problems.length === 0 && !statusDirNamed) {
+    record(true);
+    console.log(`  ${PASS}  State files can be written`);
   }
 
   console.log();
