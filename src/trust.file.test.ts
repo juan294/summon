@@ -20,7 +20,7 @@ const home = realpathSync(mkdtempSync(join(tmpdir(), "summon-trust-file-")));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 // paths.ts reads the home directory when it loads: stub HOME before importing trust.ts.
 vi.stubEnv("HOME", home);
-const { hashSummonFile, isTrusted, assertTrusted, clearTrustCache, readSummonFile } = await import("./trust.js");
+const { hashSummonFile, isTrusted, assertTrusted, clearTrustCache, readSummonFile, trustProject } = await import("./trust.js");
 
 const MIB = 1_048_576;
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -50,12 +50,13 @@ describe("a trust database that cannot be used", () => {
     }
   }
 
-  it("warns about a symbolic link to a missing file, which a grant would replace", () => {
+  it("says to restore or remove a symbolic link to a missing file, and a grant never replaces it", () => {
     mkdirSync(join(home, ".config", "summon"), { recursive: true });
     rmSync(file, { force: true });
     symlinkSync(join(home, "unmounted.json"), file);
     try {
-      expect(warningsOf()).toContain(`trust database at ${file} is a symbolic link to a missing file. No project is trusted until it is repaired; trusting a project now replaces it.`);
+      expect(warningsOf()).toContain(`trust database: ${file} is a symbolic link that leads to no file. Restore that file or remove the link, then retry. No project is trusted until then.`);
+      expect(() => trustProject(project((path) => writeFileSync(path, "editor = vim\n")))).toThrow("leads to no file");
     } finally {
       rmSync(file, { force: true });
     }

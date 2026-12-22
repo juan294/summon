@@ -220,7 +220,7 @@ export function resolveRexStatus(projectName: string, record: WorkspaceStatus, r
     // A manifest-only project was already adopted by the discovery pass. Both
     // that record and one adopted below can postdate this read's first listing.
     const wasUnrecorded = state.adopted.has(projectName);
-    notices.push(...adoptOnce(projectName, binary, state.adopted, state.listings));
+    notices.push(...adoptOnce(projectName, binary, state.adopted, state.listings, read.options.onChange));
     if (notices.length > carried.length) current = readStatusRecord(projectName) ?? record;
     if (current.rex && (wasUnrecorded || current.launchId !== record.launchId || current.rex.sessionId !== record.rex.sessionId)) {
       state.listings.forget(current.rex.server);
@@ -270,7 +270,7 @@ function resolveRexGeneration(projectName: string, record: WorkspaceStatus, bina
   const unverified = probed.reason === NO_LIVE_PANES ? unverifiedPanes(current) : 0;
   const reason = unverified > 0 ? `${probed.reason}; ${unverified} pane${unverified === 1 ? "" : "s"} unverified` : probed.reason;
   if (read.options.reconcile) {
-    const ended = reconcileStoppedLaunch(projectName, current, probed, unverified, notices);
+    const ended = reconcileStoppedLaunch(projectName, current, probed, unverified, notices, read.options.onChange);
     if (ended.kind === "superseded") return ended;
     current = ended.record;
   }
@@ -301,7 +301,7 @@ export function adoptUnrecordedRex(projectName: string, read: StatusRead): { att
   const binary = rexBinaryPath();
   if (!binary) return { attempted: false, notices: [] };
   const state = rexState(read);
-  if (read.options.reconcile) return { attempted: true, notices: adoptOnce(projectName, binary, state.adopted, state.listings) };
+  if (read.options.reconcile) return { attempted: true, notices: adoptOnce(projectName, binary, state.adopted, state.listings, read.options.onChange) };
   return { attempted: true, notices: [], ...previewOnce(projectName, binary, state) };
 }
 

@@ -1,10 +1,10 @@
-import { existsSync, lstatSync, mkdirSync, statSync, unlinkSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR, STATUS_DIR } from "./paths.js";
-import { debugLog, atomicWrite, confinedPath, matchesProjectEntry, readRegularFile } from "./utils.js";
+import { assertDirectoryPlace, debugLog, atomicWrite, getErrorMessage, confinedPath, matchesProjectEntry, readRegularFile } from "./utils.js";
 import { escapeControlChars, isDisplaySafe } from "./ui/sanitize.js";
 import { shellQuote } from "./shell-escape.js";
-import { withFileLock } from "./file-lock.js";
+import { lockObstacle, withFileLock } from "./file-lock.js";
 import { recordedDirectoryConflict, sameProjectDirectory } from "./project-directory.js";
 import { isLaunchId, isPaneNameList, launchArtifactPaths, listLaunchManifests } from "./launch-identity.js";
 import type { LaunchFileSet, LaunchManifest } from "./launch-identity.js";
@@ -150,6 +150,7 @@ export function registryLookup(): (project: string) => string | undefined {
  * replace a directory in the place of the record: that one must be moved.
  */
 export function recordUnreadable(project: string, directory?: string, registered: (project: string) => string | undefined = registryLookup()): string {
+  if (statusDirProblem() !== undefined) return `record unreadable; ${shellQuote(STATUS_DIR)} is not a directory, move it away`;
   const inTheWay = recordDirectoryInTheWay(project);
   if (inTheWay !== undefined) return `record unreadable; move the directory ${shellQuote(inTheWay)} away`;
   const fix = usableDirectory(directory) ?? usableDirectory(registered(project));
@@ -233,10 +234,43 @@ function statusFilePath(projectName: string): string {
   return statusArtifactPath(projectName, "json");
 }
 
-/** The path of the project's record when a directory is in its place: a launch could not save its status, so it refuses first. */
-export function recordDirectoryInTheWay(projectName: string): string | undefined {
+/** The path of the project's record when a directory is in its place (a link to one is replaced by a write). A path that cannot be examined is no answer. */
+function recordDirectoryInTheWay(projectName: string): string | undefined {
   const path = statusFilePath(projectName);
-  return statSync(path, { throwIfNoEntry: false })?.isDirectory() ? path : undefined;
+  try {
+    return lstatSync(path, { throwIfNoEntry: false })?.isDirectory() ? path : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Why STATUS_DIR cannot hold records, or undefined when it can or is not there yet. */
+function statusDirProblem(): string | undefined {
+  try { assertStatusDir(); } catch (error) { return getErrorMessage(error); }
+  return undefined;
+}
+
+/**
+ * What would keep a launch from saving its status, found before it creates a workspace nobody could record: something
+ * else in the place of the status directory, the record, its lock or the launch files. A dry run only looks; a real run
+ * also removes a stale record lock, so one that cannot be removed is found as well.
+ */
+export function statusObstacle(projectName: string, options: { dryRun: boolean }): string | undefined {
+  const problem = statusDirProblem();
+  if (problem !== undefined) return problem;
+  try {
+    if (existsSync(STATUS_DIR)) accessSync(STATUS_DIR, constants.R_OK | constants.W_OK | constants.X_OK);
+  } catch (error) {
+    return `the status directory ${STATUS_DIR} cannot be used (${(error as NodeJS.ErrnoException).code}). Fix its permissions, then retry.`;
+  }
+  const inTheWay = recordDirectoryInTheWay(projectName);
+  if (inTheWay !== undefined) return `${inTheWay} is a directory, so the status of [${projectName}] cannot be saved. Move it away, then retry.`;
+  try {
+    assertDirectoryPlace(confinedPath(STATUS_DIR, `${projectName}.launches`, "status"), `the launch files of [${projectName}]`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === undefined) return getErrorMessage(error);
+  }
+  return lockObstacle(`${statusFilePath(projectName)}.lock`, { recover: !options.dryRun });
 }
 
 /**
@@ -255,8 +289,7 @@ export function lockStaleBound(directory: string): number | undefined {
 
 /** STATUS_DIR is there and is no directory: every record read and write needs it, so the message says what to do. */
 export function assertStatusDir(): void {
-  const stat = statSync(STATUS_DIR, { throwIfNoEntry: false });
-  if (stat && !stat.isDirectory()) throw new Error(`${STATUS_DIR} is not a directory, so Summon has no place for its status records. Move it away, then retry.`);
+  assertDirectoryPlace(STATUS_DIR, "its status records");
 }
 
 function makeStatusDir(): void {
@@ -481,6 +514,13 @@ export function writeStatus(status: WorkspaceStatus): void {
   withOwnedRecord(status.project, "replace", () => status);
 }
 
+let publishFailure = "";
+
+/** Why the last `publishStatus` of this process did not save the record. */
+export function publishFailureReason(): string {
+  return publishFailure;
+}
+
 export type PublishOutcome = "published" | "discarded" | "unsaved";
 
 /**
@@ -488,7 +528,7 @@ export type PublishOutcome = "published" | "discarded" | "unsaved";
  * lock is discarded there (stale metadata must not target an older workspace, Phase 1), and a
  * record another launch publishes once the lock is released is never touched. `unsaved` means the
  * lock could not be taken or the discard failed: previous metadata may remain. A lost Rex launch
- * lock aborts publication before replacing or discarding a newer record.
+ * lock aborts publication before replacing or discarding a newer record. `publishFailureReason` tells why a write failed.
  */
 export function publishStatus(status: WorkspaceStatus, verifyOwnership?: () => void): PublishOutcome {
   const checkOwner = () => {
@@ -508,6 +548,7 @@ export function publishStatus(status: WorkspaceStatus, verifyOwnership?: () => v
   } catch (error) {
     if (error instanceof LaunchOwnershipError) throw error;
     checkOwner();
+    publishFailure = getErrorMessage(error);
     return discarded ? "discarded" : "unsaved";
   }
 }

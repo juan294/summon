@@ -405,6 +405,16 @@ describe("late adoption of a launch with a background pane through a status read
     writeFileSync(fixture, JSON.stringify({ sessions: [{ session_id: SESSION, label: ORPHAN }], view, layers: true }));
   }
 
+  it("a record lock that cannot be taken ends neither the read nor the other rows, and is named", () => {
+    lostLaunch();
+    const lock = join(orphanPaths.dir, "..", `${ORPHAN}.json.lock`);
+    writeFileSync(lock, "");
+    const row = readProjectStatus(ORPHAN);
+    expect(row).toMatchObject({ project: ORPHAN, state: "unknown", notices: [expect.stringContaining("is not a directory, so it cannot serve as a lock.")] });
+    rmSync(lock);
+    expect(readProjectStatus(ORPHAN)).toMatchObject({ state: "active" });
+  });
+
   it("a read that writes nothing gives the state a reconciling read leaves when every launch would be removed", () => {
     lostLaunch();
     writeFileSync(fixture, JSON.stringify({ sessions: [{ session_id: "session:01a00000-0000-7000-8000-00000000ffff", label: "other" }] }));
@@ -414,6 +424,19 @@ describe("late adoption of a launch with a background pane through a status read
     expect(configTree()).toEqual(before);
     expect(readProjectStatus(ORPHAN)).toMatchObject({ state: "stopped", notices: [expect.stringContaining("it ended before it had a Rex session")] });
     expect(readProjectStatus(ORPHAN)).toBeNull();
+  });
+
+  it("a read lists only the launches it left, and tells a command that prints no notices what it removed", () => {
+    lostLaunch();
+    writeFileSync(fixture, JSON.stringify({ sessions: [{ session_id: "session:01a00000-0000-7000-8000-00000000ffff", label: "other" }] }));
+    rmSync(orphanPaths.pane("editor").file);
+    const FRESH = "9f9f9f9f-9f9f-4f9f-8f9f-9f9f9f9f9f9f";
+    writeLaunchManifest({ version: 1, launchId: FRESH, project: ORPHAN, directory: repoDir, layout: "custom", panes: ["editor"], paneOrder: ["editor"], blockLabels: { editor: "editor" }, backend: "rex", server: SERVER, startedAt: new Date().toISOString() });
+    expect(readProjectStatus(ORPHAN, READ_ONLY)).toMatchObject({ launchId: FRESH, state: "unknown" });
+    const changes: string[] = [];
+    const rows = readAllStatuses({ onChange: (text) => changes.push(text) }).filter((row) => row.project === ORPHAN);
+    expect(rows.map((row) => row.launchId)).toEqual([FRESH]);
+    expect(changes).toEqual([`removed the files of earlier launch ${GEN} (it ended before it had a Rex session)`]);
   });
 
   it("a reconciling read adopts the launch and minimizes its background pane; a non-reconciling read adopts it in memory only and sends nothing", { timeout: 15_000 }, () => {

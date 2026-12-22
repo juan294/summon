@@ -154,6 +154,18 @@ describe("sessionState (plan P10 table)", () => {
     expect(sessionState(cli, IDENTITY, "chapa")).toMatchObject({ state: "unknown", liveBlocks: [] });
   });
 
+  it("ends nothing on one view without the panes: a second view decides (charter status-truth F1 of v2.3.11)", () => {
+    const answers = (...views: Array<string[] | null>) => {
+      let n = 0;
+      return fakeCli({ ls: ls(true), "session-view": () => { const next = views[n++]; return next ? { ok: true, op: "session-view", stdout: "", json: view(next) } : failure("session-view"); } });
+    };
+    for (const wrong of [[], ["block:0000aaaa-0000-0000-0000-0000000000ff"]]) {
+      expect(sessionState(answers(wrong, [IDENTITY.rootBlockId]), IDENTITY, "chapa")).toMatchObject({ state: "active" });
+      expect(sessionState(answers(wrong, wrong), IDENTITY, "chapa")).toMatchObject({ state: "stopped" });
+      expect(sessionState(answers(wrong, null), IDENTITY, "chapa")).toMatchObject({ state: "unknown" });
+    }
+  });
+
   it("no blocks is stopped with the clean hint", () => {
     const cli = fakeCli({ ls: ls(true), "session-view": () => ({ ok: true, op: "session-view", stdout: "", json: view([]) }) });
     expect(sessionState(cli, IDENTITY, "chapa")).toEqual({ state: "stopped", reason: "empty Rex session remains; run summon clean chapa", liveBlocks: [] });
@@ -530,6 +542,7 @@ describe("titleRex", async () => {
       "session-view": () => ({ ok: true, op: "session-view", stdout: "", json: view([IDENTITY.rootBlockId]) }),
       "window-rename": () => ({ ok: true, op: "window-rename", stdout: "", json: { revision: 10 } }),
     });
+    expect(titleRex(cli, IDENTITY, PANES, "chapa", "tab", { kind: "set", text: "   " })).toEqual({ kind: "failed", code: "unavailable", reason: "Empty title is invalid; use --reset to clear the override." });
     expect(titleRex(cli, IDENTITY, PANES, "chapa", "tab", { kind: "read" })).toEqual({ kind: "title", terminalId: IDENTITY.windowId, scope: "tab", override: "[chapa]" });
     expect(titleRex(cli, IDENTITY, PANES, "chapa", "tab", { kind: "set", text: "work" })).toEqual({ kind: "title", terminalId: IDENTITY.windowId, scope: "tab", override: "work" });
     expect(titleRex(cli, IDENTITY, PANES, "chapa", "tab", { kind: "reset" })).toEqual({ kind: "title", terminalId: IDENTITY.windowId, scope: "tab", override: "[chapa]" });

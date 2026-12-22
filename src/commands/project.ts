@@ -6,7 +6,7 @@ import {
 } from "../config.js";
 import { withTrustPrompt } from "../trust.js";
 import { promptUser, exitWithUsageHint, PromptCancelled, CANCELLED_EXIT_CODE } from "../utils.js";
-import { fail, warn } from "../ui/output.js";
+import { fail, warn, noteChange } from "../ui/output.js";
 import { unverifiedMessage } from "../status-record.js";
 import { parseMenuNumber, projectArgOrExit } from "../validation.js";
 import type { ProjectRow } from "../monitor.js";
@@ -177,7 +177,7 @@ export async function handleOpenCommand({ args, overrides }: CommandContext): Pr
   if (args.length > 0) {
     const target = projectArgOrExit(args, 1, "Usage: summon open [project]");
     const { loadProjectRow } = await import("../monitor.js");
-    const row = dryRun ? loadProjectRow(target, PREVIEW_READ) : loadProjectRow(target);
+    const row = dryRun ? loadProjectRow(target, PREVIEW_READ) : loadProjectRow(target, { onChange: noteChange });
     if (row) return openRow(row, overrides);
     fail(`"${target}" is not a registered project. See available: summon list`);
     printProjectSuggestions(target);
@@ -186,7 +186,7 @@ export async function handleOpenCommand({ args, overrides }: CommandContext): Pr
 
   const { loadProjectRows, renderRow, isRunningState } = await import("../monitor.js");
 
-  const rows = dryRun ? loadProjectRows(PREVIEW_READ) : loadProjectRows();
+  const rows = dryRun ? loadProjectRows(PREVIEW_READ) : loadProjectRows({ onChange: noteChange });
   if (rows.length === 0) noProjects();
 
   const activeCount = rows.filter((row) => isRunningState(row.state)).length;

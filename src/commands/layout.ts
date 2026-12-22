@@ -3,11 +3,11 @@ import { execFileSync } from "node:child_process";
 import {
   LAYOUTS_DIR,
   deleteCustomLayout,
-  isValidLayoutName,
   listConfig,
   listCustomLayouts,
   readCustomLayout,
   saveCustomLayout,
+  usableLayoutNames,
 } from "../config.js";
 import { isPresetName } from "../layout.js";
 import { SAFE_COMMAND_RE, exitWithUsageHint, getErrorMessage } from "../utils.js";
@@ -57,16 +57,16 @@ export async function handleLayoutCommand({ args, values }: CommandContext): Pro
     }
 
     case "list": {
-      const layouts = listCustomLayouts();
-
       // FE-M4 (#388): --names outputs one bare name per line for use in shell completions.
       // WB I5: only names a command accepts, so a completion never offers a file every command rejects.
       if (namesFlag) {
-        for (const name of layouts.filter(isValidLayoutName)) {
+        for (const name of usableLayoutNames()) {
           console.log(name);
         }
         return;
       }
+
+      const layouts = listCustomLayouts();
 
       if (layouts.length === 0) {
         console.log("No custom layouts found.");

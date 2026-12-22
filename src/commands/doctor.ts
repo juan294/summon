@@ -10,6 +10,7 @@ import {
   ACCESSIBILITY_REQUIRED_MSG,
   ACCESSIBILITY_SETTINGS_PATH,
   ACCESSIBILITY_ENABLE_HINT,
+  assertDirectoryPlace,
   getErrorMessage,
 } from "../utils.js";
 import { commandExecutable } from "../command-spec.js";
@@ -66,8 +67,11 @@ export function livePortsCheck(report: PortsReport): LivePortsCheck {
   return { counted: true, issues: 0, lines: [{ level: "PASS", text: `${holder} (${read})` }, ...notes] };
 }
 
-/** The locks Summon takes: config, projects, the trust database, a status record and a Rex launch. */
-const SUMMON_LOCK_RE = /^(?:config|projects|.+\.json|.+\.launch)\.lock$/;
+/** The locks Summon takes, per directory: config, projects and the trust database; a status record and a Rex launch. Another name is not Summon's. */
+const LOCK_PLACES: ReadonlyArray<readonly [string, RegExp]> = [
+  [CONFIG_DIR, /^(?:config|projects|trust\.json)\.lock$/],
+  [STATUS_DIR, /.\.(?:json|launch)\.lock$/],
+];
 
 export async function handleDoctorCommand({
   values,
@@ -94,7 +98,17 @@ export async function handleDoctorCommand({
 
   // Read once: listConfig warns about unknown keys on every read. The first read stays where it was (Rex section or command checks).
   let configRead: Map<string, string> | undefined;
-  const userConfig = (): Map<string, string> => (configRead ??= listConfig());
+  const userConfig = (): Map<string, string> => {
+    if (configRead) return configRead;
+    try {
+      return (configRead = listConfig());
+    } catch (error) {
+      // The rest of the report does not need it: the checks of locks and ports still run.
+      record(false);
+      console.log(`  ${FAIL}  Could not read the configuration: ${escapeControlChars(getErrorMessage(error))}`);
+      return (configRead = new Map());
+    }
+  };
 
   let allGood = true;
   const record = (ok: boolean): void => {
@@ -363,13 +377,11 @@ export async function handleDoctorCommand({
   console.log();
   console.log("Checking lock files...\n");
   let lockFindings = 0;
-  const lockDirs = [CONFIG_DIR, STATUS_DIR].flatMap((dir) => {
+  const lockDirs = LOCK_PLACES.flatMap(([dir, isLock]) => {
     try {
-      // A lock is a directory. Anything else under the name of a lock Summon takes blocks every write that needs it, and
-      // is named below; another file that only ends in .lock is not Summon's.
-      return readdirSync(dir, { withFileTypes: true })
-        .filter((entry) => entry.name.endsWith(".lock") && (entry.isDirectory() || SUMMON_LOCK_RE.test(entry.name)))
-        .map((entry) => join(dir, entry.name));
+      assertDirectoryPlace(dir, dir === STATUS_DIR ? "its status records" : "its files");
+      // Whatever has the name of a lock Summon takes blocks the writes that need it, also when it is no directory.
+      return readdirSync(dir).filter((name) => isLock.test(name)).map((name) => join(dir, name));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         lockFindings++;

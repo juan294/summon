@@ -195,7 +195,7 @@ function history(r: ReturnType<typeof seed>, bid = "block:" + randomUUID(), orde
   const receipt = prefix + ".pane.editor";
   writeFileSync(receipt, "\n" + bid + "\n");
   return { bid, receipt, prefix, launchId,
-    notice: "earlier launch " + launchId + " of " + r.project + " has a closed root block without a recorded session; summon clean --orphans names it" };
+    notice: "earlier launch " + launchId + " of " + r.project + " has a closed root block without a recorded session; summon clean " + r.project + " --orphans names it" };
 }
 
 function calls() {
@@ -450,7 +450,7 @@ it("names an earlier launch of a name in another letter case as the ordinary rea
   writeFileSync(prefix + ".json", JSON.stringify({ ...a, project: "ALPHA", directory: "/elsewhere/ALPHA", launchId,
     startedAt: new Date(1700000000000).toISOString(), paneOrder: a.panes, blockLabels: { editor: "editor", shell: "shell" }, server: a.rex.server }));
   writeFileSync(prefix + ".pane.editor", "\nblock:" + randomUUID() + "\n");
-  const note = "earlier launch " + launchId + " of ALPHA has a closed root block without a recorded session; summon clean --orphans names it";
+  const note = "earlier launch " + launchId + " of ALPHA has a closed root block without a recorded session; summon clean ALPHA --orphans names it";
   const batched = readChild();
   expect(batched.ops).toEqual(["do"]);
   expect(batched.rows.find(row => row.project === "alpha")?.notices).toEqual([note]);

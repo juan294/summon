@@ -16,7 +16,7 @@ import type { WorkspaceStatus } from "../../status-record.js";
 import { createRexCli, resolveBlockSession } from "./cli.js";
 import { SESSION_GONE, listingsAfterTimeout } from "./status.js";
 import type { RexSessionState, SessionListings } from "./status.js";
-import { adoptDeps, adoptOrphans, refreshPaneMapping } from "./launch.js";
+import { adoptDeps, adoptEarlierLaunches, refreshPaneMapping } from "./launch.js";
 
 /**
  * Where a reconciliation step leaves the generation being read: still its own record (re-read when
@@ -24,11 +24,21 @@ import { adoptDeps, adoptOrphans, refreshPaneMapping } from "./launch.js";
  */
 export type ReconcileStep = { kind: "current"; record: WorkspaceStatus } | { kind: "superseded"; record: WorkspaceStatus };
 
+/** Told of each change the read made (`ReadOptions.onChange`). */
+type OnChange = (text: string) => void;
+
 /** Late adoption (P13) for a project, at most once per read (`adopted` is the read's set, `listings` its listings). */
-export function adoptOnce(projectName: string, binary: string, adopted: Set<string>, listings: SessionListings): string[] {
+export function adoptOnce(projectName: string, binary: string, adopted: Set<string>, listings: SessionListings, onChange?: OnChange): string[] {
   if (adopted.has(projectName)) return [];
   adopted.add(projectName);
-  return adoptOrphans(projectName, adoptDeps(binary, listingsAfterTimeout(listings)));
+  try {
+    const notices = adoptEarlierLaunches(projectName, adoptDeps(binary, listingsAfterTimeout(listings)));
+    for (const { text, done } of notices) if (done) onChange?.(text);
+    return notices.map(({ text }) => text);
+  } catch (error) {
+    // One project whose record cannot be written (a blocked lock) must not end the read of every other project.
+    return [`${projectName}: earlier launches could not be reviewed: ${getErrorMessage(error)}`];
+  }
 }
 
 /**
@@ -39,7 +49,13 @@ export function refreshUnverifiedPanes(projectName: string, record: WorkspaceSta
   const gen = record.launchId;
   if (!gen || !record.rex || record.endedAt || unverifiedPanes(record) <= 0) return { kind: "current", record };
   const cli = createRexCli(binary, record.rex.server);
-  const refreshed = refreshPaneMapping(record, (blockId) => resolveBlockSession(cli, blockId));
+  let refreshed: ReturnType<typeof refreshPaneMapping>;
+  try {
+    refreshed = refreshPaneMapping(record, (blockId) => resolveBlockSession(cli, blockId));
+  } catch (error) {
+    notices.push(`${projectName}: panes could not be refreshed: ${getErrorMessage(error)}`);
+    return { kind: "current", record };
+  }
   notices.push(...refreshed.notices);
   if (!refreshed.changed) return { kind: "current", record };
   const latest = readStatusRecord(projectName) ?? record;
@@ -51,13 +67,16 @@ export function refreshUnverifiedPanes(projectName: string, record: WorkspaceSta
  * (`endRexLaunch`) when it still needs it. With an unverified pane it is not ended here: one of the
  * session's remaining blocks may be that pane, and a later read with its file recovers it (P13).
  */
-export function reconcileStoppedLaunch(projectName: string, record: WorkspaceStatus, state: Pick<RexSessionState, "state" | "reason">, unverified: number, notices: string[]): ReconcileStep {
+export function reconcileStoppedLaunch(projectName: string, record: WorkspaceStatus, state: Pick<RexSessionState, "state" | "reason">, unverified: number, notices: string[], onChange?: OnChange): ReconcileStep {
   const gen = record.launchId;
   if (state.state !== "stopped" || !gen || unverified > 0) return { kind: "current", record };
   const confirmedGone = state.reason === SESSION_GONE;
   if (!needsReconciliation(projectName, record, confirmedGone)) return { kind: "current", record };
   const notice = endRexLaunch(projectName, record, { confirmedGone });
-  if (notice) notices.push(notice);
+  if (notice) {
+    notices.push(notice);
+    onChange?.(`${projectName}: ${notice}`);
+  }
   const latest = readStatusRecord(projectName) ?? record;
   return latest.launchId !== gen ? { kind: "superseded", record: latest } : { kind: "current", record: latest };
 }

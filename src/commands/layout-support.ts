@@ -4,7 +4,8 @@ import {
   isValidLayoutName,
   listCustomLayouts,
 } from "../config.js";
-import { exitWithUsageHint } from "../utils.js";
+import { exitWithUsageHint, getErrorMessage } from "../utils.js";
+import { escapeControlChars } from "../ui/sanitize.js";
 import { fail, err } from "../ui/output.js";
 import type { LayoutNode } from "../tree.js";
 
@@ -69,15 +70,20 @@ export function validateLayoutOrExit(value: string, label: string, command?: str
   let customMatch = false;
   try {
     customMatch = isCustomLayout(value);
-  } catch {
+  } catch (error) {
+    // Only a file system error has a code; a name that is no layout name has none.
+    if ((error as NodeJS.ErrnoException).code) {
+      fail(escapeControlChars(getErrorMessage(error)));
+      process.exit(1);
+    }
     exitWithUsageHint(`${label} is not a valid layout name.`, command);
   }
   if (!isPresetName(value) && !customMatch) {
-    fail(`${label} must be a valid preset or custom layout name, got "${value}".`);
+    fail(`${label} must be a valid preset or custom layout name, got "${escapeControlChars(value)}".`);
     err(`Valid presets: ${getPresetNames().join(", ")}`);
     const custom = listCustomLayouts();
     if (custom.length > 0) {
-      err(`Custom layouts: ${custom.join(", ")}`);
+      err(`Custom layouts: ${custom.map(escapeControlChars).join(", ")}`);
     }
     exitWithUsageHint(undefined, command);
   }

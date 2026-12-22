@@ -1,3 +1,4 @@
+import { noteChange } from "./ui/output.js";
 import { existsSync, readFileSync, statSync, promises as fsPromises } from "node:fs";
 import { join } from "node:path";
 import { MAX_CONFIG_FILE_BYTES, readKVFromString, listProjects } from "./config.js";
@@ -272,7 +273,7 @@ export function liveNoteLines(notes: readonly LiveNote[]): string[] {
 
 export async function detectAllPorts(): Promise<PortsReport> {
   const projects = listProjects();
-  const statuses = readAllStatuses({ batch: true });
+  const statuses = readAllStatuses({ batch: true, onChange: noteChange });
   const statusMap = new Map(statuses.map((status) => [status.project, status.state]));
 
   const entries = [...projects];

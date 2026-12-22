@@ -75,11 +75,12 @@ describe("per-file transaction lock", () => {
     expect(message).toBe(`Timed out waiting for ${label} lock: ${file}.lock. Retry after the other summon process finishes; summon doctor names a lock that stays.`);
   });
 
-  it("fails closed for unknown ownership and recovers an interrupted empty release", () => {
+  it("fails closed for unknown ownership and recovers an interrupted empty release", async () => {
     const dir = fixture(), file = join(dir, "config");
     mkdirSync(`${file}.lock`);
     writeFileSync(join(`${file}.lock`, "unknown"), "");
-    expect(() => withFileLock(file, "config", () => 1, 10)).toThrow("Timed out");
+    expect(() => withFileLock(file, "config", () => 1, 10)).toThrow(`${file}.lock is a lock with content that Summon does not recognize (unknown).`);
+    await expect(withFileLockAsync(file, async () => 1, { timeoutMs: 20, pollMs: 5, timeoutMessage: "another launch" })).rejects.toThrow("does not recognize (unknown)");
     expect(readdirSync(`${file}.lock`)).toEqual(["unknown"]);
     rmSync(`${file}.lock`, { recursive: true });
     mkdirSync(`${file}.lock`);
@@ -685,7 +686,7 @@ describe("stale-lock recovery (BE-L2)", () => {
     writeFileSync(join(`${file}.lock`, second), "");
     age(join(`${file}.lock`, first), STALE_LOCK_MS * 10);
     expect(inspectLock(`${file}.lock`)).toEqual({ kind: "unrecognized", entries: [first, second].sort() });
-    expect(() => withFileLock(file, "config", () => 1, 20)).toThrow("Timed out");
+    expect(() => withFileLock(file, "config", () => 1, 20)).toThrow("does not recognize");
     expect(readdirSync(`${file}.lock`).sort()).toEqual([first, second].sort());
     rmSync(`${file}.lock`, { recursive: true });
     mkdirSync(`${file}.lock`);

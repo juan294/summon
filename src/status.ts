@@ -58,6 +58,8 @@ export interface ReadOptions {
    * shows the record late adoption would publish, held in memory (R2 K1).
    */
   reconcile?: boolean;
+  /** Told of each change the read made (a launch adopted, ended or removed), for a command that prints no row notices. */
+  onChange?: (text: string) => void;
 }
 
 /** One read: its options, each backend's per-read state, and dispatch of every record to its own backend. */
@@ -67,6 +69,7 @@ function newStatusRead(options: ReadOptions): StatusRead {
     options: {
       ...(options.programStatus ? { programStatus: true } : {}),
       ...(options.reconcile !== false ? { reconcile: true } : {}),
+      ...(options.onChange ? { onChange: options.onChange } : {}),
     },
     scratch<T>(id: BackendId, create: () => T): T {
       if (!scratch.has(id)) scratch.set(id, create());
@@ -173,14 +176,15 @@ function unverifiedLaunchRows(projectName: string, read: StatusRead, firstOnly =
   }
   // Adoption can remove the only launches there were: the row then carries what it did, once, and nothing is unverified.
   // A read that writes nothing gives the state that a reconciling read would leave.
-  const emptied = read.options.reconcile ? attempted && manifestsOf(projectName).length === 0 : manifests.every((manifest) => removes.has(manifest.launchId));
-  const [removed] = emptied ? manifestRows(manifests, () => "", notices) : [];
+  const kept = attempted && read.options.reconcile ? new Set(manifestsOf(projectName).map((manifest) => manifest.launchId)) : undefined;
+  const left = manifests.filter(({ launchId }) => kept ? kept.has(launchId) : !removes.has(launchId));
+  const [removed] = left.length === 0 ? manifestRows(manifests, () => "", notices) : [];
   if (removed) {
     const { reason: _reason, cause: _cause, ...row } = removed;
     return [{ ...row, state: "stopped" }];
   }
   // A one-project read selects the earliest launch. The full listing displays the newest first.
-  const visible = firstOnly ? manifests.slice(0, 1) : manifests.sort(newestFirst);
+  const visible = firstOnly ? left.slice(0, 1) : left.sort(newestFirst);
   return manifestRows(visible, () => UNVERIFIED_LAUNCH, notices);
 }
 
@@ -206,8 +210,8 @@ function scanStatusDir(): { recorded: string[]; launchDirProjects: string[] } {
   const entries = readdirSync(STATUS_DIR, { withFileTypes: true });
   return {
     recorded: entries
-      // A directory in the place of a record is listed too: it reads as an unreadable record, never as no workspace.
-      .filter((entry) => (entry.isFile() || entry.isDirectory()) && entry.name.endsWith(".json") && !entry.name.startsWith(".") && !entry.name.endsWith(".tmp"))
+      // Whatever has a record's name is listed: what cannot be read is an unreadable record, never no workspace.
+      .filter((entry) => entry.name.endsWith(".json") && !entry.name.startsWith(".") && !entry.name.endsWith(".tmp"))
       .map((entry) => entry.name.slice(0, -".json".length)),
     launchDirProjects: entries
       .filter((entry) => entry.isDirectory() && entry.name.endsWith(".launches"))

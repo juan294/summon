@@ -62,13 +62,22 @@ vi.mock("node:fs", () => {
       }
       return store.get(path) ?? "";
     }),
-    statSync: vi.fn((path: string) => {
+    lstatSync: (path: string, opts?: { throwIfNoEntry?: boolean }) => {
+      if (!store.has(path) && !dirs.has(path)) {
+        if (opts?.throwIfNoEntry === false) return undefined;
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      }
+      return { mtimeMs: mtimes.get(path) ?? 1000, isSymbolicLink: () => false, isDirectory: () => dirs.has(path) };
+    },
+    statSync: vi.fn((path: string, opts?: { throwIfNoEntry?: boolean }) => {
+      if (dirs.has(path)) return { mtimeMs: 1000, isDirectory: () => true };
       if (!store.has(path)) {
+        if (opts?.throwIfNoEntry === false) return undefined;
         const error = new Error("ENOENT") as NodeJS.ErrnoException;
         error.code = "ENOENT";
         throw error;
       }
-      return { mtimeMs: mtimes.get(path) ?? 1000 };
+      return { mtimeMs: mtimes.get(path) ?? 1000, isDirectory: () => false };
     }),
     writeFileSync: vi.fn((path: string, data: string, opts?: { flag?: string }) => {
       if (opts?.flag === "wx" && store.has(path)) throw Object.assign(new Error("EEXIST"), { code: "EEXIST" });

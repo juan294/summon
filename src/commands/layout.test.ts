@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mockExecFileSync = vi.fn();
 const mockDeleteCustomLayout = vi.fn();
 const mockListConfig = vi.fn();
+const mockUsableLayoutNames = vi.fn<() => string[]>(() => []);
 const mockListCustomLayouts = vi.fn();
 const mockReadCustomLayout = vi.fn();
 const mockSaveCustomLayout = vi.fn();
@@ -26,6 +27,7 @@ vi.mock("node:child_process", () => ({
 // isValidLayoutName is the real rule (WB I5); the file reads and writes are mocked.
 vi.mock("../config.js", async (importOriginal) => ({
   isValidLayoutName: (await importOriginal<typeof import("../config.js")>()).isValidLayoutName,
+  usableLayoutNames: () => mockUsableLayoutNames(),
   LAYOUTS_DIR: "/mock/layouts",
   deleteCustomLayout: (...args: unknown[]) => mockDeleteCustomLayout(...args),
   listConfig: (...args: unknown[]) => mockListConfig(...args),
@@ -363,24 +365,12 @@ describe("handleLayoutCommand", () => {
   // FE-M1: the global parser delivers --names as a flag value, not as a positional.
   it("outputs one bare layout name per line when the parser sets the --names flag (FE-M1)", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-    mockListCustomLayouts.mockReturnValue(["team", "devops"]);
+    mockUsableLayoutNames.mockReturnValue(["team", "devops"]);
 
     await handleLayoutCommand(makeContext({ args: ["list"], values: { names: true } }));
 
     const calls = logSpy.mock.calls.map(c => c[0] as string);
     expect(calls).toEqual(["team", "devops"]);
-    logSpy.mockRestore();
-  });
-
-  // WB I5: --names feeds the completion scripts, so it lists only names a command accepts.
-  it("prints only valid layout names for --names", async () => {
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-    mockListCustomLayouts.mockReturnValue(["$(touch PWNED_L1)", "-rf", "good", "semi;touch PWNED_L3", "q'uote", "pair", "x\u001bm", "team_2"]);
-    mockIsPresetName.mockImplementation((name: string) => name === "pair");
-
-    await handleLayoutCommand(makeContext({ args: ["list"], values: { names: true } }));
-
-    expect(logSpy.mock.calls.map((c) => c[0] as string)).toEqual(["good", "team_2"]);
     logSpy.mockRestore();
   });
 
@@ -410,7 +400,7 @@ describe("handleLayoutCommand", () => {
 
   it("outputs nothing for --names when no custom layouts exist (FE-M4 #388)", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-    mockListCustomLayouts.mockReturnValue([]);
+    mockUsableLayoutNames.mockReturnValue([]);
 
     await handleLayoutCommand(makeContext({ args: ["list"], values: { names: true } }));
 

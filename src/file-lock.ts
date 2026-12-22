@@ -1,4 +1,4 @@
-import { closeSync, existsSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmdirSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmdirSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 
@@ -60,13 +60,40 @@ export function describeLock(state: LockState): string {
   }
 }
 
+const REMOVE_BY_HAND = "Make sure no summon process is running, then remove it by hand.";
+
+/** A lock that holds something Summon did not put there: no owner ever releases it, so waiting is vain. */
+function unrecognizedLock(directory: string, entries: string): string {
+  return `${directory} is a lock with content that Summon does not recognize (${entries}). ${REMOVE_BY_HAND}`;
+}
+
+/**
+ * Why the lock at `directory` can never be taken, for a command that must know before it acts; undefined for one that is
+ * free, held or stale. `recover`: also remove a stale lock now, so one that cannot be removed is found too. Content that
+ * is not recognized is read again after a moment: another process may be in the middle of a recovery.
+ */
+export function lockObstacle(directory: string, options: { staleMs?: number; recover?: boolean } = {}): string | undefined {
+  const read = (): LockState => options.recover ? recoverStaleLock(directory, options.staleMs).state : inspectLock(directory, options.staleMs);
+  try {
+    if (read().kind !== "unrecognized") return undefined;
+    Atomics.wait(pause, 0, 0, 100);
+    const state = read();
+    return state.kind === "unrecognized" ? unrecognizedLock(directory, describeLock(state)) : undefined;
+  } catch (error) {
+    const fix = lockPermissionFix(code(error));
+    return fix ? `lock unreadable: ${directory} (${code(error)}). ${fix}` : (error as Error).message;
+  }
+}
+
 /** Classify a lock directory without changing it (recovery and `summon doctor` share this rule); `staleMs` is the lock's own bound. */
 export function inspectLock(directory: string, staleMs: number = STALE_LOCK_MS): LockState {
   let entries: string[];
+  // Summon renames a directory to this place, which fails on a link whatever it leads to.
+  if (lstatSync(directory, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${directory} is a symbolic link, so it cannot serve as a lock. ${REMOVE_BY_HAND}`);
   try { entries = readdirSync(directory); } catch (error) {
     if (code(error) === "ENOENT") return { kind: "absent" };
     // Summon only ever puts a directory here: say what is wrong, not `scandir`. It has no code, so no permission fix follows.
-    if (code(error) === "ENOTDIR") throw new Error(`${directory} is not a directory, so it cannot serve as a lock. Make sure no summon process is running, then remove it by hand.`, { cause: error });
+    if (code(error) === "ENOTDIR") throw new Error(`${directory} is not a directory, so it cannot serve as a lock. ${REMOVE_BY_HAND}`, { cause: error });
     throw error;
   }
   if (entries.length === 0) return { kind: "released" };
@@ -99,7 +126,7 @@ function takeToken(from: string, to: string): void {
       return;
     } catch (error) {
       if (code(error) !== "EINVAL" || !lstatSync(from, { throwIfNoEntry: false })) throw error;
-      if (attempt === 20) throw new Error(`Could not take over the expired lock ${dirname(from)}: ${(error as Error).message}. Make sure no summon process is running, then remove it by hand.`, { cause: error });
+      if (attempt === 20) throw new Error(`Could not take over the expired lock ${dirname(from)}: ${(error as Error).message}. ${REMOVE_BY_HAND}`, { cause: error });
     }
     Atomics.wait(pause, 0, 0, 5);
   }
@@ -167,6 +194,8 @@ interface LockAttempt {
   stamp?: () => string;
   /** What the last failed attempt found in the lock: the owner's token and its renewal time. A change is progress of the owner. */
   seen?: string;
+  /** The content of the lock that Summon does not recognize, as the last failed attempt found it. */
+  foreign?: string | undefined;
 }
 
 function newAttempt(file: string, staleMs: number = STALE_LOCK_MS, stamp?: () => string): LockAttempt {
@@ -179,7 +208,7 @@ function newAttempt(file: string, staleMs: number = STALE_LOCK_MS, stamp?: () =>
 function tryAcquire(attempt: LockAttempt): boolean {
   const { directory, token, staging } = attempt;
   // A waiter holds no staging directory while the canonical lock exists.
-  if (!existsSync(directory)) {
+  if (!lstatSync(directory, { throwIfNoEntry: false })) {
     mkdirSync(staging, { mode: 0o700 });
     attempt.stagingCreated = true;
     writeFileSync(join(staging, token), attempt.stamp?.() ?? "", { mode: 0o600, flag: "wx" });
@@ -200,6 +229,7 @@ function tryAcquire(attempt: LockAttempt): boolean {
   }
   const { state } = recoverStaleLock(directory, attempt.staleMs);
   attempt.seen = "token" in state ? `${state.token} ${state.renewedAt}` : state.kind;
+  attempt.foreign = state.kind === "unrecognized" ? describeLock(state) : undefined;
   return false;
 }
 
@@ -239,6 +269,7 @@ export function withFileLock<T>(file: string, label: string, action: () => T, ti
     const deadline = performance.now() + timeoutMs;
     while (!tryAcquire(attempt)) {
       if (performance.now() >= deadline) {
+        if (attempt.foreign !== undefined) throw new Error(unrecognizedLock(attempt.directory, attempt.foreign));
         throw new Error(`Timed out waiting for ${label} lock: ${attempt.directory}. Retry after the other summon process finishes; summon doctor names a lock that stays.`);
       }
       Atomics.wait(pause, 0, 0, 10);
@@ -344,8 +375,10 @@ export async function withFileLockAsync<T>(file: string, action: (refresh: () =>
     while (!tryAcquire(attempt)) {
       if (attempt.seen !== seen) {
         seen = attempt.seen;
-        deadline = performance.now() + options.timeoutMs;
-      } else if (performance.now() >= deadline) throw new Error(options.timeoutMessage);
+        // No owner releases content that Summon does not recognize: a few seconds settle that it stays.
+        deadline = performance.now() + (attempt.foreign === undefined ? options.timeoutMs : Math.min(options.timeoutMs, 3000));
+      } else if (attempt.foreign !== undefined && performance.now() >= deadline) throw new Error(unrecognizedLock(attempt.directory, attempt.foreign));
+      else if (performance.now() >= deadline) throw new Error(options.timeoutMessage);
       if (!waiting) {
         waiting = true;
         options.onWait?.();

@@ -172,7 +172,7 @@ function reviewOrphan(project: string, manifest: LaunchManifest, record: Workspa
     if (removal.outcome === "superseded") return `${where}: ${done}; the current record is not this launch's, files left in place.${tail}`;
     const stranded = strandedTokenNotice(removal);
     if (stranded) return withRecoveryCommand(`${where}: ${done}; ${stranded.sentence}.${tail}`, stranded.command);
-    if (removal.failures.length > 0) return `${where}: ${done}; a file could not be removed (${removal.failures[0]}); the manifest is kept, run summon clean --orphans again.${tail}`;
+    if (removal.failures.length > 0) return `${where}: ${done}; a file could not be removed (${removal.failures[0]}); the manifest is kept, run summon clean ${project} --orphans again.${tail}`;
     return `${where}: ${done}; files removed.${tail}`;
   };
   // A launch in progress may own the session (BE-M1): its files stay until the lock is released, expires or its owner dies.
@@ -191,6 +191,9 @@ function reviewOrphan(project: string, manifest: LaunchManifest, record: Workspa
   }
   const blocks = viewBlockIds(fate.view).size;
   if (blocks > 0) return `${where}: Rex session ${root.sessionId} still has ${blocks} block${blocks === 1 ? "" : "s"}; close it yourself with: rex -S ${shellQuote(manifest.server)} kill ${root.sessionId}`;
+  // Nothing is closed on the word of one view (charter status-truth F1 of v2.3.11).
+  const recheck = viewSession(cli, root.sessionId);
+  if (!recheck.ok || viewBlockIds(recheck.view).size > 0) return `${where}: its Rex session ${root.sessionId} was not empty when checked again; left in place.`;
   const killed = cli.call("kill", ["kill", root.sessionId], { timeoutMs: 10_000 });
   if (!killed.ok) return `${where}: could not close its empty Rex session ${root.sessionId} (${killed.reason}); left in place.`;
   return removed(`closed its empty Rex session ${root.sessionId}`, ` ${LIMITATION}`);

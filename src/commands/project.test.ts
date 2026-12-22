@@ -769,7 +769,7 @@ describe("summon open <project> (guide F1: the documented direct form)", () => {
     mockLoadProjectRow.mockReturnValue({ name: "api", directory: "/tmp/api", state: "active", uptime: "1h", gitBranch: "main" });
     mockFocusWorkspace.mockReturnValue({ kind: "focused", terminalId: "block:1" });
     await handleOpenCommand(makeContext({ args: ["api"] }));
-    expect(mockLoadProjectRow).toHaveBeenCalledWith("api");
+    expect(mockLoadProjectRow).toHaveBeenCalledWith("api", { onChange: expect.any(Function) });
     expect(mockFocusWorkspace).toHaveBeenCalledWith("api", undefined, "/tmp/api");
     expect(logSpy).toHaveBeenCalledWith("Switched to [api]");
     expect(mockLoadProjectRows).not.toHaveBeenCalled();

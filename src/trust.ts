@@ -9,9 +9,9 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { atomicWrite, confirm, isInteractiveTerminal, PromptCancelled, readRegularFile } from "./utils.js";
+import { atomicWriteUserFile, brokenLink, confirm, isBrokenLink, isInteractiveTerminal, PromptCancelled, readRegularFile } from "./utils.js";
 import { TRUST_FILE, CONFIG_DIR } from "./paths.js";
 import { readCappedRegularFile } from "./config.js";
 import type { CappedReadRefusal } from "./config.js";
@@ -98,9 +98,13 @@ const HASH_RE = /^[0-9a-f]{64}$/;
  * The database as read, or empty with the warning for `fault` when it cannot be used. The warning says what a grant does
  * then (`storeTrust` replaces the database), and is escaped: a JSON error quotes the damaged file.
  */
-function trustDbRead(db: Record<string, string>, fault?: string): Record<string, string> {
-  // A grant can replace anything there but a directory; the fault then says to move it.
-  const next = lstatSync(TRUST_FILE, { throwIfNoEntry: false })?.isDirectory() ? "No project is trusted until then" : "No project is trusted until it is repaired; trusting a project now replaces it";
+function isDirectory(path: string): boolean {
+  try { return statSync(path).isDirectory(); } catch { return false; }
+}
+
+function trustDbRead(db: Record<string, string>, fault?: string, blocked = false): Record<string, string> {
+  // `blocked`: a grant cannot be written there either; the fault then says what to do.
+  const next = blocked ? "No project is trusted until then" : "No project is trusted until it is repaired; trusting a project now replaces it";
   if (fault !== undefined && fault !== trustDbFault) process.stderr.write(`summon: warning: ${escapeControlChars(fault.replace(/\.$/, ""))}. ${next}.\n`);
   trustDbFault = fault;
   return db;
@@ -109,9 +113,8 @@ function trustDbRead(db: Record<string, string>, fault?: string): Record<string,
 /** Load the trust database. Returns empty object if not found or invalid. */
 function loadTrustDb(): Record<string, string> {
   if (!existsSync(TRUST_FILE)) {
-    // A grant would replace a symlink whose target is missing (an unmounted disk, moved dotfiles) with a new file.
-    const dangling = lstatSync(TRUST_FILE, { throwIfNoEntry: false })?.isSymbolicLink();
-    return trustDbRead({}, dangling ? `trust database at ${TRUST_FILE} is a symbolic link to a missing file` : undefined);
+    // A target that is missing (an unmounted disk, moved dotfiles) is never replaced by a new, empty database.
+    return isBrokenLink(TRUST_FILE) ? trustDbRead({}, `trust database: ${brokenLink(TRUST_FILE)}`, true) : trustDbRead({});
   }
   try {
     const raw = readRegularFile(TRUST_FILE);
@@ -127,7 +130,7 @@ function loadTrustDb(): Record<string, string> {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ENOENT") return trustDbRead({}); // vanished between existsSync and the read — normal
     // Corrupt JSON or permission denied — warn and return empty (BE-M4)
-    return trustDbRead({}, `could not read trust database at ${TRUST_FILE}: ${(err as Error).message ?? String(err)}`);
+    return trustDbRead({}, `could not read trust database at ${TRUST_FILE}: ${(err as Error).message ?? String(err)}`, isDirectory(TRUST_FILE));
   }
 }
 
@@ -207,7 +210,7 @@ function storeTrust(normalizedDir: string, hash: string): void {
   withFileLock(TRUST_FILE, "trust", () => {
     const db = loadTrustDb();
     db[normalizedDir] = hash;
-    atomicWrite(TRUST_FILE, JSON.stringify(db, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });
+    atomicWriteUserFile(TRUST_FILE, JSON.stringify(db, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });
   });
   trustCache.delete(normalizedDir);
 }

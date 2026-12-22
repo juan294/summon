@@ -932,6 +932,23 @@ describe("printStatusOnce", () => {
     expect(getGitBranch).not.toHaveBeenCalledWith("/tmp/off");
   });
 
+  it.each([40, 34])("rows fit a terminal of %i columns", async (columns) => {
+    const before = process.stdout.columns;
+    process.stdout.columns = columns;
+    try {
+      listProjects.mockReturnValue([["customer-portal-api", "/tmp/a"], ["short", "/tmp/b"]]);
+      readAllStatuses.mockReturnValue([makeResolvedStatus({ project: "customer-portal-api", state: "active", uptime: 45_000_000 }), makeResolvedStatus({ project: "short", state: "stopped", uptime: null })]);
+      getGitBranch.mockReturnValue("main");
+      await printStatusOnce();
+      const rows = vi.mocked(console.log).mock.calls.map((c) => String(c[0])).filter((line) => /active|stopped/.test(line) && !line.startsWith("Workspace"));
+      expect(rows).toHaveLength(2);
+      for (const row of rows) expect(getDisplayWidth(visibleText(row))).toBeLessThanOrEqual(columns);
+      expect(rows.join()).toContain("12h 30m");
+    } finally {
+      process.stdout.columns = before;
+    }
+  });
+
   it("prints names that differ after the 16th character in full, and keeps the columns aligned", async () => {
     const names = ["customer-portal-api", "customer-portal-web", "short"];
     listProjects.mockReturnValue(names.map((name) => [name, `/tmp/${name}`]));

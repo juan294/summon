@@ -1,9 +1,9 @@
-import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readSync, statSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, statSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { isPresetName } from "./layout.js";
 import { CONFIG_DIR, LAYOUTS_DIR } from "./paths.js";
 import { PROJECT_NAME_RE as STRICT_PROJECT_NAME_RE, PROJECT_NAME_RULE } from "./validation.js";
-import { atomicWrite, readRegularFile } from "./utils.js";
+import { assertDirectoryPlace, atomicWriteUserFile, brokenLink, directoryInTheWay, isBrokenLink, readRegularFile } from "./utils.js";
 import { withFileLock } from "./file-lock.js";
 import { warn } from "./ui/output.js";
 import { escapeControlChars } from "./ui/sanitize.js";
@@ -82,7 +82,7 @@ const commentStore = new Map<string, Array<{ line: string; beforeKey: string | n
  */
 const MAX_MALFORMED_WARNINGS = 5;
 
-export function readKVFromString(content: string): Map<string, string> {
+export function readKVFromString(content: string, source = ""): Map<string, string> {
   const map = new Map<string, string>();
   const trimmed = content.trim();
   if (!trimmed) return map;
@@ -96,7 +96,7 @@ export function readKVFromString(content: string): Map<string, string> {
       if (trimmedLine.length > 0) {
         if (warnCount < MAX_MALFORMED_WARNINGS) {
           // SE-L2 (#727): config text is shown with its control characters escaped.
-          warn(`ignored malformed config line: ${escapeControlChars(trimmedLine)}`);
+          warn(`ignored malformed config line${source}: ${escapeControlChars(trimmedLine)}`);
           warnCount++;
         } else {
           skippedCount++;
@@ -109,7 +109,7 @@ export function readKVFromString(content: string): Map<string, string> {
     map.set(key, value);
   }
   if (skippedCount > 0) {
-    warn(`${skippedCount} additional malformed config line(s) suppressed`);
+    warn(`${skippedCount} additional malformed config line(s)${source} suppressed`);
   }
   return map;
 }
@@ -129,7 +129,8 @@ function parseCommentsFromString(content: string): Array<{ line: string; beforeK
   // Collect pending comment lines and flush them when we see a KV line.
   const pending: string[] = [];
   for (const line of lines) {
-    if (line.trimStart().startsWith("#")) {
+    // A line that a read ignores (no `=`) is kept too: a write must not delete what the user meant to say.
+    if (line.trimStart().startsWith("#") || (!line.includes("=") && line.trim() !== "")) {
       pending.push(line);
     } else {
       const idx = line.indexOf("=");
@@ -200,11 +201,13 @@ export function readCappedRegularFile(path: string, refuse: (reason: CappedReadR
   }
 }
 
-export function readKVFile(path: string): Map<string, string> {
+/** `forWrite`: the map is written back, so a file that is too large to read is refused, never replaced by what was read of it. */
+export function readKVFile(path: string, options: { forWrite?: boolean } = {}): Map<string, string> {
   let content: string;
   try {
     const stat = statSync(path);
     if (stat.size > MAX_CONFIG_FILE_BYTES) {
+      if (options.forWrite) throw new Error(`${path} is larger than 1 MiB, so Summon does not change it. Make it smaller, then retry.`);
       process.stderr.write(
         `summon: warning: config file too large (${stat.size} bytes), skipping: ${path}\n`,
       );
@@ -217,7 +220,7 @@ export function readKVFile(path: string): Map<string, string> {
   }
   // Capture comment lines for this file so writeKV can restore them (BE-L1 #494)
   commentStore.set(path, parseCommentsFromString(content));
-  return readKVFromString(content);
+  return readKVFromString(content, dirname(path) === LAYOUTS_DIR ? ` in layout ${escapeControlChars(basename(path))}` : "");
 }
 
 /**
@@ -256,7 +259,7 @@ function formatKVLines(map: Map<string, string>): string {
  * Format KV lines with comment lines re-inserted at their original positions (BE-L1 #494).
  * Comments are associated with the key they precede; if that key no longer exists in `map`,
  * comments associated with a null key (end-of-file) are kept at the end.
- * Comments for deleted keys are dropped.
+ * Comments for deleted keys are dropped; an ignored line (no `=`) never is.
  */
 function formatKVLinesWithComments(
   map: Map<string, string>,
@@ -283,6 +286,9 @@ function formatKVLinesWithComments(
 
   // Append any remaining comments that were at the end of file (beforeKey=null)
   // or that were for keys no longer present (we drop those — only null-keyed ones remain)
+  for (const [key, lines] of byKey) {
+    if (key !== null) result.push(...lines.filter((line) => !line.trimStart().startsWith("#")));
+  }
   const trailing = byKey.get(null);
   if (trailing) {
     result.push(...trailing);
@@ -297,7 +303,7 @@ function writeKV(file: string, map: Map<string, string>): void {
     ? formatKVLinesWithComments(map, comments)
     : formatKVLines(map);
   // Atomic write: write to .tmp then rename (BE-M3 #492)
-  atomicWrite(file, content, { mode: 0o600 });
+  atomicWriteUserFile(file, content, { mode: 0o600 });
   // Invalidate the cache after write so subsequent reads see fresh data
   fileCache.delete(file);
   // Update comment store to reflect what was actually written
@@ -309,7 +315,7 @@ function mutateKV<T>(file: string, mutate: (map: Map<string, string>) => { resul
   ensureConfig();
   // The lock's name in a timeout message (charter locks-reads O10 of v2.3.7: the projects file was called config).
   return withFileLock(file, file === PROJECTS_FILE ? "projects" : "config", () => {
-    const map = readKVFile(file);
+    const map = readKVFile(file, { forWrite: true });
     const { result, changed } = mutate(map);
     if (changed) writeKV(file, map);
     return result;
@@ -413,7 +419,12 @@ export function layoutPath(name: string): string {
   return filePath;
 }
 
+function assertLayoutsDir(): void {
+  assertDirectoryPlace(LAYOUTS_DIR, "its layouts");
+}
+
 export function listCustomLayouts(): string[] {
+  assertLayoutsDir();
   if (!existsSync(LAYOUTS_DIR)) return [];
   // BE-M4 #605: filter out orphaned .tmp files and dotfiles so they never appear as phantom entries
   return readdirSync(LAYOUTS_DIR)
@@ -423,26 +434,41 @@ export function listCustomLayouts(): string[] {
 
 export function readCustomLayout(name: string): Map<string, string> | null {
   const filePath = layoutPath(name);
-  if (!existsSync(filePath)) return null;
+  assertLayoutsDir();
+  if (isBrokenLink(filePath)) throw new Error(brokenLink(filePath));
+  if (!lstatSync(filePath, { throwIfNoEntry: false })) return null;
   // Use readKVCached (not readKVFile) so custom layout reads participate in
   // the mtime-based memoization — fixes #402 AR-M3 implicit coupling.
   return readKVCached(filePath);
 }
 
 export function saveCustomLayout(name: string, entries: Map<string, string>): void {
+  assertLayoutsDir();
   mkdirSync(LAYOUTS_DIR, { recursive: true, mode: 0o700 });
-  atomicWrite(layoutPath(name), formatKVLines(entries), { mode: 0o600 });
+  atomicWriteUserFile(layoutPath(name), formatKVLines(entries), { mode: 0o600 });
 }
 
 export function deleteCustomLayout(name: string): boolean {
+  const filePath = layoutPath(name);
   try {
-    unlinkSync(layoutPath(name));
+    unlinkSync(filePath);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if (lstatSync(filePath, { throwIfNoEntry: false })?.isDirectory()) throw new Error(directoryInTheWay(filePath), { cause: error });
+    throw error;
   }
 }
 
+/** Something is stored under the layout's name; reading it says why when it is not usable. */
 export function isCustomLayout(name: string): boolean {
-  return existsSync(layoutPath(name));
+  return lstatSync(layoutPath(name), { throwIfNoEntry: false }) !== undefined;
+}
+
+/** The layout names a command can load (shell completion): valid names of regular files, links followed. */
+export function usableLayoutNames(): string[] {
+  return listCustomLayouts().filter((name) => {
+    if (!isValidLayoutName(name)) return false;
+    try { return statSync(layoutPath(name)).isFile(); } catch { return false; }
+  });
 }

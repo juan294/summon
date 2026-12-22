@@ -24,8 +24,31 @@ export function matchesProjectEntry(requested: string, stored: string, entry: st
 /** The largest file Summon reads from its own state directories (as the cap of a config file). */
 export const MAX_STATE_FILE_BYTES = 1_048_576;
 
-function directoryInTheWay(path: string): string {
+export function directoryInTheWay(path: string): string {
   return `${path} is a directory, not a file. Move it away, then retry.`;
+}
+
+/** A symbolic link whose target is missing, or that leads back to itself. */
+export function brokenLink(path: string): string {
+  return `${path} is a symbolic link that leads to no file. Restore that file or remove the link, then retry.`;
+}
+
+/** Whether a symbolic link at `path` leads nowhere (missing target, or a loop). */
+export function isBrokenLink(path: string): boolean {
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+  try {
+    statSync(path);
+    return false;
+  } catch (error) {
+    return ["ENOENT", "ELOOP", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "");
+  }
+}
+
+/** Something that is no directory stands where Summon keeps `what`: the message says what to move. An absent directory is fine. */
+export function assertDirectoryPlace(directory: string, what: string): void {
+  if (isBrokenLink(directory)) throw new Error(`${directory} is a symbolic link that leads to no directory, so Summon has no place for ${what}. Restore that directory or remove the link, then retry.`);
+  const stat = statSync(directory, { throwIfNoEntry: false });
+  if (stat && !stat.isDirectory()) throw new Error(`${directory} is not a directory, so Summon has no place for ${what}. Move it away, then retry.`);
 }
 
 /**
@@ -94,6 +117,21 @@ export function atomicWrite(path: string, content: string, options?: Parameters<
 }
 
 /**
+ * `atomicWrite` for a file the user may keep elsewhere (`config`, `projects`, `trust.json`, a layout): a symbolic link
+ * into a dotfiles checkout stays a link, and its target gets the content. A link that leads nowhere is refused.
+ */
+export function atomicWriteUserFile(path: string, content: string, options?: Parameters<typeof writeFileSync>[2]): void {
+  if (isBrokenLink(path)) throw new Error(brokenLink(path));
+  const target = lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ? realpathSync(path) : path;
+  try {
+    atomicWrite(target, content, options);
+  } catch (error) {
+    if (target === path || !["EACCES", "EPERM", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    throw new Error(`${path} is a symbolic link to ${target}, which Summon cannot write (${(error as NodeJS.ErrnoException).code}). Fix its permissions or replace the link with a file, then retry.`, { cause: error });
+  }
+}
+
+/**
  * Remove the temporary files that writers of `path` left when they were killed before their rename. Only a file of this
  * exact form whose process is proven gone. Best effort: the write itself is done.
  */
@@ -104,7 +142,8 @@ function sweepAbandonedWrites(path: string): void {
       const pid = name.startsWith(prefix) ? /^([1-9]\d*)\.[0-9a-f]{12}\.tmp$/.exec(name.slice(prefix.length))?.[1] : undefined;
       if (pid === undefined) continue;
       try { process.kill(Number(pid), 0); } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ESRCH") unlinkSync(join(dirname(path), name));
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue;
+        try { unlinkSync(join(dirname(path), name)); } catch { /* one that cannot go must not keep the others */ }
       }
     }
   } catch { /* best effort */ }

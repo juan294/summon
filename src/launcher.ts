@@ -6,7 +6,7 @@ import type { LayoutOptions } from "./layout.js";
 import { listProjects } from "./config.js";
 import { COMMAND_CONFIG_KEYS, readTrustedSummonFile, resolveConfig } from "./config-resolve.js";
 import type { CLIOverrides, CommandConfigKey, ResolvedConfig } from "./config-resolve.js";
-import { publishStatus, readStatusRecord, recordDirectoryInTheWay } from "./status-record.js";
+import { publishFailureReason, publishStatus, readStatusRecord, statusObstacle } from "./status-record.js";
 import type { WorkspaceStatus } from "./status-record.js";
 import { newLaunchId } from "./launch-identity.js";
 import { resolveBackendForLaunch } from "./backend.js";
@@ -245,8 +245,8 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
   const backend: TerminalBackend = await createTerminalBackend(launchContext, { newWindow: cliOverrides?.["new-window"] === "true" });
   const refusal = backend.preflight?.(projectName, { dryRun });
   if (refusal) refuseLaunch(refusal.reason, dryRun);
-  const inTheWay = recordDirectoryInTheWay(projectName);
-  if (inTheWay !== undefined) refuseLaunch(`${escapeControlChars(inTheWay)} is a directory, so the status of [${projectName}] cannot be saved. Move it away, then retry.`, dryRun);
+  const obstacle = statusObstacle(projectName, { dryRun });
+  if (obstacle !== undefined) refuseLaunch(escapeControlChars(obstacle), dryRun);
 
   // Trust gate before any .summon value is used: one read, hashed and parsed from the same bytes.
   // SummonError is rethrown so callers (e.g. `session --all`) can choose to skip
@@ -421,10 +421,11 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
     // A user-initiated launch always publishes (expectation "replace", plan P12); a failed write
     // discards only the record observed under the publication's own lock.
     const published = verifyOwnership ? publishStatus(status, verifyOwnership) : publishStatus(status);
+    const why = published === "published" ? "" : ` (${escapeControlChars(publishFailureReason())})`;
     if (published === "discarded") {
-      warn("workspace launched, but status could not be saved; exact targeting is unavailable. Check config directory permissions and run summon doctor.");
+      warn(`workspace launched, but status could not be saved${why}; exact targeting is unavailable. Run summon doctor.`);
     } else if (published === "unsaved") {
-      warn("workspace launched, but status could not be saved or invalidated. Previous metadata may remain and target an older workspace; select manually in Ghostty, repair config directory permissions and run summon doctor before using exact commands.");
+      warn(`workspace launched, but status could not be saved or invalidated${why}. Previous metadata may remain and target an older workspace; select the workspace manually in ${launched.backend === "rex" ? "Rex" : "Ghostty"} and run summon doctor before using exact commands.`);
     }
   };
 

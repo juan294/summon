@@ -1162,7 +1162,7 @@ summon trust .                    # trust the .summon file in current directory
 summon trust ~/code/myapp         # trust a specific project
 ```
 
-Trust is stored in `~/.config/summon/trust.json` and revoked automatically if the `.summon` file content changes. When that file is damaged, or is a symbolic link to a missing file, Summon trusts no project and says so; `summon trust` then replaces it, which drops the trust of every other project. Re-run `summon trust <dir>` after any edit.
+Trust is stored in `~/.config/summon/trust.json` and revoked automatically if the `.summon` file content changes. When that file is damaged, Summon trusts no project and says so; `summon trust` then replaces it, which drops the trust of every other project. `trust.json`, `config`, `projects` and layouts can be symbolic links (for example into a dotfiles checkout): Summon writes to the target and keeps the link, and refuses to write when the link leads to no file. Re-run `summon trust <dir>` after any edit.
 
 A `.summon` must be a regular file of at most 1 MiB. A symlink to such a file is fine (for example from a dotfiles repository). Summon refuses a `.summon` that is a directory, a FIFO, a device or a socket, or that is larger than 1 MiB, without reading it, and `summon trust` refuses it too. `summon session` skips such a project like an untrusted one and lists it as `skipped (refused .summon)`.
 

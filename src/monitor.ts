@@ -481,10 +481,15 @@ export async function printStatusOnce(): Promise<void> {
   // Printed once, the name column can fit its rows: names that differ only in their last characters stay apart. The
   // detail column keeps at least as many columns as a name has by default.
   const longest = Math.max(...rows.map((row) => getDisplayWidth(escapeControlChars(row.name))));
-  const nameWidth = Math.max(NAME_WIDTH, Math.min(longest, width - FIXED_COLS));
+  // Below FIXED_COLS a row has no room for its detail: the name column gives up what the padding after the uptime does not.
+  const narrow = width <= FIXED_COLS;
+  const padding = 2 + UPTIME_WIDTH - Math.max(...rows.map((row) => row.uptime.length));
+  const nameWidth = narrow ? Math.max(4, Math.min(NAME_WIDTH, NAME_WIDTH + padding + width - FIXED_COLS)) : Math.max(NAME_WIDTH, Math.min(longest, width - FIXED_COLS));
   const detailWidth = Math.max(0, width - FIXED_COLS - (nameWidth - NAME_WIDTH));
   for (const row of rows) {
-    console.log(renderRow(row, width, false, { nameWidth }));
+    // Without a detail the row ends in padding (and in empty styling around no text), which would wrap.
+    const line = renderRow(row, width, false, { nameWidth });
+    console.log(narrow ? line.slice(0, line.lastIndexOf(row.uptime) + row.uptime.length) : line);
     // A reason the detail column cuts off is printed in full: it often ends with the command to run (F16).
     const detail = rowDetail(row);
     if (detail && getDisplayWidth(detail) > detailWidth) console.log(`      ${dim(`reason: ${detail}`)}`);

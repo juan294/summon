@@ -74,6 +74,7 @@ vi.mock("./backends/rex/backend.js", async (original) => {
 vi.mock("./backends/rex/launch.js", () => ({
   launchLockHold: () => ({ kind: "free" }),
   awaitInterruptedLaunch: () => {},
+  awaitOrphanedCreate: () => undefined,
   adoptOrphansForLaunch: (project: string, _deps: unknown) => ({ notices: mockAdoptOrphansForLaunch(project) }),
   adoptDeps: (...args: unknown[]) => mockAdoptDeps(...args),
   maybeSwitchToExisting: (...args: unknown[]) => mockMaybeSwitch(...args),
@@ -105,7 +106,8 @@ const mockReadStatusRecord = vi.fn((_project: string): unknown => null);
 vi.mock("./status-record.js", async (original) => ({
   publishStatus: vi.fn(() => "published"),
   readStatusRecord: (project: string) => mockReadStatusRecord(project),
-  recordDirectoryInTheWay: () => undefined,
+  statusObstacle: () => undefined,
+  publishFailureReason: () => "no space left",
   // The real rule (D6 added `restored`), so this mock cannot drift from it.
   isLiveState: ((await original()) as typeof import("./status-record.js")).isLiveState,
   // Read when the Rex backend module loads (its waiter timeout); the lock itself is replaced by mockLaunchLock.
@@ -4025,11 +4027,11 @@ describe("P2 capture failure isolation",()=>{
     await expect(launch("/tmp/workspace",{layout:"minimal"})).resolves.toBe("launched");
     expect(status.publishStatus).toHaveBeenCalledWith(expect.objectContaining({native:expect.objectContaining({rootTerminalId:id})}));
     expect(Object.keys(vi.mocked(status.publishStatus).mock.calls[0]![0])).toEqual(["project","directory","pid","startedAt","layout","panes","native","source","version","launchId","backend"]);
-    expect(err).toHaveBeenCalledWith(expect.stringContaining("status could not be saved; exact targeting is unavailable"));
+    expect(err).toHaveBeenCalledWith(expect.stringContaining("status could not be saved (no space left); exact targeting is unavailable"));
     // The publication layer owns the discard (bound to the record observed under its lock); the launcher only words the outcome.
     vi.mocked(status.publishStatus).mockReturnValueOnce("unsaved");
     await expect(launch("/tmp/workspace",{layout:"minimal"})).resolves.toBe("launched");
-    expect(err).toHaveBeenCalledWith(expect.stringContaining("could not be saved or invalidated. Previous metadata may remain"));
+    expect(err).toHaveBeenCalledWith(expect.stringContaining("could not be saved or invalidated (no space left). Previous metadata may remain and target an older workspace; select the workspace manually in Ghostty"));
     err.mockRestore();
   });
 });

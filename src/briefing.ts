@@ -1,3 +1,4 @@
+import { noteChange } from "./ui/output.js";
 import { listProjects } from "./config.js";
 import { readAllStatuses, getGitBranch } from "./status.js";
 import type { ResolvedStatus } from "./status.js";
@@ -143,7 +144,7 @@ export function generateRecommendation(projects: ProjectBriefing[]): string | nu
 
 export async function collectBriefingData(): Promise<{ projects: ProjectBriefing[]; summary: BriefingSummary }> {
   const registeredProjects = listProjects();
-  const statuses = readAllStatuses({ batch: true });
+  const statuses = readAllStatuses({ batch: true, onChange: noteChange });
   const statusMap = new Map<string, ResolvedStatus>();
   for (const s of statuses) statusMap.set(s.project, s);
 

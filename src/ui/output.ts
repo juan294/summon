@@ -21,6 +21,7 @@
  */
 
 import { formatUserError } from "../utils.js";
+import { escapeControlChars } from "./sanitize.js";
 
 /**
  * Write an informational message to stdout, followed by a newline.
@@ -34,6 +35,11 @@ export function out(msg: string): void {
 export interface StderrOptions {
   /** Housekeeping the user need not read: it does not keep the launcher tab open. */
   routine?: boolean;
+}
+
+/** `ReadOptions.onChange` of a command that prints no row notices (`open`, `ports`, `briefing`): what the read changed goes to stderr. */
+export function noteChange(text: string): void {
+  note(escapeControlChars(text));
 }
 
 let routineWrite = false;

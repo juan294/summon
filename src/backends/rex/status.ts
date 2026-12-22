@@ -307,7 +307,11 @@ export function sessionState(cli: RexCli, identity: RexIdentity, project: string
     }
     return { state: "unknown", reason: viewed.reason, liveBlocks: [] };
   }
-  return stateFromView(viewed.view, identity, project);
+  const state = stateFromView(viewed.view, identity, project);
+  if (state.state !== "stopped") return state;
+  // Charter status-truth F1 of v2.3.11: one view without the panes ended a live launch. As for the list, two must agree.
+  const again = viewSession(cli, identity.sessionId);
+  return again.ok ? stateFromView(again.view, identity, project) : { state: "unknown", reason: again.reason, liveBlocks: [] };
 }
 
 export function stateFromView(view: SessionView, identity: RexIdentity, project: string): RexSessionState {
@@ -529,6 +533,8 @@ function portsNote(serverLacksPorts: boolean, replies: readonly PaneReply[], ski
  */
 export function titleRex(cli: RexCli, identity: RexIdentity, panes: readonly string[], project: string, scope: TitleScope, operation: TitleOperation, paneName?: string): TitleResult {
   // Rex refuses a longer label with its own request error; Ghostty takes 256, which the shared check allows.
+  // Rex trims a title, so one of spaces only would leave none; Ghostty keeps it.
+  if (operation.kind === "set" && operation.text.trim() === "") return { kind: "failed", code: "unavailable", reason: "Empty title is invalid; use --reset to clear the override." };
   if (operation.kind === "set" && [...operation.text].length > REX_LABEL_MAX) return { kind: "failed", code: "unavailable", reason: `Rex accepts a title of at most ${REX_LABEL_MAX} characters` };
   if (scope === "pane") {
     const resolved = blockOfPane(identity, panes, project, paneName ?? panes[0] ?? "");
