@@ -5,7 +5,7 @@ import { formatTitle } from "../../layout.js";
 import { shellQuote } from "../../shell-escape.js";
 import { REX_LABEL_MAX } from "./types.js";
 import { isBackgroundCommand } from "../../background-command.js";
-import { bootstrapLine, buildEnvVarsList, cleanupTrapLine, exportLine, isFishShell, launchArtifactPaths, paneFileLine, removeSetupLine, resolveLoginShell } from "../../launch-identity.js";
+import { bootstrapLine, buildEnvVarsList, cleanupTrapLine, exportLine, isFishShell, launchArtifactPaths, paneFileLine, claimSetupLine, resolveLoginShell } from "../../launch-identity.js";
 
 /**
  * Pure builder of the `session.create` request for a Summon layout (plan D4, P1, P3, P4, P13).
@@ -195,7 +195,7 @@ function workspaceEnvironment(input: SessionCreateInput): string[] {
 export function paneSetupScript(input: SessionCreateInput, pane: StartupPane, isRoot: boolean, fish: boolean): string {
   const setup = launchArtifactPaths(input.project, input.launchId).paneSetup(pane.name);
   return [
-    removeSetupLine(setup, fish),
+    claimSetupLine(setup, fish),
     ...workspaceEnvironment(input).map((envVar) => exportLine(envVar, fish)),
     ...paneStartupLines(input, pane, isRoot, fish),
     "",

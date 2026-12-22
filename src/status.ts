@@ -6,6 +6,7 @@
  * refresh, end of a launch) live in backends/rex/reconcile.ts. The record layer is status-record.ts, imported directly.
  */
 import { existsSync, readdirSync } from "node:fs";
+import type { Dirent } from "node:fs";
 import { STATUS_DIR } from "./paths.js";
 import { gitOutput, isDebug } from "./utils.js";
 import { listLaunchManifests, matchesLaunchProject } from "./launch-identity.js";
@@ -58,8 +59,11 @@ export interface ReadOptions {
    * shows the record late adoption would publish, held in memory (R2 K1).
    */
   reconcile?: boolean;
-  /** Told of each change the read made (a launch adopted, ended or removed), for a command that prints no row notices. */
-  onChange?: (text: string) => void;
+  /**
+   * Told of each change the read made (a launch adopted, ended or removed), for a command that prints no row notices;
+   * a read that writes nothing tells what a reconciling one would change. `routine`: nothing the user must read (D1).
+   */
+  onChange?: (text: string, options?: { routine?: boolean }) => void;
 }
 
 /** One read: its options, each backend's per-read state, and dispatch of every record to its own backend. */
@@ -202,12 +206,22 @@ export function readProjectStatus(projectName: string, options: ReadOptions = {}
   return rows[0] ?? null;
 }
 
+function listStatusDir(): Dirent[] {
+  try {
+    return readdirSync(STATUS_DIR, { withFileTypes: true });
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code !== "EACCES" && code !== "EPERM") throw error;
+    throw new Error(`the status directory ${STATUS_DIR} cannot be read (${code}). Fix its permissions, then retry.`, { cause: error });
+  }
+}
+
 /** The projects with a record and the projects with a launches directory, from one listing of STATUS_DIR. */
 function scanStatusDir(): { recorded: string[]; launchDirProjects: string[] } {
+  assertStatusDir();
   if (!existsSync(STATUS_DIR)) return { recorded: [], launchDirProjects: [] };
   // BE-M4 #605: filter out .tmp and dotfiles so orphans never appear as phantom entries
-  assertStatusDir();
-  const entries = readdirSync(STATUS_DIR, { withFileTypes: true });
+  const entries = listStatusDir();
   return {
     recorded: entries
       // Whatever has a record's name is listed: what cannot be read is an unreadable record, never no workspace.

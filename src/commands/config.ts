@@ -8,7 +8,7 @@ import {
   removeConfig,
   saveCustomLayout,
   setConfig,
-  isCustomLayout,
+  isStoredLayout,
 } from "../config.js";
 import {
   PANES_DEFAULT,
@@ -164,7 +164,7 @@ export async function handleFreezeCommand({ args, overrides }: CommandContext): 
     exitWithUsageHint("Usage: summon freeze <name>");
   }
   validateLayoutNameOrExit(freezeName);
-  if (isCustomLayout(freezeName)) {
+  if (isStoredLayout(freezeName)) {
     fail(`Layout "${freezeName}" already exists. Delete it first: summon layout delete ${freezeName}`);
     process.exit(1);
   }

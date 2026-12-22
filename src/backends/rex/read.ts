@@ -14,8 +14,8 @@ import type { RexCli } from "./cli.js";
 import { checkRestored, SESSION_GONE, stateFromView, NO_LIVE_PANES, listingAfterRead, programStatusOf, recordedSessionState, sessionListings } from "./status.js";
 import type { ProgramStatus, RexSessionState, SessionListings } from "./status.js";
 import type { RexIdentity } from "./types.js";
-import { needsReconciliation, adoptOnce, reconcileStoppedLaunch, refreshUnverifiedPanes } from "./reconcile.js";
-import { launchLockHold, adoptDeps, adoptionPreview, adoptionRemovals, closedRootNotice, earlierLaunchOwner, planAdoption, readPaneFile } from "./launch.js";
+import { ENDED_OUTSIDE, endsLaunch, needsReconciliation, adoptOnce, reconcileStoppedLaunch, refreshUnverifiedPanes } from "./reconcile.js";
+import { launchLockHold, adoptDeps, adoptionPreview, adoptionRemovals, closedRootNotice, earlierLaunchOwner, forecastAdoption, planAdoption, readPaneFile } from "./launch.js";
 import { liveUptime, ownDirectory, readStatusRecord, rexIdentityMissing, unknownRow, unverifiedMessage, unverifiedPanes } from "../../status-record.js";
 import type { RexWorkspaceStatus, WorkspaceStatus } from "../../status-record.js";
 import type { ResolvedStatus } from "../../status.js";
@@ -227,7 +227,7 @@ export function resolveRexStatus(projectName: string, record: WorkspaceStatus, r
     }
   } else {
     // R2 K1: a read that writes nothing resolves the record late adoption would publish, in memory only.
-    current = previewOnce(projectName, binary, state).record ?? record;
+    current = previewOnce(projectName, binary, state, read.options.onChange).record ?? record;
   }
   for (let attempt = 0; attempt < 2; attempt++) {
     // The newer generation belongs to whichever backend launched it.
@@ -273,6 +273,8 @@ function resolveRexGeneration(projectName: string, record: WorkspaceStatus, bina
     const ended = reconcileStoppedLaunch(projectName, current, probed, unverified, notices, read.options.onChange);
     if (ended.kind === "superseded") return ended;
     current = ended.record;
+  } else if (read.options.onChange && !current.endedAt && endsLaunch(projectName, current, probed, unverified)) {
+    read.options.onChange(`${projectName}: ${ENDED_OUTSIDE}`, { routine: true });
   }
   // `active` is exactly "the root block is present" (state table); the program status is read on request only.
   const programStatus = read.options.programStatus && probed.state === "active" ? programStatusOf(cli, identity.sessionId, identity.rootBlockId) : undefined;
@@ -302,17 +304,18 @@ export function adoptUnrecordedRex(projectName: string, read: StatusRead): { att
   if (!binary) return { attempted: false, notices: [] };
   const state = rexState(read);
   if (read.options.reconcile) return { attempted: true, notices: adoptOnce(projectName, binary, state.adopted, state.listings, read.options.onChange) };
-  return { attempted: true, notices: [], ...previewOnce(projectName, binary, state) };
+  return { attempted: true, notices: [], ...previewOnce(projectName, binary, state, read.options.onChange) };
 }
 
 /**
  * R2 K1: late adoption's decision without its writes, at most once per project and read (the `adopted` set of a
  * reconciling read). The adoption shares the read's listings, so it lists no server the read would not list.
  */
-function previewOnce(projectName: string, binary: string, state: RexReadState): { record?: WorkspaceStatus; removes?: string[] } {
+function previewOnce(projectName: string, binary: string, state: RexReadState, onChange: StatusRead["options"]["onChange"]): { record?: WorkspaceStatus; removes?: string[] } {
   if (state.adopted.has(projectName)) return {};
   state.adopted.add(projectName);
   const plan = planAdoption(projectName, adoptDeps(binary, state.listings));
+  if (onChange) for (const { text, done, routine } of forecastAdoption(projectName, plan).notices) if (done) onChange(text, { routine: routine === true });
   const record = adoptionPreview(plan);
   return { ...(record ? { record } : {}), removes: adoptionRemovals(plan) };
 }

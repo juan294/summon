@@ -299,19 +299,18 @@ export function sessionState(cli: RexCli, identity: RexIdentity, project: string
   const lacks = (sessions: readonly RexSessionSummary[]): boolean => !sessions.some((s) => s.sessionId === identity.sessionId);
   const gone: RexSessionState = { state: "stopped", reason: SESSION_GONE, liveBlocks: [] };
   if (lacks(listed.sessions)) return gone;
-  const viewed = viewSession(cli, identity.sessionId);
-  if (!viewed.ok) {
+  const look = (): RexSessionState => {
+    const viewed = viewSession(cli, identity.sessionId);
+    if (viewed.ok) return stateFromView(viewed.view, identity, project);
     if (viewed.kind === "not-found") {
       const again = listSessions(cli);
       if (again.ok && lacks(again.sessions)) return gone;
     }
     return { state: "unknown", reason: viewed.reason, liveBlocks: [] };
-  }
-  const state = stateFromView(viewed.view, identity, project);
-  if (state.state !== "stopped") return state;
+  };
   // Charter status-truth F1 of v2.3.11: one view without the panes ended a live launch. As for the list, two must agree.
-  const again = viewSession(cli, identity.sessionId);
-  return again.ok ? stateFromView(again.view, identity, project) : { state: "unknown", reason: again.reason, liveBlocks: [] };
+  const state = look();
+  return state.state === "stopped" && state !== gone ? look() : state;
 }
 
 export function stateFromView(view: SessionView, identity: RexIdentity, project: string): RexSessionState {

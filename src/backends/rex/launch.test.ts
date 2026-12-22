@@ -31,7 +31,7 @@ const { launchArtifactPaths, launchArtifactFiles, writeLaunchManifest, listLaunc
 const { readStatusRecord, withOwnedRecord, removeLaunchFileSet, statusTestHooks, launchLockFile, LAUNCH_LOCK_STALE_MS } = await import("../../status-record.js");
 const { withFileLock, STALE_LOCK_MS } = await import("../../file-lock.js");
 const { STATUS_DIR } = await import("../../paths.js");
-const { createWorkspace, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, awaitInterruptedLaunch, awaitOrphanedCreate, planAdoption, adoptionPreview, previewAdoptionForLaunch, realRunReports, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
+const { createWorkspace, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, awaitInterruptedLaunch, awaitOrphanedCreate, orphanedCreate, planAdoption, adoptionPreview, previewAdoptionForLaunch, realRunReports, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
 const { selectInApp } = await import("./app.js");
 const { sessionListings, sessionState } = await import("./status.js");
 const { writingRoutine } = await import("../../ui/output.js");
@@ -2444,7 +2444,7 @@ describe("PE-L1: one session listing per server per launch", () => {
       mkdirSync(lock, { recursive: true });
       writeFileSync(join(lock, `${dead}-0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f.owner`), "");
       try {
-        expect(awaitOrphanedCreate("chapa", said, () => {}, find)).toBe("an earlier launch of chapa was killed, but its rex process 4242 still runs and can still create a session. Wait until it ends, or stop it with kill 4242, then retry.");
+        expect(awaitOrphanedCreate("chapa", said, () => {}, find)).toBe("an earlier launch of chapa was killed, and a rex process that started with it (4242) still runs and can still create a session. Wait until it ends, or stop it with kill 4242, then retry.");
         left = 2;
         find.mockClear();
         expect(awaitOrphanedCreate("chapa", said, () => {}, find)).toBeUndefined();
@@ -2453,6 +2453,25 @@ describe("PE-L1: one session listing per server per launch", () => {
       } finally {
         rmSync(lock, { recursive: true });
       }
+    });
+
+    it("takes only a rex process that started with an unconfirmed launch of this project (review D2 of v2.3.11)", () => {
+      const at = Date.parse("2026-12-22T08:00:00.500Z");
+      const lstart = (ms: number): string => new Date(ms).toString().slice(0, 24) + "\n";
+      const asked: string[] = [];
+      const answers = (started: Record<string, string | undefined>) => (file: string, args: string[]): string | undefined => {
+        asked.push(file);
+        return file.endsWith("pgrep") ? Object.keys(started).join("\n") + "\n" : started[args.at(-1)!];
+      };
+      expect(orphanedCreate("chapa", answers({ 4242: lstart(at) }))).toBeUndefined();
+      expect(asked).toEqual([]); // no unconfirmed launch: no process is looked for
+      writeLaunchManifest(manifestFor(ID, { startedAt: new Date(at).toISOString() }));
+      expect(orphanedCreate("chapa", answers({ 4242: lstart(at - 60_000), 4243: lstart(at + 60_000) }))).toBeUndefined();
+      expect(orphanedCreate("chapa", answers({ 4242: lstart(at - 60_000), 4243: lstart(at + 2000) }))).toBe(4243);
+      expect(orphanedCreate("chapa", answers({ 4244: undefined }))).toBe(4244); // a start time that cannot be read proves nothing
+      expect(orphanedCreate("chapa", () => undefined)).toBeUndefined();
+      writeFileSync(launchArtifactPaths("chapa", ID).pane("editor").file, `${blockId(1)}\n${SESSION}\n`);
+      expect(orphanedCreate("chapa", answers({ 4243: lstart(at + 2000) }))).toBeUndefined();
     });
 
     it("does not wait without a session of its name, for an older launch, or while another launch holds the lock", () => {

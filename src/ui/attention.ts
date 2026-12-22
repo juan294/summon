@@ -14,6 +14,11 @@ export function resetAttentionForTests(): void {
   attention = false;
 }
 
+/** Output the user must read came before the watch started (what the status read of `summon open` changed). */
+export function markEarlierAttention(): void {
+  attention = true;
+}
+
 /**
  * QA-M3: flag the watch for output it cannot see: a child that inherited stdio (the on-start hook, an installer) writes
  * to the terminal directly, so the tab stays for the user to read it. Without a watch (Ghostty, Rex from another terminal)

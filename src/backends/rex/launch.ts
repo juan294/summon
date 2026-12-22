@@ -9,7 +9,7 @@ import type { LockState } from "../../file-lock.js";
 import { awakeMsSince, lastSystemSleep, parseSleepStamp, totalSleepMs, type SystemSleep } from "../../system-sleep.js";
 import type { ConditionalRecordExpectation, LaunchOwnership, LaunchRemoval, OwnedLaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
 import type { RecordFile, RexWorkspaceStatus, WorkspaceState, WorkspaceStatus } from "../../status-record.js";
-import { err, note } from "../../ui/output.js";
+import { alreadyForecast, err, note } from "../../ui/output.js";
 import { sameProjectDirectory, workspaceDirectoryConflict } from "../../project-directory.js";
 import { shellQuote } from "../../shell-escape.js";
 import { getErrorMessage, readRegularFile } from "../../utils.js";
@@ -418,6 +418,8 @@ export interface AdoptDeps {
   lastSleep?: () => SystemSleep | undefined;
   /** The Mac's total sleep since it started, for the same age (`launchLockHold`); the kernel is asked without it. */
   totalSleep?: () => number | undefined;
+  /** The caller holds the project's launch lock itself, so no other launch is in progress. */
+  ownsLock?: boolean;
 }
 
 export function adoptDeps(binary: string, listings?: SessionListings): AdoptDeps {
@@ -608,15 +610,38 @@ function createdBefore(sessionId: string, manifest: LaunchManifest, server: stri
   return server.startsWith("unix://") && sessionCreatedAt(sessionId) < Date.parse(manifest.startedAt) - 1000;
 }
 
-/** The `rex` process of a `session.create` whose launcher was killed (its parent is then launchd), if one still runs. */
-function orphanedCreate(): number | undefined {
+/** How long after its manifest a launch can still start its `session.create` process (a loaded Mac). */
+const CREATE_STARTS_WITHIN_MS = 10_000;
+
+/** A system tool's answer; undefined when it finds nothing, fails or does not answer. */
+const systemAnswer = (file: string, args: string[]): string | undefined => {
   try {
-    const found = execFileSync("/usr/bin/pgrep", ["-P", "1", "-U", String(process.getuid?.() ?? 0), "-f", "api call session[.]create -$"], { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] });
-    const pid = Number.parseInt(found, 10);
-    return Number.isSafeInteger(pid) ? pid : undefined;
+    return execFileSync(file, args, { encoding: "utf8", timeout: 2000, env: { ...process.env, LC_ALL: "C" }, stdio: ["ignore", "pipe", "ignore"] });
   } catch {
-    return undefined; // none (exit 1), or no answer
+    return undefined;
   }
+};
+
+/**
+ * The `rex` process of a `session.create` of this project whose launcher was killed (its parent is then launchd), if
+ * one still runs. The process does not name its project: it is this one's only when it started right after a launch of
+ * the project whose root pane has not reported yet. A start time that cannot be read leaves the process in.
+ */
+export function orphanedCreate(project: string, ask: (file: string, args: string[]) => string | undefined = systemAnswer): number | undefined {
+  const recorded = readStatusRecord(project)?.launchId;
+  const starts = listLaunchManifests(project).flatMap((manifest) => {
+    const root = manifest.paneOrder[0];
+    const waits = manifest.backend === "rex" && manifest.restarts === undefined && manifest.launchId !== recorded && root !== undefined
+      && !existsSync(launchArtifactPaths(project, manifest.launchId).pane(root).file);
+    return waits ? [Date.parse(manifest.startedAt)] : [];
+  });
+  if (starts.length === 0) return undefined;
+  const pids = (ask("/usr/bin/pgrep", ["-P", "1", "-U", String(process.getuid?.() ?? 0), "-f", "api call session[.]create -$"]) ?? "").split("\n").map(Number).filter((pid) => Number.isSafeInteger(pid) && pid > 1);
+  return pids.find((pid) => {
+    const startedAt = Date.parse((ask("/bin/ps", ["-o", "lstart=", "-p", String(pid)]) ?? "").trim());
+    // `ps` gives whole seconds.
+    return Number.isNaN(startedAt) || starts.some((at) => startedAt >= at - 1000 && startedAt <= at + CREATE_STARTS_WITHIN_MS);
+  });
 }
 
 /** The create call ends by its own 10 s limit; a little more covers its start. */
@@ -625,12 +650,13 @@ const ORPHANED_CREATE_WAIT_MS = 12_000;
 /**
  * Charter launch-recovery F7 of v2.3.11: `kill -9` on a launcher leaves its `rex` process, which can still create the
  * session after a repeat found none. Only a lock whose owner died without releasing it is such a launch. Returns why the
- * launch must stop when that process outlasts its own limit; `wait` null only looks.
+ * launch must stop when that process outlasts its own limit; `wait` null only looks. `ownsLock`: this launch took the
+ * lock itself, so its state says nothing about the launcher that held it before.
  */
-export function awaitOrphanedCreate(project: string, onWait: () => void, wait: ((ms: number) => void) | null = blockFor, find: () => number | undefined = orphanedCreate): string | undefined {
+export function awaitOrphanedCreate(project: string, onWait: () => void, wait: ((ms: number) => void) | null = blockFor, find: () => number | undefined = () => orphanedCreate(project), ownsLock = false): string | undefined {
   let lock: LockState["kind"] | undefined;
   try { lock = inspectLock(`${launchLockFile(project, { readOnly: true })}.lock`, LAUNCH_LOCK_STALE_MS).kind; } catch { /* the launch names a lock it cannot read */ }
-  if (lock !== "dead") return undefined;
+  if (lock !== "dead" && !ownsLock) return undefined;
   let pid = find();
   if (pid === undefined) return undefined;
   onWait();
@@ -639,7 +665,7 @@ export function awaitOrphanedCreate(project: string, onWait: () => void, wait: (
     wait(250);
     pid = find();
   }
-  return pid === undefined ? undefined : `an earlier launch of ${project} was killed, but its rex process ${pid} still runs and can still create a session. Wait until it ends, or stop it with kill ${pid}, then retry.`;
+  return pid === undefined ? undefined : `an earlier launch of ${project} was killed, and a rex process that started with it (${pid}) still runs and can still create a session. Wait until it ends, or stop it with kill ${pid}, then retry.`;
 }
 
 /** How long after its start an interrupted launch is waited for, and how long a launch waits in all (`awaitInterruptedLaunch`). */
@@ -660,7 +686,7 @@ const blockFor = (ms: number): void => { Atomics.wait(pause, 0, 0, ms); };
  * setup file is gone and its receipt has not come. A line that no shell has read yet is taken back by the next restart
  * (`relaunchRestored`).
  */
-export function awaitInterruptedLaunch(project: string, deps: Pick<AdoptDeps, "cliFor">, onWait: () => void = () => {}, wait: ((ms: number) => void) | null = blockFor): void {
+export function awaitInterruptedLaunch(project: string, deps: Pick<AdoptDeps, "cliFor" | "ownsLock">, onWait: () => void = () => {}, wait: ((ms: number) => void) | null = blockFor): void {
   const record = readStatusRecord(project);
   const launches = listLaunchManifests(project).flatMap((manifest) => {
     const root = manifest.paneOrder[0];
@@ -671,7 +697,7 @@ export function awaitInterruptedLaunch(project: string, deps: Pick<AdoptDeps, "c
     const age = manifestAgeMs(manifest);
     return manifest.launchId !== record?.launchId && age >= 0 && age < INTERRUPTED_LAUNCH_MS && !existsSync(file);
   });
-  if (recent.length === 0 || launchLockHold(project).kind !== "free") return;
+  if (recent.length === 0 || (!deps.ownsLock && launchLockHold(project).kind !== "free")) return;
   const waiting = recent.filter(({ manifest }) => manifest.restarts === undefined);
   const restarting = recent.filter(({ manifest, setup }) => manifest.restarts !== undefined && manifest.restarts === record?.rex?.sessionId && !existsSync(setup));
   const found = [...new Set(waiting.map(({ server }) => server))].flatMap((server) => {
@@ -871,7 +897,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
   const unknowns: string[] = [];
   // `repeated`: the `clean --orphans` review says the same about this launch, so `reportLeftovers: false` drops it.
   const report = (notice: string, repeated = true): void => { if (reportLeftovers || !repeated) decisions.push({ kind: "report", notice }); };
-  const lock = launchLockOnce(project, deps.lastSleep, deps.totalSleep);
+  const lock = deps.ownsLock ? (): LaunchLockHold => ({ kind: "free" }) : launchLockOnce(project, deps.lastSleep, deps.totalSleep);
   // Charter F1 (v2.3.5): whether a launch published its record since PASS 1 read it. Read once, only after the lock read
   // free: a launch that held the lock when the manifests were listed has then published (or failed).
   let movedSinceRead: boolean | undefined;
@@ -1045,7 +1071,7 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
     if (removal.outcome === "superseded") { notices.push(superseded()); return false; }
     if (removal.recordNotice) {
       acted = true;
-      notices.push({ text: removal.recordNotice });
+      notices.push({ text: removal.recordNotice, done: true });
       return true;
     }
     if (removal.failures.length === 0) {
@@ -1149,7 +1175,7 @@ export interface AdoptionForecast {
 
 /** R2-S2: a notice a real run prints, as a dry run shows it. */
 export function realRunReports(text: string): void {
-  note(`a real run reports: ${text}`);
+  if (!alreadyForecast(text)) note(`a real run reports: ${text}`);
 }
 
 /**
@@ -1160,8 +1186,13 @@ export function realRunReports(text: string): void {
  */
 export function previewAdoptionForLaunch(project: string, deps: AdoptDeps, targetDir: string): AdoptionForecast {
   const options: AdoptOptions = { forLaunch: true, targetDir };
-  const plan = planAdoption(project, deps, options);
-  if (plan.kind === "settled") return { notices: plan.notices.map((notice) => notice.text) };
+  const { notices, ...rest } = forecastAdoption(project, planAdoption(project, deps, options), options);
+  return { ...rest, notices: notices.map((notice) => notice.text) };
+}
+
+/** PASS 2 of a plan without its writes: what a reconciling read or a launch would say and publish. */
+export function forecastAdoption(project: string, plan: AdoptionPlan, options: AdoptOptions = {}): Omit<AdoptionForecast, "notices"> & { notices: LaunchNotice[] } {
+  if (plan.kind === "settled") return { notices: plan.notices };
   let record: WorkspaceStatus | null = null;
   const result = walkAdoption(project, plan, options, {
     remove: () => ({ outcome: "removed", failures: [] }),
@@ -1171,7 +1202,7 @@ export function previewAdoptionForLaunch(project: string, deps: AdoptDeps, targe
     },
     minimize: () => [],
   });
-  return { ...result, notices: result.notices.map((notice) => notice.text), ...(record ? { record } : {}) };
+  return { ...result, ...(record ? { record } : {}) };
 }
 
 /**

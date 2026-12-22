@@ -860,6 +860,24 @@ describe("createRexBackend", () => {
       expect(cli.ops.filter((op) => op === "block-call")).toHaveLength(2);
     });
 
+    it("adopts the launch of a launcher that was killed while this one waited for its lock, and creates no second session (review D3 of v2.3.11)", async () => {
+      const cli = server({ [SESSION]: blockId(1) });
+      const { backend, create } = backendWith(cli);
+      mkdirSync(lockDir(), { recursive: true });
+      writeFileSync(join(lockDir(), `${process.pid}-${randomUUID()}.owner`), "");
+      writeLaunchManifest({ version: 1, launchId: ID2, project: "chapa", directory: TARGET, layout: "minimal", panes: ["editor"], paneOrder: ["editor"], blockLabels: { editor: "editor" }, backend: "rex", server: SERVER, startedAt: new Date().toISOString() });
+      expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "proceed" });
+      expect(stderrText).toContain(ID2); // left alone: its launcher holds the lock
+      rmSync(lockDir(), { recursive: true });
+      const paths = launchArtifactPaths("chapa", ID2);
+      writeFileSync(paths.pane("editor").file, `${SESSION}\n${blockId(1)}\n`);
+      writeFileSync(paths.pid, `${process.pid}\n`);
+      writeFileSync(paths.active, `${ID2}\n`);
+      expect(await backend.exclusiveLaunch!("chapa", TARGET, async () => { await create(); })).toEqual({ kind: "switched" });
+      expect(create).not.toHaveBeenCalled();
+      expect(stderrText).toContain(`adopted earlier launch ${ID2} of chapa (Rex session ${SESSION})`);
+    });
+
     it("V6d: a launch published after the unlocked decision is seen under the lock; exclusiveLaunch switches and never creates", async () => {
       const newer = newerRecord();
       const cli = server({ [newer.rex.sessionId]: newer.rex.rootBlockId });

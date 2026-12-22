@@ -1,4 +1,4 @@
-import { closeSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmdirSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { accessSync, closeSync, constants, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmdirSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 
@@ -64,7 +64,9 @@ const REMOVE_BY_HAND = "Make sure no summon process is running, then remove it b
 
 /** A lock that holds something Summon did not put there: no owner ever releases it, so waiting is vain. */
 function unrecognizedLock(directory: string, entries: string): string {
-  return `${directory} is a lock with content that Summon does not recognize (${entries}). ${REMOVE_BY_HAND}`;
+  // A file name can hold terminal controls. As `escapeControlChars`; this module imports nothing of Summon.
+  const shown = entries.replace(/\p{C}/gu, (char) => `\\u${char.codePointAt(0)!.toString(16).padStart(4, "0")}`);
+  return `${directory} is a lock with content that Summon does not recognize (${shown}). ${REMOVE_BY_HAND}`;
 }
 
 /**
@@ -73,7 +75,13 @@ function unrecognizedLock(directory: string, entries: string): string {
  * is not recognized is read again after a moment: another process may be in the middle of a recovery.
  */
 export function lockObstacle(directory: string, options: { staleMs?: number; recover?: boolean } = {}): string | undefined {
-  const read = (): LockState => options.recover ? recoverStaleLock(directory, options.staleMs).state : inspectLock(directory, options.staleMs);
+  const read = (): LockState => {
+    if (options.recover) return recoverStaleLock(directory, options.staleMs).state;
+    const state = inspectLock(directory, options.staleMs);
+    // A recovery renames the directory and removes its token, which needs write access to it: only looked at here.
+    if (["released", "dead", "expired"].includes(state.kind)) accessSync(directory, constants.W_OK | constants.X_OK);
+    return state;
+  };
   try {
     if (read().kind !== "unrecognized") return undefined;
     Atomics.wait(pause, 0, 0, 100);

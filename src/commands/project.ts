@@ -6,7 +6,7 @@ import {
 } from "../config.js";
 import { withTrustPrompt } from "../trust.js";
 import { promptUser, exitWithUsageHint, PromptCancelled, CANCELLED_EXIT_CODE } from "../utils.js";
-import { fail, warn, noteChange } from "../ui/output.js";
+import { fail, warn, forecastChange, noteChange } from "../ui/output.js";
 import { unverifiedMessage } from "../status-record.js";
 import { parseMenuNumber, projectArgOrExit } from "../validation.js";
 import type { ProjectRow } from "../monitor.js";
@@ -15,6 +15,7 @@ import { validateProjectNameOrExit } from "../validation.js";
 export { resolveTargetDirectory, expandHome } from "../cli/resolve-target.js";
 import { expandHome, printProjectSuggestions } from "../cli/resolve-target.js";
 import type { CommandContext } from "./types.js";
+import { markEarlierAttention } from "../ui/attention.js";
 import { escapeControlChars } from "../ui/sanitize.js";
 import { sym } from "../ui/symbols.js";
 import { SUBCOMMAND_NAMES } from "./subcommand-names.js";
@@ -169,7 +170,15 @@ async function launchProject(directory: string, overrides: CommandContext["overr
  * real read gives after adopting it. A project with manifests but no record gives one `unknown` row per launch, as a
  * real read does when late adoption finds nothing.
  */
-const PREVIEW_READ = { reconcile: false } as const;
+const PREVIEW_READ = { reconcile: false, onChange: forecastChange } as const;
+
+/** What the read of a real run changed; anything but housekeeping keeps the launcher tab, whose watch starts later (D1). */
+const REAL_READ = {
+  onChange: (text: string, options?: { routine?: boolean }): void => {
+    noteChange(text, options);
+    if (!options?.routine) markEarlierAttention();
+  },
+};
 
 export async function handleOpenCommand({ args, overrides }: CommandContext): Promise<void> {
   // UX-M1, WB I1: a dry run reads the same rows as a real run, Rex included, but reconciles nothing, so it writes nothing.
@@ -177,7 +186,7 @@ export async function handleOpenCommand({ args, overrides }: CommandContext): Pr
   if (args.length > 0) {
     const target = projectArgOrExit(args, 1, "Usage: summon open [project]");
     const { loadProjectRow } = await import("../monitor.js");
-    const row = dryRun ? loadProjectRow(target, PREVIEW_READ) : loadProjectRow(target, { onChange: noteChange });
+    const row = dryRun ? loadProjectRow(target, PREVIEW_READ) : loadProjectRow(target, REAL_READ);
     if (row) return openRow(row, overrides);
     fail(`"${target}" is not a registered project. See available: summon list`);
     printProjectSuggestions(target);
@@ -186,7 +195,7 @@ export async function handleOpenCommand({ args, overrides }: CommandContext): Pr
 
   const { loadProjectRows, renderRow, isRunningState } = await import("../monitor.js");
 
-  const rows = dryRun ? loadProjectRows(PREVIEW_READ) : loadProjectRows({ onChange: noteChange });
+  const rows = dryRun ? loadProjectRows(PREVIEW_READ) : loadProjectRows(REAL_READ);
   if (rows.length === 0) noProjects();
 
   const activeCount = rows.filter((row) => isRunningState(row.state)).length;

@@ -17,3 +17,11 @@ export class SummonError extends Error {
     this.name = "SummonError";
   }
 }
+
+/** A project whose lock or status files would keep its launch from being recorded: `summon session` skips it and goes on. */
+export class ProjectBlockedError extends SummonError {
+  constructor(message: string) {
+    super(message);
+    this.name = "ProjectBlockedError";
+  }
+}

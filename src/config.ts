@@ -1,4 +1,4 @@
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, statSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, statSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { isPresetName } from "./layout.js";
 import { CONFIG_DIR, LAYOUTS_DIR } from "./paths.js";
@@ -450,6 +450,7 @@ export function saveCustomLayout(name: string, entries: Map<string, string>): vo
 
 export function deleteCustomLayout(name: string): boolean {
   const filePath = layoutPath(name);
+  assertLayoutsDir();
   try {
     unlinkSync(filePath);
     return true;
@@ -460,15 +461,33 @@ export function deleteCustomLayout(name: string): boolean {
   }
 }
 
-/** Something is stored under the layout's name; reading it says why when it is not usable. */
+/** A layout is there to read (a link is followed): what a launch and the builder ask. */
 export function isCustomLayout(name: string): boolean {
-  return lstatSync(layoutPath(name), { throwIfNoEntry: false }) !== undefined;
+  return existsSync(layoutPath(name));
 }
 
-/** The layout names a command can load (shell completion): valid names of regular files, links followed. */
+/** Something is stored under the layout's name, usable or not: what the layout commands ask, which then say why. */
+export function isStoredLayout(name: string): boolean {
+  const path = layoutPath(name);
+  assertLayoutsDir();
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+}
+
+/** Why the layout's symbolic link leads to nothing; undefined for any other name. */
+export function brokenLayoutLink(name: string): string | undefined {
+  const path = layoutPath(name);
+  try { return isBrokenLink(path) ? brokenLink(path) : undefined; } catch { return undefined; }
+}
+
+/** The layout names a command can load (shell completion): valid names of readable regular files, links followed. */
 export function usableLayoutNames(): string[] {
-  return listCustomLayouts().filter((name) => {
+  let names: string[];
+  try { names = listCustomLayouts(); } catch { return []; } // completion stays silent; `layout list` says why
+  return names.filter((name) => {
     if (!isValidLayoutName(name)) return false;
-    try { return statSync(layoutPath(name)).isFile(); } catch { return false; }
+    try {
+      accessSync(layoutPath(name), constants.R_OK);
+      return statSync(layoutPath(name)).isFile();
+    } catch { return false; }
   });
 }

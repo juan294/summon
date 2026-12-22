@@ -25,7 +25,7 @@ import { adoptDeps, adoptEarlierLaunches, refreshPaneMapping } from "./launch.js
 export type ReconcileStep = { kind: "current"; record: WorkspaceStatus } | { kind: "superseded"; record: WorkspaceStatus };
 
 /** Told of each change the read made (`ReadOptions.onChange`). */
-type OnChange = (text: string) => void;
+type OnChange = (text: string, options?: { routine?: boolean }) => void;
 
 /** Late adoption (P13) for a project, at most once per read (`adopted` is the read's set, `listings` its listings). */
 export function adoptOnce(projectName: string, binary: string, adopted: Set<string>, listings: SessionListings, onChange?: OnChange): string[] {
@@ -33,7 +33,7 @@ export function adoptOnce(projectName: string, binary: string, adopted: Set<stri
   adopted.add(projectName);
   try {
     const notices = adoptEarlierLaunches(projectName, adoptDeps(binary, listingsAfterTimeout(listings)));
-    for (const { text, done } of notices) if (done) onChange?.(text);
+    for (const { text, done, routine } of notices) if (done) onChange?.(text, { routine: routine === true });
     return notices.map(({ text }) => text);
   } catch (error) {
     // One project whose record cannot be written (a blocked lock) must not end the read of every other project.
@@ -62,6 +62,11 @@ export function refreshUnverifiedPanes(projectName: string, record: WorkspaceSta
   return latest.launchId !== gen ? { kind: "superseded", record: latest } : { kind: "current", record: latest };
 }
 
+/** Whether a reconciling read ends this generation (`reconcileStoppedLaunch`). */
+export function endsLaunch(projectName: string, record: WorkspaceStatus, state: Pick<RexSessionState, "state" | "reason">, unverified: number): boolean {
+  return state.state === "stopped" && record.launchId !== undefined && unverified === 0 && needsReconciliation(projectName, record, state.reason === SESSION_GONE);
+}
+
 /**
  * After the state probe: a stopped launch of this generation whose panes are all verified is ended
  * (`endRexLaunch`) when it still needs it. With an unverified pane it is not ended here: one of the
@@ -69,13 +74,13 @@ export function refreshUnverifiedPanes(projectName: string, record: WorkspaceSta
  */
 export function reconcileStoppedLaunch(projectName: string, record: WorkspaceStatus, state: Pick<RexSessionState, "state" | "reason">, unverified: number, notices: string[], onChange?: OnChange): ReconcileStep {
   const gen = record.launchId;
-  if (state.state !== "stopped" || !gen || unverified > 0) return { kind: "current", record };
+  if (!endsLaunch(projectName, record, state, unverified)) return { kind: "current", record };
   const confirmedGone = state.reason === SESSION_GONE;
-  if (!needsReconciliation(projectName, record, confirmedGone)) return { kind: "current", record };
   const notice = endRexLaunch(projectName, record, { confirmedGone });
   if (notice) {
     notices.push(notice);
-    onChange?.(`${projectName}: ${notice}`);
+    // Routine: the launch or the row that follows says the same, and a launch from this tab must still close it (D1).
+    onChange?.(`${projectName}: ${notice}`, { routine: true });
   }
   const latest = readStatusRecord(projectName) ?? record;
   return latest.launchId !== gen ? { kind: "superseded", record: latest } : { kind: "current", record: latest };
@@ -100,6 +105,8 @@ export function needsReconciliation(project: string, record: WorkspaceStatus, co
   return launchFileList(removableLaunchFiles(project, record, record.launchId, confirmedGone)).some((file) => existsSync(file));
 }
 
+export const ENDED_OUTSIDE = "workspace ended outside Summon";
+
 export interface EndLaunchOptions {
   /** The session is confirmed gone on the record's server: the manifest and pane files may go too. */
   confirmedGone: boolean;
@@ -118,7 +125,7 @@ export interface EndLaunchOptions {
 export function endRexLaunch(project: string, record: WorkspaceStatus, options: EndLaunchOptions): string | undefined {
   const gen = record.launchId;
   if (!gen) return undefined;
-  const label = options.label ?? "workspace ended outside Summon";
+  const label = options.label ?? ENDED_OUTSIDE;
   const files = removableLaunchFiles(project, record, gen, options.confirmedGone);
   const completed: string[] = [];
   const fileFailures: string[] = [];

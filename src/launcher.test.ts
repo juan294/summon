@@ -29,6 +29,7 @@ vi.mock("./config.js", () => ({
   readKVFromString: (text: string) => new Map(text.split("\n").filter((line) => line.includes("=")).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)] as [string, string])),
   readCustomLayout: (name: string) => mockReadCustomLayout(name),
   isCustomLayout: (name: string) => mockIsCustomLayout(name),
+  brokenLayoutLink: () => undefined,
   CONFIG_DIR: "/mock/.config/summon",
   STATUS_DIR: "/mock/.config/summon/status",
   LAYOUT_NAME_RE: /^[a-zA-Z][a-zA-Z0-9_-]*$/,
@@ -4308,7 +4309,7 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
     const output = vi.spyOn(console, "log").mockImplementation(() => {});
     const exit = vi.spyOn(process, "exit").mockImplementation((code) => { throw new Error(`exit:${code}`); });
     try {
-      await expect(launch("/tmp/workspace", { dryRun })).rejects.toThrow("exit:2");
+      await expect(prepareLaunch("/tmp/workspace", { dryRun })()).rejects.toThrow("exit:2");
       expect(preflight).toHaveBeenCalledWith("workspace", { dryRun });
       expect(mockAssertTrustedContent).not.toHaveBeenCalled();
       expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
@@ -4325,6 +4326,14 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
       exit.mockRestore();
       output.mockRestore();
     }
+  });
+
+  it.each([false, true])("a session's launch throws a blocked project instead of ending the process (dry run %s)", async (dryRun) => {
+    const { ProjectBlockedError } = await import("./errors.js");
+    const factory = mockCreateRexBackend.getMockImplementation()!;
+    mockCreateRexBackend.mockImplementationOnce((context, deps) => ({ ...factory(context, deps), preflight: () => ({ kind: "refused" as const, reason: "lock in the way" }) }));
+    await expect(launch("/tmp/workspace", { dryRun })).rejects.toThrow(new ProjectBlockedError("lock in the way"));
+    expect(mockAssertTrustedContent).not.toHaveBeenCalled();
   });
 
   it("reports detection once and rechecks the lock when trust retries a prepared launch", async () => {

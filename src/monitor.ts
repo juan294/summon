@@ -487,9 +487,9 @@ export async function printStatusOnce(): Promise<void> {
   const nameWidth = narrow ? Math.max(4, Math.min(NAME_WIDTH, NAME_WIDTH + padding + width - FIXED_COLS)) : Math.max(NAME_WIDTH, Math.min(longest, width - FIXED_COLS));
   const detailWidth = Math.max(0, width - FIXED_COLS - (nameWidth - NAME_WIDTH));
   for (const row of rows) {
-    // Without a detail the row ends in padding (and in empty styling around no text), which would wrap.
+    // Without a detail the row ends in padding (and in styling around no text), which would wrap: the spaces go, the styling stays.
     const line = renderRow(row, width, false, { nameWidth });
-    console.log(narrow ? line.slice(0, line.lastIndexOf(row.uptime) + row.uptime.length) : line);
+    console.log(narrow ? line.replace(/(?: |\p{Cc}\[[0-9;]*m)+$/u, (end) => end.replaceAll(" ", "")) : line);
     // A reason the detail column cuts off is printed in full: it often ends with the command to run (F16).
     const detail = rowDetail(row);
     if (detail && getDisplayWidth(detail) > detailWidth) console.log(`      ${dim(`reason: ${detail}`)}`);

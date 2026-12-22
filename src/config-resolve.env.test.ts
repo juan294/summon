@@ -13,6 +13,7 @@ vi.mock("./config.js", () => ({
   readKVFromString: (text: string) => new Map(text.split("\n").filter((line) => line.includes("=")).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)] as [string, string])),
   readCustomLayout: vi.fn(() => null),
   isCustomLayout: vi.fn(() => false),
+  brokenLayoutLink: () => undefined,
   CONFIG_DIR: "/mock/.config/summon",
   STATUS_DIR: "/mock/.config/summon/status",
   LAYOUT_NAME_RE: /^[a-zA-Z][a-zA-Z0-9_-]*$/,

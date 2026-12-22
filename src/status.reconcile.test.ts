@@ -432,11 +432,13 @@ describe("late adoption of a launch with a background pane through a status read
     rmSync(orphanPaths.pane("editor").file);
     const FRESH = "9f9f9f9f-9f9f-4f9f-8f9f-9f9f9f9f9f9f";
     writeLaunchManifest({ version: 1, launchId: FRESH, project: ORPHAN, directory: repoDir, layout: "custom", panes: ["editor"], paneOrder: ["editor"], blockLabels: { editor: "editor" }, backend: "rex", server: SERVER, startedAt: new Date().toISOString() });
-    expect(readProjectStatus(ORPHAN, READ_ONLY)).toMatchObject({ launchId: FRESH, state: "unknown" });
+    const forecast: string[] = [];
+    expect(readProjectStatus(ORPHAN, { ...READ_ONLY, onChange: (text) => forecast.push(text) })).toMatchObject({ launchId: FRESH, state: "unknown" });
     const changes: string[] = [];
     const rows = readAllStatuses({ onChange: (text) => changes.push(text) }).filter((row) => row.project === ORPHAN);
     expect(rows.map((row) => row.launchId)).toEqual([FRESH]);
     expect(changes).toEqual([`removed the files of earlier launch ${GEN} (it ended before it had a Rex session)`]);
+    expect(forecast).toEqual(changes);
   });
 
   it("a reconciling read adopts the launch and minimizes its background pane; a non-reconciling read adopts it in memory only and sends nothing", { timeout: 15_000 }, () => {

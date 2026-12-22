@@ -378,6 +378,18 @@ export function removeSetupLine(setupPath: string, fish: boolean): string {
   return `rm -f ${shellQuote(typedPath(setupPath), fish)}`;
 }
 
+/**
+ * The first line of a restored pane's setup script (D6): it removes the file, and stops the script when the file is gone
+ * already. The next restart takes back a line that no shell has read by removing the file (`takeBackUnreadLines`), and a
+ * shell can have opened it just before; only one of the two removals succeeds, so either the script runs or it was taken back.
+ */
+export function claimSetupLine(setupPath: string, fish: boolean): string {
+  const path = typedPath(setupPath);
+  return fish
+    ? `command rm ${shellQuote(path, true)} 2>/dev/null; or test -e ${shellQuote(path, true)}; or return 0`
+    : `command rm ${shellQuote(path)} 2>/dev/null || [ -e ${shellQuote(path)} ] || return 0`;
+}
+
 /** The fixed line that sources a setup script when it is readable (Ghostty root pane, Rex relaunch panes). */
 function sourceSetupLine(setupPath: string, fish: boolean): string {
   const path = typedPath(setupPath);

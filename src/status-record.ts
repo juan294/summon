@@ -1,5 +1,5 @@
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, statSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { CONFIG_DIR, STATUS_DIR } from "./paths.js";
 import { assertDirectoryPlace, debugLog, atomicWrite, getErrorMessage, confinedPath, matchesProjectEntry, readRegularFile } from "./utils.js";
 import { escapeControlChars, isDisplaySafe } from "./ui/sanitize.js";
@@ -151,6 +151,7 @@ export function registryLookup(): (project: string) => string | undefined {
  */
 export function recordUnreadable(project: string, directory?: string, registered: (project: string) => string | undefined = registryLookup()): string {
   if (statusDirProblem() !== undefined) return `record unreadable; ${shellQuote(STATUS_DIR)} is not a directory, move it away`;
+  if (statusDirDenied() !== undefined) return `record unreadable; fix the permissions of ${shellQuote(STATUS_DIR)}`;
   const inTheWay = recordDirectoryInTheWay(project);
   if (inTheWay !== undefined) return `record unreadable; move the directory ${shellQuote(inTheWay)} away`;
   const fix = usableDirectory(directory) ?? usableDirectory(registered(project));
@@ -250,25 +251,49 @@ function statusDirProblem(): string | undefined {
   return undefined;
 }
 
+/** The error code when STATUS_DIR is there but no record can be written or opened in it; undefined when it can or is not there yet. */
+function statusDirDenied(): string | undefined {
+  try {
+    if (existsSync(STATUS_DIR)) accessSync(STATUS_DIR, constants.W_OK | constants.X_OK);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code ?? "unknown";
+  }
+  return undefined;
+}
+
+/** The nearest existing directory that must take a new STATUS_DIR and cannot. */
+function deniedParent(): string | undefined {
+  let parent = dirname(STATUS_DIR);
+  while (!existsSync(parent) && dirname(parent) !== parent) parent = dirname(parent);
+  try { accessSync(parent, constants.W_OK | constants.X_OK); } catch { return parent; }
+  return undefined;
+}
+
 /**
  * What would keep a launch from saving its status, found before it creates a workspace nobody could record: something
  * else in the place of the status directory, the record, its lock or the launch files. A dry run only looks; a real run
- * also removes a stale record lock, so one that cannot be removed is found as well.
+ * also removes a stale record lock, so one that cannot be removed is found as well. `launchFiles`: the launch cannot go
+ * on without its own files (Rex: the manifest).
  */
-export function statusObstacle(projectName: string, options: { dryRun: boolean }): string | undefined {
+export function statusObstacle(projectName: string, options: { dryRun: boolean; launchFiles?: boolean }): string | undefined {
   const problem = statusDirProblem();
   if (problem !== undefined) return problem;
-  try {
-    if (existsSync(STATUS_DIR)) accessSync(STATUS_DIR, constants.R_OK | constants.W_OK | constants.X_OK);
-  } catch (error) {
-    return `the status directory ${STATUS_DIR} cannot be used (${(error as NodeJS.ErrnoException).code}). Fix its permissions, then retry.`;
+  const denied = statusDirDenied();
+  if (denied !== undefined) return `the status directory ${STATUS_DIR} cannot be used (${denied}). Fix its permissions, then retry.`;
+  if (!existsSync(STATUS_DIR)) {
+    const parent = deniedParent();
+    return parent === undefined ? undefined : `the status directory ${STATUS_DIR} cannot be created: ${parent} is not writable. Fix its permissions, then retry.`;
   }
   const inTheWay = recordDirectoryInTheWay(projectName);
   if (inTheWay !== undefined) return `${inTheWay} is a directory, so the status of [${projectName}] cannot be saved. Move it away, then retry.`;
+  const launches = confinedPath(STATUS_DIR, `${projectName}.launches`, "status");
   try {
-    assertDirectoryPlace(confinedPath(STATUS_DIR, `${projectName}.launches`, "status"), `the launch files of [${projectName}]`);
+    assertDirectoryPlace(launches, `the launch files of [${projectName}]`);
+    if (options.launchFiles && existsSync(launches)) accessSync(launches, constants.W_OK | constants.X_OK);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === undefined) return getErrorMessage(error);
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === undefined) return getErrorMessage(error);
+    if (options.launchFiles) return `the launch files of [${projectName}] in ${launches} cannot be used (${code}). Fix its permissions, then retry.`;
   }
   return lockObstacle(`${statusFilePath(projectName)}.lock`, { recover: !options.dryRun });
 }
@@ -353,7 +378,8 @@ function loadRecord(projectName: string, diagnostic?: (line: string) => void): R
   try {
     raw = readRegularFile(filePath);
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "absent" } : unreadable();
+    // A status directory whose link leads nowhere is not a project without a record.
+    return (error as NodeJS.ErrnoException).code === "ENOENT" && statusDirProblem() === undefined ? { kind: "absent" } : unreadable();
   }
   let data: unknown;
   try {

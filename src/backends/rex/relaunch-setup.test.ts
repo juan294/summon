@@ -14,7 +14,7 @@ vi.mock("../../paths.js", () => ({
 }));
 
 const { buildSessionCreateRequest, paneSetupScript, paneStartupLines, startupPanes } = await import("./layout.js");
-const { launchArtifactPaths, paneSetupInput, readLaunchManifest, removePaneSetup, writeLaunchManifest, writePaneSetup } = await import("../../launch-identity.js");
+const { claimSetupLine, launchArtifactPaths, paneSetupInput, readLaunchManifest, removePaneSetup, writeLaunchManifest, writePaneSetup } = await import("../../launch-identity.js");
 const { endPreviousLaunch, planRelaunch, relaunchRestored, relaunchPreview } = await import("./relaunch.js");
 const { withOwnedRecord } = await import("../../status-record.js");
 const { planLayout, getPreset } = await import("../../layout.js");
@@ -70,7 +70,8 @@ describe("D6 pane setup scripts (R4)", () => {
   it("bash and zsh: removes itself, exports the workspace environment, then the pane's startup lines", () => {
     const script = paneSetupScript(input(), root!, true, false);
     const lines = script.trimEnd().split("\n");
-    expect(lines[0]).toBe(`rm -f '${launchArtifactPaths("chapa", ID).paneSetup("editor")}'`);
+    const file = launchArtifactPaths("chapa", ID).paneSetup("editor");
+    expect(lines[0]).toBe(`command rm '${file}' 2>/dev/null || [ -e '${file}' ] || return 0`);
     expect(lines.slice(1, 6)).toEqual([
       "export SUMMON_WORKSPACE='1'",
       "export SUMMON_TAB_TITLE='chapa'",
@@ -152,6 +153,20 @@ describe("D6 pane setup scripts (R4)", () => {
       expect(readFileSync(join(launches, `${ID}.pane.${pane.name}`), "utf8")).toBe("session:test\nblock:test\n");
     });
   }
+});
+
+describe("a line that the next restart takes back (review D6 of v2.3.11)", () => {
+  it.each([["zsh", ["/bin/zsh", "-f"]], ["bash", ["/bin/bash", "--norc"]], ["sh", ["/bin/sh"]]])("%s: a script that the shell opened before its file went runs nothing", (_name, shell) => {
+    mkdirSync(HOME, { recursive: true });
+    const file = join(HOME, "setup.editor");
+    const run = (first: string): string => {
+      writeFileSync(file, `${first}${claimSetupLine(file, false)}\necho ran\n`);
+      return spawnSync(shell[0]!, [...shell.slice(1), "-c", `. '${file}'; echo "after $?"`], { encoding: "utf8", timeout: 10_000 }).stdout;
+    };
+    expect(run("")).toBe("ran\nafter 0\n");
+    expect(existsSync(file)).toBe(false);
+    expect(run(`/bin/rm '${file}'\n`)).toBe("after 0\n"); // the file goes after the shell opened it
+  });
 });
 
 describe("D6 relaunch: the panes it types into and records", () => {

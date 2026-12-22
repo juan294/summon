@@ -193,7 +193,8 @@ function reviewOrphan(project: string, manifest: LaunchManifest, record: Workspa
   if (blocks > 0) return `${where}: Rex session ${root.sessionId} still has ${blocks} block${blocks === 1 ? "" : "s"}; close it yourself with: rex -S ${shellQuote(manifest.server)} kill ${root.sessionId}`;
   // Nothing is closed on the word of one view (charter status-truth F1 of v2.3.11).
   const recheck = viewSession(cli, root.sessionId);
-  if (!recheck.ok || viewBlockIds(recheck.view).size > 0) return `${where}: its Rex session ${root.sessionId} was not empty when checked again; left in place.`;
+  if (!recheck.ok) return `${where}: its Rex session ${root.sessionId} could not be checked again (${recheck.reason}); left in place.`;
+  if (viewBlockIds(recheck.view).size > 0) return `${where}: its Rex session ${root.sessionId} was not empty when checked again; left in place.`;
   const killed = cli.call("kill", ["kill", root.sessionId], { timeoutMs: 10_000 });
   if (!killed.ok) return `${where}: could not close its empty Rex session ${root.sessionId} (${killed.reason}); left in place.`;
   return removed(`closed its empty Rex session ${root.sessionId}`, ` ${LIMITATION}`);

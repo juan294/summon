@@ -286,7 +286,7 @@ describe("generateFishCompletion", () => {
 
   test("includes custom layout names in layout preset list", async () => {
     const config = await import("./config.js");
-    const spy = vi.spyOn(config, "listCustomLayouts").mockReturnValue(["mywork", "devops"]);
+    const spy = vi.spyOn(config, "usableLayoutNames").mockReturnValue(["mywork", "devops"]);
 
     const result = generateFishCompletion();
     expect(result).toContain("mywork");
@@ -678,7 +678,7 @@ describe("layout preset parity across shells (FE-M3)", () => {
 
   test("fish offers custom layouts for --layout and set layout", async () => {
     const config = await import("./config.js");
-    const spy = vi.spyOn(config, "listCustomLayouts").mockReturnValue(["mywork"]);
+    const spy = vi.spyOn(config, "usableLayoutNames").mockReturnValue(["mywork"]);
     try {
       expect(layoutValues["fish"]!()).toContain("mywork");
       expect(layoutValues["fish set layout"]!()).toContain("mywork");
@@ -833,7 +833,7 @@ describe("completion parity across shells (FE-M3 #728)", () => {
 
   test("fish completes custom layout names after layout show/delete/edit and freeze", async () => {
     const config = await import("./config.js");
-    const spy = vi.spyOn(config, "listCustomLayouts").mockReturnValue(["mywork"]);
+    const spy = vi.spyOn(config, "usableLayoutNames").mockReturnValue(["mywork"]);
     try {
       expect(fishLine(/__fish_seen_subcommand_from layout' -n '__fish_seen_subcommand_from show delete edit' -n '__fish_is_nth_token 3' -a 'mywork'/)).toBeDefined();
       expect(fishLine(/__fish_seen_subcommand_from freeze' -n '__fish_is_nth_token 2' -a 'mywork'/)).toBeDefined();
@@ -851,7 +851,7 @@ describe("completion names are filtered before they reach an evaluating context 
 
   test("fish keeps only valid custom layout names", async () => {
     const config = await import("./config.js");
-    const spy = vi.spyOn(config, "listCustomLayouts").mockReturnValue(["mywork", ...hostile]);
+    const spy = vi.spyOn(config, "usableLayoutNames").mockReturnValue(["mywork", ...hostile]);
     try {
       const fish = generateFishCompletion();
       expect(fish).toContain("mywork");
@@ -863,7 +863,7 @@ describe("completion names are filtered before they reach an evaluating context 
 
   test("fish emits no empty candidate lines when there are no custom layouts", async () => {
     const config = await import("./config.js");
-    const spy = vi.spyOn(config, "listCustomLayouts").mockReturnValue([]);
+    const spy = vi.spyOn(config, "usableLayoutNames").mockReturnValue([]);
     try {
       expect(generateFishCompletion()).not.toContain("-a ''");
     } finally {

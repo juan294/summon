@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, writeFileSync, renameSync, unlinkSync, statSync, accessSync, constants as fsConstants } from "node:fs";
+import { chmodSync, closeSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, writeFileSync, renameSync, unlinkSync, statSync, accessSync, constants as fsConstants } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { homedir, availableParallelism } from "node:os";
@@ -118,15 +118,21 @@ export function atomicWrite(path: string, content: string, options?: Parameters<
 
 /**
  * `atomicWrite` for a file the user may keep elsewhere (`config`, `projects`, `trust.json`, a layout): a symbolic link
- * into a dotfiles checkout stays a link, and its target gets the content. A link that leads nowhere is refused.
+ * into a dotfiles checkout stays a link, and its target gets the content and keeps its mode. A link that leads nowhere
+ * or to a directory is refused.
  */
 export function atomicWriteUserFile(path: string, content: string, options?: Parameters<typeof writeFileSync>[2]): void {
   if (isBrokenLink(path)) throw new Error(brokenLink(path));
-  const target = lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ? realpathSync(path) : path;
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return atomicWrite(path, content, options);
+  const target = realpathSync(path);
+  const stat = statSync(target);
+  if (stat.isDirectory()) throw new Error(`${path} is a symbolic link to a directory (${target}), not to a file. Replace the link, then retry.`);
   try {
     atomicWrite(target, content, options);
+    chmodSync(target, stat.mode & 0o777);
+    sweepAbandonedWrites(path);
   } catch (error) {
-    if (target === path || !["EACCES", "EPERM", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    if (!["EACCES", "EPERM", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
     throw new Error(`${path} is a symbolic link to ${target}, which Summon cannot write (${(error as NodeJS.ErrnoException).code}). Fix its permissions or replace the link with a file, then retry.`, { cause: error });
   }
 }

@@ -92,6 +92,73 @@ describe("a launch refuses before on-start when it could not save its status", (
   });
 });
 
+describe("a launch forecasts and refuses what the v2.3.11 review found", () => {
+  it("the status directory cannot be created, or the launch files cannot be written", () => {
+    const { config, status, refuses } = sandbox();
+    const launches = join(status, "p.launches");
+    mkdirSync(launches, { mode: 0o500 });
+    refuses(`the launch files of [p] in ${launches} cannot be used (EACCES). Fix its permissions, then retry.`);
+    rmSync(status, { recursive: true });
+    chmodSync(config, 0o500);
+    try {
+      refuses(`the status directory ${status} cannot be created: ${config} is not writable. Fix its permissions, then retry.`);
+    } finally {
+      chmodSync(config, 0o700);
+    }
+  });
+
+  it("a stale record lock that cannot be removed; the names in a lock are printed escaped", () => {
+    const { status, refuses } = sandbox();
+    const lock = join(status, "p.json.lock");
+    mkdirSync(lock);
+    const dead = spawnSync("/usr/bin/true").pid;
+    writeFileSync(join(lock, `${dead}-0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f.owner`), "");
+    chmodSync(lock, 0o500);
+    try {
+      refuses("lock unreadable: ");
+    } finally {
+      chmodSync(lock, 0o700);
+    }
+    const { config, run } = sandbox();
+    mkdirSync(join(config, "config.lock"));
+    writeFileSync(join(config, "config.lock", "\u001b[31mZ"), "");
+    expect(run("set", "panes", "2")).toEqual({ status: 1, out: expect.stringContaining("(\\u001b[31mZ)") });
+  });
+
+  it("summon session skips a project that is blocked and goes on with the next one", () => {
+    const { base, status, config, project, run } = sandbox();
+    const other = join(base, "q");
+    mkdirSync(other);
+    writeFileSync(join(config, "projects"), `p=${project}\nq=${other}\n`);
+    writeFileSync(join(config, "config"), "editor=sleep 1\nlayout=minimal\n");
+    mkdirSync(join(status, "p.json"));
+    const { status: code, out } = run("session", "--all", "--dry-run");
+    expect(code).toBe(0);
+    expect(out).toContain(`[1/2] Skipped p \u2014 its launch could not be recorded.\n  ${join(status, "p.json")} is a directory`);
+    expect(out).toContain("[2/2] Dry run printed for q");
+    expect(out).toContain("1 skipped (blocked state files): p.");
+  });
+});
+
+describe("a write through a symbolic link", () => {
+  it("keeps the target's mode, sweeps beside the link too, and names a link to a directory", () => {
+    const { base, config, project, run } = sandbox();
+    const dotfile = join(base, "dot-config");
+    writeFileSync(dotfile, "panes=2\n", { mode: 0o644 });
+    chmodSync(dotfile, 0o644);
+    symlinkSync(dotfile, join(config, "config"));
+    const left = join(config, `config.${spawnSync("/usr/bin/true").pid}.0123456789ab.tmp`);
+    writeFileSync(left, "");
+    expect(run("set", "panes", "3").status).toBe(0);
+    expect(readFileSync(dotfile, "utf8")).toContain("panes=3");
+    expect(lstatSync(dotfile).mode & 0o777).toBe(0o644);
+    expect([lstatSync(join(config, "config")).isSymbolicLink(), existsSync(left)]).toEqual([true, false]);
+    symlinkSync(base, join(config, "trust.json"));
+    writeFileSync(join(project, ".summon"), "panes=2\n");
+    expect(run("trust", project)).toEqual({ status: 1, out: expect.stringContaining(`${join(config, "trust.json")} is a symbolic link to a directory (${base}), not to a file.`) });
+  });
+});
+
 describe("a record that cannot be examined", () => {
   it("reads unknown in a workspace command, never as a raw file system error", () => {
     const { status, run } = sandbox();
@@ -101,7 +168,8 @@ describe("a record that cannot be examined", () => {
     }
     chmodSync(status, 0o000);
     try {
-      expect(run("focus", "p")).toEqual({ status: 2, out: expect.stringContaining("record unreadable") });
+      expect(run("focus", "p")).toEqual({ status: 2, out: expect.stringContaining(`record unreadable; fix the permissions of '${status}'`) });
+      expect(run("status", "--once")).toEqual({ status: 1, out: expect.stringContaining(`the status directory ${status} cannot be read (EACCES). Fix its permissions, then retry.`) });
     } finally {
       chmodSync(status, 0o700);
     }
@@ -120,6 +188,12 @@ describe("a record that cannot be examined", () => {
     rmSync(status, { recursive: true });
     writeFileSync(status, "");
     expect(run("focus", "p").out).toContain(`'${status}' is not a directory, move it away`);
+    rmSync(status);
+    symlinkSync(join(status, "..", "gone"), status);
+    expect(run("focus", "p").out).toContain(`'${status}' is not a directory, move it away`);
+    expect(run("status", "--once").out).toContain(`${status} is a symbolic link that leads to no directory`);
+    rmSync(status);
+    writeFileSync(status, "");
     expect(run("doctor").out).toContain(`${status} is not a directory, so Summon has no place for its status records. Move it away, then retry.`);
   });
 });
@@ -201,7 +275,7 @@ describe("summon doctor", () => {
 
 describe("summon layout with damaged layouts", () => {
   it("names each one, tells why it cannot be used, and offers only usable names", () => {
-    const { config, run } = sandbox();
+    const { config, project, run } = sandbox();
     const layouts = join(config, "layouts");
     mkdirSync(join(layouts, "folder"), { recursive: true });
     writeFileSync(join(layouts, "good"), "editor=vim\n");
@@ -214,7 +288,15 @@ describe("summon layout with damaged layouts", () => {
     expect(list).toContain("ignored malformed config line in layout typo: editor: vim");
     expect(run("layout", "list", "--names").out).toBe("good\ntypo\n");
     expect(run("layout", "show", "dangling").out).toContain("leads to no file");
+    expect(run("set", "layout", "dangling")).toEqual({ status: 1, out: expect.stringContaining("leads to no file") });
+    expect(run("completions", "fish").out).not.toContain("dangling");
+    // A configured layout that is not there now (dotfiles not mounted) does not stop a launch, as in v2.3.10.
+    writeFileSync(join(config, "config"), "editor=sleep 1\nlayout=dangling\n");
+    expect(run(project, "--dry-run")).toEqual({ status: 0, out: expect.stringMatching(/Layout "dangling" cannot be used: .* leads to no file\. .* Using defaults\./) });
     expect(run("layout", "delete", "folder").out).toContain(`${join(layouts, "folder")} is a directory, not a file.`);
+    chmodSync(join(layouts, "typo"), 0o000);
+    expect(run("layout", "list", "--names").out).toBe("good\n");
+    chmodSync(join(layouts, "typo"), 0o600);
     expect(run("layout", "delete", "dangling").status).toBe(0);
     const unknown = run(".", "--layout", "nope").out;
     expect(unknown).toContain("Custom layouts:");
@@ -224,7 +306,9 @@ describe("summon layout with damaged layouts", () => {
   it("says what to move when layouts is not a directory", () => {
     const { config, run } = sandbox();
     writeFileSync(join(config, "layouts"), "");
-    for (const args of [["list"], ["save", "x"], ["show", "x"]]) {
+    expect(run("set", "layout", "pair").status).toBe(0);
+    expect(run("completions", "fish").status).toBe(0);
+    for (const args of [["list"], ["save", "x"], ["show", "x"], ["delete", "x"]]) {
       expect(run("layout", ...args)).toEqual({ status: 1, out: expect.stringContaining(`${join(config, "layouts")} is not a directory, so Summon has no place for its layouts.`) });
     }
   });

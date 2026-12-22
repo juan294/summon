@@ -441,6 +441,38 @@ describe("handleOpenCommand", () => {
     logSpy.mockRestore();
   });
 
+  it("a change that the status read of open reports keeps the launcher tab, housekeeping does not; a dry run forecasts it (review D4 and D5 of v2.3.11)", async () => {
+    const { needsAttention, resetAttentionForTests } = await import("../ui/attention.js");
+    const { alreadyForecast } = await import("../ui/output.js");
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    type Read = { onChange: (text: string, options?: { routine?: boolean }) => void };
+    const reading = (text: string, routine: boolean) => (_name: string, read: Read): unknown => {
+      read.onChange(text, { routine });
+      return { name: "api", directory: "/tmp/api", state: "active", uptime: "1h", gitBranch: "main" };
+    };
+    mockFocusWorkspace.mockReturnValue({ kind: "focused", terminalId: "block:1" });
+    try {
+      for (const [text, routine] of [["removed the files", true], ["adopted earlier launch", false]] as const) {
+        resetAttentionForTests();
+        mockLoadProjectRow.mockImplementation(reading(text, routine));
+        await handleOpenCommand(makeContext({ args: ["api"] }));
+        expect(errSpy).toHaveBeenLastCalledWith(`summon: note: ${text}\n`);
+        expect(needsAttention()).toBe(!routine);
+      }
+      resetAttentionForTests();
+      await handleOpenCommand(makeContext({ args: ["api"], overrides: { dryRun: true } })).catch(() => {});
+      expect(errSpy).toHaveBeenCalledWith("summon: note: a real run reports: adopted earlier launch\n");
+      expect(alreadyForecast("adopted earlier launch")).toBe(true);
+      expect(needsAttention()).toBe(false);
+    } finally {
+      resetAttentionForTests();
+      mockLoadProjectRow.mockReset();
+      errSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+
   it("launches an unregistered recorded workspace under its recorded name (UX-M1)", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     mockLoadProjectRows.mockReturnValue([
@@ -880,7 +912,7 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
 
   it("lists the real picker's rows in its order, rendered as it renders them, without a reconciling read", async () => {
     const { out, errText } = await run({ overrides: { dryRun: true } }, "2");
-    expect(mockLoadProjectRows).toHaveBeenCalledExactlyOnceWith({ reconcile: false });
+    expect(mockLoadProjectRows).toHaveBeenCalledExactlyOnceWith({ reconcile: false, onChange: expect.any(Function) });
     expect(mockRenderRow.mock.calls.map((call) => call[0])).toEqual([live, stopped, unknown]);
     expect(mockRenderRow).toHaveBeenCalledWith(live, 75, false, { leadingPad: false });
     expect(out).toContain("1 active / 3 total");
@@ -908,7 +940,7 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
   it("open <name> --new-window --dry-run on a running workspace says it switches, as the real run does", async () => {
     mockLoadProjectRow.mockReturnValue(live);
     const { out } = await run({ args: ["gamma"], overrides: { dryRun: true, "new-window": "true" } });
-    expect(mockLoadProjectRow).toHaveBeenCalledExactlyOnceWith("gamma", { reconcile: false });
+    expect(mockLoadProjectRow).toHaveBeenCalledExactlyOnceWith("gamma", { reconcile: false, onChange: expect.any(Function) });
     expect(out).toContain("-- summon dry-run: a real run switches to [gamma] and launches nothing");
     expect(mockLaunch).not.toHaveBeenCalled();
   });
@@ -922,7 +954,7 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
   it("refuses a running workspace recorded from another checkout, as the real focus does (v2.2.0 F2, review D1)", async () => {
     mockLoadProjectRow.mockReturnValue({ ...live, recordedStatus: { directory: "/src/other/gamma" } });
     const { out, exit } = await run({ args: ["gamma"], overrides: { dryRun: true } });
-    expect(mockLoadProjectRow).toHaveBeenCalledExactlyOnceWith("gamma", { reconcile: false });
+    expect(mockLoadProjectRow).toHaveBeenCalledExactlyOnceWith("gamma", { reconcile: false, onChange: expect.any(Function) });
     expect(mockReadProjectStatus).not.toHaveBeenCalled();
     expect(exit).toBe("exit:2");
     expect(out).toContain("-- summon dry-run: a real run refuses: Workspace [gamma] belongs to /src/other/gamma. Register /src/gamma under a different name");
@@ -933,7 +965,7 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
   it("still predicts the switch when the record is from the registered directory", async () => {
     mockLoadProjectRow.mockReturnValue({ ...live, recordedStatus: { directory: "/src/gamma" } });
     const { out, exit } = await run({ args: ["gamma"], overrides: { dryRun: true } });
-    expect(mockLoadProjectRow).toHaveBeenCalledExactlyOnceWith("gamma", { reconcile: false });
+    expect(mockLoadProjectRow).toHaveBeenCalledExactlyOnceWith("gamma", { reconcile: false, onChange: expect.any(Function) });
     expect(mockReadProjectStatus).not.toHaveBeenCalled();
     expect(exit).toBeUndefined();
     expect(out).toContain("-- summon dry-run: a real run switches to [gamma]");

@@ -166,6 +166,14 @@ describe("sessionState (plan P10 table)", () => {
     }
   });
 
+  it("a session that ends between the two views is stopped, when a new listing confirms it (review D1 of v2.3.11)", () => {
+    let lists = 0;
+    let views = 0;
+    const cli = fakeCli({ ls: () => ls(++lists === 1)(), "session-view": () => (++views === 1 ? { ok: true, op: "session-view", stdout: "", json: view([]) } : failure("session-view", "not-found", "session not found")) });
+    expect(sessionState(cli, IDENTITY, "chapa")).toEqual({ state: "stopped", reason: "Rex session no longer exists", liveBlocks: [] });
+    expect(cli.calls.map((c) => c.op)).toEqual(["ls", "session-view", "session-view", "ls"]);
+  });
+
   it("no blocks is stopped with the clean hint", () => {
     const cli = fakeCli({ ls: ls(true), "session-view": () => ({ ok: true, op: "session-view", stdout: "", json: view([]) }) });
     expect(sessionState(cli, IDENTITY, "chapa")).toEqual({ state: "stopped", reason: "empty Rex session remains; run summon clean chapa", liveBlocks: [] });

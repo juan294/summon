@@ -1,4 +1,4 @@
-import { readLaunchManifest } from "../../launch-identity.js";
+import { listLaunchManifests, readLaunchManifest } from "../../launch-identity.js";
 import { dirname, resolve } from "node:path";
 import { traditionalPaneNames } from "../../layout.js";
 import type { PlannedLayout } from "../../tree.js";
@@ -202,6 +202,30 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
   let decidedOn: string | null | undefined;
   /** D6: set by a `relaunch` decision (the restored record and its panes' programs); the launch step then restarts it. */
   let relaunch: RelaunchTarget | undefined;
+  /** The launches that `beforeLaunch` decided on; `undefined` until it ran. */
+  let decidedLaunches: ReadonlySet<string> | undefined;
+
+  /**
+   * A launch that waited for the lock of another launcher gets it also when that launcher was killed, whose session may
+   * exist or still be created. Under the lock, such a launch is waited for and adopted as `beforeLaunch` does, so the
+   * decision that follows switches to it instead of creating a second session.
+   */
+  function adoptDiedLauncher(project: string, targetDir: string): LaunchDecision {
+    const known = decidedLaunches;
+    const recorded = readStatusRecord(project)?.launchId;
+    if (newWindow || !known || !listLaunchManifests(project).some(({ launchId }) => launchId !== recorded && !known.has(launchId))) return { kind: "proceed" };
+    const waitLine = transientLine();
+    const onWait = (): void => showWait(waitLine, `Summoning ${project}… waiting for its interrupted launch`);
+    const unfinished = awaitOrphanedCreate(project, onWait, undefined, undefined, true);
+    if (unfinished === undefined) awaitInterruptedLaunch(project, { cliFor: serverCli, ownsLock: true }, onWait);
+    waitLine.clear();
+    if (unfinished !== undefined) return { kind: "refused", reason: unfinished };
+    const adopted = adoptOrphansForLaunch(project, { ...adoptDeps(context.rexBinary, sessionListings()), ownsLock: true }, targetDir);
+    if (adopted.refusal) return { kind: "refused", reason: adopted.refusal };
+    for (const notice of adopted.notices) note(notice.text, { routine: notice.routine === true });
+    return { kind: "proceed" };
+  }
+
   /** The port's view of a decision: a relaunch is a launch (`proceed`) whose target this backend keeps. */
   const settle = (decision: SwitchDecision): LaunchDecision => {
     relaunch = decision.kind === "relaunch" ? decision.target : undefined;
@@ -366,6 +390,9 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
       }
       waitLine.clear();
       if (unfinished !== undefined) return { kind: "refused", reason: unfinished };
+      // Launches that exist while no launcher holds the lock are decided here; any other is decided under the lock (D3 of the v2.3.11 review).
+      const present = listLaunchManifests(project).map(({ launchId }) => launchId);
+      decidedLaunches = new Set(launchLockHold(project).kind === "free" ? present : []);
       const listings = sessionListings();
       // An adoption that minimizes background panes can take a while when Rex is slow: the transient line says so, and is gone before any notice.
       const progress = transientLine();
@@ -388,6 +415,8 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
      */
     async exclusiveLaunch(project: string, targetDir: string, create: (verifyOwnership?: () => void) => Promise<void>, launchId?: string): Promise<LaunchDecision> {
       return underLaunchLock(project, async (): Promise<LaunchDecision> => {
+        const died = adoptDiedLauncher(project, targetDir);
+        if (died.kind === "refused") return died;
         // D6: a relaunch is always decided again here: the panes' programs may have changed during the prompts.
         if (decidedOn === undefined || relaunch || (readStatusRecord(project)?.launchId ?? null) !== decidedOn) {
           const decision = settle(maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession }));

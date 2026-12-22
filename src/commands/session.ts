@@ -10,7 +10,7 @@ import {
   isValidSessionName,
 } from "../sessions.js";
 import { SummonFileRefusedError, UntrustedSummonError } from "../trust.js";
-import { TabOpenError } from "../errors.js";
+import { ProjectBlockedError, TabOpenError } from "../errors.js";
 import { exitCodeFor, exitWithUsageHint, getErrorMessage, PromptCancelled } from "../utils.js";
 import { spinWhile } from "../ui/progress.js";
 import { sym } from "../ui/symbols.js";
@@ -30,6 +30,7 @@ const INTER_LAUNCH_DELAY_MS = 200;
 const SKIP_REASONS = {
   untrusted: { warning: "untrusted .summon file", summary: "untrusted" },
   refused: { warning: "refused .summon file", summary: "refused .summon" },
+  blocked: { warning: "its launch could not be recorded", summary: "blocked state files" },
 } as const;
 type SkipReason = keyof typeof SKIP_REASONS;
 
@@ -115,7 +116,7 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
   // Every project that succeeded (launched, switched to, or printed as a dry run), in order: under Rex the first is shown again at the end.
   const launched: string[] = [];
   const counts = { launched: 0, restarted: 0, switched: 0, unshown: 0, "dry-run": 0 };
-  const skipped: Record<SkipReason, string[]> = { untrusted: [], refused: [] };
+  const skipped: Record<SkipReason, string[]> = { untrusted: [], refused: [], blocked: [] };
   const failedTab: string[] = [];
   // Treat first-launch placement the same regardless of whether earlier
   // projects were skipped: the first *successful* launch opens the window,
@@ -152,7 +153,8 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
       // file or is larger than 1 MiB is refused unread; skip it the same way. Any other SummonError is a launch failure.
       const skip = caught instanceof UntrustedSummonError
         ? { reason: "untrusted" as const, detail: `  Run 'summon trust ${dir}' to allow it, then re-run.` }
-        : caught instanceof SummonFileRefusedError ? { reason: "refused" as const, detail: `  ${caught.message}` } : undefined;
+        : caught instanceof SummonFileRefusedError ? { reason: "refused" as const, detail: `  ${caught.message}` }
+        : caught instanceof ProjectBlockedError ? { reason: "blocked" as const, detail: `  ${caught.message}` } : undefined;
       if (skip) {
         // UX-L1 (#729): unmarked warnings, so the Rex launcher-tab watch (D1) keeps the tab open to read them.
         warn(`[${i + 1}/${total}] Skipped ${proj} — ${SKIP_REASONS[skip.reason].warning}.`);

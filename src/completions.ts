@@ -1,4 +1,4 @@
-import { VALID_KEYS, CLI_FLAGS, BOOLEAN_KEYS, LAYOUT_NAME_RE, listCustomLayouts } from "./config.js";
+import { VALID_KEYS, CLI_FLAGS, BOOLEAN_KEYS, LAYOUT_NAME_RE, usableLayoutNames } from "./config.js";
 import { PROJECT_NAME_RE } from "./validation.js";
 import { getPresetNames } from "./layout.js";
 
@@ -482,7 +482,7 @@ complete -F _summon summon
 
 export function generateFishCompletion(): string {
   // FE-M3: the names are written into the sourced script, so a hand-made file name never reaches it.
-  const customLayouts = listCustomLayouts().filter((name) => LAYOUT_NAME_RE.test(name)).join(" ");
+  const customLayouts = usableLayoutNames().filter((name) => LAYOUT_NAME_RE.test(name)).join(" ");
   const layoutNames = [PRESET_NAMES, customLayouts].filter(Boolean).join(" ");
   const customLayoutLines = customLayouts
     ? `complete -c summon -n '__fish_seen_subcommand_from layout' -n '__fish_seen_subcommand_from show delete edit' -n '__fish_is_nth_token 3' -a '${customLayouts}' -d 'Custom layout'

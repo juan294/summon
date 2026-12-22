@@ -992,6 +992,28 @@ describe("printStatusOnce", () => {
     expect(lines.some((l) => l.includes("reason: Rex session no longer exists"))).toBe(false);
   });
 
+  it("a colored row on a narrow terminal ends at its uptime, with the styling closed (v2.3.11 review)", async () => {
+    const columns = process.stdout.columns;
+    Object.defineProperty(process.stdout, "columns", { value: 40, configurable: true });
+    vi.stubEnv("NO_COLOR", undefined);
+    vi.stubEnv("FORCE_COLOR", "1");
+    listProjects.mockReturnValue([["part", "/tmp/part"]]);
+    // The uptime text is also the end of the dim code, "\\x1b[2m".
+    readAllStatuses.mockReturnValue([makeResolvedStatus({ project: "part", directory: "/tmp/part", state: "partial", uptime: 2 * 60_000, reason: "root pane closed" })]);
+    try {
+      await printStatusOnce();
+    } finally {
+      vi.unstubAllEnvs();
+      Object.defineProperty(process.stdout, "columns", { value: columns, configurable: true });
+    }
+    const line = vi.mocked(console.log).mock.calls.map((c) => String(c[0])).find((l) => l.includes("part") && !l.includes("reason"))!;
+    const codes = line.match(/\p{Cc}\[[0-9;]*m/gu)!;
+    expect(codes.at(-1)).toBe("\x1b[0m");
+    const text = line.replace(/\p{Cc}\[[0-9;]*m/gu, "");
+    expect(text).toMatch(/2m$/);
+    expect(text.length).toBeLessThanOrEqual(40);
+  });
+
   it("escapes control characters in a full reason and in notices (SE-M1)", async () => {
     const columns = process.stdout.columns;
     Object.defineProperty(process.stdout, "columns", { value: 80, configurable: true });
