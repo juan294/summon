@@ -9,26 +9,18 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { atomicWrite, confirm, isInteractiveTerminal, PromptCancelled, readRegularFile } from "./utils.js";
 import { TRUST_FILE, CONFIG_DIR } from "./paths.js";
 import { readCappedRegularFile } from "./config.js";
 import type { CappedReadRefusal } from "./config.js";
 import { withFileLock } from "./file-lock.js";
+import { SummonError } from "./errors.js";
 import { escapeControlChars, unicodeEscape } from "./ui/sanitize.js";
 import { fail } from "./ui/output.js";
 
-/**
- * A user-facing refusal whose message is complete (an untrusted or refused `.summon`, a refused session file): it is
- * printed as one `summon: error:` line, without the debug hint.
- */
-export class SummonError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "SummonError";
-  }
-}
+export { SummonError };
 
 /**
  * The trust gate refused `.summon` bytes it read and checked (`assertTrustedContent`). `content` is exactly those
@@ -99,26 +91,38 @@ export function clearTrustCache(): void {
  */
 let trustDbFault: string | undefined;
 
-/** The database as read, or empty with the warning for `fault` when it cannot be used. */
+/** A stored trust value: the SHA-256 hex digest `hashContent` writes. */
+const HASH_RE = /^[0-9a-f]{64}$/;
+
+/**
+ * The database as read, or empty with the warning for `fault` when it cannot be used. The warning says what a grant does
+ * then (`storeTrust` replaces the database), and is escaped: a JSON error quotes the damaged file.
+ */
 function trustDbRead(db: Record<string, string>, fault?: string): Record<string, string> {
-  if (fault !== undefined && fault !== trustDbFault) process.stderr.write(`summon: warning: ${fault}\n`);
+  // A grant can replace anything there but a directory; the fault then says to move it.
+  const next = lstatSync(TRUST_FILE, { throwIfNoEntry: false })?.isDirectory() ? "No project is trusted until then" : "No project is trusted until it is repaired; trusting a project now replaces it";
+  if (fault !== undefined && fault !== trustDbFault) process.stderr.write(`summon: warning: ${escapeControlChars(fault.replace(/\.$/, ""))}. ${next}.\n`);
   trustDbFault = fault;
   return db;
 }
 
 /** Load the trust database. Returns empty object if not found or invalid. */
 function loadTrustDb(): Record<string, string> {
-  if (!existsSync(TRUST_FILE)) return trustDbRead({});
+  if (!existsSync(TRUST_FILE)) {
+    // A grant would replace a symlink whose target is missing (an unmounted disk, moved dotfiles) with a new file.
+    const dangling = lstatSync(TRUST_FILE, { throwIfNoEntry: false })?.isSymbolicLink();
+    return trustDbRead({}, dangling ? `trust database at ${TRUST_FILE} is a symbolic link to a missing file` : undefined);
+  }
   try {
     const raw = readRegularFile(TRUST_FILE);
     const parsed: unknown = JSON.parse(raw);
     if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
       // BE-L3: only string values are hashes; any other entry is dropped (never trusted, and not kept on the next save).
-      // An empty string holds no hash either (charter locks-reads O7 of v2.3.7: it was counted as a trusted project).
-      return trustDbRead(Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== "")));
+      // A string that is no hash can match no file, so it is dropped as well (it was counted as a trusted project).
+      return trustDbRead(Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string" && HASH_RE.test(entry[1]))));
     }
     // Wrong shape (e.g. an array) — warn and return empty
-    return trustDbRead({}, `trust database at ${TRUST_FILE} has unexpected shape; treating as empty.`);
+    return trustDbRead({}, `trust database at ${TRUST_FILE} has an unexpected shape`);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ENOENT") return trustDbRead({}); // vanished between existsSync and the read — normal
@@ -136,7 +140,7 @@ export function trustedProjectCount(): number {
  * Compute the SHA-256 hash of a string.
  * Returns the hex digest.
  */
-export function hashContent(content: string): string {
+function hashContent(content: string): string {
   return createHash("sha256").update(content).digest("hex");
 }
 

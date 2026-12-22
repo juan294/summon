@@ -117,6 +117,6 @@ describe("sleep stamps: the total sleep that a launch lock's owner writes into i
   });
 
   it("reads no total from an empty token (2.3.8 and older) or any other text", () => {
-    for (const text of ["", "slept-ms=\n", "slept-ms=-5\n", "slept-ms=1.5\n", "slept-ms=12 extra\n", "other=5\n"]) expect(parseSleepStamp(text)).toBeUndefined();
+    for (const text of ["", "slept-ms=\n", "slept-ms=-5\n", "slept-ms=1.5\n", "slept-ms=12 extra\n", "slept-ms=0012\n", "other=5\n"]) expect(parseSleepStamp(text)).toBeUndefined();
   });
 });

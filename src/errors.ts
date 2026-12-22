@@ -6,3 +6,14 @@ export class TabOpenError extends Error {
     this.name = "TabOpenError";
   }
 }
+
+/**
+ * A user-facing refusal whose message is complete (an untrusted or refused `.summon`, a refused session file, a restart
+ * that Rex refused): it is printed as one `summon: error:` line, without the debug hint.
+ */
+export class SummonError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SummonError";
+  }
+}

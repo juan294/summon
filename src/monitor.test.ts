@@ -932,6 +932,17 @@ describe("printStatusOnce", () => {
     expect(getGitBranch).not.toHaveBeenCalledWith("/tmp/off");
   });
 
+  it("prints names that differ after the 16th character in full, and keeps the columns aligned", async () => {
+    const names = ["customer-portal-api", "customer-portal-web", "short"];
+    listProjects.mockReturnValue(names.map((name) => [name, `/tmp/${name}`]));
+    readAllStatuses.mockReturnValue(names.map((project) => makeResolvedStatus({ project, state: "active", uptime: 60_000 })));
+    getGitBranch.mockReturnValue("main");
+    await printStatusOnce();
+    const lines = vi.mocked(console.log).mock.calls.map((c) => String(c[0]));
+    const rows = names.map((name) => lines.find((line) => line.includes(`${name} `))!);
+    expect(new Set(rows.map((row) => row.indexOf("active"))).size).toBe(1);
+  });
+
   it("prints status rows when projects exist", async () => {
     listProjects.mockReturnValue([["myapp", "/tmp/myapp"]]);
     readAllStatuses.mockReturnValue([

@@ -17,6 +17,7 @@ import {
   chmodSync,
   existsSync,
   utimesSync,
+  unlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -309,7 +310,7 @@ describe("doctor effective diagnostics", () => {
     );
     writeFileSync(
       join(home, ".config/summon/trust.json"),
-      JSON.stringify({ one: "sha" }),
+      JSON.stringify({ one: "a".repeat(64) }),
     );
     const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
     await handleDoctorCommand(context({ verbose: true }));
@@ -324,7 +325,7 @@ describe("doctor effective diagnostics", () => {
   // Review finding A2: doctor read the trust database itself, with a blocking open. It now counts what trust.ts reads.
   it("counts the trusted projects as the trust check reads them: an entry that is no hash is not one", async () => {
     // Charter locks-reads O7 (v2.3.7): an empty string holds no hash either.
-    writeFileSync(join(home, ".config/summon/trust.json"), JSON.stringify({ one: "sha", two: "sha", broken: 5, empty: "" }));
+    writeFileSync(join(home, ".config/summon/trust.json"), JSON.stringify({ one: "a".repeat(64), two: "b".repeat(64), broken: 5, empty: "", blank: " ", text: "sha" }));
     await handleDoctorCommand(context({ verbose: true }));
     expect(output()).toContain("Trusted projects: 2 projects");
   });
@@ -522,7 +523,7 @@ describe("doctor lock files (BE-L2, QA-L1)", () => {
     writeFileSync(statusDir, "not a directory");
     const dead = lock(join(summonDir(), "config.lock"), [{ name: `${DEAD}-${uuid}.owner` }]);
     await expect(handleDoctorCommand(context())).rejects.toThrow("exit:2");
-    expect(output()).toContain("Could not check port conflicts");
+    expect(output()).toContain(`Could not check port conflicts: ${statusDir} is not a directory, so Summon has no place for its status records.`);
     expect(output()).toContain("checks passed");
     expect(output()).toContain(`Could not inspect lock directory ${statusDir}`);
     expect(output()).toContain(`Stale lock ${dead}`);
@@ -550,6 +551,22 @@ describe("doctor lock files (BE-L2, QA-L1)", () => {
       chmodSync(statusDir, 0o700);
       chmodSync(unreadable, 0o700);
     }
+  });
+
+  it("names a file in the place of a lock, which blocks every write that needs it", async () => {
+    mkdirSync(summonDir(), { recursive: true });
+    writeFileSync(join(summonDir(), "config.lock"), "");
+    await expect(handleDoctorCommand(context())).rejects.toThrow("exit:2");
+    expect(output()).toContain(`${join(summonDir(), "config.lock")} is not a directory, so it cannot serve as a lock.`);
+    reportSpy.mockClear();
+    unlinkSync(join(summonDir(), "config.lock"));
+    writeFileSync(join(summonDir(), "starship.lock"), ""); // no lock of Summon's
+    await handleDoctorCommand(context()).catch(() => {});
+    expect(output()).toContain("No stale lock files");
+    reportSpy.mockClear();
+    writeFileSync(join(summonDir(), "config.lock"), "");
+    await handleDoctorCommand(context()).catch(() => {});
+    expect(output()).not.toContain("No stale lock files");
   });
 
   it("--fix reports a stale lock it could not remove instead of claiming it removed it", async () => {
@@ -654,7 +671,7 @@ describe("doctor live ports (plan 2026-11-19-rex-live-ports)", () => {
     const { livePortsCheck } = await import("./doctor.js");
     const partial = livePortsCheck(report({ live: [live(3000), live(3001)], notes: [{ project: "web", status: "unavailable", reason: "timed out" }], liveWorkspaces: 2, readWorkspaces: 1 }));
     expect(partial).toEqual({ counted: true, issues: 0, lines: [
-      { level: "PASS", text: "No running workspace holds a port another project claims (2 live ports read)" },
+      { level: "PASS", text: "None of the live ports that could be read is one another project claims (2 live ports read)" },
       { level: "INFO", text: "live ports incomplete for web (timed out)" },
     ] });
     const unknown = livePortsCheck(report({ notes: [{ project: "lost", status: "unavailable", reason: "server did not answer" }] }));

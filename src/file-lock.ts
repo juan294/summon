@@ -65,6 +65,8 @@ export function inspectLock(directory: string, staleMs: number = STALE_LOCK_MS):
   let entries: string[];
   try { entries = readdirSync(directory); } catch (error) {
     if (code(error) === "ENOENT") return { kind: "absent" };
+    // Summon only ever puts a directory here: say what is wrong, not `scandir`. It has no code, so no permission fix follows.
+    if (code(error) === "ENOTDIR") throw new Error(`${directory} is not a directory, so it cannot serve as a lock. Make sure no summon process is running, then remove it by hand.`, { cause: error });
     throw error;
   }
   if (entries.length === 0) return { kind: "released" };
@@ -86,6 +88,24 @@ export function inspectLock(directory: string, staleMs: number = STALE_LOCK_MS):
 }
 
 /**
+ * Rename an owner's token. APFS can answer EINVAL while another process renames or removes the token; the caller reads
+ * that as "taken by another". When the token is still there after a tenth of a second of attempts, no other process
+ * causes it: the error surfaces, rather than a wait for the whole lock timeout that then blames another launch.
+ */
+function takeToken(from: string, to: string): void {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (error) {
+      if (code(error) !== "EINVAL" || !lstatSync(from, { throwIfNoEntry: false })) throw error;
+      if (attempt === 20) throw new Error(`Could not take over the expired lock ${dirname(from)}: ${(error as Error).message}. Make sure no summon process is running, then remove it by hand.`, { cause: error });
+    }
+    Atomics.wait(pause, 0, 0, 5);
+  }
+}
+
+/**
  * Remove a released, dead or expired lock (only its observed token); live and unrecognized locks stay. `removed`: this
  * call removed the directory.
  *
@@ -103,7 +123,7 @@ export function recoverStaleLock(directory: string, staleMs: number = STALE_LOCK
   const taken = `${process.pid}-${randomUUID()}.owner`;
   let renewedAt: number;
   try {
-    renameSync(join(directory, state.token), join(directory, taken));
+    takeToken(join(directory, state.token), join(directory, taken));
     renewedAt = lstatSync(join(directory, taken)).mtimeMs;
   } catch (error) {
     // APFS can return EINVAL, like ENOENT, when another process renames or removes the token during this rename

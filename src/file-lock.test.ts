@@ -562,7 +562,7 @@ describe("stale-lock recovery (BE-L2)", () => {
   // Charter F1 of 2.3.8: when three or more processes recover one expired lock at once, macOS can answer the rename of
   // a token that another recovery is taking or removing with EINVAL, not ENOENT. The recovery must leave the lock to
   // the next attempt, as for ENOENT, and the waiter must enter once the lock is free.
-  it("a token rename that races another recovery (EINVAL) leaves the lock as it was and the waiter enters", () => {
+  it("a token rename that races another recovery (EINVAL) is tried again while the token is there, and the waiter enters", () => {
     const dir = fixture(), file = join(dir, "config");
     const token = owner(file, process.pid);
     age(join(`${file}.lock`, token), STALE_LOCK_MS + 5000);
@@ -571,12 +571,46 @@ describe("stale-lock recovery (BE-L2)", () => {
       if (raced === 0 && String(args[0]) === join(`${file}.lock`, token)) { raced++; throw errno("EINVAL"); }
       return real(...args);
     };
-    expect(recoverStaleLock(`${file}.lock`)).toMatchObject({ state: { kind: "expired", pid: process.pid, token }, removed: false });
-    expect(readdirSync(`${file}.lock`)).toEqual([token]);
-    raced = 0;
     expect(withFileLock(file, "config", () => 9, 500)).toBe(9);
     expect(raced).toBe(1);
     expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("a token that another recovery took during the race is not tried again, and the waiter enters", () => {
+    const dir = fixture(), file = join(dir, "config");
+    const token = owner(file, process.pid);
+    age(join(`${file}.lock`, token), STALE_LOCK_MS + 5000);
+    hooks.renameSync = (real, ...args) => {
+      if (String(args[0]) !== join(`${file}.lock`, token)) return real(...args);
+      rmSync(String(args[0]), { force: true });
+      throw errno("EINVAL");
+    };
+    expect(withFileLock(file, "config", () => 9, 500)).toBe(9);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  // Charter locks-reads of v2.3.9: the waiter took every EINVAL for a race, waited 330 s and blamed another launch.
+  it("a token rename that always answers EINVAL says so at once and leaves the lock in place", () => {
+    const dir = fixture(), file = join(dir, "config");
+    const token = owner(file, process.pid);
+    age(join(`${file}.lock`, token), STALE_LOCK_MS + 5000);
+    hooks.renameSync = (real, ...args) => {
+      if (String(args[0]) === join(`${file}.lock`, token)) throw errno("EINVAL");
+      return real(...args);
+    };
+    const started = Date.now();
+    expect(() => withFileLock(file, "config", () => 1, 60_000)).toThrow(`Could not take over the expired lock ${file}.lock: EINVAL`);
+    expect(Date.now() - started).toBeLessThan(5000);
+    delete hooks.renameSync;
+    expect(readdirSync(`${file}.lock`)).toEqual([token]);
+  });
+
+  it("a file in place of the lock directory is named, not reported as a failed scandir", () => {
+    const dir = fixture(), file = join(dir, "config");
+    writeFileSync(`${file}.lock`, "");
+    expect(() => inspectLock(`${file}.lock`)).toThrow(`${file}.lock is not a directory, so it cannot serve as a lock.`);
+    expect(() => withFileLock(file, "config", () => 1, 200)).toThrow("is not a directory, so it cannot serve as a lock.");
+    expect(readdirSync(dir)).toEqual(["config.lock"]);
   });
 
   it("a token rename that fails for another reason still surfaces and leaves the lock in place", () => {

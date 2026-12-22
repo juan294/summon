@@ -61,8 +61,13 @@ export function livePortsCheck(report: PortsReport): LivePortsCheck {
   if (report.readWorkspaces === 0) return { counted: false, issues: 0, lines: notes };
   if (report.held.length > 0) return { counted: true, issues: report.held.length, lines: [...report.held.map((held) => ({ level: "FAIL" as const, text: heldLine(held) })), ...notes] };
   const read = `${report.live.length} live port${report.live.length === 1 ? "" : "s"} read`;
-  return { counted: true, issues: 0, lines: [{ level: "PASS", text: `No running workspace holds a port another project claims (${read})` }, ...notes] };
+  // With a note, a workspace or a pane was not read: the line speaks only for the ports that were.
+  const holder = notes.length > 0 ? "None of the live ports that could be read is one another project claims" : "No running workspace holds a port another project claims";
+  return { counted: true, issues: 0, lines: [{ level: "PASS", text: `${holder} (${read})` }, ...notes] };
 }
+
+/** The locks Summon takes: config, projects, the trust database, a status record and a Rex launch. */
+const SUMMON_LOCK_RE = /^(?:config|projects|.+\.json|.+\.launch)\.lock$/;
 
 export async function handleDoctorCommand({
   values,
@@ -360,8 +365,10 @@ export async function handleDoctorCommand({
   let lockFindings = 0;
   const lockDirs = [CONFIG_DIR, STATUS_DIR].flatMap((dir) => {
     try {
+      // A lock is a directory. Anything else under the name of a lock Summon takes blocks every write that needs it, and
+      // is named below; another file that only ends in .lock is not Summon's.
       return readdirSync(dir, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory() && entry.name.endsWith(".lock"))
+        .filter((entry) => entry.name.endsWith(".lock") && (entry.isDirectory() || SUMMON_LOCK_RE.test(entry.name)))
         .map((entry) => join(dir, entry.name));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {

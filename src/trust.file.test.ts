@@ -37,6 +37,50 @@ function trust(entries: Record<string, string>): void {
   clearTrustCache();
 }
 
+describe("a trust database that cannot be used", () => {
+  const file = join(home, ".config", "summon", "trust.json");
+  function warningsOf(): string {
+    clearTrustCache();
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(isTrusted(project((path) => writeFileSync(path, "editor = vim\n")))).toBe(false);
+      return spy.mock.calls.flat().join("");
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it("warns about a symbolic link to a missing file, which a grant would replace", () => {
+    mkdirSync(join(home, ".config", "summon"), { recursive: true });
+    rmSync(file, { force: true });
+    symlinkSync(join(home, "unmounted.json"), file);
+    try {
+      expect(warningsOf()).toContain(`trust database at ${file} is a symbolic link to a missing file. No project is trusted until it is repaired; trusting a project now replaces it.`);
+    } finally {
+      rmSync(file, { force: true });
+    }
+  });
+
+  it("says to move a directory away, and never that a grant replaces it", () => {
+    rmSync(file, { force: true });
+    mkdirSync(file, { recursive: true });
+    try {
+      const text = warningsOf();
+      expect(text).toContain(`${file} is a directory, not a file. Move it away, then retry. No project is trusted until then.`);
+      expect(text).not.toContain("replaces it");
+    } finally {
+      rmSync(file, { recursive: true });
+    }
+  });
+
+  it("never sends the control characters of a damaged file to the terminal", () => {
+    writeFileSync(file, "\u001b[2Jbroken");
+    const text = warningsOf();
+    expect(text).toContain("could not read trust database");
+    expect(text).not.toContain("\u001b");
+  });
+});
+
 describe("SE-L1: reading .summon (in process)", () => {
   it("follows a symlink to a regular file and keeps the trust hash format", () => {
     const real = join(home, "dotfiles.summon");

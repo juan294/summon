@@ -125,6 +125,19 @@ describe("handleLayoutCommand", () => {
     );
   });
 
+  it("lists the layouts after one that cannot be read, and names that one", async () => {
+    const warnSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockListCustomLayouts.mockReturnValue(["bad", "good"]);
+    mockReadCustomLayout.mockImplementation((name: string) => {
+      if (name === "bad") throw new Error("/mock/layouts/bad is not a regular file");
+      return new Map([["panes", "3"]]);
+    });
+    await handleLayoutCommand(makeContext({ args: ["list"] }));
+    expect(warnSpy.mock.calls.flat().join("")).toContain("layout bad could not be read: /mock/layouts/bad is not a regular file");
+    expect(logSpy.mock.calls.flat().join("\n")).toContain("good");
+  });
+
   it("lists no layouts when none are saved", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 

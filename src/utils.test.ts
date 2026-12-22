@@ -869,6 +869,31 @@ describe("atomicWrite", () => {
     try { realFs.unlinkSync(`${targetPath}.tmp`); } catch { /* ok */ }
   });
 
+  it("removes the temporary files of writers that are gone, and nothing else", async () => {
+    const base = targetPath.slice(testDir.length + 1);
+    const at = (name: string): string => join(testDir, name);
+    const gone = at(`${base}.99999999.0123456789ab.tmp`); // above the largest pid of macOS
+    const kept = [`${base}.${process.pid}.0123456789ab.tmp`, `other.99999999.0123456789ab.tmp`, `${base}.99999999.notes.tmp`, `${base}.0.0123456789ab.tmp`].map(at);
+    for (const file of [gone, ...kept]) realFs.writeFileSync(file, "x");
+    try {
+      atomicWrite(targetPath, "new");
+      expect(realFs.existsSync(gone)).toBe(false);
+      for (const file of kept) expect(realFs.existsSync(file), file).toBe(true);
+    } finally {
+      for (const file of kept) realFs.unlinkSync(file);
+    }
+  });
+
+  it("says that a directory is in the way instead of the rename error, and leaves no temporary file", () => {
+    realFs.mkdirSync(targetPath);
+    try {
+      expect(() => atomicWrite(targetPath, "new")).toThrow(`${targetPath} is a directory, not a file. Move it away, then retry.`);
+      expect(realFs.readdirSync(testDir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+    } finally {
+      realFs.rmdirSync(targetPath);
+    }
+  });
+
   // BE-M4 #605: cleanup orphaned .tmp on rename failure
   it("removes temp file when renameSync fails (BE-M4 #605)", async () => {
     const fsMock = await import("node:fs");
