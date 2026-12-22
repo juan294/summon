@@ -239,6 +239,8 @@ describe("D6 relaunch: the panes it types into and records", () => {
       if (!decision.ok) throw new Error(decision.reason);
       const preview = relaunchPreview(decision.target, layout);
       const result = await relaunchRestored(cli, decision.target, layout, ["editor", "side"]);
+      // Its manifest names them before the first line, for a launch that adopts it after an interrupt (N7 of the v2.3.11 recheck).
+      expect(readLaunchManifest("chapa", layout.launchId)?.notRestarted ?? []).toEqual(result.notRestarted);
       return { preview: preview.notes, notices: result.notices, notRestarted: result.notRestarted };
     };
     const closed = ["closed in the restored session: side; summon chapa --new-window starts the full layout"];

@@ -60,6 +60,8 @@ export interface RunRexOptions {
   autostart: boolean;
   /** The grace of this call when it is not REX_PROCESS_GRACE_MS. */
   graceMs?: number;
+  /** Variables added to the environment of the process. */
+  env?: Record<string, string>;
 }
 
 /** `execFileSync`'s shape, injectable for tests. */
@@ -112,6 +114,7 @@ export function runRex(op: RexOp, argv: readonly string[], opts: RunRexOptions, 
       maxBuffer: MAX_OUTPUT_BYTES,
       timeout: opts.timeoutMs + (opts.graceMs ?? REX_PROCESS_GRACE_MS),
       killSignal: "SIGKILL",
+      ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
       stdio: [hasInput ? "pipe" : "ignore", "pipe", "pipe"],
     }));
   } catch (caught) {
@@ -196,6 +199,8 @@ export interface RexCallOptions {
    * `--timeout` reports first). A call whose every failure means the same thing to its caller can pass less.
    */
   graceMs?: number;
+  /** Variables added to the environment of the process. */
+  env?: Record<string, string>;
 }
 
 /** A `rex` binary bound to one server (plan P6: every call passes `-S` explicitly). */
@@ -225,6 +230,7 @@ export function createRexCli(binary: string, server: string, exec: RexExec = exe
         timeoutMs: opts.timeoutMs ?? REX_READ_TIMEOUT_MS,
         autostart: opts.autostart ?? false,
         ...(opts.graceMs !== undefined ? { graceMs: opts.graceMs } : {}),
+        ...(opts.env !== undefined ? { env: opts.env } : {}),
       }, exec);
     },
   };

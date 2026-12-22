@@ -3,7 +3,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { isPresetName } from "./layout.js";
 import { CONFIG_DIR, LAYOUTS_DIR } from "./paths.js";
 import { PROJECT_NAME_RE as STRICT_PROJECT_NAME_RE, PROJECT_NAME_RULE } from "./validation.js";
-import { assertDirectoryPlace, atomicWriteUserFile, brokenLink, directoryInTheWay, isBrokenLink, readRegularFile } from "./utils.js";
+import { assertDirectoryPlace, atomicWriteUserFile, brokenLink, directoryInTheWay, getErrorMessage, isBrokenLink, readRegularFile } from "./utils.js";
 import { withFileLock } from "./file-lock.js";
 import { warn } from "./ui/output.js";
 import { escapeControlChars } from "./ui/sanitize.js";
@@ -201,6 +201,9 @@ export function readCappedRegularFile(path: string, refuse: (reason: CappedReadR
   }
 }
 
+/** The broken links this process warned about. */
+const namedLinks = new Set<string>();
+
 /** `forWrite`: the map is written back, so a file that is too large to read is refused, never replaced by what was read of it. */
 export function readKVFile(path: string, options: { forWrite?: boolean } = {}): Map<string, string> {
   let content: string;
@@ -215,7 +218,15 @@ export function readKVFile(path: string, options: { forWrite?: boolean } = {}): 
     }
     content = readRegularFile(path); // never a blocking open: a named pipe there is refused (SE-L1)
   } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return new Map<string, string>();
+    const code = (err as NodeJS.ErrnoException).code;
+    if ((code === "ENOENT" || code === "ELOOP") && isBrokenLink(path)) {
+      // Named here and not only by the write that the "nothing configured" advice leads to, which refuses.
+      if (options.forWrite) throw new Error(brokenLink(path), { cause: err });
+      if (!namedLinks.has(path)) warn(escapeControlChars(brokenLink(path)));
+      namedLinks.add(path);
+      return new Map<string, string>();
+    }
+    if (code === "ENOENT") return new Map<string, string>();
     throw err;
   }
   // Capture comment lines for this file so writeKV can restore them (BE-L1 #494)
@@ -419,12 +430,17 @@ export function layoutPath(name: string): string {
   return filePath;
 }
 
-function assertLayoutsDir(): void {
+function assertLayoutsDir(access: number = constants.X_OK): void {
   assertDirectoryPlace(LAYOUTS_DIR, "its layouts");
+  try {
+    if (existsSync(LAYOUTS_DIR)) accessSync(LAYOUTS_DIR, access);
+  } catch (error) {
+    throw new Error(`the layouts directory ${LAYOUTS_DIR} cannot be read (${(error as NodeJS.ErrnoException).code}). Fix its permissions, then retry.`, { cause: error });
+  }
 }
 
 export function listCustomLayouts(): string[] {
-  assertLayoutsDir();
+  assertLayoutsDir(constants.R_OK | constants.X_OK);
   if (!existsSync(LAYOUTS_DIR)) return [];
   // BE-M4 #605: filter out orphaned .tmp files and dotfiles so they never appear as phantom entries
   return readdirSync(LAYOUTS_DIR)
@@ -473,10 +489,16 @@ export function isStoredLayout(name: string): boolean {
   return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 }
 
-/** Why the layout's symbolic link leads to nothing; undefined for any other name. */
-export function brokenLayoutLink(name: string): string | undefined {
-  const path = layoutPath(name);
-  try { return isBrokenLink(path) ? brokenLink(path) : undefined; } catch { return undefined; }
+/** Why nothing can be read or saved under the layout's name: the layouts directory, a broken link or a directory in its place. */
+export function layoutObstacle(name: string): string | undefined {
+  try {
+    const path = layoutPath(name);
+    assertLayoutsDir();
+    if (isBrokenLink(path)) return brokenLink(path);
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() ? directoryInTheWay(path) : undefined;
+  } catch (error) {
+    return getErrorMessage(error);
+  }
 }
 
 /** The layout names a command can load (shell completion): valid names of readable regular files, links followed. */

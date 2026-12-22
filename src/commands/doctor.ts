@@ -20,7 +20,7 @@ import { CONFIG_DIR, STATUS_DIR, TRUST_FILE } from "../paths.js";
 import { trustedProjectCount } from "../trust.js";
 import { describeLock, inspectLock, lockPermissionFix, recoverStaleLock, type LockState } from "../file-lock.js";
 import { GHOSTTY_ONLY_CONFIG_KEYS, resolveBackendForLaunch } from "../backend.js";
-import { lockStaleBound } from "../status-record.js";
+import { lockStaleBound, statusProblems } from "../status-record.js";
 import { discoverRex, printRexChecks } from "../backends/rex/doctor.js";
 import { escapeControlChars } from "../ui/sanitize.js";
 import { detectAllPorts, heldLine, liveNoteLines } from "../ports.js";
@@ -377,6 +377,7 @@ export async function handleDoctorCommand({
   console.log();
   console.log("Checking lock files...\n");
   let lockFindings = 0;
+  let statusDirNamed = false;
   const lockDirs = LOCK_PLACES.flatMap(([dir, isLock]) => {
     try {
       assertDirectoryPlace(dir, dir === STATUS_DIR ? "its status records" : "its files");
@@ -385,6 +386,7 @@ export async function handleDoctorCommand({
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         lockFindings++;
+        statusDirNamed ||= dir === STATUS_DIR;
         record(false);
         // A config or status directory holds every record: its fix never says to remove it.
         const { code } = error as NodeJS.ErrnoException;
@@ -432,6 +434,21 @@ export async function handleDoctorCommand({
   if (lockFindings === 0) {
     record(true);
     console.log(`  ${PASS}  No stale lock files`);
+  }
+
+  // What makes every launch of a project refuse, because its status could not be saved.
+  if (!statusDirNamed) {
+    console.log();
+    console.log("Checking status files...\n");
+    const problems = statusProblems();
+    for (const problem of problems) {
+      record(false);
+      console.log(`  ${FAIL}  ${escapeControlChars(problem)}`);
+    }
+    if (problems.length === 0) {
+      record(true);
+      console.log(`  ${PASS}  Status files can be written`);
+    }
   }
 
   console.log();

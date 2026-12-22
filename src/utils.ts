@@ -24,7 +24,9 @@ export function matchesProjectEntry(requested: string, stored: string, entry: st
 /** The largest file Summon reads from its own state directories (as the cap of a config file). */
 export const MAX_STATE_FILE_BYTES = 1_048_576;
 
+/** A directory, or a link to one, where Summon keeps a file. */
 export function directoryInTheWay(path: string): string {
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return linkToDirectory(path);
   return `${path} is a directory, not a file. Move it away, then retry.`;
 }
 
@@ -134,7 +136,8 @@ export function atomicWriteUserFile(path: string, content: string, options?: Par
   if (stat.isDirectory()) throw new Error(linkToDirectory(path));
   try {
     atomicWrite(target, content, options);
-    chmodSync(target, stat.mode & 0o777);
+    // A mode that keeps the owner from reading would hide what was just written.
+    if (stat.mode & 0o400) chmodSync(target, stat.mode & 0o777);
     sweepAbandonedWrites(path);
   } catch (error) {
     if (!["EACCES", "EPERM", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;

@@ -30,7 +30,7 @@ vi.mock("./config.js", () => ({
   isValidLayoutName: (name: string) => mockIsValidLayoutName(name),
   isCustomLayout: (name: string) => mockIsCustomLayout(name),
   isStoredLayout: (name: string) => mockIsCustomLayout(name),
-  brokenLayoutLink: (name: string) => (name === "dangling" ? "layouts/dangling is a symbolic link that leads to no file." : undefined),
+  layoutObstacle: (name: string) => (name === "dangling" ? "layouts/dangling is a symbolic link that leads to no file." : undefined),
   saveCustomLayout: (name: string, entries: Map<string, string>) => mockSaveCustomLayout(name, entries),
 }));
 

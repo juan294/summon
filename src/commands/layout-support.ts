@@ -1,6 +1,6 @@
 import { getPresetNames, isPresetName } from "../layout.js";
 import {
-  brokenLayoutLink,
+  layoutObstacle,
   readCustomLayout,
   isCustomLayout,
   isValidLayoutName,
@@ -84,7 +84,7 @@ export function validateLayoutOrExit(value: string, label: string, command?: str
   let broken: string | undefined;
   try {
     customMatch = isCustomLayout(value);
-    broken = customMatch ? unreadableLayout(value) : brokenLayoutLink(value);
+    broken = customMatch ? unreadableLayout(value) : layoutObstacle(value);
   } catch {
     exitWithUsageHint(`${label} is not a valid layout name.`, command);
   }

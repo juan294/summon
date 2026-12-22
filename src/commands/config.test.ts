@@ -54,7 +54,7 @@ vi.mock("../config.js", () => ({
   configHasKey: (key: string) => mockConfigHasKey(key),
   isCustomLayout: (...args: unknown[]) => mockIsCustomLayout(...args),
   isStoredLayout: (...args: unknown[]) => mockIsCustomLayout(...args),
-  brokenLayoutLink: () => undefined,
+  layoutObstacle: () => undefined,
   readCustomLayout: () => new Map(),
 }));
 

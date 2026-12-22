@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 
 // Partial mock: keep readKVFile real, mock listProjects
 vi.mock("./config.js", async (importOriginal) => {
-  const original = await importOriginal<typeof import("./config.js")>();
+  const original = (await importOriginal()) as typeof import("./config.js");
   return {
     ...original,
     listProjects: vi.fn().mockReturnValue([]),
@@ -21,7 +21,7 @@ vi.mock("./status.js", () => ({
 
 // SE-L1: the real bounded .summon read; only the trust decision on the bytes read is a fixture.
 vi.mock("./trust.js", async (original) => ({
-  ...(await original<typeof import("./trust.js")>()),
+  ...((await original()) as typeof import("./trust.js")),
   isTrustedContent: vi.fn(() => true),
 }));
 

@@ -2433,26 +2433,41 @@ describe("PE-L1: one session listing per server per launch", () => {
       expect([waits, cli.calls.length]).toEqual([2, 0]);
     });
 
-    it("waits for the rex process of a killed launcher, refuses when it stays, and looks for none without a dead lock", () => {
-      const lock = `${launchLockFile("chapa")}.lock`;
+    it("waits for the rex process of a killed launcher without a dead lock, and refuses when it stays (N1 of the v2.3.11 recheck)", () => {
       const said = vi.fn();
       let left = Infinity;
-      const find = vi.fn(() => (left-- > 0 ? 4242 : undefined));
-      expect(awaitOrphanedCreate("chapa", said, () => {}, find)).toBeUndefined();
-      expect(find).not.toHaveBeenCalled();
-      const dead = spawnSync("/usr/bin/true").pid;
-      mkdirSync(lock, { recursive: true });
-      writeFileSync(join(lock, `${dead}-0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f.owner`), "");
+      const find = vi.fn(() => (left-- > 0 ? { pid: 4242, launchId: ID } : undefined));
+      const cliFor = () => fakeCli({});
+      expect(awaitOrphanedCreate("chapa", cliFor, said, () => {}, find)).toBe("an earlier launch of chapa was killed, and the rex process that it started (4242) still runs and can still create a session. Wait until it ends, or stop it with kill 4242, then retry.");
+      left = 2;
+      find.mockClear();
+      expect(awaitOrphanedCreate("chapa", cliFor, said, () => {}, find)).toBeUndefined();
+      expect(find).toHaveBeenCalledTimes(3);
+      expect(said.mock.calls).toEqual([[[ID]], [[ID]]]);
+    });
+
+    it("the wait for a left rex process counts the time of its looks (N4 of the v2.3.11 recheck)", () => {
+      vi.useFakeTimers();
       try {
-        expect(awaitOrphanedCreate("chapa", said, () => {}, find)).toBe("an earlier launch of chapa was killed, and a rex process that started with it (4242) still runs and can still create a session. Wait until it ends, or stop it with kill 4242, then retry.");
-        left = 2;
-        find.mockClear();
-        expect(awaitOrphanedCreate("chapa", said, () => {}, find)).toBeUndefined();
-        expect(find).toHaveBeenCalledTimes(3);
-        expect(said).toHaveBeenCalledTimes(2);
+        const start = Date.now();
+        const slow = () => { vi.setSystemTime(Date.now() + 500); return { pid: 4242, launchId: ID }; };
+        expect(awaitOrphanedCreate("chapa", () => fakeCli({}), () => {}, (ms) => { vi.setSystemTime(Date.now() + ms); }, slow)).toContain("kill 4242");
+        expect(Date.now() - start).toBeLessThanOrEqual(13_500);
       } finally {
-        rmSync(lock, { recursive: true });
+        vi.useRealTimers();
       }
+    });
+
+    it("a launch that finds its workspace running does not wait for a left rex process (N3 of the v2.3.11 recheck)", () => {
+      seedRelaunch();
+      const said = vi.fn();
+      const identity = readStatusRecord("chapa")!.rex!;
+      const cli = fakeCli({
+        ls: () => ok("ls", { sessions: [{ session_id: identity.sessionId, label: "chapa" }] }),
+        "session-view": () => ok("session-view", viewJson(identity.blocks.map((block) => block.blockId))),
+      });
+      expect(awaitOrphanedCreate("chapa", () => cli, said, () => {}, () => ({ pid: 4242, launchId: ID }))).toBeUndefined();
+      expect(said).not.toHaveBeenCalled();
     });
 
     it("a launch that holds the lock waits with the event loop free, so Ctrl+C can end it (review N1 of v2.3.11)", async () => {
@@ -2461,7 +2476,7 @@ describe("PE-L1: one session listing per server per launch", () => {
       const timer = setInterval(() => { fired++; }, 20);
       try {
         const said = vi.fn();
-        expect(await awaitDiedLauncher("chapa", () => fakeCli({}), said, () => (++looks < 3 ? 4242 : undefined))).toBeUndefined();
+        expect(await awaitDiedLauncher("chapa", () => fakeCli({}), said, () => (++looks < 3 ? { pid: 4242, launchId: ID } : undefined))).toBeUndefined();
         expect(said).toHaveBeenCalledOnce();
       } finally {
         clearInterval(timer);
@@ -2482,11 +2497,20 @@ describe("PE-L1: one session listing per server per launch", () => {
       expect(asked).toEqual([]); // no unconfirmed launch: no process is looked for
       writeLaunchManifest(manifestFor(ID, { startedAt: new Date(at).toISOString() }));
       expect(orphanedCreate("chapa", answers({ 4242: lstart(at - 60_000), 4243: lstart(at + 60_000) }))).toBeUndefined();
-      expect(orphanedCreate("chapa", answers({ 4242: lstart(at - 60_000), 4243: lstart(at + 2000) }))).toBe(4243);
-      expect(orphanedCreate("chapa", answers({ 4244: undefined }))).toBe(4244); // a start time that cannot be read proves nothing
+      expect(orphanedCreate("chapa", answers({ 4242: lstart(at - 60_000), 4243: lstart(at + 2000) }))).toEqual({ pid: 4243, launchId: ID });
+      expect(orphanedCreate("chapa", answers({ 4244: undefined }))).toEqual({ pid: 4244, launchId: ID }); // a start time that cannot be read proves nothing
       expect(orphanedCreate("chapa", () => undefined)).toBeUndefined();
       writeFileSync(launchArtifactPaths("chapa", ID).pane("editor").file, `${blockId(1)}\n${SESSION}\n`);
       expect(orphanedCreate("chapa", answers({ 4243: lstart(at + 2000) }))).toBeUndefined();
+    });
+
+    it("a rex process that names its launch is matched by that name only (N2 of the v2.3.11 recheck)", () => {
+      const at = Date.parse("2026-12-22T08:00:00.500Z");
+      const line = (mark: string): string => `${new Date(at).toString().slice(0, 24)} rex api call session.create - HOME=/Users/u SUMMON_REX_CREATE=${mark} PATH=/bin\n`;
+      const answers = (marks: Record<string, string>) => (file: string, args: string[]): string => file.endsWith("pgrep") ? Object.keys(marks).join("\n") : line(marks[args.at(-1)!]!);
+      writeLaunchManifest(manifestFor(ID, { startedAt: new Date(at).toISOString() }));
+      expect(orphanedCreate("chapa", answers({ 4242: ID2 }))).toBeUndefined(); // another project's launch of the same second
+      expect(orphanedCreate("chapa", answers({ 4242: ID2, 4243: ID }))).toEqual({ pid: 4243, launchId: ID });
     });
 
     it("does not wait without a session of its name, for an older launch, or while another launch holds the lock", () => {
@@ -3047,6 +3071,15 @@ describe("D6: the relaunch decision and a relaunch interrupted after it typed (p
     expect(readStatusRecord("chapa")).toMatchObject({ launchId: ID2, rex: { sessionId: SESSION, rootBlockId: ROOT } });
     expect([previous.manifest, previous.pane("editor").file, previous.pane("shell").file, setup].some(existsSync)).toBe(false);
     expect(adoptOrphans("chapa", adoption)).toEqual([]);
+  });
+
+  it("an adopted restart names a pane that never had a line, from its manifest (N7 of the v2.3.11 recheck)", () => {
+    seedRestored();
+    writeLaunchManifest(manifestFor(ID2, { restarts: SESSION, startedAt: "2026-12-10T10:00:00.000Z", notRestarted: ["shell"] }));
+    writePane(ID2, "editor", SESSION, ROOT);
+    bootstrapped(ID2);
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: restoredServer({}) }))).toContain("its restart was interrupted: shell did not restart; summon chapa --new-window starts the full layout");
+    expect(readStatusRecord("chapa")?.launchId).toBe(ID2);
   });
 
   it("leaves a delivered restart to its launcher while the launch lock is held", () => {

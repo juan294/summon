@@ -5,7 +5,6 @@ import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaun
 import type { LaunchArtifactPaths, LaunchFileSet, LaunchManifest } from "../../launch-identity.js";
 import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, ownDirectory, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import { deliverPendingSignals, inspectLock } from "../../file-lock.js";
-import type { LockState } from "../../file-lock.js";
 import { awakeMsSince, lastSystemSleep, parseSleepStamp, totalSleepMs, type SystemSleep } from "../../system-sleep.js";
 import type { ConditionalRecordExpectation, LaunchOwnership, LaunchRemoval, OwnedLaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
 import type { RecordFile, RexWorkspaceStatus, WorkspaceState, WorkspaceStatus } from "../../status-record.js";
@@ -234,7 +233,7 @@ export async function createWorkspace(manifest: LaunchManifest, request: Session
   // Both CLI calls block Node. Honor an interrupt from the listing before creating
   // anything, and one from creation before changing or showing the new session.
   await deliverPendingSignals();
-  const created = cli.call("session-create", ["api", "call", "session.create", "-"], { input: JSON.stringify(request), timeoutMs: 10_000, autostart: true });
+  const created = cli.call("session-create", ["api", "call", "session.create", "-"], { input: JSON.stringify(request), timeoutMs: 10_000, autostart: true, env: { [CREATE_MARK]: manifest.launchId } });
   await deliverPendingSignals();
   let ids: CreatedIds | undefined;
   /** Block id per pane name, from the create answer or else the panes' own files and the fresh layout's block order (for the background panes). */
@@ -610,7 +609,10 @@ function createdBefore(sessionId: string, manifest: LaunchManifest, server: stri
   return server.startsWith("unix://") && sessionCreatedAt(sessionId) < Date.parse(manifest.startedAt) - 1000;
 }
 
-/** How long after its manifest a launch can still start its `session.create` process (one `rex` call that ran to its limit, a loaded Mac). */
+/**
+ * For a create process without `CREATE_MARK` (a launch of 2.3.10 or older): how long after its manifest a launch can still
+ * start it (one `rex` call that ran to its limit, a loaded Mac).
+ */
 const CREATE_STARTS_WITHIN_MS = 20_000;
 
 /** A system tool's answer; undefined when it finds nothing, fails or does not answer. */
@@ -622,26 +624,44 @@ const systemAnswer = (file: string, args: string[]): string | undefined => {
   }
 };
 
+/** Names the launch in the environment of its `session.create` process, so a later launch knows whose process is left. */
+const CREATE_MARK = "SUMMON_REX_CREATE";
+
+/** A `rex` process that can still create the session of a launch whose launcher was killed. */
+export interface OrphanedCreate {
+  pid: number;
+  launchId: string;
+}
+
 /**
  * The `rex` process of a `session.create` of this project whose launcher was killed (its parent is then launchd), if
- * one still runs. The process does not name its project: it is this one's only when it started right after a launch of
- * the project whose root pane has not reported yet. A start time that cannot be read leaves the process in.
+ * one still runs. Its environment names its launch (`CREATE_MARK`). One without that name is this project's only when it
+ * started right after a launch of the project whose root pane has not reported yet; a start time that cannot be read
+ * leaves the process in.
  */
-export function orphanedCreate(project: string, ask: (file: string, args: string[]) => string | undefined = systemAnswer): number | undefined {
+export function orphanedCreate(project: string, ask: (file: string, args: string[]) => string | undefined = systemAnswer): OrphanedCreate | undefined {
   const recorded = readStatusRecord(project)?.launchId;
-  const starts = listLaunchManifests(project).flatMap((manifest) => {
+  const launches = listLaunchManifests(project).filter((manifest) => {
     const root = manifest.paneOrder[0];
-    const waits = manifest.backend === "rex" && manifest.restarts === undefined && manifest.launchId !== recorded && root !== undefined
+    return manifest.backend === "rex" && manifest.restarts === undefined && manifest.launchId !== recorded && root !== undefined
       && !existsSync(launchArtifactPaths(project, manifest.launchId).pane(root).file);
-    return waits ? [Date.parse(manifest.startedAt)] : [];
   });
-  if (starts.length === 0) return undefined;
+  if (launches.length === 0) return undefined;
   const pids = (ask("/usr/bin/pgrep", ["-P", "1", "-U", String(process.getuid?.() ?? 0), "-f", "api call session[.]create -$"]) ?? "").split("\n").map(Number).filter((pid) => Number.isSafeInteger(pid) && pid > 1);
-  return pids.find((pid) => {
-    const startedAt = Date.parse((ask("/bin/ps", ["-o", "lstart=", "-p", String(pid)]) ?? "").trim());
-    // `ps` gives whole seconds.
-    return Number.isNaN(startedAt) || starts.some((at) => startedAt >= at - 1000 && startedAt <= at + CREATE_STARTS_WITHIN_MS);
-  });
+  for (const pid of pids) {
+    // `-E` adds the environment to the command. It can hold secrets: only the mark is read, and nothing is kept or printed.
+    const answer = (ask("/bin/ps", ["-Eww", "-o", "lstart=", "-o", "command=", "-p", String(pid)]) ?? "").trim();
+    const mark = new RegExp(` ${CREATE_MARK}=(\\S+)`).exec(answer)?.[1];
+    // `ps` gives whole seconds, in 24 characters.
+    const startedAt = Date.parse(answer.slice(0, 24));
+    const launch = launches.find((manifest) => {
+      if (mark !== undefined) return manifest.launchId === mark;
+      const at = Date.parse(manifest.startedAt);
+      return Number.isNaN(startedAt) || (startedAt >= at - 1000 && startedAt <= at + CREATE_STARTS_WITHIN_MS);
+    });
+    if (launch) return { pid, launchId: launch.launchId };
+  }
+  return undefined;
 }
 
 /** A wait as steps: it yields the pause (ms) before its next look, and returns what it found. */
@@ -660,28 +680,43 @@ function walkWaits<T>(waits: Waits<T>, wait: ((ms: number) => void) | null): T |
 /** The create call ends by its own 10 s limit; a little more covers its start. */
 const ORPHANED_CREATE_WAIT_MS = 12_000;
 
+/** What a wait says once, before it starts: the launches it waits for. */
+type OnWait = (launchIds: string[]) => void;
+
 /**
  * Charter launch-recovery F7 of v2.3.11: `kill -9` on a launcher leaves its `rex` process, which can still create the
- * session after a repeat found none. Only a lock whose owner died without releasing it is such a launch. Returns why the
- * launch must stop when that process outlasts its own limit; `wait` null only looks. `orphanedCreateWaits` with
- * `ownsLock`: this launch took the lock itself, so its state says nothing about the launcher that held it before.
+ * session after a repeat found none. The process itself is the sign: the dead lock goes with the first launch that takes
+ * it over. A launch that finds its workspace running switches to it and creates nothing, so it does not wait. Returns why
+ * the launch must stop when that process outlasts its own limit; `wait` null only looks.
  */
-export function awaitOrphanedCreate(project: string, onWait: () => void, wait: ((ms: number) => void) | null = blockFor, find: () => number | undefined = () => orphanedCreate(project)): string | undefined {
-  return walkWaits(orphanedCreateWaits(project, onWait, find, false), wait);
+export function awaitOrphanedCreate(project: string, cliFor: AdoptDeps["cliFor"], onWait: OnWait, wait: ((ms: number) => void) | null = blockFor, find: () => OrphanedCreate | undefined = () => orphanedCreate(project)): string | undefined {
+  return walkWaits(orphanedCreateWaits(project, cliFor, onWait, find), wait);
 }
 
-function* orphanedCreateWaits(project: string, onWait: () => void, find: () => number | undefined, ownsLock: boolean): Waits<string | undefined> {
-  let lock: LockState["kind"] | undefined;
-  try { lock = inspectLock(`${launchLockFile(project, { readOnly: true })}.lock`, LAUNCH_LOCK_STALE_MS).kind; } catch { /* the launch names a lock it cannot read */ }
-  if (lock !== "dead" && !ownsLock) return undefined;
-  let pid = find();
-  if (pid === undefined) return undefined;
-  onWait();
-  for (let waited = 0; waited < ORPHANED_CREATE_WAIT_MS && pid !== undefined; waited += 250) {
+/** The recorded session still exists (or Rex could not tell, which refuses the launch): this launch creates none. */
+function hasRecordedSession(project: string, cliFor: AdoptDeps["cliFor"]): boolean {
+  const record = readStatusRecord(project);
+  return record?.backend === "rex" && record.rex !== undefined && recordedSessionState(cliFor(record.rex.server), { rex: record.rex, launchId: record.launchId }, project).state !== "stopped";
+}
+
+/** `summon <project>` from `targetDir` will only show the recorded workspace, for which it writes nothing. */
+export function findsRunning(project: string, targetDir: string, cliFor: AdoptDeps["cliFor"]): boolean {
+  const record = readStatusRecord(project);
+  return record?.backend === "rex" && record.rex !== undefined && sameProjectDirectory(record.directory, targetDir)
+    && isLiveState(recordedSessionState(cliFor(record.rex.server), { rex: record.rex, launchId: record.launchId }, project).state);
+}
+
+function* orphanedCreateWaits(project: string, cliFor: AdoptDeps["cliFor"], onWait: OnWait, find: () => OrphanedCreate | undefined): Waits<string | undefined> {
+  let left = find();
+  if (left === undefined || hasRecordedSession(project, cliFor)) return undefined;
+  onWait([left.launchId]);
+  // The looks take time too, more than the pauses on a loaded Mac: the limit is on the clock, and on the pauses when the clock moves back.
+  const startedAt = Date.now();
+  for (let waited = 0; left !== undefined && Math.max(waited, Date.now() - startedAt) < ORPHANED_CREATE_WAIT_MS; waited += 250) {
     yield 250;
-    pid = find();
+    left = find();
   }
-  return pid === undefined ? undefined : `an earlier launch of ${project} was killed, and a rex process that started with it (${pid}) still runs and can still create a session. Wait until it ends, or stop it with kill ${pid}, then retry.`;
+  return left && `an earlier launch of ${project} was killed, and the rex process that it started (${left.pid}) still runs and can still create a session. Wait until it ends, or stop it with kill ${left.pid}, then retry.`;
 }
 
 /** How long after its start an interrupted launch is waited for, and how long a launch waits in all (`awaitInterruptedLaunch`). */
@@ -702,11 +737,11 @@ const blockFor = (ms: number): void => { Atomics.wait(pause, 0, 0, ms); };
  * setup file is gone and its receipt has not come. A line that no shell has read yet is taken back by the next restart
  * (`relaunchRestored`).
  */
-export function awaitInterruptedLaunch(project: string, deps: Pick<AdoptDeps, "cliFor">, onWait: () => void = () => {}, wait: ((ms: number) => void) | null = blockFor): void {
+export function awaitInterruptedLaunch(project: string, deps: Pick<AdoptDeps, "cliFor">, onWait: OnWait = () => {}, wait: ((ms: number) => void) | null = blockFor): void {
   walkWaits(interruptedLaunchWaits(project, deps, onWait), wait);
 }
 
-function* interruptedLaunchWaits(project: string, deps: Pick<AdoptDeps, "cliFor" | "ownsLock">, onWait: () => void): Waits<void> {
+function* interruptedLaunchWaits(project: string, deps: Pick<AdoptDeps, "cliFor" | "ownsLock">, onWait: OnWait): Waits<void> {
   const record = readStatusRecord(project);
   const launches = listLaunchManifests(project).flatMap((manifest) => {
     const root = manifest.paneOrder[0];
@@ -740,12 +775,12 @@ function* interruptedLaunchWaits(project: string, deps: Pick<AdoptDeps, "cliFor"
   };
   const pending = (): boolean => restarting.some(({ file }) => !existsSync(file)) || (waiting.some(({ file }) => !existsSync(file)) && unnamed());
   if (!pending()) return;
-  onWait();
+  onWait([...waiting, ...restarting].filter(({ file }) => !existsSync(file)).map(({ manifest }) => manifest.launchId));
   for (let waited = 0; waited < INTERRUPTED_WAIT_MS && pending(); waited += 100) yield 100;
 }
 
 /** Both waits for a launch that holds the lock itself. They leave the event loop free, so Ctrl+C ends the launch at once. */
-export async function awaitDiedLauncher(project: string, cliFor: AdoptDeps["cliFor"], onWait: () => void, find: () => number | undefined = () => orphanedCreate(project)): Promise<string | undefined> {
+export async function awaitDiedLauncher(project: string, cliFor: AdoptDeps["cliFor"], onWait: OnWait, find: () => OrphanedCreate | undefined = () => orphanedCreate(project)): Promise<string | undefined> {
   const walk = async <T>(waits: Waits<T>): Promise<T> => {
     for (;;) {
       const step = waits.next();
@@ -753,8 +788,13 @@ export async function awaitDiedLauncher(project: string, cliFor: AdoptDeps["cliF
       await new Promise((resolve) => setTimeout(resolve, step.value));
     }
   };
-  const unfinished = await walk(orphanedCreateWaits(project, onWait, find, true));
-  if (unfinished === undefined) await walk(interruptedLaunchWaits(project, { cliFor, ownsLock: true }, onWait));
+  let said = false;
+  const sayOnce: OnWait = (launchIds) => {
+    if (!said) onWait(launchIds);
+    said = true;
+  };
+  const unfinished = await walk(orphanedCreateWaits(project, cliFor, sayOnce, find));
+  if (unfinished === undefined) await walk(interruptedLaunchWaits(project, { cliFor, ownsLock: true }, sayOnce));
   return unfinished;
 }
 
@@ -1006,8 +1046,8 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
       if (pane) minimize.push({ name, blockId: pane });
       else unconfirmed.push(name);
     }
-    // An interrupted relaunch typed into its root pane only: a pane whose setup file is still there never ran its line.
-    const notRestarted = sameSession ? manifest.paneOrder.filter((name) => !mapping.blocks.has(name) && existsSync(paths.paneSetup(name))) : [];
+    // An interrupted relaunch: a pane whose setup file is still there never ran its line, and one its manifest names never had a line.
+    const notRestarted = sameSession ? manifest.paneOrder.filter((name) => !mapping.blocks.has(name) && (manifest.notRestarted?.includes(name) || existsSync(paths.paneSetup(name)))) : [];
     const previousManifest = currentManifest?.backend === "rex" ? currentManifest : undefined;
     const previous = sameSession && recorded?.restored && current?.rex ? predecessorFiles(project, current, previousManifest ?? null) : undefined;
     if (previous && !previousManifest) record.pendingPredecessor = previous;

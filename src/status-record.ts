@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, statSync, unlinkSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CONFIG_DIR, STATUS_DIR } from "./paths.js";
 import { assertDirectoryPlace, debugLog, atomicWrite, getErrorMessage, confinedPath, matchesProjectEntry, readRegularFile } from "./utils.js";
@@ -276,6 +276,20 @@ function deniedParent(): string | undefined {
  * on without its own files (Rex: the manifest).
  */
 export function statusObstacle(projectName: string, options: { dryRun: boolean; launchFiles?: boolean }): string | undefined {
+  return statusDirObstacle()
+    ?? (existsSync(STATUS_DIR) ? recordObstacle(projectName, options.launchFiles === true) ?? lockObstacle(`${statusFilePath(projectName)}.lock`, { recover: !options.dryRun }) : undefined);
+}
+
+/** What `statusObstacle` finds without the locks, for every project with files in the status directory (`summon doctor`). */
+export function statusProblems(): string[] {
+  const directory = statusDirObstacle();
+  if (directory !== undefined) return [directory];
+  if (!existsSync(STATUS_DIR)) return [];
+  const projects = new Set(readdirSync(STATUS_DIR).flatMap((name) => /^(.+)\.(?:json|launches)$/.exec(name)?.[1] ?? []));
+  return [...projects].sort().flatMap((project) => recordObstacle(project, true) ?? []);
+}
+
+function statusDirObstacle(): string | undefined {
   const problem = statusDirProblem();
   if (problem !== undefined) return problem;
   const denied = statusDirDenied();
@@ -284,18 +298,22 @@ export function statusObstacle(projectName: string, options: { dryRun: boolean; 
     const parent = deniedParent();
     return parent === undefined ? undefined : `the status directory ${STATUS_DIR} cannot be created: ${parent} is not writable. Fix its permissions, then retry.`;
   }
+  return undefined;
+}
+
+function recordObstacle(projectName: string, launchFiles: boolean): string | undefined {
   const inTheWay = recordDirectoryInTheWay(projectName);
   if (inTheWay !== undefined) return `${inTheWay} is a directory, so the status of [${projectName}] cannot be saved. Move it away, then retry.`;
   const launches = confinedPath(STATUS_DIR, `${projectName}.launches`, "status");
   try {
     assertDirectoryPlace(launches, `the launch files of [${projectName}]`);
-    if (options.launchFiles && existsSync(launches)) accessSync(launches, constants.W_OK | constants.X_OK);
+    if (launchFiles && existsSync(launches)) accessSync(launches, constants.W_OK | constants.X_OK);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === undefined) return getErrorMessage(error);
-    if (options.launchFiles) return `the launch files of [${projectName}] in ${launches} cannot be used (${code}). Fix its permissions, then retry.`;
+    if (launchFiles) return `the launch files of [${projectName}] in ${launches} cannot be used (${code}). Fix its permissions, then retry.`;
   }
-  return lockObstacle(`${statusFilePath(projectName)}.lock`, { recover: !options.dryRun });
+  return undefined;
 }
 
 /**
@@ -659,10 +677,15 @@ function readPidFile(path: string): number | null {
   }
 }
 
-/** Something is at the marker's path, and it is not a file that can be read (`readRegularFile`). */
+/** Something is at the marker's path, or nobody can tell, and it is not a file that can be read (`readRegularFile`). */
 function unreadableMarker(path: string): boolean {
-  if (!lstatSync(path, { throwIfNoEntry: false })) return false;
-  try { readRegularFile(path); return false; } catch { return true; }
+  try {
+    if (!lstatSync(path, { throwIfNoEntry: false })) return false;
+    readRegularFile(path);
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 export type LaunchLiveness = "alive" | "dead" | "unknown";

@@ -235,6 +235,9 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
   const recorded = panes.filter((name) => restoredNames.has(name));
   const { paneOrder, labels } = buildSessionCreateRequest(input);
   const blockOf = new Map(identity.blocks.map((block) => [block.name, block]));
+  const leftRunning = (name: string): boolean => left.some((pane) => pane.program !== undefined && pane.block.name === name);
+  // Written before the first line, so a launch that adopts this restart after an interrupt can name them too.
+  const neverTyped = panes.filter((name) => !typed.some(({ pane }) => pane.name === name) && !leftRunning(name));
   const manifest: LaunchManifest = {
     version: 1,
     launchId,
@@ -249,6 +252,7 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
     server: identity.server,
     startedAt: new Date().toISOString(),
     restarts: identity.sessionId,
+    ...(neverTyped.length > 0 ? { notRestarted: neverTyped } : {}),
   };
   const removed = takeBackUnreadLines(target, launchId);
   writeLaunchManifest(manifest);
@@ -285,28 +289,31 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
     throw new SummonError(`the root pane of [${project}] did not run the restart line within ${receiptWait.timeoutMs / 1000} s; it may be at a continuation prompt (for example after an unclosed quote). Press Ctrl+C in that pane, then run summon ${project} again.`);
   }
   restarted.add(root.pane.name);
+  // Their setup files stay until the end: an adoption after an interrupt names a pane by them.
+  const unsent: string[] = [];
   for (const { pane, restored } of others) {
     // The receipt wait and earlier writes can outlast the first process check. The setup syntax must still match.
     const current = restoredPane(cli, identity.sessionId, restored.block);
     if (!current.shell || current.fish !== restored.fish) {
-      removePaneSetup(project, launchId, pane.name);
+      unsent.push(pane.name);
       left.push(current);
       continue;
     }
     const written = typeInto(cli, identity.sessionId, restored.block.blockId, paneSetupInput(project, launchId, pane.name, restored.fish));
     if (!written.ok) {
-      removePaneSetup(project, launchId, pane.name);
+      unsent.push(pane.name);
       notices.push(`could not restart pane ${pane.name} (${written.reason}); it stays at its shell prompt`);
       continue;
     }
     restarted.add(pane.name);
   }
+  for (const name of unsent) removePaneSetup(project, launchId, name);
   if (left.length > 0) {
     const descriptions = left.map((pane) => pane.program ? `${pane.block.name} runs ${pane.program}` : `${pane.block.name} (its program could not be read)`);
     notices.push(`left as is: ${descriptions.join(", ")}`);
   }
   notices.push(...notes);
-  return { identity: { ...identity, blocks: identity.blocks.filter((block) => recorded.includes(block.name)) }, panes: recorded, notRestarted: panes.filter((name) => !restarted.has(name) && !left.some((pane) => pane.program !== undefined && pane.block.name === name)), notices, removed };
+  return { identity: { ...identity, blocks: identity.blocks.filter((block) => recorded.includes(block.name)) }, panes: recorded, notRestarted: panes.filter((name) => !restarted.has(name) && !leftRunning(name)), notices, removed };
 }
 
 /** The newest live restart of the same session, if adoption has yet to publish it. */

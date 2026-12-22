@@ -10,7 +10,7 @@ import type { LaunchContext } from "../../backend.js";
 import type { CLIOverrides } from "../../config-resolve.js";
 import type { LaunchManifest } from "../../launch-identity.js";
 import { LAUNCH_LOCK_STALE_MS, launchLockFile, readStatusRecord } from "../../status-record.js";
-import { inspectLock, lockObstacle, lockPermissionFix, recoverStaleLock, withFileLockAsync } from "../../file-lock.js";
+import { concernsLock, inspectLock, lockDenied, lockObstacle, lockPermissionFix, recoverStaleLock, withFileLockAsync } from "../../file-lock.js";
 import { sleepStamp, totalSleepMs } from "../../system-sleep.js";
 import { note, out, warn } from "../../ui/output.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
@@ -21,7 +21,7 @@ import type { RexCli } from "./cli.js";
 import type { PollOptions } from "./app.js";
 import { discoverRexApp, openRexApp } from "./app.js";
 import { buildSessionCreateRequest } from "./layout.js";
-import { adoptDeps, adoptOrphansForLaunch, awaitDiedLauncher, awaitInterruptedLaunch, awaitOrphanedCreate, createWorkspace, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace, showWorkspace } from "./launch.js";
+import { adoptDeps, adoptOrphansForLaunch, awaitDiedLauncher, awaitInterruptedLaunch, awaitOrphanedCreate, createWorkspace, findsRunning, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace, showWorkspace } from "./launch.js";
 import { endPreviousLaunch, predecessorFiles, layoutRootMismatch, relaunchPreview, relaunchRestored, unconfirmedRestarts } from "./relaunch.js";
 import type { RelaunchTarget } from "./relaunch.js";
 import type { CreateContext, LaunchOutcome, SwitchDecision } from "./launch.js";
@@ -126,6 +126,8 @@ async function rexLaunchLock(project: string, action: (refresh: () => void) => P
       const refusal = permissionRefusal(lock, cause.code);
       if (refusal) return refusal;
     }
+    const denied = concernsLock(lock, error) ? lockDenied(lock, error) : undefined;
+    if (denied !== undefined) return { kind: "refused", reason: escapeControlChars(denied) };
     throw error;
   } finally {
     line.clear();
@@ -360,8 +362,16 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     splitsCallerWindow: false,
     opensSessionTabs: false,
 
-    preflight(project) {
-      return lockRefusal(launchLockHold(project));
+    findsRunning(project, targetDir) {
+      return !newWindow && findsRunning(project, targetDir, serverCli);
+    },
+
+    preflight(project, { dryRun }) {
+      const refusal = lockRefusal(launchLockHold(project));
+      if (refusal) return refusal;
+      // A stale lock goes now, so one that cannot be removed refuses before on-start; a dry run only looks.
+      const reason = lockObstacle(`${launchLockFile(project, { readOnly: true })}.lock`, { staleMs: LAUNCH_LOCK_STALE_MS, recover: !dryRun });
+      return reason === undefined ? undefined : { kind: "refused", reason: escapeControlChars(reason) };
     },
 
     /**
@@ -377,15 +387,18 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
      */
     beforeLaunch(project: string, targetDir: string, options = {}): LaunchDecision {
       if (options.dryRun) {
-        const waits = (): void => note(`a real run first waits for the interrupted launch of ${project}, then adopts it or launches`);
-        let said = false;
-        for (const look of [awaitOrphanedCreate.bind(null, project), awaitInterruptedLaunch.bind(null, project, { cliFor: serverCli })]) {
-          if (!said) look(() => { said = true; waits(); }, null);
-        }
+        let waitedFor: string[] = [];
+        const waits = (launchIds: string[]): void => {
+          waitedFor = launchIds;
+          note(`a real run first waits for the interrupted launch of ${project}, then adopts it or launches`);
+        };
+        if (!newWindow) awaitOrphanedCreate(project, serverCli, waits, null);
+        if (waitedFor.length === 0) awaitInterruptedLaunch(project, { cliFor: serverCli }, waits, null);
         const listings = sessionListings();
         const adoption = previewAdoptionForLaunch(project, adoptDeps(context.rexBinary, listings), targetDir);
         if (adoption.refusal) return { kind: "refused", reason: adoption.refusal };
-        for (const text of adoption.notices) realRunReports(text);
+        // What the read finds about a launch that the real run waits for is not what that run will find.
+        for (const text of adoption.notices) if (!waitedFor.some((id) => text.includes(id))) realRunReports(text);
         return lockDecision(project, settle(maybeSwitchToExisting(project, newWindow, { targetDir, cliFor: serverCli, callerSession: deps.callerSession, listings, dryRun: true, record: adoption.record })), true);
       }
       startLauncherTabWatch(context);
@@ -395,8 +408,8 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
         if (!waiting) showWait(waitLine, `Summoning ${project}… waiting for its interrupted launch`);
         waiting = true;
       };
-      // The dead lock is the only sign of a killed launcher, so it stays until its `rex` process has ended.
-      const unfinished = awaitOrphanedCreate(project, onWait);
+      // A fresh session is asked for: waiting for another one would change nothing.
+      const unfinished = newWindow ? undefined : awaitOrphanedCreate(project, serverCli, onWait);
       if (unfinished === undefined) {
         removeDeadLaunchLock(project);
         awaitInterruptedLaunch(project, { cliFor: serverCli }, onWait);

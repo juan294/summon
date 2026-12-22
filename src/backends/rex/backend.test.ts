@@ -78,7 +78,7 @@ function deps(outcome: LaunchOutcome, extra: Partial<RexBackendDeps> = {}) {
 }
 
 describe("createRexBackend", () => {
-  it("propagates a denied unlink while recovering a readable dead-owner lock", async () => {
+  it("refuses when a readable dead-owner lock cannot be removed, before on-start and under the lock (R1 of the v2.3.11 recheck)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "summon-rex-backend-lock-"));
     const file = join(dir, "proj.launch");
     const lock = `${file}.lock`;
@@ -92,7 +92,10 @@ describe("createRexBackend", () => {
       chmodSync(lock, 0o555);
       const backend = createRexBackend(CONTEXT, { newWindow: true });
       const create = vi.fn(async () => {});
-      await expect(backend.exclusiveLaunch!("proj", dir, create)).rejects.toMatchObject({ code: "EACCES", syscall: "unlink", path: token });
+      const refusal = { kind: "refused", reason: `${lock} is a stale lock that cannot be removed (EACCES). Fix its permissions or remove it, then retry.` };
+      expect(backend.preflight!("proj", { dryRun: true })).toEqual(refusal);
+      expect(backend.preflight!("proj", { dryRun: false })).toEqual(refusal);
+      expect(await backend.exclusiveLaunch!("proj", dir, create)).toEqual(refusal);
       expect(create).not.toHaveBeenCalled();
     } finally {
       path.mockRestore();
@@ -887,6 +890,16 @@ describe("createRexBackend", () => {
       rmSync(lockDir(), { recursive: true });
       expect(await backend.exclusiveLaunch!("chapa", TARGET, async () => {})).toEqual({ kind: "proceed" });
       expect(stderrText.split(ID2)).toHaveLength(2);
+    });
+
+    it("a dry run that says a real run waits does not forecast what the read finds about that launch (N6 of the v2.3.11 recheck)", () => {
+      const startedAt = new Date().toISOString();
+      const own = `session:${Date.now().toString(16).padStart(12, "0").replace(/^(.{8})(.{4})$/, "$1-$2")}-7000-8000-000000000001`;
+      const cli = server({ [own]: blockId(4) });
+      writeLaunchManifest({ version: 1, launchId: ID2, project: "chapa", directory: TARGET, layout: "minimal", panes: ["editor"], paneOrder: ["editor"], blockLabels: { editor: "editor" }, backend: "rex", server: SERVER, startedAt });
+      backendWith(cli).backend.beforeLaunch!("chapa", TARGET, { dryRun: true });
+      expect(stderrText).toContain("a real run first waits for the interrupted launch of chapa");
+      expect(stderrText).not.toContain("never confirmed its session");
     });
 
     it("V6d: a launch published after the unlocked decision is seen under the lock; exclusiveLaunch switches and never creates", async () => {

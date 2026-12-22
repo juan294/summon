@@ -103,8 +103,10 @@ export interface TerminalBackend {
   readonly splitsCallerWindow: boolean;
   /** `summon session`: each project after the first opens as a new tab of the first one's window (Ghostty). */
   readonly opensSessionTabs: boolean;
-  /** Read-only checks before reading the project's .summon or asking for trust. */
+  /** Checks before reading the project's .summon or asking for trust. A dry run only looks; a real run also removes a stale lock. */
   preflight?(project: string, options: { dryRun: boolean }): LaunchRefusal | undefined;
+  /** Whether a launch finds the project's recorded workspace running and so only shows it: state files that nothing can be saved in do not stop that. */
+  findsRunning?(project: string, targetDir: string): boolean;
   /**
    * After detection and before the wizard, the pane probe and on-start: may switch or refuse (Rex P13, P2). A dry run
    * (R2 K2) takes the same decision read-only: no writing backend command, no file written, no late adoption.

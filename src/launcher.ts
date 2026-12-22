@@ -247,11 +247,14 @@ export function prepareLaunch(targetDir: string, cliOverrides?: CLIOverrides, op
 async function launchWorkspace(targetDir: string, projectName: string, launchContext: LaunchContext, cliOverrides: CLIOverrides | undefined, skippable: boolean): Promise<LaunchOutcome> {
   const dryRun = cliOverrides?.dryRun === true;
   const backend: TerminalBackend = await createTerminalBackend(launchContext, { newWindow: cliOverrides?.["new-window"] === "true" });
-  const obstacle = statusObstacle(projectName, { dryRun, launchFiles: backend.id === "rex" }) ?? backend.preflight?.(projectName, { dryRun })?.reason;
-  if (obstacle !== undefined) {
-    if (skippable) throw new ProjectBlockedError(escapeControlChars(obstacle));
-    refuseLaunch(escapeControlChars(obstacle), dryRun);
-  }
+  const obstacle = statusObstacle(projectName, { dryRun, launchFiles: backend.id === "rex" });
+  const blocked = (reason: string): never => {
+    if (skippable) throw new ProjectBlockedError(escapeControlChars(reason));
+    return refuseLaunch(escapeControlChars(reason), dryRun);
+  };
+  if (obstacle !== undefined && !backend.findsRunning?.(projectName, targetDir)) blocked(obstacle);
+  const refusal = backend.preflight?.(projectName, { dryRun });
+  if (refusal) blocked(refusal.reason);
 
   // Trust gate before any .summon value is used: one read, hashed and parsed from the same bytes.
   // SummonError is rethrown so callers (e.g. `session --all`) can choose to skip
@@ -267,6 +270,8 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
   // refusal exits 2, and only a launch goes on to the editor check.
   const before: LaunchDecision = backend.beforeLaunch?.(projectName, targetDir, { dryRun }) ?? { kind: "proceed" };
   if (before.kind === "refused") refuseLaunch(before.reason, dryRun);
+  // The workspace ended since it was found running: this would be a launch after all.
+  if (before.kind === "proceed" && obstacle !== undefined) blocked(obstacle);
   if (dryRun) {
     if (before.kind !== "proceed") {
       printDryRunSwitch(projectName, targetDir, backend, before);

@@ -39,6 +39,8 @@ vi.mock("node:fs", () => {
   // mtime counter — increment to simulate file changes
   const mtimes = new Map<string, number>();
   return {
+    constants: { R_OK: 4, W_OK: 2, X_OK: 1 },
+    accessSync: () => {},
     existsSync: (path: string) => store.has(path) || dirs.has(path),
     mkdirSync: vi.fn((_path: string, opts?: { recursive?: boolean }) => {
       if (dirs.has(_path) && !opts?.recursive) throw Object.assign(new Error("EEXIST"), { code: "EEXIST" });

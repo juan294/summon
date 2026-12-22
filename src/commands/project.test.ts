@@ -16,7 +16,7 @@ const mockLoadProjectRows = vi.fn();
 const mockRenderRow = vi.fn();
 
 vi.mock("node:fs", async (original) => ({
-  ...(await original<typeof import("node:fs")>()),
+  ...((await original()) as typeof import("node:fs")),
   existsSync: (path: string) => mockExistsSync(path),
 }));
 
@@ -34,18 +34,18 @@ vi.mock("../config.js", () => ({
 const mockReadStatusRecord = vi.fn((_project: string): unknown => null);
 const mockDetection = vi.fn((): unknown => ({ ok: true, backend: "rex", placement: "inside-rex", server: "unix:///s", rexBinary: "/r", notices: [] }));
 const mockCloseLauncherTab = vi.fn();
-vi.mock("../status-record.js", async (original) => ({ ...(await original<typeof import("../status-record.js")>()), readStatusRecord: (project: string) => mockReadStatusRecord(project) }));
+vi.mock("../status-record.js", async (original) => ({ ...((await original()) as typeof import("../status-record.js")), readStatusRecord: (project: string) => mockReadStatusRecord(project) }));
 // R2 K1: the dry run checks the directory of the record a real run focuses; the row's own read carries it (no second read).
 const mockReadProjectStatus = vi.fn((_project: string, _options?: unknown): unknown => null);
-vi.mock("../status.js", async (original) => ({ ...(await original<typeof import("../status.js")>()), readProjectStatus: (project: string, options?: unknown) => mockReadProjectStatus(project, options) }));
-vi.mock("../backend.js", async (original) => ({ ...(await original<typeof import("../backend.js")>()), resolveBackendForLaunch: () => mockDetection() }));
+vi.mock("../status.js", async (original) => ({ ...((await original()) as typeof import("../status.js")), readProjectStatus: (project: string, options?: unknown) => mockReadProjectStatus(project, options) }));
+vi.mock("../backend.js", async (original) => ({ ...((await original()) as typeof import("../backend.js")), resolveBackendForLaunch: () => mockDetection() }));
 const mockStartWatch = vi.fn();
 vi.mock("../backends/rex/launcher-tab.js", () => ({ closeLauncherTabAfterRexLaunch: (...args: unknown[]) => mockCloseLauncherTab(...args), startLauncherTabWatch: (...args: unknown[]) => mockStartWatch(...args) }));
 // UX-M4: the trust prompt wraps launches; by default it runs the launch once, as the real one does on success.
 const mockWithTrustPrompt = vi.fn(async (attempt: () => Promise<unknown>) => attempt());
 vi.mock("../trust.js", () => ({ withTrustPrompt: (attempt: () => Promise<unknown>) => mockWithTrustPrompt(attempt) }));
 vi.mock("../workspace-focus.js", async (original) => ({
-  ...await original<typeof import("../workspace-focus.js")>(),
+  ...((await original()) as typeof import("../workspace-focus.js")),
   focusWorkspace: (...args: unknown[]) => mockFocusWorkspace(...args),
 }));
 vi.mock("../launcher.js", () => ({
@@ -58,7 +58,7 @@ class MockPromptCancelled extends Error {
 }
 
 vi.mock("../utils.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../utils.js")>();
+  const actual = (await importOriginal()) as typeof import("../utils.js");
   return {
     ...actual,
     promptUser: (...args: unknown[]) => mockPromptUser(...args),
@@ -70,7 +70,7 @@ vi.mock("../utils.js", async (importOriginal) => {
 const mockLoadProjectRow = vi.fn();
 vi.mock("../monitor.js", async (original) => {
   // The real state rules (D6 added `restored`), so this mock cannot drift from them.
-  const { isLiveState, isRunningState } = await original<typeof import("../monitor.js")>();
+  const { isLiveState, isRunningState } = (await original()) as typeof import("../monitor.js");
   return {
     loadProjectRows: (...args: unknown[]) => mockLoadProjectRows(...args),
     loadProjectRow: (...args: unknown[]) => mockLoadProjectRow(...args),

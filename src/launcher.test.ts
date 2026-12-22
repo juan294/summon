@@ -29,7 +29,7 @@ vi.mock("./config.js", () => ({
   readKVFromString: (text: string) => new Map(text.split("\n").filter((line) => line.includes("=")).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)] as [string, string])),
   readCustomLayout: (name: string) => mockReadCustomLayout(name),
   isCustomLayout: (name: string) => mockIsCustomLayout(name),
-  brokenLayoutLink: () => undefined,
+  layoutObstacle: () => undefined,
   CONFIG_DIR: "/mock/.config/summon",
   STATUS_DIR: "/mock/.config/summon/status",
   LAYOUT_NAME_RE: /^[a-zA-Z][a-zA-Z0-9_-]*$/,
@@ -74,6 +74,7 @@ vi.mock("./backends/rex/backend.js", async (original) => {
 });
 vi.mock("./backends/rex/launch.js", () => ({
   launchLockHold: () => ({ kind: "free" }),
+  findsRunning: () => mockFindsRunning(),
   awaitInterruptedLaunch: () => {},
   awaitOrphanedCreate: () => undefined,
   awaitDiedLauncher: async () => undefined,
@@ -83,6 +84,8 @@ vi.mock("./backends/rex/launch.js", () => ({
   previewAdoptionForLaunch: (project: string, ...rest: unknown[]) => mockPreviewAdoption(project, ...rest),
   realRunReports: (text: string) => mockRealRunReports(text),
 }));
+const mockStatusObstacle = vi.fn((): string | undefined => undefined);
+const mockFindsRunning = vi.fn(() => false);
 const mockPreviewAdoption = vi.fn((_project: string, ..._rest: unknown[]): unknown => ({ notices: [] }));
 const mockRealRunReports = vi.fn((_text: string) => {});
 const mockAdoptDeps = vi.fn((..._args: unknown[]) => ({}));
@@ -108,7 +111,8 @@ const mockReadStatusRecord = vi.fn((_project: string): unknown => null);
 vi.mock("./status-record.js", async (original) => ({
   publishStatus: vi.fn(() => "published"),
   readStatusRecord: (project: string) => mockReadStatusRecord(project),
-  statusObstacle: () => undefined,
+  statusObstacle: () => mockStatusObstacle(),
+  launchLockFile: (project: string) => `/tmp/summon-no-such-directory/${project}.launch`,
   publishFailureReason: () => "no space left",
   // The real rule (D6 added `restored`), so this mock cannot drift from it.
   isLiveState: ((await original()) as typeof import("./status-record.js")).isLiveState,
@@ -135,6 +139,9 @@ vi.mock("node:fs", () => ({
   statSync: (path: string) => mockStatSync(path),
   accessSync: () => {},
   constants: { X_OK: 1 },
+  // No lock exists here.
+  lstatSync: () => undefined,
+  readdirSync: () => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); },
   // The Ghostty launch writes the root pane's setup script (SE-M2); nothing reaches the disk here.
   mkdirSync: vi.fn(),
   chmodSync: vi.fn(),
@@ -4335,6 +4342,25 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
     mockCreateRexBackend.mockImplementationOnce((context, deps) => ({ ...factory(context, deps), preflight: () => ({ kind: "refused" as const, reason: "lock in the way" }) }));
     await expect(launch("/tmp/workspace", { dryRun })).rejects.toThrow(new ProjectBlockedError("lock in the way"));
     expect(mockAssertTrustedContent).not.toHaveBeenCalled();
+  });
+
+  it("state files that cannot be written stop a launch, and not the switch to a running workspace (N2 of the v2.3.11 recheck)", async () => {
+    const { ProjectBlockedError } = await import("./errors.js");
+    const denied = new ProjectBlockedError("status directory denied");
+    mockStatusObstacle.mockReturnValue(denied.message);
+    try {
+      await expect(launch("/tmp/workspace", {})).rejects.toThrow(denied);
+      expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
+      mockFindsRunning.mockReturnValue(true);
+      mockMaybeSwitch.mockReturnValueOnce({ kind: "switched" });
+      await expect(launch("/tmp/workspace", {})).resolves.toBe("switched");
+      // It ended between the two looks: a launch after all.
+      mockMaybeSwitch.mockReturnValueOnce({ kind: "proceed" });
+      await expect(launch("/tmp/workspace", {})).rejects.toThrow(denied);
+    } finally {
+      mockStatusObstacle.mockReset();
+      mockFindsRunning.mockReset();
+    }
   });
 
   it("reports detection once and rechecks the lock when trust retries a prepared launch", async () => {

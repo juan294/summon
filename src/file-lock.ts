@@ -69,6 +69,22 @@ function unrecognizedLock(directory: string, entries: string): string {
   return `${directory} is a lock with content that Summon does not recognize (${shown}). ${REMOVE_BY_HAND}`;
 }
 
+/** A lock that macOS keeps Summon from reading, or from removing once it is stale; undefined for any other failure. */
+export function lockDenied(directory: string, error: unknown): string | undefined {
+  const { syscall } = error as NodeJS.ErrnoException;
+  const fix = lockPermissionFix(code(error));
+  if (fix === undefined) return undefined;
+  return ["unlink", "rmdir", "rename", "access"].includes(syscall ?? "")
+    ? `${directory} is a stale lock that cannot be removed (${code(error)}). ${fix}`
+    : `lock unreadable: ${directory} (${code(error)}). ${fix}`;
+}
+
+/** Whether a failed step touched the lock itself, not the place around it. */
+export function concernsLock(directory: string, error: unknown): boolean {
+  const { path } = error as NodeJS.ErrnoException;
+  return path === directory || path?.startsWith(`${directory}/`) === true;
+}
+
 /**
  * Why the lock at `directory` can never be taken, for a command that must know before it acts; undefined for one that is
  * free, held or stale. `recover`: also remove a stale lock now, so one that cannot be removed is found too. Content that
@@ -90,8 +106,7 @@ export function lockObstacle(directory: string, options: { staleMs?: number; rec
     const state = read();
     return state.kind === "unrecognized" ? unrecognizedLock(directory, describeLock(state)) : undefined;
   } catch (error) {
-    const fix = lockPermissionFix(code(error));
-    return fix ? `lock unreadable: ${directory} (${code(error)}). ${fix}` : (error as Error).message;
+    return lockDenied(directory, error) ?? (error as Error).message;
   }
 }
 
@@ -287,7 +302,9 @@ export function withFileLock<T>(file: string, label: string, action: () => T, ti
     result = action();
   } catch (error) {
     // Preserve a transaction/acquisition error rather than masking it with cleanup.
+    const denied = !attempt.acquired && concernsLock(attempt.directory, error) ? lockDenied(attempt.directory, error) : undefined;
     abandon(attempt);
+    if (denied !== undefined) throw Object.assign(new Error(denied, { cause: error }), { code: code(error) });
     throw error;
   }
   release(file, attempt);

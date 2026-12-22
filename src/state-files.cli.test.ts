@@ -107,16 +107,16 @@ describe("a launch forecasts and refuses what the v2.3.11 review found", () => {
     }
   });
 
-  it("a stale record lock that cannot be removed; the names in a lock are printed escaped", () => {
+  it.each(["p.json.lock", "p.launch.lock"])("a stale %s that cannot be removed; the names in a lock are printed escaped", (name) => {
     const { status, refuses, project, run: runHere } = sandbox();
     const launchDry = () => runHere(project, "--editor", "sleep 1", "--layout", "minimal", "--dry-run").status;
-    const lock = join(status, "p.json.lock");
+    const lock = join(status, name);
     mkdirSync(lock);
     const dead = spawnSync("/usr/bin/true").pid;
     writeFileSync(join(lock, `${dead}-0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f.owner`), "");
     chmodSync(lock, 0o500);
     try {
-      refuses("lock unreadable: ");
+      refuses(`${lock} is a stale lock that cannot be removed (EACCES).`);
     } finally {
       chmodSync(lock, 0o700);
     }
@@ -143,6 +143,117 @@ describe("a launch forecasts and refuses what the v2.3.11 review found", () => {
     expect(out).toContain(`[1/2] Skipped p \u2014 its launch could not be recorded.\n  ${join(status, name)} is ${name === "p.json" ? "a directory" : "not a directory"}`);
     expect(out).toContain("[2/2] Dry run printed for q");
     expect(out).toContain("1 skipped (blocked state files): p.");
+  });
+});
+
+describe("what the v2.3.11 recheck found", () => {
+  it("a link to a file that its owner cannot read becomes readable by a write (R2)", () => {
+    const { base, config, project, run } = sandbox();
+    writeFileSync(join(project, ".summon"), "editor=vim\n");
+    const target = join(base, "trust-target.json");
+    writeFileSync(target, "{}", { mode: 0o000 });
+    symlinkSync(target, join(config, "trust.json"));
+    expect(run("trust", project)).toMatchObject({ status: 0 });
+    expect(lstatSync(target).mode & 0o777).toBe(0o600);
+    expect(Object.keys(JSON.parse(readFileSync(target, "utf8")) as object)).toEqual([project]);
+  });
+
+  it("a config or projects link that leads nowhere, to itself or to a directory is named by a read (R3, R4)", () => {
+    const { base, config, run } = sandbox();
+    const link = join(config, "projects");
+    for (const target of [join(base, "missing"), link]) {
+      symlinkSync(target, link);
+      const { status, out } = run("list");
+      expect(status).toBe(0);
+      expect(out.split(`${link} is a symbolic link that leads to no file.`)).toHaveLength(2);
+      expect(run("add", "x", base)).toEqual({ status: 1, out: expect.stringContaining(`${link} is a symbolic link that leads to no file.`) });
+      rmSync(link);
+    }
+    symlinkSync(base, link);
+    expect(run("list")).toEqual({ status: 1, out: expect.stringContaining(`${link} is a symbolic link to a directory (${base})`) });
+  });
+
+  it("an unusable layouts directory is the reason given for a custom layout (R5)", () => {
+    const { config, project, run } = sandbox();
+    const layouts = join(config, "layouts");
+    writeFileSync(join(config, "config"), "editor=sleep 1\nlayout=mine\n");
+    const checks = (reason: string) => {
+      expect(run(project, "--dry-run")).toEqual({ status: 0, out: expect.stringContaining(`Layout "mine" cannot be used: ${reason}`) });
+      for (const args of [["set", "layout", "mine"], [project, "--layout", "mine", "--dry-run"], ["layout", "list"], ["layout", "show", "mine"]]) {
+        const { status, out } = run(...args);
+        expect([args, status]).toEqual([args, 1]);
+        expect(out).toContain(reason);
+        expect(out).not.toContain("not a valid layout name");
+      }
+      expect(run(project, "--layout", "minimal", "--dry-run").status).toBe(0);
+    };
+    writeFileSync(layouts, "");
+    checks(`${layouts} is not a directory`);
+    rmSync(layouts);
+    mkdirSync(layouts, { mode: 0o000 });
+    try {
+      checks(`the layouts directory ${layouts} cannot be read (EACCES).`);
+    } finally {
+      chmodSync(layouts, 0o700);
+    }
+  });
+
+  it("summon doctor names what makes every launch refuse (R6)", () => {
+    const { status, run } = sandbox();
+    expect(run("doctor").out).toContain("Status files can be written");
+    mkdirSync(join(status, "a.json"));
+    writeFileSync(join(status, "b.launches"), "");
+    const { out } = run("doctor");
+    expect(out).toContain(`${join(status, "a.json")} is a directory, so the status of [a] cannot be saved.`);
+    expect(out).toContain(`${join(status, "b.launches")} is not a directory, so Summon has no place for the launch files of [b].`);
+    chmodSync(status, 0o500);
+    try {
+      expect(run("doctor").out).toContain(`the status directory ${status} cannot be used (EACCES).`);
+    } finally {
+      chmodSync(status, 0o700);
+    }
+  });
+
+  it("set, add and trust say what to do about a lock without permission or one that cannot be removed (R7)", () => {
+    const { config, project, run } = sandbox();
+    writeFileSync(join(project, ".summon"), "editor=vim\n");
+    const dead = spawnSync("/usr/bin/true").pid;
+    for (const [file, args] of [["config", ["set", "panes", "2"]], ["projects", ["add", "x", project]], ["trust.json", ["trust", project]]] as const) {
+      const lock = join(config, `${file}.lock`);
+      mkdirSync(lock);
+      writeFileSync(join(lock, `${dead}-0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f.owner`), "");
+      try {
+        for (const [mode, reason] of [[0o500, `${lock} is a stale lock that cannot be removed (EACCES).`], [0o000, `lock unreadable: ${lock} (EACCES).`]] as const) {
+          chmodSync(lock, mode);
+          expect(run(...args)).toEqual({ status: 1, out: expect.stringContaining(`${reason} Fix its permissions or remove it, then retry.`) });
+        }
+      } finally {
+        chmodSync(lock, 0o700);
+      }
+      expect(run(...args)).toMatchObject({ status: 0 });
+    }
+  });
+
+  it("launch files that cannot be reached do not end the status of the other projects (N1)", () => {
+    const { base, status, config, project, run } = sandbox();
+    writeFileSync(join(config, "projects"), `p=${project}\n`);
+    const id = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f";
+    const block = "block:0000aaaa-0000-0000-0000-000000000001";
+    const session = "session:0000aaaa-0000-0000-0000-000000000001";
+    writeFileSync(join(status, "p.json"), JSON.stringify({ version: 1, project: "p", directory: project, pid: 1, startedAt: new Date().toISOString(), layout: "minimal", panes: ["editor"], source: "summon", launchId: id, backend: "rex", rex: { server: `unix://${join(base, "s.sock")}`, hostId: "host-1", sessionId: session, windowId: "window:0000aaaa-0000-0000-0000-000000000002", rootBlockId: block, blocks: [{ name: "editor", blockId: block, label: "editor" }] } }));
+    writeFakeRex(join(base, "bin", "rex"), `const a = process.argv.slice(2).join(" ");
+if (a.includes("whoami")) console.log(JSON.stringify({ host_id: "host-1", api_revision: 31, rex_version: "1.0.1" }));
+else if (/\\bls\\b/.test(a)) console.log(JSON.stringify({ sessions: [{ session_id: ${JSON.stringify(session)}, label: "p" }] }));
+else if (a.includes("session.view")) console.log(JSON.stringify({ session_id: ${JSON.stringify(session)}, label: "p", revision: 3, windows: [{ window_id: "window:0000aaaa-0000-0000-0000-000000000002", label: "[p]", layers: [{ layer_id: "layer:1", kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks: [{ block_id: ${JSON.stringify(block)}, host_id: "host-1" }] }] }] }));
+else process.exit(1);
+`);
+    const launches = join(status, "p.launches");
+    writeFileSync(launches, "");
+    const read = () => expect(run("status", "--once")).toEqual({ status: 0, out: expect.stringMatching(/p\s.*active/) });
+    read();
+    rmSync(launches);
+    mkdirSync(launches, { mode: 0o000 });
+    try { read(); } finally { chmodSync(launches, 0o700); }
   });
 });
 
