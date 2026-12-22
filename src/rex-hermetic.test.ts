@@ -63,6 +63,7 @@ const view = (s) => ({
 });
 const leaves = (node) => (node.block ? [node] : [...leaves(node.split.before), ...leaves(node.split.after)]);
 const [cmd, sub, method] = rest;
+if (state.down) { process.stderr.write("Error: could not connect to server.sock: connection refused\n"); process.exit(1); }
 // Deliver the interrupt while the caller is still blocked inside this fake Rex operation.
 // A block call is named by its method (block.write, block.process); the args may follow as "-" (stdin).
 const operation = cmd === "api" && sub === "call" ? method : cmd === "do" ? sub : cmd === "block" && sub === "call" ? "block." + rest[rest.length - (rest[rest.length - 1] === "-" ? 2 : 1)] : cmd;
@@ -148,6 +149,10 @@ else if (cmd === "block" && sub === "call" && rest[rest.length - 2] === "write")
       fs.writeFileSync(prefix + ".active", launch + "\n");
     }
     fs.writeFileSync(prefix + ".pane." + pane, session.session_id + "\n" + target + "\n");
+    if (state.stopAfterWrite) {
+      state.down = true;
+      for (const marker of [".pid", ".active"]) fs.rmSync(prefix + marker, { force: true });
+    }
   }
   save();
   print({ bytes_written: Buffer.byteLength(JSON.parse(input).data) });
@@ -178,6 +183,7 @@ interface FakeState {
   /** Every ports call waits this long. */ portsDelayMs?: number;
   /** D6: `block call process` foreground per block id. */ foregrounds?: Record<string, ProcessInfo>;
   /** D6: what `block call write` typed, in order. */ writes?: Array<{ block: string; data: string }>;
+  /** The server stops after the first write, and the root pane's trap ends its markers. */ stopAfterWrite?: boolean; down?: boolean;
   /** Delivered write whose line the pane never runs. */ swallow?: string | undefined;
   /** D6: blocks whose `block call write` fails. */ writeFail?: string[];
   /** D6: blocks whose `block call write` fails without an explanation (outcome unknown). */ writeUnknown?: string[];
@@ -942,6 +948,23 @@ describe("relaunch of a session Rex restored (D6, plan R3-R7)", () => {
     const retry = summon("mu");
     expect(retry.status, retry.stderr).toBe(0);
     expect(readState().writes!.map((w) => w.block)[0]).toBe(before.rex.rootBlockId);
+  });
+
+  // E1 of the v2.3.11 charter on c5f5a0e: the retry adopted the unfinished restart and dropped the panes it had not reached.
+  it("a server that stops during the restart is an error, and the retry restarts every pane", () => {
+    const before = restore("tau");
+    writeState({ ...readState(), stopAfterWrite: true });
+    const run = summon("tau");
+    expect(run.status, run.stdout).toBe(1);
+    expect(run.stderr).toContain("could not finish the restart of [tau] in its restored Rex session");
+    expect(run.stdout).not.toContain("restarted in its restored Rex session");
+    expect(recorded("tau").rex.blocks).toEqual(before.rex.blocks);
+    writeState({ ...readState(), stopAfterWrite: false, down: false, writes: [] });
+    const retry = summon("tau");
+    expect(retry.status, retry.stderr).toBe(0);
+    expect(retry.stdout).toContain("Workspace [tau] restarted in its restored Rex session.");
+    expect(readState().writes!.map((w) => w.block).sort()).toEqual(before.rex.blocks.map((b) => b.blockId).sort());
+    expect(launchFiles("tau").filter((name) => !name.startsWith(recorded("tau").launchId))).toEqual([]);
   });
 
   it("leaves a pane that runs a program as it is and names it", () => {

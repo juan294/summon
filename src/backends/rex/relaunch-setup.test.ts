@@ -388,9 +388,14 @@ describe("D6 relaunch: the panes it types into and records", () => {
     };
     expect(await restart([1])).toMatchObject({ notices: ["closed during the restart: side; summon chapa --new-window starts the full layout"], notRestarted: ["side"] });
     expect(await restart([1, 2])).toMatchObject({ notices: ["left as is: side (its program could not be read)"], notRestarted: ["side"] });
-    await expect(restart(undefined)).rejects.toThrow("could not finish the restart of [chapa] in its restored Rex session: server stopped. Not restarted: side. Run summon chapa again when Rex answers.");
-    // Its setup file stays: an adoption of the root's restart names the pane by it.
-    expect(existsSync(launchArtifactPaths("chapa", ID).paneSetup("side"))).toBe(true);
+    // Returned with the identity of every pane, so the launch is recorded before the failure is reported (E1 on c5f5a0e).
+    expect(await restart(undefined)).toMatchObject({
+      failure: "could not finish the restart of [chapa] in its restored Rex session: server stopped. Not restarted: side. Run summon chapa again; if the workspace still runs, summon chapa --new-window starts the full layout",
+      notices: [], panes: ["editor", "side"], identity: { blocks: [{ name: "editor" }, { name: "side" }] },
+    });
+    // E2 on c5f5a0e: closed between its read and its line.
+    const late = fakeCli({}, { [block(2)]: silent }, false, () => [1]);
+    expect(await relaunchRestored(late, target(["editor", "side"]), layout, ["editor", "side"])).toMatchObject({ notices: ["closed during the restart: side; summon chapa --new-window starts the full layout"], notRestarted: ["side"] });
     const plan = (present: number[], gone: number) => planRelaunch(fakeCli({ [block(gone)]: silent }, {}, false, () => present), target(["editor", "side"]).record, ALL, undefined);
     expect(plan([2], 1)).toEqual({ ok: false, reason: "Workspace [chapa] was restored by Rex, but its root pane was closed. Run summon chapa --new-window." });
     expect(plan([1], 2)).toMatchObject({ ok: true, target: { panes: [{ shell: true }, { closed: true }] } });

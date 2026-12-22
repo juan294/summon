@@ -237,6 +237,8 @@ interface RelaunchResult {
   notices: string[];
   /** Earlier restarts that never ran, whose files are gone. */
   removed: string[];
+  /** Rex stopped answering, or lost the session, before every pane was restarted: reported once the launch is recorded. */
+  failure?: string;
 }
 
 /** The `block call write` of one typed line (R4). The data comes on stdin, never in argv. */
@@ -355,6 +357,7 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
   restarted.add(root.pane.name);
   // Their setup files stay until the end: an adoption after an interrupt names a pane by them.
   const unsent: string[] = [];
+  const unwritten: Array<{ block: RexBlockIdentity; reason: string }> = [];
   let unanswered = false;
   for (const { pane, restored } of others) {
     // The receipt wait and earlier writes can outlast the first process check. The setup syntax must still match.
@@ -369,27 +372,32 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
     if (!written.ok) {
       unsent.push(pane.name);
       unanswered = true;
-      notices.push(`could not restart pane ${pane.name} (${written.reason}); it stays at its shell prompt`);
+      unwritten.push({ block: restored.block, reason: written.reason });
       continue;
     }
     restarted.add(pane.name);
   }
-  // A Rex that no longer answers, or that lost the session, is no restart (D2 of the v2.3.11 charter on 826130b).
-  const viewed = unanswered ? viewSession(cli, identity.sessionId) : undefined;
-  if (viewed && !viewed.ok) {
-    throw new SummonError(`could not finish the restart of [${project}] in its restored Rex session: ${viewed.reason}. Not restarted: ${unsent.join(", ")}. Run summon ${project} again when Rex answers.`);
-  }
   for (const name of unsent) removePaneSetup(project, launchId, name);
-  const present = viewed && viewBlockIds(viewed.view);
-  const gone = left.filter((pane) => pane.program === undefined && present !== undefined && !present.has(pane.block.blockId));
-  if (gone.length > 0) notices.push(`closed during the restart: ${gone.map((pane) => pane.block.name).join(", ")}; summon ${project} --new-window starts the full layout`);
-  const stay = left.filter((pane) => !gone.includes(pane));
+  // A Rex that no longer answers, or that lost the session, is no restart (D2 of the v2.3.11 charter on 826130b). It is
+  // returned, not thrown: only a published record keeps the panes that did not restart for the next run (E1 on c5f5a0e).
+  const viewed = unanswered ? viewSession(cli, identity.sessionId) : undefined;
+  const failure = viewed && !viewed.ok
+    ? `could not finish the restart of [${project}] in its restored Rex session: ${viewed.reason}. Not restarted: ${unsent.filter((name) => !leftRunning(name)).join(", ")}. Run summon ${project} again; if the workspace still runs, summon ${project} --new-window starts the full layout`
+    : undefined;
+  const present = viewed?.ok ? viewBlockIds(viewed.view) : undefined;
+  const isClosed = (block: RexBlockIdentity): boolean => present !== undefined && !present.has(block.blockId);
+  const silent = left.filter((pane) => pane.program === undefined);
+  const closed = [...silent.map((pane) => pane.block), ...unwritten.map(({ block }) => block)].filter(isClosed);
+  if (closed.length > 0) notices.push(`closed during the restart: ${closed.map((block) => block.name).join(", ")}; summon ${project} --new-window starts the full layout`);
+  // The failure names the panes that did not answer.
+  if (!failure) for (const { block, reason } of unwritten) if (!isClosed(block)) notices.push(`could not restart pane ${block.name} (${reason}); it stays at its shell prompt`);
+  const stay = left.filter((pane) => pane.program !== undefined || (!failure && !isClosed(pane.block)));
   if (stay.length > 0) {
     const descriptions = stay.map((pane) => pane.program ? `${pane.block.name} runs ${pane.program}` : `${pane.block.name} (its program could not be read)`);
     notices.push(`left as is: ${descriptions.join(", ")}`);
   }
   notices.push(...notes);
-  return { identity: { ...identity, blocks: identity.blocks.filter((block) => recorded.includes(block.name)) }, panes: recorded, notRestarted: panes.filter((name) => !restarted.has(name) && !leftRunning(name)), notices, removed };
+  return { identity: { ...identity, blocks: identity.blocks.filter((block) => recorded.includes(block.name)) }, panes: recorded, notRestarted: panes.filter((name) => !restarted.has(name) && !leftRunning(name)), notices, removed, ...(failure ? { failure } : {}) };
 }
 
 /** The newest live restart of the same session, if adoption has yet to publish it. */

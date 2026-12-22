@@ -287,6 +287,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
    * it as a switch does. The launcher publishes the record with the new launch id; `exclusiveLaunch` then ends the
    * previous launch's files.
    */
+  let restartFailure: string | undefined;
   async function relaunchRex(target: RelaunchTarget, layout: PlannedLayout, ctx: BackendLaunchContext, panes: string[]): Promise<BackendLaunchResult> {
     const project = ctx.projectName;
     const cli = serverCli(target.record.rex.server);
@@ -296,10 +297,11 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     const result = await relaunchRestored(cli, target, requestInput(layout, ctx, ctx.resolveStarship()), panes, deps.receiptWait, () => sayShellWait(project, progress)).finally(() => progress.clear());
     for (const id of result.removed) note(removedRestartNotice(id), { routine: true });
     for (const line of result.notices) note(line);
-    const shown = showWorkspace(cli, { ...target.record, rex: result.identity }, [], deps.callerSession);
-    if (!shown.shown) note(`Restarted in Rex but could not show it (${shown.reason}); pick [${project}] in Rex or run summon open ${project}`);
+    restartFailure = result.failure;
+    const shown = result.failure ? undefined : showWorkspace(cli, { ...target.record, rex: result.identity }, [], deps.callerSession);
+    if (shown && !shown.shown) note(`Restarted in Rex but could not show it (${shown.reason}); pick [${project}] in Rex or run summon open ${project}`);
     // A workspace without one of its panes is not wholly restarted: the last line says so too (charter rex-restored-relaunch of v2.3.2).
-    out(result.notRestarted.length === 0
+    if (!result.failure) out(result.notRestarted.length === 0
       ? `${sym.ok} Workspace [${project}] restarted in its restored Rex session.`
       : `${sym.warn} Workspace [${project}] restarted in its restored Rex session, without ${result.notRestarted.join(", ")}.`);
     const previous = target.record;
@@ -475,6 +477,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
           for (const id of cleanup.removed) note(removedRestartNotice(id), { routine: true });
           if (cleanup.failure) note(cleanup.failure);
         }
+        if (restartFailure) throw new SummonError(restartFailure);
         return { kind: "proceed" };
       });
     },
