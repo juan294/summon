@@ -34,7 +34,7 @@ const launches = () => join(statusDir(), `${PROJECT}.launches`);
 function env(): NodeJS.ProcessEnv {
   const result: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) if (!/^(REX_|SUMMON_|ZDOTDIR$)/.test(key)) result[key] = value;
-  return { ...result, HOME: root, SHELL: "/bin/zsh", TERM_PROGRAM: "rex", REX_SERVER: endpoint(), NO_COLOR: "1", PATH: `${dirname(rex!)}:${process.env["PATH"] ?? ""}` };
+  return { ...result, HOME: root, ZDOTDIR: root, SHELL: "/bin/zsh", TERM_PROGRAM: "rex", REX_SERVER: endpoint(), NO_COLOR: "1", PATH: `${dirname(rex!)}:${process.env["PATH"] ?? ""}` };
 }
 
 function rexCall(args: string[], input?: string): { status: number | null; stdout: string; stderr: string } {
@@ -112,8 +112,10 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
     root = realpathSync(mkdtempSync(join(tmpdir(), "summon-rex-restore-")));
     for (const dir of ["cfg", "state", "project", join(".config", "summon", "layouts")]) mkdirSync(join(root, dir), { recursive: true });
     writeFileSync(join(root, "cfg", "init.lua"), "");
-    // The pane shells read this home's empty zsh files, not the owner's.
-    for (const file of [".zshrc", ".zprofile", ".zshenv"]) writeFileSync(join(root, file), "");
+    // Rex restores a pane with the owner's home, so ZDOTDIR brings its shell to these files and keeps the lines typed
+    // here out of the owner's history. Restored shells start slowly, with a helper in the foreground, as real ones do.
+    for (const file of [".zprofile", ".zshenv"]) writeFileSync(join(root, file), "");
+    writeFileSync(join(root, ".zshrc"), `[ -e '${join(root, "slow")}' ] && /bin/sleep 3\n`);
     // Each pane prints its name and launch id, then waits: a rerun prints the new id.
     const ran = join(root, "ran.sh");
     writeFileSync(ran, '#!/bin/sh\necho "summon-ran-$1-$SUMMON_LAUNCH_ID"\nexec sleep 600\n');
@@ -135,9 +137,9 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
     // The restart: the trap removes the markers, the receipts stay; the session comes back with fresh shells.
     await stopServer();
     await waitFor(() => !existsSync(join(launches(), `${before.launchId}.active`)), 15_000, "the trap to remove the markers");
+    writeFileSync(join(root, "slow"), "");
     server = startServer();
     await waitFor(serverReady, 20_000, "the restarted server");
-    for (const block of before.rex.blocks) await waitFor(() => foreground(sessionId, block.blockId) === "zsh", 20_000, `pane ${block.name} to be a shell again`);
     const restored = summon("status", "--once");
     expect(rowOf(restored.stdout), restored.stdout + restored.stderr).toContain("restored");
   }, 180_000);
@@ -152,8 +154,13 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
     server = undefined;
   }, 50_000);
 
-  it("reruns both pane commands in the same session and clears a half-typed line", async () => {
+  const shellsReady = async () => {
+    for (const block of before.rex.blocks) await waitFor(() => foreground(before.rex.sessionId, block.blockId) === "zsh", 20_000, `pane ${block.name} to be a shell again`);
+  };
+
+  it("reruns both pane commands in the same session while the shells still start, and clears a half-typed line", async () => {
     const { sessionId } = before.rex;
+    await waitFor(() => foreground(sessionId, before.rex.rootBlockId) === "sleep", 5000, "the root shell to run its startup file");
     // A half-typed line in the root pane: the relaunch's Ctrl+U must clear it.
     writeTo(sessionId, before.rex.rootBlockId, "half typed");
 
@@ -179,6 +186,7 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
   it("times out at a continuation prompt without typing into side, then recovers after Ctrl+C", async () => {
     const { sessionId, rootBlockId } = before.rex;
     const side = before.rex.blocks.find((block) => block.name === "side")!;
+    await shellsReady();
     writeTo(sessionId, rootBlockId, 'echo "unterminated\r');
     await waitFor(() => paneContains(sessionId, rootBlockId, "unterminated"), 5000, "root to read the unclosed quote");
 
@@ -206,6 +214,7 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
 
   it("refuses a root shell running a bash script and leaves that script waiting", async () => {
     const { sessionId, rootBlockId } = before.rex;
+    await shellsReady();
     const script = join(root, "waiting.sh");
     // A shell builtin keeps bash in the foreground until the test interrupts it.
     writeFileSync(script, "read -r line\n");
@@ -224,6 +233,7 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
   it("previews and restarts only the smaller layout, naming the restored pane it leaves", async () => {
     const { sessionId, rootBlockId } = before.rex;
     const side = before.rex.blocks.find((block) => block.name === "side")!;
+    await shellsReady();
     writeFileSync(join(root, ".config", "summon", "layouts", "solo"), `tree=editor\npane.editor=${join(root, "ran.sh")} editor\n`);
     const args = [PROJECT, "--layout", "solo"];
     const preview = summon(...args, "--dry-run");

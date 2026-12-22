@@ -15,7 +15,7 @@ vi.mock("../../paths.js", () => ({
 
 const { buildSessionCreateRequest, paneSetupScript, paneStartupLines, startupPanes } = await import("./layout.js");
 const { claimSetupLine, launchArtifactPaths, paneSetupInput, readLaunchManifest, removePaneSetup, writeLaunchManifest, writePaneSetup } = await import("../../launch-identity.js");
-const { endPreviousLaunch, planRelaunch, relaunchRestored, relaunchPreview } = await import("./relaunch.js");
+const { endPreviousLaunch, justStarted, planRelaunch, relaunchRestored, relaunchPreview } = await import("./relaunch.js");
 const { withOwnedRecord } = await import("../../status-record.js");
 const { planLayout, getPreset } = await import("../../layout.js");
 const { parseTreeDSL, resolveTreeCommands, buildTreePlan } = await import("../../tree.js");
@@ -311,6 +311,46 @@ describe("D6 relaunch: the panes it types into and records", () => {
       expect(cli.written).toEqual([block(1)]);
       expect(result.notices).toEqual(["left as is: side runs bash"]);
     }
+  });
+
+  it("waits for a shell that Rex restored a moment ago: its startup files run helpers in the foreground (live gate of v2.3.11)", () => {
+    const zsh = { foreground: { pid: 5, name: "zsh" }, child: { pid: 3 } };
+    const grep = { foreground: { pid: 8, name: "grep" }, child: { pid: 3 } };
+    const plan = (steps: object[], isNew: boolean) => {
+      const processes: Record<string, Answer> = { [block(1)]: { ok: true, json: steps[0] } };
+      let now = 0;
+      const wait = { now: () => now, isNew: () => isNew, block: (ms: number) => { now += ms; processes[block(1)] = { ok: true, json: steps.length > 1 ? steps.splice(0, 1) && steps[0] : steps[0] }; } };
+      return { decision: planRelaunch(fakeCli(processes), target(["editor"]).record, ALL, undefined, wait), waited: () => now };
+    };
+    expect(plan([grep, { child: { pid: 3 } }, zsh], true)).toMatchObject({ decision: { ok: true } });
+    // Rex names nothing yet: two seconds at most.
+    expect(plan([{}, zsh], false)).toMatchObject({ decision: { ok: true } });
+    const unnamed = plan([{}], false);
+    expect([unnamed.decision.ok, unnamed.waited()]).toEqual([false, 2100]);
+    // A program in an older shell is one that somebody runs: no wait.
+    const old = plan([grep, zsh], false);
+    expect([old.decision, old.waited()]).toEqual([{ ok: false, reason: expect.stringContaining("its root pane runs grep") }, 0]);
+    const endless = plan([grep], true);
+    expect([endless.decision.ok, endless.waited()]).toEqual([false, 10_050]);
+  });
+
+  it("types into panes whose shells come back from a startup helper between the decision and the line", async () => {
+    const processes: Record<string, Answer> = {};
+    const cli = fakeCli(processes);
+    const decision = planRelaunch(cli, target(["editor", "side"]).record, ALL, undefined);
+    if (!decision.ok) throw new Error(decision.reason);
+    // Without a child to ask about, only the missing name is waited for.
+    processes[block(1)] = processes[block(2)] = { ok: true, json: {} };
+    let now = 0;
+    const sleep = async (ms: number) => { now += ms; if (now > 400) for (const id of [block(1), block(2)]) delete processes[id]; };
+    await relaunchRestored(cli, decision.target, treeInput("editor | side"), ["editor", "side"], { clock: { now: () => now, sleep }, intervalMs: 100, timeoutMs: 8000 }).catch(() => undefined);
+    expect(cli.written).toContain(block(1));
+  });
+
+  it("justStarted reads the age of a process from ps", () => {
+    expect(justStarted(process.pid, () => "   00:09\n")).toBe(true);
+    for (const age of ["00:10", "01:00", "01:00:01", "02-01:00:01", ""]) expect(justStarted(process.pid, () => age)).toBe(false);
+    expect(justStarted(process.pid, () => { throw new Error("no such process"); })).toBe(false);
   });
 
   it.each([

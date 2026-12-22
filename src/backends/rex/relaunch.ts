@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { SummonError } from "../../errors.js";
 import { existsSync, unlinkSync } from "node:fs";
 import { resolve } from "node:path";
@@ -9,7 +10,7 @@ import type { PendingPredecessor, RexWorkspaceStatus } from "../../status-record
 import { escapeControlChars, isDisplaySafe } from "../../ui/sanitize.js";
 import { getErrorMessage } from "../../utils.js";
 import { pollUntil, realClock } from "./app.js";
-import type { PollOptions } from "./app.js";
+import type { PollOptions, WaitClock } from "./app.js";
 import type { RexCli } from "./cli.js";
 import { buildSessionCreateRequest, paneSetupScript, startupPanes } from "./layout.js";
 import type { SessionCreateInput, StartupPane } from "./layout.js";
@@ -53,11 +54,63 @@ function processPid(info: unknown): number | undefined {
   return typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
 }
 
+/** How long a new shell can take for its startup files, and how long Rex can take to name a program in a new pane. */
+const SHELL_START_MS = 10_000;
+const UNNAMED_WAIT_MS = 2000;
+
+/** The process started less than `SHELL_START_MS` ago. `ps` gives `MM:SS` for the first hour; no answer is no. */
+export function justStarted(pid: number, ask: (args: string[]) => string = (args) => execFileSync("/bin/ps", args, { encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "ignore"] })): boolean {
+  try {
+    const age = /^\s*(\d+):(\d+)\s*$/.exec(ask(["-o", "etime=", "-p", String(pid)]));
+    return age !== null && (Number(age[1]) * 60 + Number(age[2])) * 1000 < SHELL_START_MS;
+  } catch { return false; }
+}
+
+/**
+ * A pane that Rex restored a moment ago still runs the startup files of its shell, and the helpers they start (`grep`,
+ * `brew`) are then its foreground program (the live gate of v2.3.11). So a pane that is not at its shell is read again
+ * while its shell is that new. It yields the pause (ms) before each next look.
+ */
+function* paneReads(cli: RexCli, sessionId: string, block: RexBlockIdentity, now: () => number, isNew: (pid: number) => boolean): Generator<number, RestoredPane, void> {
+  const startedAt = now();
+  for (;;) {
+    const result = blockCall(cli, sessionId, block.blockId, "process");
+    if (!result.ok) return { block, unreadable: result.reason, shell: false, fish: false };
+    const processInfo = answer(result);
+    const pane = readPane(block, processInfo);
+    const child = processPid(processInfo?.["child"]);
+    const starting = child === undefined ? pane.program === undefined : isNew(child);
+    if (pane.shell || !starting || now() - startedAt >= (child === undefined ? UNNAMED_WAIT_MS : SHELL_START_MS)) return pane;
+    yield 150;
+  }
+}
+
+const pause = new Int32Array(new SharedArrayBuffer(4));
+/** The time a pane read takes (tests inject a fake). */
+export interface PaneWait { now: () => number; block: (ms: number) => void; isNew: (pid: number) => boolean }
+const realPaneWait: PaneWait = { now: () => Date.now(), block: (ms) => { Atomics.wait(pause, 0, 0, ms); }, isNew: justStarted };
+
 /** `block call process` for one recorded pane: its foreground program and whether it is a shell. */
-function restoredPane(cli: RexCli, sessionId: string, block: RexBlockIdentity): RestoredPane {
-  const result = blockCall(cli, sessionId, block.blockId, "process");
-  if (!result.ok) return { block, unreadable: result.reason, shell: false, fish: false };
-  const processInfo = answer(result);
+function restoredPane(cli: RexCli, sessionId: string, block: RexBlockIdentity, wait: PaneWait): RestoredPane {
+  const reads = paneReads(cli, sessionId, block, wait.now, wait.isNew);
+  for (;;) {
+    const step = reads.next();
+    if (step.done) return step.value;
+    wait.block(step.value);
+  }
+}
+
+/** The same read during the restart, where an interrupt can arrive. */
+async function restoredPaneNow(cli: RexCli, sessionId: string, block: RexBlockIdentity, clock: WaitClock): Promise<RestoredPane> {
+  const reads = paneReads(cli, sessionId, block, clock.now, justStarted);
+  for (;;) {
+    const step = reads.next();
+    if (step.done) return step.value;
+    await clock.sleep(step.value);
+  }
+}
+
+function readPane(block: RexBlockIdentity, processInfo: ReturnType<typeof answer>): RestoredPane {
   const foreground = asRecord(processInfo?.["foreground"]);
   const name = foreground?.["name"];
   if (typeof name !== "string" || name === "" || !isDisplaySafe(name)) return { block, unreadable: "Rex named no foreground program", shell: false, fish: false };
@@ -92,18 +145,18 @@ function rootRefusal(project: string, root: RestoredPane): string {
  * needs a named root pane; a record without one is never relaunched. `liveBlocks` are the recorded panes the session
  * still has: a pane that was closed is not asked for its program.
  */
-export function planRelaunch(cli: RexCli, record: RexWorkspaceStatus, liveBlocks: readonly string[], callerBlock = process.env["REX_BLOCK"]): { ok: true; target: RelaunchTarget } | { ok: false; reason: string } {
+export function planRelaunch(cli: RexCli, record: RexWorkspaceStatus, liveBlocks: readonly string[], callerBlock = process.env["REX_BLOCK"], wait: PaneWait = realPaneWait): { ok: true; target: RelaunchTarget } | { ok: false; reason: string } {
   const project = record.project;
   const identity = record.rex;
   const root = rootOf(identity);
   if (!root) return { ok: false, reason: `Workspace [${project}] was restored by Rex, but its root pane is not recorded. Run summon ${project} --new-window.` };
   const caller = identity.blocks.find((block) => block.blockId === callerBlock);
   if (caller) return { ok: false, reason: `Workspace [${project}] was restored by Rex, and this summon runs in its pane ${caller.name}. Run summon ${project} from a Rex tab outside the workspace, or run summon ${project} --new-window.` };
-  const rootPane = restoredPane(cli, identity.sessionId, root);
+  const rootPane = restoredPane(cli, identity.sessionId, root, wait);
   if (!rootPane.shell) return { ok: false, reason: rootRefusal(project, rootPane) };
   const panes = identity.blocks.map((block) => {
     if (block === root) return rootPane;
-    return liveBlocks.includes(block.name) ? restoredPane(cli, identity.sessionId, block) : { block, closed: true as const, shell: false, fish: false };
+    return liveBlocks.includes(block.name) ? restoredPane(cli, identity.sessionId, block, wait) : { block, closed: true as const, shell: false, fish: false };
   });
   return { ok: true, target: { record, panes } };
 }
@@ -267,7 +320,7 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
   }
   const [root, ...others] = typed;
   // The decision read the root pane first, then every other pane: a program may have started in it since (v2.3.3 S3).
-  const rootNow = restoredPane(cli, identity.sessionId, root.restored.block);
+  const rootNow = await restoredPaneNow(cli, identity.sessionId, root.restored.block, receiptWait.clock);
   if (!rootNow.shell || rootNow.fish !== root.restored.fish) {
     const leftover = removeFailedRelaunch(manifest);
     throw new SummonError(`${rootRefusal(project, rootNow)}${leftover ? ` Also, ${leftover}.` : ""}`);
@@ -293,7 +346,7 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
   const unsent: string[] = [];
   for (const { pane, restored } of others) {
     // The receipt wait and earlier writes can outlast the first process check. The setup syntax must still match.
-    const current = restoredPane(cli, identity.sessionId, restored.block);
+    const current = await restoredPaneNow(cli, identity.sessionId, restored.block, receiptWait.clock);
     if (!current.shell || current.fish !== restored.fish) {
       unsent.push(pane.name);
       left.push(current);
