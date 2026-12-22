@@ -284,7 +284,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
       call(op: string, argv: string[]) {
         if (op === "session-view") {
           const numbers = present();
-          if (!numbers) return { ok: false, op, kind: "failed", outcome: "none", reason: "server stopped", raw: { code: 1, signal: null, timedOut: false, enoent: false, stdout: "", stderr: "" } };
+          if (!numbers) return { ok: false, op, kind: "unreachable", outcome: "none", reason: "server stopped", raw: { code: 1, signal: null, timedOut: false, enoent: false, stdout: "", stderr: "" } };
           const json = { session_id: SESSION, label: "chapa", revision: 1, windows: [{ window_id: "window:0000aaaa-0000-0000-0000-000000000099", label: "[chapa]", layers: [{ layer_id: "layer:1", kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks: numbers.map((n) => ({ block_id: block(n), host_id: "host-1" })) }] }] };
           return { ok: true, op, stdout: JSON.stringify(json), json };
         }
@@ -393,6 +393,19 @@ describe("D6 relaunch: the panes it types into and records", () => {
       failure: "could not finish the restart of [chapa] in its restored Rex session: server stopped. Not restarted: side. Run summon chapa again; if the workspace still runs, summon chapa --new-window starts the full layout",
       notices: [], panes: ["editor", "side"], identity: { blocks: [{ name: "editor" }, { name: "side" }] },
     });
+    // The v2.3.11 charter on d3bc8df: F1 (gone after the last line), F2 (gone before the root pane ran its line).
+    const all = () => target(["editor", "side"]);
+    const gone = await relaunchRestored(fakeCli({}, {}, false, () => undefined), all(), layout, ["editor", "side"]);
+    expect(gone).toMatchObject({ notRestarted: [], failure: "could not finish the restart of [chapa] in its restored Rex session: server stopped. Run summon chapa again; if the workspace still runs, summon chapa --new-window starts the full layout" });
+    rmSync(launchArtifactPaths("chapa", ID).pane("editor").file);
+    await expect(relaunchRestored(fakeCli({}, {}, true, () => undefined), all(), layout, ["editor", "side"], { clock: { now: () => Date.now(), sleep: async () => {} }, intervalMs: 1, timeoutMs: 5 }))
+      .rejects.toThrow("server stopped. Its root pane did not run the restart line. Run summon chapa again.");
+    // F3: Rex ran the line of the side pane and answered too late.
+    const receipt = launchArtifactPaths("chapa", ID).pane("side").file;
+    const slow = fakeCli({}, { [block(2)]: { ok: false, reason: "rex did not answer in time", outcome: "unknown" } });
+    writeFileSync(receipt, `${SESSION}\n${block(2)}\n`);
+    expect(await relaunchRestored(slow, all(), layout, ["editor", "side"])).toMatchObject({ notRestarted: [], notices: [] });
+    rmSync(receipt);
     // E2 on c5f5a0e: closed between its read and its line.
     const late = fakeCli({}, { [block(2)]: silent }, false, () => [1]);
     expect(await relaunchRestored(late, target(["editor", "side"]), layout, ["editor", "side"])).toMatchObject({ notices: ["closed during the restart: side; summon chapa --new-window starts the full layout"], notRestarted: ["side"] });

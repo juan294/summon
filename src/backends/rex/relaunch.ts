@@ -15,8 +15,9 @@ import type { RexCli } from "./cli.js";
 import { buildSessionCreateRequest, paneSetupScript, startupPanes } from "./layout.js";
 import type { SessionCreateInput, StartupPane } from "./layout.js";
 import { answer, blockCall, viewBlockIds, viewSession } from "./status.js";
+import { ranOutOfTime } from "./errors.js";
 import { asRecord } from "./types.js";
-import type { RexBlockIdentity, RexIdentity } from "./types.js";
+import type { RexBlockIdentity, RexFailure, RexIdentity } from "./types.js";
 
 /**
  * D6 relaunch (owner decision 2026-12-10, plan R3-R7): after a Rex server restart, Rex restores a workspace session with
@@ -138,6 +139,11 @@ function markClosed(cli: RexCli, sessionId: string, pane: RestoredPane): Restore
   if (pane.shell || pane.program !== undefined) return pane;
   const viewed = viewSession(cli, sessionId);
   return viewed.ok && !viewBlockIds(viewed.view).has(pane.block.blockId) ? { block: pane.block, closed: true, shell: false, fish: false } : pane;
+}
+
+/** Rex, or the session, is no longer there. A slow answer says neither. */
+function isGone(failure: RexFailure): boolean {
+  return failure.kind === "not-found" || (failure.kind === "unreachable" && !ranOutOfTime(failure));
 }
 
 /** Why a root pane that is not at a shell prompt refuses the relaunch, and the ways on. */
@@ -352,45 +358,49 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
   const receipt = launchArtifactPaths(project, launchId).pane(root.pane.name).file;
   const ran = await pollUntil(() => existsSync(receipt) ? true : undefined, receiptWait);
   if (!ran) {
+    // F2 of the v2.3.11 charter on d3bc8df: Rex can have stopped meanwhile, and then no prompt is to blame.
+    const viewed = viewSession(cli, identity.sessionId);
+    if (!viewed.ok) throw new SummonError(`could not finish the restart of [${project}] in its restored Rex session: ${viewed.reason}. Its root pane did not run the restart line. Run summon ${project} again.`);
     throw new SummonError(`the root pane of [${project}] did not run the restart line within ${receiptWait.timeoutMs / 1000} s; it may be at a continuation prompt (for example after an unclosed quote). Press Ctrl+C in that pane, then run summon ${project} again.`);
   }
   restarted.add(root.pane.name);
   // Their setup files stay until the end: an adoption after an interrupt names a pane by them.
   const unsent: string[] = [];
   const unwritten: Array<{ block: RexBlockIdentity; reason: string }> = [];
-  let unanswered = false;
   for (const { pane, restored } of others) {
     // The receipt wait and earlier writes can outlast the first process check. The setup syntax must still match.
     const current = await restoredPaneNow(cli, identity.sessionId, restored.block, receiptWait.clock, onShellWait);
     if (!current.shell || current.fish !== restored.fish) {
       unsent.push(pane.name);
       left.push(current);
-      unanswered ||= current.program === undefined;
       continue;
     }
     const written = typeInto(cli, identity.sessionId, restored.block.blockId, paneSetupInput(project, launchId, pane.name, restored.fish));
     if (!written.ok) {
       unsent.push(pane.name);
-      unanswered = true;
       unwritten.push({ block: restored.block, reason: written.reason });
       continue;
     }
     restarted.add(pane.name);
   }
   for (const name of unsent) removePaneSetup(project, launchId, name);
+  // Rex can run a line and answer too late: the pane's receipt says that it ran (F3 of the v2.3.11 charter on d3bc8df).
+  for (const { block } of unwritten) if (existsSync(launchArtifactPaths(project, launchId).pane(block.name).file)) restarted.add(block.name);
   // A Rex that no longer answers, or that lost the session, is no restart (D2 of the v2.3.11 charter on 826130b). It is
   // returned, not thrown: only a published record keeps the panes that did not restart for the next run (E1 on c5f5a0e).
-  const viewed = unanswered ? viewSession(cli, identity.sessionId) : undefined;
-  const failure = viewed && !viewed.ok
-    ? `could not finish the restart of [${project}] in its restored Rex session: ${viewed.reason}. Not restarted: ${unsent.filter((name) => !leftRunning(name)).join(", ")}. Run summon ${project} again; if the workspace still runs, summon ${project} --new-window starts the full layout`
+  // With every line sent, only a Rex or a session that is gone counts, not a slow answer (F1 on d3bc8df).
+  const viewed = viewSession(cli, identity.sessionId);
+  const missed = unsent.filter((name) => !leftRunning(name) && !restarted.has(name));
+  const failure = !viewed.ok && (missed.length > 0 || isGone(viewed))
+    ? `could not finish the restart of [${project}] in its restored Rex session: ${viewed.reason}.${missed.length > 0 ? ` Not restarted: ${missed.join(", ")}.` : ""} Run summon ${project} again; if the workspace still runs, summon ${project} --new-window starts the full layout`
     : undefined;
-  const present = viewed?.ok ? viewBlockIds(viewed.view) : undefined;
+  const present = viewed.ok ? viewBlockIds(viewed.view) : undefined;
   const isClosed = (block: RexBlockIdentity): boolean => present !== undefined && !present.has(block.blockId);
   const silent = left.filter((pane) => pane.program === undefined);
-  const closed = [...silent.map((pane) => pane.block), ...unwritten.map(({ block }) => block)].filter(isClosed);
+  const closed = [...silent.map((pane) => pane.block), ...unwritten.map(({ block }) => block)].filter((block) => isClosed(block) && !restarted.has(block.name));
   if (closed.length > 0) notices.push(`closed during the restart: ${closed.map((block) => block.name).join(", ")}; summon ${project} --new-window starts the full layout`);
   // The failure names the panes that did not answer.
-  if (!failure) for (const { block, reason } of unwritten) if (!isClosed(block)) notices.push(`could not restart pane ${block.name} (${reason}); it stays at its shell prompt`);
+  if (!failure) for (const { block, reason } of unwritten) if (!isClosed(block) && !restarted.has(block.name)) notices.push(`could not restart pane ${block.name} (${reason}); it stays at its shell prompt`);
   const stay = left.filter((pane) => pane.program !== undefined || (!failure && !isClosed(pane.block)));
   if (stay.length > 0) {
     const descriptions = stay.map((pane) => pane.program ? `${pane.block.name} runs ${pane.program}` : `${pane.block.name} (its program could not be read)`);
