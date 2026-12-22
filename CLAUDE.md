@@ -63,7 +63,7 @@ src/
   shell-escape.ts       AppleScript/shell escape primitives (escapeAppleScript, shellQuote, shellDoubleQuote)
   command-spec.ts       Command string analysis (analyzeCommand, commandHasShellMeta, commandExecutable)
   background-command.ts The Rex background-pane command table: isBackgroundCommand (dev servers, watchers, log followers; pure)
-  errors.ts             Named error classes (TabOpenError — recoverable new-tab failure for session --all)
+  errors.ts             Named error classes (TabOpenError — recoverable new-tab failure for session --all; SummonError — complete refusal, no debug hint)
   edit-distance.ts      editDistance: optimal string alignment distance shared by the layout builder and the "Did you mean" hint (pure)
   trust.ts              .summon file trust management — SHA-256 allowlist (assertTrusted, trustProject, isTrusted); readSummonFile, the one bounded .summon read
   utils.ts              Shared utilities (SAFE_COMMAND_RE, CONTROL_CHARS_RE, GHOSTTY_PATHS, resolveCommand, promptUser, getErrorMessage, isDebug, debugLog, gitSafeEnv, confirm, supportsColor, isInteractiveTerminal, readRegularFile: the non-blocking read of a state or config file)

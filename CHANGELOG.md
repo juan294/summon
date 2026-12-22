@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+This release fixes everything that the audits of 2.3.0 to 2.3.10 noted and left open, including observations that were not listed as known issues.
+
+### Fixed
+
+- One answer from the Rex server without a live session no longer ends its launch. In 2.3.10 and older, when the combined read failed and the first session list came back empty, `summon status` showed that workspace as stopped, wrote the end into its record and removed its launch files; `summon clean <project>` did the same. One list that lacks a session is never enough now: a second answer from Rex must confirm that it is gone.
+- A Rex session that closes while Summon reads it shows as stopped, not as unknown with a raw Rex error.
+- Ctrl+C right after a Rex launch starts, then the same command again, no longer opens a second session: the second launch says that it waits, at most five seconds, until the first one can be adopted.
+- A launch that ended before it had a Rex session no longer leaves a note in every status read until its files are removed by hand. Summon removes them after five minutes, when Rex lists sessions and none of them can belong to that launch (by its name or by the time it was created). While Rex has no session at all, the note stays.
+- `summon <project>` removes the launch lock of a killed launcher also when it only switches to the workspace, so `summon doctor` no longer reports it.
+- A launch that waits for another launch of the project says so in a terminal with `NO_COLOR` or `SUMMON_NO_SPINNER`.
+- When a restored workspace restarts without some of its panes (the restart line could not be sent, or the session lacks them), the last line names them. A restart that Rex refuses no longer ends with the hint about `SUMMON_DEBUG`.
+- `summon clean --orphans` prints the `rm` command for a restart whose pane files belong to another session. Before, it sent you to `summon status`, which sent you back.
+- A running Rex workspace no longer shows as restored when one of its marker files is a named pipe or a directory.
+- `summon title --set` on Rex refuses a title of more than 128 characters, the limit of Rex, with a clear message. Ghostty still takes 256.
+- The refusal for a project name that differs only in letter case names the project that owns the workspace.
+- The trust database counts only SHA-256 values as trusted projects. Its warning escapes control characters, says what to do and that trusting a project replaces a damaged database, and also appears for a symbolic link to a missing file.
+- A file in the place of a lock is named by the command that needs the lock and by `summon doctor`, which reported no stale locks. An expired lock that macOS refuses to rename fails at once with the real error instead of a wait of up to five and a half minutes. A symbolic link in the place of a lock's token is not followed.
+- A directory in the place of a config, trust or status file, and a file in the place of the status directory, give a message that says what to move. `summon status` shows a workspace whose status file is a directory as unknown, not as stopped, and a launch refuses before it creates a workspace whose status it cannot save.
+- Temporary files that a killed command left beside a config, trust or status file are removed by the next write of that file.
+- `summon layout list` names a layout that it cannot read and lists the others.
+- `summon status --once` prints project names of more than 16 characters in full when the terminal is wide enough.
+- `summon doctor` no longer says that no workspace holds a claimed port when some live ports could not be read.
+
+### Changed
+
+- `summon ports` and `summon briefing` use the combined read of `summon status` for several Rex workspaces: 0.29 s instead of 0.45 s, and 0.12 s instead of 0.31 s, with 4 workspaces. When the Rex server does not answer, each takes about one second longer, as `summon status` does.
+
 ## [2.3.10] - 2026-12-21
 
 This patch fixes the known issue that 2.3.9 listed.

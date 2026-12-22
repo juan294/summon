@@ -450,7 +450,8 @@ With `--orphans`, Summon reviews every earlier launch of the project (every laun
 - An empty session is closed and its files are removed.
 - A session that still has blocks is left alone, and Summon prints the exact `rex kill` command.
 - A launch that another Summon command removed while the review ran is printed as `another command removed it during the review; nothing left to do.`
-- A launch that never confirmed its session, or that left an unreadable pane file, is left in place as evidence, and Summon prints the exact `rm` command. Summon never deletes these files itself. While a live Summon process holds the project's launch lock, such a launch may be the one it is starting: Summon prints it as in progress (`a launch of [<project>] is in progress; left in place.`) with no `rm` command. `summon status --once` names it the same way.
+- A launch that ended before it had a Rex session, for example after Ctrl+C at the start, has its files removed once it is older than five minutes and Rex lists sessions of which none can belong to it, by name or by creation time.
+- Any other launch that never confirmed its session, or that left an unreadable pane file, is left in place as evidence, and Summon prints the exact `rm` command. Summon never deletes these files itself. While a live Summon process holds the project's launch lock, such a launch may be the one it is starting: Summon prints it as in progress (`a launch of [<project>] is in progress; left in place.`) with no `rm` command. `summon status --once` names it the same way.
 
 On a case-insensitive disk, a project whose name differs only in letter case keeps its earlier launches in the same directory. `--orphans` leaves those alone and prints `<n> earlier launch belongs to [<other>] (<directory>), whose name differs from [<project>] only in letter case. Run summon clean <other> --orphans to review it.` When the workspace record belongs to the other project, `--orphans` still reviews the earlier launches of the name you type, adopts none of them and prints `Workspace [<other>] belongs to <directory>. Register <your directory> under a different name with 'summon add <name> <path>'. Summon reviews the earlier launches of [<project>] and adopts none.` It exits 2 with the first two sentences when the name you type has no earlier launch of its own.
 
@@ -1161,7 +1162,7 @@ summon trust .                    # trust the .summon file in current directory
 summon trust ~/code/myapp         # trust a specific project
 ```
 
-Trust is stored in `~/.config/summon/trust.json` and revoked automatically if the `.summon` file content changes. Re-run `summon trust <dir>` after any edit.
+Trust is stored in `~/.config/summon/trust.json` and revoked automatically if the `.summon` file content changes. When that file is damaged, or is a symbolic link to a missing file, Summon trusts no project and says so; `summon trust` then replaces it, which drops the trust of every other project. Re-run `summon trust <dir>` after any edit.
 
 A `.summon` must be a regular file of at most 1 MiB. A symlink to such a file is fine (for example from a dotfiles repository). Summon refuses a `.summon` that is a directory, a FIFO, a device or a socket, or that is larger than 1 MiB, without reading it, and `summon trust` refuses it too. `summon session` skips such a project like an untrusted one and lists it as `skipped (refused .summon)`.
 
