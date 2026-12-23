@@ -28,6 +28,35 @@ Plan: `docs/plans/2026-12-23-rex-resumed-root-restart.md`. Approved by the owner
 | 7, S4 | Second review: no test covered the real age check with the 3 s limit | Fixed: test with a real process, fails without the limit |
 | 8, S4 | Second review: `docs/rex.md` named the wrong message for another program in the root pane | Fixed |
 
+## Charter findings (run v2312a1 on candidate 1d95a7b, 2026-12-23) and repairs
+
+Report: `docs/release/charters/1d95a7b9a7f78c7584a075418312b2a8227db6f8-resumed-root.md`. Decision BLOCKED, no S1 or S2.
+
+| ID | Finding | Disposition |
+|---|---|---|
+| F1, S3 | Login shell `/bin/sh`: the line was typed into the program that Rex started again | Fixed: the shell that Rex runs only to start the program has `-c` among its options (`shellState`), so the pane counts as resumed. Unit cases with the measured process lists, live case |
+| F2, S3 | A startup file that waits for one key got the line as its answer | Fixed: a terminal without line mode that still echoes waits for a key. No line at any age, and the refusal names the question. Unit and live cases. Limit: a question that hides the key looks like a prompt (documented) |
+| F3, S4 | dash with slow startup files | Fixed with F1 (same signal). Live case |
+| F4, S4 | Startup of 9 to 10 s: wrong refusal, and a line typed at 9.4 s | Fixed: the 3 s for the resume record count from the end of the startup time, and `00:10` from `ps` still counts as new. Unit cases |
+| F5, S3 | An adopted, interrupted restart recorded only the panes that had started | Fixed: the adopted record keeps the block of each pane that the session still has. `pendingSetups` (new optional record field) names the setup files that a failed cleanup left. Unit cases |
+| F6, S4 | dash on 1.1.0-preview.3 refused with the name `login` | Fixed with F1 |
+| F7, S4 | Wrong or missing `on-stop` notice when the root changed during `on-start` | Fixed: for a restart the Rex backend prints the notice after its last decision (`announceOnStop`). Hermetic cases |
+| F8, S4 | A failed `program_resume_records` call gave "Close that program and retry" | Fixed: only "has no method" means no records. Another failure gives its reason and asks for a retry. Unit case |
+| F9, S4 | Rex stopped, or root pane closed, just before the root files are written: unclear message | Fixed: `rootGone`, shared with the typed root. Unit case |
+
+Mutation proof for these repairs: 13 wrong edits on private copies, each failed the test that names the behavior.
+
+### Independent review of the repairs (2026-12-23): no S1 to S3, F1 to F9 repaired
+
+| ID | Finding | Disposition |
+|---|---|---|
+| R1, S4 | For some milliseconds the login wrapper of any starting pane (`bash --noprofile --norc -c ... rex-login`) looked like a shell that starts a program again | Fixed: a process with `rex-login` does not count. Unit case |
+| R2, S4 | A startup question that needs Enter still gets the line once the shell is 10 s old | Kept as part of the documented 10 s rule: a refusal at any age would leave the slow side panes of a restarted Mac without their command. `docs/rex.md` and the error message now name the question |
+| R3, S4 | No test failed without the check for leftover setup files in the combined status read, or without the notice of a restart that becomes a new workspace | Fixed: a CLI case and a hermetic case |
+| R4, S4 | When `ps` or `stty` did not answer in time, the pane counted as a prompt | Fixed: read again, for at most 3 s after the startup time, and then no line. Unit case |
+
+The review also noted a possible double `on-stop` notice when a plain launch becomes a restart during `on-start`. The Rex backend now always prints the notice itself, after its last decision, so there is one place for it.
+
 ## Results
 
 - Red first: 11 unit and 3 hermetic cases failed for the intended reason before the production code (188 existing tests in the two unit files passed).
