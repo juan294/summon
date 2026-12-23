@@ -120,6 +120,8 @@ export interface TerminalBackend {
    * a restored session whose root pane is no longer the layout's first). `paneNames` plans the layout on demand.
    */
   checkLayout?(paneNames: () => string[]): void;
+  /** Whether the decided launch runs on-stop when its workspace ends (default yes): false after a decision to keep the program of a restored root pane, which has no cleanup trap. */
+  onStopRuns?(): boolean;
   /** After the nested-workspace check: adjust or comment on the launch options. */
   applyLaunchOptions(input: LaunchOptionsInput): void;
   /**

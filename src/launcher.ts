@@ -353,7 +353,7 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
   // SE-M1 (#595): surface on-stop command at launch time so users know it will run on exit.
   // on-stop is embedded in the AppleScript's EXIT trap and runs silently; a launch-time notice
   // makes the hook visible without requiring users to inspect the generated script.
-  if (effectiveOnStop && !dryRun) {
+  if (effectiveOnStop && !dryRun && backend.onStopRuns?.() !== false) {
     // UX-H1: repeated on every launch with a hook (from the user's own config or a `.summon` trusted by content hash; one
     // with shell metacharacters still gets the interactive warning), so it is routine for the D1 launcher-tab watch.
     note("on-stop will run on workspace exit.", { routine: true });

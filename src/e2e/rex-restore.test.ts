@@ -268,6 +268,75 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
     await waitFor(() => foreground(sessionId, rootBlockId) === "zsh", 5000, "the root shell after Ctrl+C");
   }, 25_000);
 
+  // Plan 2026-12-23-rex-resumed-root-restart: Rex starts a trusted program again in its pane after a server restart.
+  /** Restart the server with a rule that trusts `command`, once Rex has seen it run in the root pane. */
+  const restartTrusting = async (command: string[], shellStartup: string): Promise<void> => {
+    const { sessionId, rootBlockId } = before.rex;
+    writeFileSync(join(root, "cfg", "init.lua"), `rex.set("resume.trust.root", { command = { ${command.map((word) => JSON.stringify(word)).join(", ")} }, detect = true })\n`);
+    rmSync(join(root, "slow"), { force: true });
+    await stopServer();
+    server = startServer();
+    await waitFor(serverReady, 20_000, "the server that trusts the root program");
+    await shellsReady();
+    writeTo(sessionId, rootBlockId, `${command.join(" ")}\r`);
+    await waitFor(() => rexCall(["block", "call", "-s", sessionId, "-b", rootBlockId, "program_resume_records"]).stdout.includes('"chosen":true'), 10_000, "Rex to record the root program");
+    writeFileSync(join(root, ".zshrc"), shellStartup);
+    await stopServer();
+    server = startServer();
+    await waitFor(serverReady, 20_000, "the server that starts the root program again");
+  };
+  const processOf = (sessionId: string, blockId: string) => JSON.parse(rexCall(["block", "call", "-s", sessionId, "-b", blockId, "process"]).stdout) as { foreground: { pid: number; name: string } };
+
+  it("keeps the root program that Rex started again, restarts the side pane, and finds the next server restart and the end", async () => {
+    const { sessionId, rootBlockId } = before.rex;
+    const side = before.rex.blocks.find((block) => block.name === "side")!;
+    await restartTrusting(["tail", "-f", "/dev/null"], "");
+    await waitFor(() => foreground(sessionId, rootBlockId) === "tail", 10_000, "the root program to run again");
+    const rootProgram = processOf(sessionId, rootBlockId).foreground.pid;
+    expect(rowOf(summon("status", "--once").stdout)).toContain("restored");
+
+    const restart = summon(PROJECT, "--layout", "restore");
+    expect(restart.status, restart.stderr).toBe(0);
+    expect(restart.stdout).toContain(`Workspace [${PROJECT}] restarted in its restored Rex session.`);
+    expect(restart.stderr).toContain("left as is: editor runs tail");
+    const after = record();
+    expect(after.launchId).not.toBe(before.launchId);
+    expect(after.rex.sessionId).toBe(sessionId);
+    await waitFor(() => paneContains(sessionId, side.blockId, `summon-ran-side-${after.launchId}`), 20_000, "the side pane to run again");
+    expect(processOf(sessionId, rootBlockId).foreground).toMatchObject({ pid: rootProgram, name: "tail" });
+    expectPaneToOmit(sessionId, rootBlockId, after.launchId);
+    expect(rowOf(summon("status", "--once").stdout)).toContain("active");
+    expect(readdirSync(launches()).filter((name) => !name.startsWith(after.launchId) || name.includes(".setup."))).toEqual([]);
+
+    // No trap runs in that root pane: its markers stay, and name a process that is gone.
+    await stopServer();
+    server = startServer();
+    await waitFor(serverReady, 20_000, "the server after its next restart");
+    expect(existsSync(join(launches(), `${after.launchId}.active`))).toBe(true);
+    expect(rowOf(summon("status", "--once").stdout)).toContain("restored");
+    const again = summon(PROJECT, "--layout", "restore");
+    expect(again.status, again.stderr).toBe(0);
+    expect(rowOf(summon("status", "--once").stdout)).toContain("active");
+    expect(rexCall(["kill", sessionId]).status).toBe(0);
+    expect(rowOf(summon("status", "--once").stdout)).toContain("stopped");
+    expect(readdirSync(launches())).toEqual([]);
+  }, 120_000);
+
+  it("types nothing into a root shell that still runs its startup files: Rex starts the root program next", async () => {
+    const { sessionId, rootBlockId } = before.rex;
+    const side = before.rex.blocks.find((block) => block.name === "side")!;
+    // The shell itself is busy, so Rex names it as the foreground program, as at a prompt. `cat` would print a typed line.
+    await restartTrusting(["cat", "-u"], "zmodload zsh/datetime; t=$EPOCHREALTIME; while (( EPOCHREALTIME - t < 3 )); do :; done\n");
+    await waitFor(() => foreground(sessionId, rootBlockId) === "zsh", 2500, "the busy root shell");
+    const restart = summon(PROJECT, "--layout", "restore");
+    expect(restart.status, restart.stderr).toBe(0);
+    expect(restart.stderr).toContain("left as is: editor runs cat");
+    const after = record();
+    await waitFor(() => paneContains(sessionId, side.blockId, `summon-ran-side-${after.launchId}`), 20_000, "the side pane to run again");
+    expect(foreground(sessionId, rootBlockId)).toBe("cat");
+    expectPaneToOmit(sessionId, rootBlockId, ".setup.");
+  }, 60_000);
+
   it("previews and restarts only the smaller layout, naming the restored pane it leaves", async () => {
     const { sessionId, rootBlockId } = before.rex;
     const side = before.rex.blocks.find((block) => block.name === "side")!;

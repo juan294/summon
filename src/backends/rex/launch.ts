@@ -3,7 +3,7 @@ import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
 import type { LaunchArtifactPaths, LaunchFileSet, LaunchManifest } from "../../launch-identity.js";
-import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, ownDirectory, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
+import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, launchRestored, ownDirectory, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import { deliverPendingSignals, inspectLock } from "../../file-lock.js";
 import { awakeMsSince, lastSystemSleep, parseSleepStamp, totalSleepMs, type SystemSleep } from "../../system-sleep.js";
 import type { ConditionalRecordExpectation, LaunchOwnership, LaunchRemoval, OwnedLaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
@@ -448,7 +448,7 @@ export type Decision =
   | AdoptDecision;
 
 /** `restarted`: a later launch restarted its session. `uncreated`: it ended before Rex had a session for it (`neverCreated`). */
-type RemoveDecision = { kind: "remove"; manifest: Pick<LaunchManifest, "launchId" | "paneOrder">; restarted?: true; uncreated?: true };
+type RemoveDecision = { kind: "remove"; manifest: Pick<LaunchManifest, "launchId" | "paneOrder">; restarted?: true; uncreated?: true; unfinished?: true };
 
 /**
  * The project an earlier launch found in `project`'s launches directory belongs to, for every note about it and for the
@@ -1011,6 +1011,9 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     // record still reads restored), it is adopted; once a later launch of that session is the record, its files are left over.
     const sameSession = recorded?.sessionId === root.sessionId && recorded.server === manifest.server;
     if (sameSession && recorded?.restored === false) { decisions.push({ kind: "remove", manifest, restarted: true }); continue; }
+    // Its root is not running: the restart ended before all its files were written, or Rex restarted once more. An
+    // adoption would record only the panes that have a receipt; the current record names them all and still reads restored.
+    if (sameSession && rootName !== undefined && launchRestored(project, id, rootName)) { decisions.push({ kind: "remove", manifest, unfinished: true }); continue; }
     if (!sameSession && live) {
       if (announced.has(id)) continue;
       // Charter F1 (v2.3.5): a --new-window launch owns a live session before it publishes its record, and holds the
@@ -1138,8 +1141,8 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
     if (steps.publish(null, expected) === "superseded") return { notices: [superseded()] };
     return { notices, refusal };
   }
-  function removeEarlier({ manifest, restarted, uncreated }: RemoveDecision): boolean {
-    const why = restarted ? "Summon restarted its Rex session" : uncreated ? "it ended before it had a Rex session" : "its Rex session is gone";
+  function removeEarlier({ manifest, restarted, uncreated, unfinished }: RemoveDecision): boolean {
+    const why = restarted ? "Summon restarted its Rex session" : unfinished ? "its restart did not finish" : uncreated ? "it ended before it had a Rex session" : "its Rex session is gone";
     const removal = steps.remove(launchArtifactFiles(project, manifest.launchId, manifest.paneOrder), expected, manifest.launchId);
     if (removal.outcome === "superseded") { notices.push(superseded()); return false; }
     if (removal.recordNotice) {

@@ -22,7 +22,7 @@ import type { PollOptions } from "./app.js";
 import { discoverRexApp, openRexApp } from "./app.js";
 import { buildSessionCreateRequest } from "./layout.js";
 import { adoptDeps, adoptOrphansForLaunch, awaitDiedLauncher, awaitInterruptedLaunch, awaitOrphanedCreate, createWorkspace, findsRunning, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace, showWorkspace } from "./launch.js";
-import { endPreviousLaunch, predecessorFiles, layoutRootMismatch, relaunchPreview, relaunchRestored, unconfirmedRestarts } from "./relaunch.js";
+import { endPreviousLaunch, predecessorFiles, layoutRootMismatch, relaunchPreview, relaunchRestored, rootRestarts, unconfirmedRestarts } from "./relaunch.js";
 import type { RelaunchTarget } from "./relaunch.js";
 import type { CreateContext, LaunchOutcome, SwitchDecision, SwitchDeps } from "./launch.js";
 import { sessionListings } from "./status.js";
@@ -302,7 +302,9 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     if (shown && !shown.shown) note(`Restarted in Rex but could not show it (${shown.reason}); pick [${project}] in Rex or run summon open ${project}`);
     // A workspace without one of its panes is not wholly restarted: the last line says so too (charter rex-restored-relaunch of v2.3.2).
     if (!result.failure) out(result.notRestarted.length === 0
-      ? `${sym.ok} Workspace [${project}] restarted in its restored Rex session.`
+      ? result.restarted.length === 0
+        ? `${sym.ok} Workspace [${project}] is tracked again in its restored Rex session; no pane needed a restart.`
+        : `${sym.ok} Workspace [${project}] restarted in its restored Rex session.`
       : `${sym.warn} Workspace [${project}] restarted in its restored Rex session, without ${result.notRestarted.join(", ")}.`);
     const previous = target.record;
     const pendingPredecessor = previous.launchId && !readLaunchManifest(project, previous.launchId) ? predecessorFiles(project, previous, null) : undefined;
@@ -487,6 +489,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
       const mismatch = relaunch && layoutRootMismatch(relaunch, paneNames()[0]);
       if (mismatch) throw new SummonError(mismatch);
     },
+    onStopRuns: () => relaunch === undefined || rootRestarts(relaunch),
     applyLaunchOptions({ overrides, dryRun }) {
       if (dryRun) return;
       for (const line of rexLimitationNotices(overrides)) note(line);

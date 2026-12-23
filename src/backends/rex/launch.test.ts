@@ -3083,6 +3083,20 @@ describe("D6: the relaunch decision and a relaunch interrupted after it typed (p
     expect(readStatusRecord("chapa")?.launchId).toBe(ID2);
   });
 
+  // Review of 2026-12-23: the adoption recorded only the panes with a receipt, so the next restart left out the others.
+  it("an interrupted restart whose root is not running any more is removed, not adopted: the record keeps every pane", () => {
+    const setup = seedInterrupted();
+    const paths = launchArtifactPaths("chapa", ID2);
+    const adoption = depsFor({ [SERVER]: restoredServer({}) });
+    const before = readStatusRecord("chapa");
+    rmSync(paths.active);
+    const notices = [`removed the files of earlier launch ${ID2} (its restart did not finish)`];
+    expect(previewAdoptionForLaunch("chapa", adoption, "/Users/me/code/chapa").notices).toEqual(notices);
+    expect(adoptOrphans("chapa", adoption)).toEqual(notices);
+    expect(readStatusRecord("chapa")).toEqual(before);
+    expect([paths.manifest, paths.pid, paths.pane("editor").file, setup].some(existsSync)).toBe(false);
+  });
+
   it("leaves a delivered restart to its launcher while the launch lock is held", () => {
     const setup = seedInterrupted();
     const adoption = depsFor({ [SERVER]: restoredServer({}) });

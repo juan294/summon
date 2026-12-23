@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,8 +15,8 @@ vi.mock("../../paths.js", () => ({
 
 const { buildSessionCreateRequest, paneSetupScript, paneStartupLines, startupPanes } = await import("./layout.js");
 const { claimSetupLine, launchArtifactPaths, paneSetupInput, readLaunchManifest, removePaneSetup, writeLaunchManifest, writePaneSetup } = await import("../../launch-identity.js");
-const { endPreviousLaunch, justStarted, planRelaunch, relaunchRestored, relaunchPreview } = await import("./relaunch.js");
-const { withOwnedRecord } = await import("../../status-record.js");
+const { endPreviousLaunch, inLineMode, justStarted, planRelaunch, realPaneWait, relaunchRestored, relaunchPreview } = await import("./relaunch.js");
+const { launchLiveness, launchRestored, withOwnedRecord } = await import("../../status-record.js");
 const { planLayout, getPreset } = await import("../../layout.js");
 const { parseTreeDSL, resolveTreeCommands, buildTreePlan } = await import("../../tree.js");
 import type { SessionCreateInput, RexBlockNode, RexLayoutNode } from "./layout.js";
@@ -276,7 +276,15 @@ describe("D6 relaunch: the panes it types into and records", () => {
 
   type Cli = import("./cli.js").RexCli;
   type Answer = { ok: true; json: unknown } | { ok: false; reason: string; outcome: "none" | "unknown" };
-  /** A fake `RexCli`: `process` answers per block, `write` per block (default: written). */
+  const recordsOf = (argv: string[], answer: Answer): Answer => {
+    if (argv.at(-1) !== "program_resume_records" || !answer.ok) return answer;
+    const { records } = answer.json as { records?: unknown };
+    return records === "fails" ? { ok: false, reason: "no such method", outcome: "none" } : { ok: true, json: { records: records ?? [] } };
+  };
+  /**
+   * A fake `RexCli`: `process` answers per block, `write` per block (default: written). `program_resume_records` answers
+   * the `records` of the block's `process` answer: none by default, and a failed call for `records: "fails"`.
+   */
   function fakeCli(processes: Record<string, Answer>, writes: Record<string, Answer> = {}, swallowRoot = false, present: () => number[] | undefined = () => [1, 2, 3, 4, 5, 6]): Cli & { written: string[] } {
     const written: string[] = [];
     return {
@@ -289,7 +297,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
           return { ok: true, op, stdout: JSON.stringify(json), json };
         }
         const blockId = argv[argv.indexOf("-b") + 1]!;
-        const answer = op === "block-write" ? (writes[blockId] ?? { ok: true, json: {} }) : (processes[blockId] ?? { ok: true, json: { foreground: { pid: 7, name: "-zsh" } } });
+        const answer = op === "block-write" ? (writes[blockId] ?? { ok: true, json: {} }) : recordsOf(argv, processes[blockId] ?? { ok: true, json: { foreground: { pid: 7, name: "-zsh" } } });
         if (op === "block-write" && answer.ok) {
           written.push(blockId);
           if (blockId === block(1) && !swallowRoot) writeFileSync(launchArtifactPaths("chapa", ID).pane("editor").file, `${SESSION}\n${blockId}\n`);
@@ -320,13 +328,209 @@ describe("D6 relaunch: the panes it types into and records", () => {
     }
   });
 
+  // Plan 2026-12-23-rex-resumed-root-restart: after a server restart Rex starts Claude Code again in the root pane.
+  describe("a root program that Rex resumed", () => {
+    const panes = ["editor", "side"];
+    const layout = () => treeInput("editor | side");
+    const paths = () => launchArtifactPaths("chapa", ID);
+    const claude = { pid: 4243, name: "claude" };
+    const ON_STOP = "on-stop will not run for this restart: the root pane keeps claude, so it has no cleanup trap";
+    /** The pane's own process is alive with a start time (this one), unless a case says otherwise. */
+    const resumed = (child: object | undefined = { pid: process.pid }, records: unknown = [{ program: "claude", owner: { pid: claude.pid } }]): Answer =>
+      ({ ok: true, json: { foreground: claude, child, ancestors: [{ pid: 4, name: "zsh" }], records } });
+    const plan = (cli: Cli, names = panes) => {
+      const decision = planRelaunch(cli, target(names).record, ALL, undefined);
+      if (!decision.ok) throw new Error(decision.reason);
+      return decision.target;
+    };
+
+    it("keeps running: Summon writes the launch files and types only into the side pane, and the dry run says the same", async () => {
+      const cli = fakeCli({ [block(1)]: resumed() });
+      const restored = plan(cli);
+      const preview = relaunchPreview(restored, layout());
+      expect(preview.headerLines).toContain(`-- Restart: Rex session ${SESSION} (restored); restarts side; leaves editor (claude)`);
+      expect(preview.body).toContain("# pane side");
+      expect(preview.body).not.toMatch(/# pane editor|trap|\.active/);
+      expect(preview.notes).toEqual([ON_STOP]);
+      expect(existsSync(paths().dir)).toBe(false);
+
+      const result = await relaunchRestored(cli, restored, layout(), panes);
+      expect(cli.written).toEqual([block(2)]);
+      expect(readFileSync(paths().pane("editor").file, "utf8")).toBe(`${SESSION}\n${block(1)}\n`);
+      expect(readFileSync(paths().active, "utf8")).toBe(`${ID}\n`);
+      expect(readFileSync(paths().pid, "utf8")).toMatch(new RegExp(`^${process.pid}\n\\w{3} \\w{3} +\\d+ [\\d:]{8} \\d{4}\n$`));
+      expect(launchLiveness("chapa", ID)).toBe("alive");
+      expect([existsSync(paths().paneSetup("editor")), existsSync(paths().paneSetup("side"))]).toEqual([false, true]);
+      expect(readFileSync(paths().paneSetup("side"), "utf8")).not.toContain("trap");
+      expect(result).toMatchObject({ panes, restarted: ["side"], notRestarted: [], notices: ["left as is: editor runs claude", ON_STOP] });
+      expect(result.identity.blocks.map((b) => b.name)).toEqual(panes);
+      expect(readLaunchManifest("chapa", ID)?.notRestarted).toBeUndefined();
+    });
+
+    it("says nothing about on-stop when none is set, and restarts nothing when every pane kept its program", async () => {
+      const cli = fakeCli({ [block(1)]: resumed(), [block(2)]: resumed() });
+      const restored = plan(cli);
+      const quiet = { ...layout(), onStop: undefined };
+      const preview = relaunchPreview(restored, quiet);
+      expect(preview.headerLines).toContain(`-- Restart: Rex session ${SESSION} (restored); restarts nothing; leaves editor (claude), side (claude)`);
+      expect([preview.body, preview.notes]).toEqual(["", []]);
+      const result = await relaunchRestored(cli, restored, quiet, panes);
+      expect(cli.written).toEqual([]);
+      expect(result).toMatchObject({ restarted: [], notRestarted: [], notices: ["left as is: editor runs claude, side runs claude"] });
+      expect(launchLiveness("chapa", ID)).toBe("alive");
+    });
+
+    // The preservation case (R5): only a record of exactly that process proves a program that Rex resumed.
+    it.each([
+      ["Rex has no record", resumed({ pid: 1 }, [])],
+      ["the record names another process", resumed({ pid: 1 }, [{ program: "claude", owner: { pid: 9 } }])],
+      ["the records cannot be read", resumed({ pid: 1 }, "fails")],
+      ["Rex names no process of the pane", { ok: true, json: { foreground: claude, records: [{ owner: { pid: claude.pid } }] } } as Answer],
+    ])("refuses as before when %s", (_label, root) => {
+      const cli = fakeCli({ [block(1)]: root });
+      expect(planRelaunch(cli, target(panes).record, ALL, undefined)).toEqual({ ok: false, reason: "Workspace [chapa] was restored by Rex, but its root pane runs claude. Close that program and retry, or run summon chapa --new-window." });
+      expect(existsSync(paths().dir)).toBe(false);
+    });
+
+    it("still needs the layout to start with the restored root pane", () => {
+      const swapped = plan(fakeCli({ [block(1)]: resumed() }));
+      expect(() => relaunchPreview(swapped, treeInput("side | editor"))).toThrow("was restored by Rex with root pane editor, but the layout now starts with side");
+    });
+
+    it.each([
+      ["a shell got its program back", {} as Record<string, Answer>, resumed()],
+      ["the program ended", { [block(1)]: resumed() } as Record<string, Answer>, { ok: true, json: { foreground: { pid: 7, name: "zsh" } } } as Answer],
+    ])("stops before it writes or types when the root pane changed since the decision: %s", async (_label, processes, later) => {
+      const cli = fakeCli(processes);
+      const restored = plan(cli);
+      processes[block(1)] = later;
+      await expect(relaunchRestored(cli, restored, layout(), panes)).rejects.toThrow("the root pane of [chapa] changed while it restarted. Run summon chapa again.");
+      expect(cli.written).toEqual([]);
+      for (const file of [paths().manifest, paths().pid, paths().active, paths().pane("editor").file, paths().paneSetup("editor"), paths().paneSetup("side")]) expect(existsSync(file)).toBe(false);
+    });
+
+    it("types nothing and leaves no file when the pane's process cannot be tracked", async () => {
+      const cli = fakeCli({ [block(1)]: resumed({ pid: 999_999_999 }) });
+      await expect(relaunchRestored(cli, plan(cli), layout(), panes)).rejects.toThrow("could not track the root pane of [chapa] in its restored Rex session");
+      expect(cli.written).toEqual([]);
+      for (const file of [paths().manifest, paths().pid, paths().active, paths().pane("editor").file, paths().paneSetup("side")]) expect(existsSync(file)).toBe(false);
+    });
+
+    // Review of 2026-12-23: Ctrl+C there left a manifest without a root setup file, which reads as a restart that runs: the retries refused for 30 s.
+    it("writes no file before it has read the root pane again, so an interrupt there leaves nothing", async () => {
+      const files: boolean[] = [];
+      const processes: Record<string, Answer> = {};
+      Object.defineProperty(processes, block(1), { get: () => { files.push(existsSync(paths().dir)); return resumed(); } });
+      const cli = fakeCli(processes);
+      const restored = plan(cli);
+      const decided = files.length;
+      await relaunchRestored(cli, restored, layout(), panes);
+      expect(files.length).toBeGreaterThan(decided);
+      expect(files).not.toContain(true);
+      expect(launchLiveness("chapa", ID)).toBe("alive");
+    });
+
+    it("a crash between its launch files reads restored, never running, so the next run restarts it", async () => {
+      const cli = fakeCli({ [block(1)]: resumed() });
+      await relaunchRestored(cli, plan(cli), layout(), panes);
+      const written = [paths().pane("editor").file, paths().pid, paths().active].map((file) => statSync(file, { bigint: true }).mtimeNs);
+      expect(written).toEqual([...written].sort((a, b) => Number(a - b)));
+      expect(new Set(written).size).toBe(3);
+      expect(launchRestored("chapa", ID, "editor")).toBe(false);
+      rmSync(paths().active);
+      expect(launchRestored("chapa", ID, "editor")).toBe(true);
+      rmSync(paths().pid);
+      expect(launchRestored("chapa", ID, "editor")).toBe(true);
+    });
+  });
+
+  describe("a shell that still runs its startup files", () => {
+    const zsh = (name = "zsh") => ({ foreground: { pid: 5, name }, child: { pid: 3 }, ancestors: [{ pid: 3 }] });
+    const program = { foreground: { pid: 8, name: "claude" }, child: { pid: 3 }, ancestors: [{ pid: 5, name: "zsh" }, { pid: 3 }] };
+    /** Each pause moves to the next answer; every process is new, or has the given age in ms. */
+    const read = (steps: object[], inLineMode: boolean, ages: Record<number, number> = {}) => {
+      const processes: Record<string, Answer> = { [block(1)]: { ok: true, json: steps[0] } };
+      let now = 0;
+      const wait = { now: () => now, isNew: (pid: number, withinMs = 10_000) => now + (ages[pid] ?? 0) < withinMs, inLineMode: () => inLineMode, block: (ms: number) => { now += ms; if (steps.length > 1) steps.shift(); processes[block(1)] = { ok: true, json: steps[0] }; } };
+      const decision = planRelaunch(fakeCli(processes), target(["editor"]).record, ALL, undefined, wait);
+      return { root: decision.ok ? decision.target.panes[0] : decision.reason, waited: now };
+    };
+
+    it("is not a prompt: Rex starts the resumed program next, and a line typed now would reach it", () => {
+      const steps = [zsh(), program, { ...program, records: [{ owner: { pid: 8 } }] }];
+      expect(read(steps, true)).toEqual({ root: expect.objectContaining({ program: "claude", shell: false, resumed: 3 }), waited: 300 });
+    });
+
+    it("that needed more than ten seconds has started its program, whose resume record follows: the program itself is new", () => {
+      const recorded = { ...program, records: [{ owner: { pid: 8 } }] };
+      expect(read([program, program, recorded], true, { 3: 60_000 })).toEqual({ root: expect.objectContaining({ program: "claude", resumed: 3 }), waited: 300 });
+      // A program that somebody runs has no record: it is waited for only while it is that new.
+      expect(read([program], true, { 3: 60_000 })).toEqual({ root: expect.stringContaining("its root pane runs claude"), waited: 3000 });
+      expect(read([program], true, { 3: 60_000, 8: 60_000 })).toMatchObject({ waited: 0 });
+      // A loop of short commands is a new program at each read: the same limit holds for all of them together.
+      expect(read([program], true, { 3: 60_000, 8: -60_000 })).toMatchObject({ waited: 3000 });
+    });
+
+    it("does not delay the restart for a side pane whose program Rex has resumed", () => {
+      let now = 0;
+      const wait = { now: () => now, isNew: () => true, inLineMode: () => false, block: (ms: number) => { now += ms; } };
+      const processes: Record<string, Answer> = { [block(2)]: { ok: true, json: { ...program, records: [{ owner: { pid: 8 } }] } } };
+      expect(planRelaunch(fakeCli(processes), target(["editor", "side"]).record, ALL, undefined, wait)).toMatchObject({ ok: true, target: { panes: [{ shell: true }, { program: "claude", resumed: 3 }] } });
+      expect(now).toBe(0);
+    });
+
+    it("is not typed into either when it appears between the decision and the line", async () => {
+      // A real process on a terminal in line mode, as a shell that runs its startup files.
+      const terminal = spawn("/usr/bin/script", ["-q", "/dev/null", "/bin/sleep", "30"], { stdio: "ignore" });
+      try {
+        let child = 0;
+        await vi.waitFor(() => { child = Number(spawnSync("/usr/bin/pgrep", ["-P", String(terminal.pid)], { encoding: "utf8" }).stdout); expect(inLineMode(child)).toBe(true); }, 5000);
+        const processes: Record<string, Answer> = {};
+        const cli = fakeCli(processes);
+        const decision = planRelaunch(cli, target(["editor"]).record, ALL, undefined);
+        if (!decision.ok) throw new Error(decision.reason);
+        const pane = (foreground: object) => ({ foreground, child: { pid: child }, ancestors: [{ pid: child }], records: [{ owner: { pid: 8 } }] });
+        processes[block(1)] = { ok: true, json: pane({ pid: 5, name: "zsh" }) };
+        let now = 0;
+        const clock = { now: () => now, sleep: (ms: number) => { now += ms; processes[block(1)] = { ok: true, json: pane({ pid: 8, name: "claude" }) }; return Promise.resolve(); } };
+        await expect(relaunchRestored(cli, decision.target, treeInput("editor"), ["editor"], { clock, intervalMs: 100, timeoutMs: 1000 })).rejects.toThrow("the root pane of [chapa] changed while it restarted");
+        expect(cli.written).toEqual([]);
+        // The real wait asks for the age it is given: this process is new, but not under 0 ms old.
+        expect([realPaneWait.isNew(child), realPaneWait.isNew(child, 0)]).toEqual([true, false]);
+      } finally { terminal.kill(); }
+    });
+
+    it("at its prompt is typed into at once, and so is dash, which leaves the terminal in line mode", () => {
+      expect(read([zsh()], false)).toMatchObject({ root: { shell: true }, waited: 0 });
+      expect(read([zsh("dash")], true)).toMatchObject({ root: { shell: true }, waited: 0 });
+    });
+
+    it("counts as a prompt again once the shell is ten seconds old", () => {
+      const { root, waited } = read([zsh()], true);
+      expect(root).toMatchObject({ shell: true });
+      expect(waited).toBe(10_050);
+    });
+
+    it("inLineMode asks for the terminal of the process and its mode", () => {
+      const ask = (tty: string, mode: string) => (file: string, args: string[]): string => {
+        if (file === "/bin/ps") return tty;
+        expect([file, ...args]).toEqual(["/bin/stty", "-a", "-f", "/dev/ttys013"]);
+        return mode;
+      };
+      expect(inLineMode(3, ask("ttys013 \n", "speed 9600 baud; 24 rows; 80 columns;\nlflags: icanon isig iexten echo\n"))).toBe(true);
+      expect(inLineMode(3, ask("ttys013 \n", "lflags: -icanon isig iexten -echo\n"))).toBe(false);
+      expect(inLineMode(3, ask("??\n", "lflags: icanon\n"))).toBe(false);
+      expect(inLineMode(3, () => { throw new Error("no such process"); })).toBe(false);
+    });
+  });
+
   it("waits for a shell that Rex restored a moment ago: its startup files run helpers in the foreground (live gate of v2.3.11)", () => {
     const zsh = { foreground: { pid: 5, name: "zsh" }, child: { pid: 3 } };
     const grep = { foreground: { pid: 8, name: "grep" }, child: { pid: 3 } };
     const plan = (steps: object[], isNew: boolean) => {
       const processes: Record<string, Answer> = { [block(1)]: { ok: true, json: steps[0] } };
       let now = 0;
-      const wait = { now: () => now, isNew: () => isNew, block: (ms: number) => { now += ms; processes[block(1)] = { ok: true, json: steps.length > 1 ? steps.splice(0, 1) && steps[0] : steps[0] }; } };
+      const wait = { now: () => now, isNew: () => isNew, inLineMode: () => false, block: (ms: number) => { now += ms; processes[block(1)] = { ok: true, json: steps.length > 1 ? steps.splice(0, 1) && steps[0] : steps[0] }; } };
       return { decision: planRelaunch(fakeCli(processes), target(["editor"]).record, ALL, undefined, wait), waited: () => now };
     };
     expect(plan([grep, { child: { pid: 3 } }, zsh], true)).toMatchObject({ decision: { ok: true } });
