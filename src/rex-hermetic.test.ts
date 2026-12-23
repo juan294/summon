@@ -157,6 +157,8 @@ else if (cmd === "block" && sub === "call" && rest[rest.length - 2] === "write")
   save();
   print({ bytes_written: Buffer.byteLength(JSON.parse(input).data) });
 }
+// The programs Rex can start again after a server restart: the ones the test gave the block, else none.
+else if (cmd === "block" && sub === "call" && rest[rest.length - 1] === "program_resume_records") print({ records: ((state.foregrounds || {})[rest[rest.indexOf("-b") + 1]] || {}).records || [] });
 // D6: a block with a foreground program in the state answers with it (a restored pane's shell, or a program).
 else if (cmd === "block" && rest.includes("process") && (state.foregrounds || {})[rest[rest.indexOf("-b") + 1]]) print(state.foregrounds[rest[rest.indexOf("-b") + 1]]);
 else if (cmd === "block" && rest.includes("process")) print({ foreground: { pid: state.foreground === "agent" ? 1 : process.ppid, name: "node" }, ancestors: [{ pid: 1, name: "zsh" }] });
@@ -169,6 +171,8 @@ interface ProcessInfo {
   foreground: { pid: number; name: string; argv0?: string };
   child: { pid: number; name: string };
   ancestors: Array<{ pid: number; name: string }>;
+  /** What `program_resume_records` answers for the block. */
+  records?: Array<{ program: string; owner: { pid: number } }>;
 }
 
 interface FakeFloating { layer_id: string; block: string; bounds: number[]; state?: "minimized" }
@@ -948,6 +952,146 @@ describe("relaunch of a session Rex restored (D6, plan R3-R7)", () => {
     const retry = summon("mu");
     expect(retry.status, retry.stderr).toBe(0);
     expect(readState().writes!.map((w) => w.block)[0]).toBe(before.rex.rootBlockId);
+  });
+
+  // Plan 2026-12-23-rex-resumed-root-restart: after a server restart Rex starts Claude Code again in the root pane.
+  describe("a root program that Rex resumed", () => {
+    /** The pane's own process is alive (this test); Rex has a resume record for the program. */
+    const RESUMED: ProcessInfo = { ...program(4243), child: { pid: process.pid, name: "login" }, records: [{ program: "claude", owner: { pid: 4243 } }] };
+    const row = (project: string) => status().stdout.split("\n").find((line) => line.includes(project));
+    const pidFile = (project: string) => join(statusDir, `${project}.launches`, `${recorded(project).launchId}.pid`);
+    /** Run with this machine config, then put the earlier one back. */
+    function withConfig<T>(lines: string[], run: () => T): T {
+      const file = join(home, ".config", "summon", "config");
+      const earlier = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+      writeFileSync(file, lines.join("\n") + "\n");
+      try { return run(); } finally {
+        if (earlier === undefined) rmSync(file); else writeFileSync(file, earlier);
+      }
+    }
+    const cli = (...args: string[]) => spawnSync(process.execPath, [cliBuild("production"), ...args], { cwd: home, env: env(), encoding: "utf8", input: "", timeout: 30_000 });
+
+    it("keeps running while the other panes restart; the workspace reads active, and a later server restart is found again", () => {
+      const before = restore("resumed-root", { editor: RESUMED });
+      const files = launchFiles("resumed-root");
+      const preview = summon("resumed-root", "--dry-run");
+      expect(preview.status, preview.stderr).toBe(0);
+      expect(preview.stdout).toContain("restarts sidebar; leaves editor (claude)");
+      expect(launchFiles("resumed-root")).toEqual(files);
+
+      const run = summon("resumed-root");
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stdout).toContain("Workspace [resumed-root] restarted in its restored Rex session.");
+      expect(run.stderr).toContain("left as is: editor runs claude");
+      expect(run.stderr).not.toContain("on-stop");
+      const sidebar = before.rex.blocks.find((block) => block.name === "sidebar")!.blockId;
+      expect(readState().writes!.map((write) => write.block)).toEqual([sidebar]);
+      const after = recorded("resumed-root");
+      expect(after.launchId).not.toBe(before.launchId);
+      expect(after.rex).toEqual(before.rex);
+      expect(launchFiles("resumed-root").filter((name) => !name.startsWith(after.launchId))).toEqual([]);
+      expect(row("resumed-root")).toContain("active");
+      // Running: a second launch only shows it.
+      expect(summon("resumed-root").stderr).toContain("is already running in Rex");
+
+      // Rex restarts again, and another process has the pane's old pid.
+      writeFileSync(pidFile("resumed-root"), `${process.pid}\nTue Nov 24 05:26:13 2026\n`);
+      expect(row("resumed-root")).toContain("restored");
+      writeState({ ...readState(), writes: [] });
+      expect(cli("add", "resumed-root", projectDir("resumed-root")).status).toBe(0);
+      const again = withConfig(["editor=sleep 300", "sidebar=sleep 300", "layout=minimal"], () => cli("open", "resumed-root"));
+      expect(again.status, again.stderr).toBe(0);
+      expect(readState().writes!.map((write) => write.block)).toEqual([sidebar]);
+      expect(recorded("resumed-root").launchId).not.toBe(after.launchId);
+      expect(launchFiles("resumed-root").filter((name) => name.startsWith(after.launchId))).toEqual([]);
+      expect(row("resumed-root")).toContain("active");
+    });
+
+    it("says that on-stop will not run, and only that; with every program resumed nothing restarts", () => {
+      const root = restore("resumed-hook", { editor: RESUMED, sidebar: RESUMED });
+      const run = withConfig(["on-stop=true"], () => summon("resumed-hook"));
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stderr).toContain("on-stop will not run for this restart: the root pane keeps claude, so it has no cleanup trap");
+      expect(run.stderr).not.toContain("on-stop will run on workspace exit");
+      expect(run.stdout).toContain("Workspace [resumed-hook] is tracked again in its restored Rex session; no pane needed a restart.");
+      expect(readState().writes).toEqual([]);
+      expect(recorded("resumed-hook").rex).toEqual(root.rex);
+      expect(row("resumed-hook")).toContain("active");
+      // A root pane at its shell still gets the trap, and the usual notice.
+      restore("shell-hook");
+      expect(withConfig(["on-stop=true"], () => summon("shell-hook")).stderr).toContain("on-stop will run on workspace exit");
+    });
+
+    // Charter finding F7 of v2.3.12: the notice came before on-start, and the decision is taken again after it.
+    it.each<[string, ProcessInfo, ProcessInfo, string, string]>([
+      ["starts", ZSH, RESUMED, "on-stop will not run for this restart", "on-stop will run on workspace exit"],
+      ["ends", RESUMED, ZSH, "on-stop will run on workspace exit", "on-stop will not run"],
+    ])("one on-stop notice, and the right one, when the root program %s while on-start runs", (label, first, then, said, unsaid) => {
+      const project = `hook-${label}`;
+      const root = restore(project, { editor: first }).rex.rootBlockId;
+      const state = readState();
+      const later = join(home, `${project}.json`);
+      writeFileSync(later, JSON.stringify({ ...state, foregrounds: { ...state.foregrounds, [root]: then } }));
+      const run = withConfig(["on-stop=true", `on-start=/bin/cp ${later} ${stateFile}`], () => summon(project));
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stderr).toContain(said);
+      expect(run.stderr).not.toContain(unsaid);
+    });
+
+    // Review R3 of 2026-12-23: the restored session ends during on-start, so the launch makes a new one.
+    it("one on-stop notice for a restart that becomes a new workspace while on-start runs, and for a plain launch", () => {
+      const notices = (stderr: string) => stderr.match(/on-stop will[^\n]*/g);
+      const before = restore("hook-fresh");
+      const later = join(home, "hook-fresh.json");
+      const state = readState();
+      writeFileSync(later, JSON.stringify({ ...state, sessions: state.sessions.filter((s) => s.session_id !== before.rex.sessionId) }));
+      const run = withConfig(["on-stop=true", `on-start=/bin/cp ${later} ${stateFile}`], () => summon("hook-fresh"));
+      expect(run.status, run.stderr).toBe(0);
+      expect(recorded("hook-fresh").rex.sessionId).not.toBe(before.rex.sessionId);
+      expect(notices(run.stderr)).toEqual(["on-stop will run on workspace exit."]);
+      mkdirSync(projectDir("hook-plain"), { recursive: true });
+      expect(notices(withConfig(["on-stop=true"], () => summon("hook-plain")).stderr)).toEqual(["on-stop will run on workspace exit."]);
+    });
+
+    // Owner decision of 2026-12-23: with Claude Code as the root pane of every workspace, the tab stayed after each restart.
+    it.each<[string, Record<string, ProcessInfo>, string[], string, boolean]>([
+      ["closes the launcher tab when only resumed programs keep running", { editor: RESUMED }, [], "left as is: editor runs claude", true],
+      ["keeps the launcher tab when another program runs in a pane", { editor: RESUMED, sidebar: program(4244) }, [], "left as is: editor runs claude, sidebar runs claude", false],
+      ["keeps the launcher tab when on-stop will not run", { editor: RESUMED }, ["on-stop=true"], "on-stop will not run for this restart", false],
+    ])("%s", async (_label, foregrounds, config, line, closes) => {
+      const project = `resumed-tab-${[closes ? "closes" : "stays", config.length].join("-")}`;
+      restore(project, foregrounds);
+      // The launch before the server restart closed its own launcher tab: this run is typed in a new one.
+      await settle(() => !launcherAlive());
+      const state = readState();
+      writeState({ ...state, sessions: [structuredClone(LAUNCHER), ...state.sessions.filter((s) => s.session_id !== LAUNCHER.session_id)] });
+      const run = withConfig(config, () => summon(project));
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stderr).toContain(line);
+      expect(await settle(() => !launcherAlive(), closes ? 5000 : 1000)).toBe(closes);
+      expect(row(project)).toContain("active");
+    });
+
+    it("a restart killed before its active marker is finished by the next run", () => {
+      const before = restore("resumed-crash", { editor: RESUMED });
+      const KILLED = "7a7a7a7a-7a7a-4a7a-8a7a-7a7a7a7a7a7a";
+      const dir = join(statusDir, "resumed-crash.launches");
+      const manifest = JSON.parse(readFileSync(join(dir, `${before.launchId}.json`), "utf8")) as object;
+      writeFileSync(join(dir, `${KILLED}.json`), JSON.stringify({ ...manifest, launchId: KILLED, restarts: before.rex.sessionId, startedAt: new Date().toISOString() }));
+      writeFileSync(join(dir, `${KILLED}.pane.editor`), `${before.rex.sessionId}\n${before.rex.rootBlockId}\n`);
+      writeFileSync(join(dir, `${KILLED}.pid`), `${process.pid}\nTue Nov 24 05:26:13 2026\n`);
+      expect(row("resumed-crash")).toContain("restored");
+      // It never restarted a pane: the record keeps every pane of the workspace, so the next run restarts them all.
+      expect(recorded("resumed-crash")).toMatchObject({ launchId: before.launchId, rex: before.rex });
+      expect(launchFiles("resumed-crash").filter((name) => name.startsWith(KILLED))).toEqual([]);
+      const run = summon("resumed-crash");
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stdout).toContain("Workspace [resumed-crash] restarted in its restored Rex session.");
+      expect(readState().writes!.map((write) => write.block)).toEqual([before.rex.blocks.find((block) => block.name === "sidebar")!.blockId]);
+      expect(recorded("resumed-crash").rex).toEqual(before.rex);
+      expect(row("resumed-crash")).toContain("active");
+      expect(launchFiles("resumed-crash").filter((name) => !name.startsWith(recorded("resumed-crash").launchId))).toEqual([]);
+    });
   });
 
   // E1 of the v2.3.11 charter on c5f5a0e: the retry adopted the unfinished restart and dropped the panes it had not reached.

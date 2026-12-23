@@ -3069,7 +3069,8 @@ describe("D6: the relaunch decision and a relaunch interrupted after it typed (p
     expect(readStatusRecord("chapa")?.launchId).toBe(ID);
     expect([previous.manifest, previous.pane("editor").file, setup].every(existsSync)).toBe(true);
     expect(adoptOrphans("chapa", adoption)).toEqual(notices);
-    expect(readStatusRecord("chapa")).toMatchObject({ launchId: ID2, rex: { sessionId: SESSION, rootBlockId: ROOT } });
+    // Charter finding F5 of v2.3.12: the record named the shell pane without its block, so the next restart left it out.
+    expect(readStatusRecord("chapa")).toMatchObject({ launchId: ID2, rex: { sessionId: SESSION, rootBlockId: ROOT, blocks: [{ name: "editor", blockId: ROOT }, { name: "shell", blockId: SHELL_BLOCK }] } });
     expect([previous.manifest, previous.pane("editor").file, previous.pane("shell").file, setup].some(existsSync)).toBe(false);
     expect(adoptOrphans("chapa", adoption)).toEqual([]);
   });
@@ -3081,6 +3082,20 @@ describe("D6: the relaunch decision and a relaunch interrupted after it typed (p
     bootstrapped(ID2);
     expect(adoptOrphans("chapa", depsFor({ [SERVER]: restoredServer({}) }))).toContain("its restart was interrupted: shell did not restart; summon chapa --new-window starts the full layout");
     expect(readStatusRecord("chapa")?.launchId).toBe(ID2);
+  });
+
+  // Review of 2026-12-23: the adoption recorded only the panes with a receipt, so the next restart left out the others.
+  it("an interrupted restart whose root is not running any more is removed, not adopted: the record keeps every pane", () => {
+    const setup = seedInterrupted();
+    const paths = launchArtifactPaths("chapa", ID2);
+    const adoption = depsFor({ [SERVER]: restoredServer({}) });
+    const before = readStatusRecord("chapa");
+    rmSync(paths.active);
+    const notices = [`removed the files of earlier launch ${ID2} (its restart did not finish)`];
+    expect(previewAdoptionForLaunch("chapa", adoption, "/Users/me/code/chapa").notices).toEqual(notices);
+    expect(adoptOrphans("chapa", adoption)).toEqual(notices);
+    expect(readStatusRecord("chapa")).toEqual(before);
+    expect([paths.manifest, paths.pid, paths.pane("editor").file, setup].some(existsSync)).toBe(false);
   });
 
   it("leaves a delivered restart to its launcher while the launch lock is held", () => {
@@ -3109,6 +3124,24 @@ describe("D6: the relaunch decision and a relaunch interrupted after it typed (p
     expect(existsSync(setup)).toBe(true);
     expect(adoptOrphans("chapa", adoption)).toContain(`removed the files of earlier launch ${ID} (Summon restarted its Rex session)`);
     expect(existsSync(previous.manifest) || existsSync(setup)).toBe(false);
+  });
+
+  it("never takes the setup file of a restart that was not interrupted: a slow shell can be about to read it", () => {
+    const setup = seedInterrupted();
+    const record = readStatusRecord("chapa")!;
+    writeFileSync(join(STATUS_DIR, "chapa.json"), JSON.stringify({ ...record, launchId: ID2 }));
+    adoptOrphans("chapa", depsFor({ [SERVER]: restoredServer({}) }));
+    expect(existsSync(setup)).toBe(true);
+  });
+
+  it("keeps out of the adopted record a pane whose block the session no longer has", () => {
+    seedInterrupted();
+    const record = readStatusRecord("chapa")!;
+    const blocks = record.rex!.blocks.map((b) => b.name === "shell" ? { ...b, blockId: "block:0000aaaa-0000-0000-0000-0000000000ff" } : b);
+    writeFileSync(join(STATUS_DIR, "chapa.json"), JSON.stringify({ ...record, rex: { ...record.rex, blocks } }));
+    adoptOrphans("chapa", depsFor({ [SERVER]: restoredServer({}) }));
+    expect(readStatusRecord("chapa")).toMatchObject({ launchId: ID2, rex: { blocks: [{ name: "editor", blockId: ROOT }] } });
+    expect(readStatusRecord("chapa")!.rex!.blocks).toHaveLength(1);
   });
 
   it.each([false, true])("tracks unmapped predecessor files without its manifest (fail first unlink %s)", (failFirst) => {

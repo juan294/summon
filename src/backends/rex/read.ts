@@ -16,7 +16,7 @@ import type { ProgramStatus, RexSessionState, SessionListings } from "./status.j
 import type { RexIdentity } from "./types.js";
 import { ENDED_OUTSIDE, endsLaunch, needsReconciliation, adoptOnce, reconcileStoppedLaunch, refreshUnverifiedPanes } from "./reconcile.js";
 import { launchLockHold, adoptDeps, adoptionPreview, adoptionRemovals, closedRootNotice, earlierLaunchOwner, forecastAdoption, planAdoption, readPaneFile } from "./launch.js";
-import { launchFilesUnreachable, liveUptime, ownDirectory, readStatusRecord, rexIdentityMissing, unknownRow, unverifiedMessage, unverifiedPanes } from "../../status-record.js";
+import { launchFilesUnreachable, liveUptime, ownDirectory, pendingSetupFiles, readStatusRecord, rexIdentityMissing, unknownRow, unverifiedMessage, unverifiedPanes } from "../../status-record.js";
 import type { RexWorkspaceStatus, WorkspaceStatus } from "../../status-record.js";
 import type { ResolvedStatus } from "../../status.js";
 import type { NativeFailure, StatusCandidate, StatusRead } from "../port.js";
@@ -131,7 +131,7 @@ export function prepareRexStatuses(records: StatusCandidate[], read: StatusRead)
   const groups = new Map<string, Candidate[]>();
   const prepared = new Map<string, Candidate & { observation: BatchObservation; cli: RexCli }>();
   for (const { record, warned } of records) {
-    if (warned || !record.rex || !record.launchId || record.pendingPredecessor || unverifiedPanes(record) !== 0) continue;
+    if (warned || !record.rex || !record.launchId || record.pendingPredecessor || pendingSetupFiles(record).length > 0 || unverifiedPanes(record) !== 0) continue;
     const { server } = record.rex;
     if (!server.startsWith("unix://")) continue;
     if (launchLockHold(record.project).kind !== "free") continue;

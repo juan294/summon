@@ -8,7 +8,7 @@ import { COMMAND_CONFIG_KEYS, readTrustedSummonFile, resolveConfig } from "./con
 import type { CLIOverrides, CommandConfigKey, ResolvedConfig } from "./config-resolve.js";
 import { launchFilesUnreachable, publishFailureReason, publishStatus, readStatusRecord, statusObstacle } from "./status-record.js";
 import type { WorkspaceStatus } from "./status-record.js";
-import { newLaunchId } from "./launch-identity.js";
+import { ON_STOP_NOTICE, newLaunchId } from "./launch-identity.js";
 import { resolveBackendForLaunch } from "./backend.js";
 import type { LaunchContext } from "./backend.js";
 import type { BackendId } from "./backend-detect.js";
@@ -353,10 +353,10 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
   // SE-M1 (#595): surface on-stop command at launch time so users know it will run on exit.
   // on-stop is embedded in the AppleScript's EXIT trap and runs silently; a launch-time notice
   // makes the hook visible without requiring users to inspect the generated script.
-  if (effectiveOnStop && !dryRun) {
+  if (effectiveOnStop && !dryRun && !backend.announcesOnStop) {
     // UX-H1: repeated on every launch with a hook (from the user's own config or a `.summon` trusted by content hash; one
     // with shell metacharacters still gets the interactive warning), so it is routine for the D1 launcher-tab watch.
-    note("on-stop will run on workspace exit.", { routine: true });
+    note(ON_STOP_NOTICE, { routine: true });
   }
 
   // Cache resolved command paths so the same binary is only looked up once

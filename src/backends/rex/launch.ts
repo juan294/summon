@@ -3,7 +3,7 @@ import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
 import type { LaunchArtifactPaths, LaunchFileSet, LaunchManifest } from "../../launch-identity.js";
-import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, ownDirectory, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
+import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, launchRestored, ownDirectory, pendingSetupFiles, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import { deliverPendingSignals, inspectLock } from "../../file-lock.js";
 import { awakeMsSince, lastSystemSleep, parseSleepStamp, totalSleepMs, type SystemSleep } from "../../system-sleep.js";
 import type { ConditionalRecordExpectation, LaunchOwnership, LaunchRemoval, OwnedLaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
@@ -17,7 +17,7 @@ import { createRexCli, resolveBlockSession, whoamiOf } from "./cli.js";
 import type { RexCli } from "./cli.js";
 import { appUnavailable, multipleAppsNotice, pickAppClient, pollUntil, realClock, showInApp, waitForAppClient } from "./app.js";
 import type { PollOptions } from "./app.js";
-import { NO_LIVE_PANES, listSessions, listingAfterRead, recordedSessionState, sessionListings, viewSession } from "./status.js";
+import { NO_LIVE_PANES, listSessions, listingAfterRead, recordedSessionState, sessionListings, viewBlockIds, viewSession } from "./status.js";
 import type { SessionListing, SessionListings, SessionView } from "./status.js";
 import { isKindId } from "./types.js";
 import type { RexBlockIdentity, RexFailure } from "./types.js";
@@ -448,7 +448,7 @@ export type Decision =
   | AdoptDecision;
 
 /** `restarted`: a later launch restarted its session. `uncreated`: it ended before Rex had a session for it (`neverCreated`). */
-type RemoveDecision = { kind: "remove"; manifest: Pick<LaunchManifest, "launchId" | "paneOrder">; restarted?: true; uncreated?: true };
+type RemoveDecision = { kind: "remove"; manifest: Pick<LaunchManifest, "launchId" | "paneOrder">; restarted?: true; uncreated?: true; unfinished?: true };
 
 /**
  * The project an earlier launch found in `project`'s launches directory belongs to, for every note about it and for the
@@ -933,12 +933,13 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
   const directoryOf = (): string | undefined => (directory ??= { path: options.targetDir ?? ownDirectory(project, current) }).path;
   const considered = options.owns ? allManifests.filter(options.owns) : allManifests;
   const manifests = considered.filter((m): m is LaunchManifest & { server: string } => m.launchId !== gen && m.launchId !== pendingPrevious?.launchId && m.backend === "rex" && m.server !== undefined);
-  // An adopted restart records only panes whose receipt it found. Retry any private setup files a previous cleanup left.
-  const pendingSetups = identity && current && unverifiedPanes(current) > 0 && currentManifest?.backend === "rex"
+  // Retry any private setup files that the adoption of an interrupted restart left. Before v2.3.12 its record had no block for those panes.
+  const unmapped = identity && current && unverifiedPanes(current) > 0 && currentManifest?.backend === "rex"
     && currentManifest.restarts === identity.sessionId && currentManifest.server === identity.server
     ? currentManifest.paneOrder.filter((name) => !identity.blocks.some((block) => block.name === name))
       .map(launchArtifactPaths(project, currentManifest.launchId).paneSetup).filter(existsSync)
     : [];
+  const pendingSetups = [...new Set([...unmapped, ...pendingSetupFiles(current)])];
   if (!pendingPrevious && manifests.length === 0 && pendingSetups.length === 0) return settled([]);
   const announced = new Set(options.forLaunch ? currentManifest?.keeps ?? [] : []);
 
@@ -1011,6 +1012,9 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     // record still reads restored), it is adopted; once a later launch of that session is the record, its files are left over.
     const sameSession = recorded?.sessionId === root.sessionId && recorded.server === manifest.server;
     if (sameSession && recorded?.restored === false) { decisions.push({ kind: "remove", manifest, restarted: true }); continue; }
+    // Its root is not running: the restart ended before all its files were written, or Rex restarted once more. An
+    // adoption would record only the panes that have a receipt; the current record names them all and still reads restored.
+    if (sameSession && rootName !== undefined && launchRestored(project, id, rootName)) { decisions.push({ kind: "remove", manifest, unfinished: true }); continue; }
     if (!sameSession && live) {
       if (announced.has(id)) continue;
       // Charter F1 (v2.3.5): a --new-window launch owns a live session before it publishes its record, and holds the
@@ -1025,6 +1029,11 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     if (!window) { report(`earlier launch ${id} of ${ownerName} left an empty Rex session ${root.sessionId}; rex kill ${root.sessionId} closes it`); continue; }
     const hostId = hostIdOf(fate.view, cli);
     if (!hostId) { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: no host id; nothing adopted or removed`); continue; }
+    // An interrupted relaunch: the record it replaces names the block of each pane that did not restart, and without
+    // them the next restart would leave those panes out (F5 of the v2.3.12 charter).
+    const blocks = new Map(mapping.blocks);
+    const inSession = viewBlockIds(fate.view);
+    if (sameSession) for (const { name, blockId } of current?.rex?.blocks ?? []) if (!blocks.has(name) && inSession.has(blockId)) blocks.set(name, blockId);
     const record: WorkspaceStatus = {
       project: ownerName,
       directory: manifest.directory,
@@ -1036,7 +1045,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
       version: 1,
       launchId: id,
       backend: "rex",
-      rex: { server: manifest.server, hostId, sessionId: root.sessionId, windowId: window.windowId, rootBlockId: root.blockId, blocks: blockIdentities(manifest, mapping.blocks) },
+      rex: { server: manifest.server, hostId, sessionId: root.sessionId, windowId: window.windowId, rootBlockId: root.blockId, blocks: blockIdentities(manifest, blocks) },
     };
     // The background panes the launch meant to minimize (D9): the ones whose block its own files prove, and the ones it cannot name yet.
     const minimize: MinimizeTarget[] = [];
@@ -1051,6 +1060,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     const previousManifest = currentManifest?.backend === "rex" ? currentManifest : undefined;
     const previous = sameSession && recorded?.restored && current?.rex ? predecessorFiles(project, current, previousManifest ?? null) : undefined;
     if (previous && !previousManifest) record.pendingPredecessor = previous;
+    if (notRestarted.length > 0) record.pendingSetups = notRestarted;
     const owner = lock();
     decisions.push({ kind: "adopt", manifest, record, ...(previous ? { previous } : {}), sessionId: root.sessionId, server: manifest.server, minimize, unconfirmed, ...(notRestarted.length > 0 ? { notRestarted } : {}), ...(owner.kind !== "free" ? { hold: owner } : {}) });
   }
@@ -1138,8 +1148,8 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
     if (steps.publish(null, expected) === "superseded") return { notices: [superseded()] };
     return { notices, refusal };
   }
-  function removeEarlier({ manifest, restarted, uncreated }: RemoveDecision): boolean {
-    const why = restarted ? "Summon restarted its Rex session" : uncreated ? "it ended before it had a Rex session" : "its Rex session is gone";
+  function removeEarlier({ manifest, restarted, uncreated, unfinished }: RemoveDecision): boolean {
+    const why = restarted ? "Summon restarted its Rex session" : unfinished ? "its restart did not finish" : uncreated ? "it ended before it had a Rex session" : "its Rex session is gone";
     const removal = steps.remove(launchArtifactFiles(project, manifest.launchId, manifest.paneOrder), expected, manifest.launchId);
     if (removal.outcome === "superseded") { notices.push(superseded()); return false; }
     if (removal.recordNotice) {

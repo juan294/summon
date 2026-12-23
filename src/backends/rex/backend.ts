@@ -1,4 +1,4 @@
-import { listLaunchManifests, readLaunchManifest } from "../../launch-identity.js";
+import { ON_STOP_NOTICE, listLaunchManifests, readLaunchManifest } from "../../launch-identity.js";
 import { dirname, resolve } from "node:path";
 import { traditionalPaneNames } from "../../layout.js";
 import type { PlannedLayout } from "../../tree.js";
@@ -22,7 +22,7 @@ import type { PollOptions } from "./app.js";
 import { discoverRexApp, openRexApp } from "./app.js";
 import { buildSessionCreateRequest } from "./layout.js";
 import { adoptDeps, adoptOrphansForLaunch, awaitDiedLauncher, awaitInterruptedLaunch, awaitOrphanedCreate, createWorkspace, findsRunning, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace, showWorkspace } from "./launch.js";
-import { endPreviousLaunch, predecessorFiles, layoutRootMismatch, relaunchPreview, relaunchRestored, unconfirmedRestarts } from "./relaunch.js";
+import { endPreviousLaunch, predecessorFiles, relaunchPreview, relaunchRestored, restartObstacle, rootRestarts, unconfirmedRestarts } from "./relaunch.js";
 import type { RelaunchTarget } from "./relaunch.js";
 import type { CreateContext, LaunchOutcome, SwitchDecision, SwitchDeps } from "./launch.js";
 import { sessionListings } from "./status.js";
@@ -296,13 +296,16 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     progress.show(`Summoning ${project}… restarting its restored Rex session`);
     const result = await relaunchRestored(cli, target, requestInput(layout, ctx, ctx.resolveStarship()), panes, deps.receiptWait, () => sayShellWait(project, progress)).finally(() => progress.clear());
     for (const id of result.removed) note(removedRestartNotice(id), { routine: true });
+    for (const line of result.routine) note(line, { routine: true });
     for (const line of result.notices) note(line);
     restartFailure = result.failure;
     const shown = result.failure ? undefined : showWorkspace(cli, { ...target.record, rex: result.identity }, [], deps.callerSession);
     if (shown && !shown.shown) note(`Restarted in Rex but could not show it (${shown.reason}); pick [${project}] in Rex or run summon open ${project}`);
     // A workspace without one of its panes is not wholly restarted: the last line says so too (charter rex-restored-relaunch of v2.3.2).
     if (!result.failure) out(result.notRestarted.length === 0
-      ? `${sym.ok} Workspace [${project}] restarted in its restored Rex session.`
+      ? result.restarted.length === 0
+        ? `${sym.ok} Workspace [${project}] is tracked again in its restored Rex session; no pane needed a restart.`
+        : `${sym.ok} Workspace [${project}] restarted in its restored Rex session.`
       : `${sym.warn} Workspace [${project}] restarted in its restored Rex session, without ${result.notRestarted.join(", ")}.`);
     const previous = target.record;
     const pendingPredecessor = previous.launchId && !readLaunchManifest(project, previous.launchId) ? predecessorFiles(project, previous, null) : undefined;
@@ -311,6 +314,8 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
 
   async function launchRex(layout: PlannedLayout, ctx: BackendLaunchContext): Promise<BackendLaunchResult> {
     const panes = layout.kind === "tree" ? [...layout.plan.leaves] : traditionalPaneNames(layout.plan);
+    // Said after the last decision (F7 of the v2.3.12 charter). A kept root program has no trap: `relaunchRestored` says that the hook will not run.
+    if (ctx.onStop && (!relaunch || rootRestarts(relaunch))) note(ON_STOP_NOTICE, { routine: true });
     if (relaunch) return relaunchRex(relaunch, layout, ctx, panes);
     const cli = serverCli(context.server);
     const create = deps.createWorkspace ?? createWorkspace;
@@ -484,9 +489,10 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
 
     checkLayout(paneNames) {
       // D6 (R-4): refuse a layout the restored session cannot restart before the prompts and on-start, not inside create.
-      const mismatch = relaunch && layoutRootMismatch(relaunch, paneNames()[0]);
-      if (mismatch) throw new SummonError(mismatch);
+      const obstacle = relaunch && restartObstacle(relaunch, paneNames());
+      if (obstacle) throw new SummonError(obstacle);
     },
+    announcesOnStop: true,
     applyLaunchOptions({ overrides, dryRun }) {
       if (dryRun) return;
       for (const line of rexLimitationNotices(overrides)) note(line);

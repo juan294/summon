@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -161,6 +162,9 @@ export function typedPath(path: string): string {
 
 const FALLBACK_LOGIN_SHELL = "/bin/zsh";
 
+/** Says at launch that the cleanup trap will run the on-stop hook; the launcher prints it, or the backend (`announcesOnStop`). */
+export const ON_STOP_NOTICE = "on-stop will run on workspace exit.";
+
 /** `$SHELL` when it is an absolute existing path, else `/bin/zsh`. */
 export function resolveLoginShell(env: NodeJS.ProcessEnv = process.env, exists: (path: string) => boolean = existsSync): string {
   const shell = env["SHELL"];
@@ -240,13 +244,14 @@ export function bootstrapLine(project: string, launchId: string, fish = false): 
  */
 export function paneFileLine(project: string, launchId: string, paneName: string, fish = false): string {
   const { file, tmp } = shellPaneFile(project, launchId, paneName);
-  // Use the same receipt format for every interactive shell. plutil ships with macOS.
+  // Use the same receipt format for every interactive shell. plutil ships with macOS. A second try replaces the file of the
+  // first also when the startup files set `noclobber`, which fish does not have.
   const receipt = [
     'session=$REX_SESSION',
     'if [ -z "$session" ]; then session=$(rex --autostart=false --timeout 2s -S "$REX_SERVER" block inspect -s "$REX_BLOCK" "$REX_BLOCK" --json 2>/dev/null | /usr/bin/plutil -extract session_id raw -o - - 2>/dev/null); fi',
     'printf "%s\\n%s\\n" "$session" "$REX_BLOCK"',
   ].join("; ");
-  return `/bin/sh -c ${shellQuote(receipt, fish)} > ${tmp} && mv -f ${tmp} ${file}`; // lint-allow-escape: both paths come from shellPaneFile
+  return `/bin/sh -c ${shellQuote(receipt, fish)} ${fish ? ">" : ">|"} ${tmp} && mv -f ${tmp} ${file}`; // lint-allow-escape: both paths come from shellPaneFile
 }
 
 export interface CleanupTrapOptions {
@@ -412,8 +417,8 @@ export function paneSetupInput(project: string, launchId: string, paneName: stri
   return "\u0015" + paneSetupLine(project, launchId, paneName, fish) + "\n";
 }
 
-/** Write a launch's script readable by its owner only, in the launch directory (mode 700). */
-function writeSetupFile(project: string, launchId: string, file: string, content: string): void {
+/** Write a launch's file readable by its owner only, in the launch directory (mode 700). */
+function writeLaunchFile(project: string, launchId: string, file: string, content: string): void {
   const paths = launchArtifactPaths(project, launchId);
   mkdirSync(paths.dir, { recursive: true, mode: 0o700 });
   chmodSync(paths.dir, 0o700);
@@ -422,7 +427,7 @@ function writeSetupFile(project: string, launchId: string, file: string, content
 
 /** Write the root pane's setup script, readable by its owner only, in the launch directory (mode 700). */
 export function writeRootSetup(project: string, launchId: string, content: string): void {
-  writeSetupFile(project, launchId, launchArtifactPaths(project, launchId).setup, content);
+  writeLaunchFile(project, launchId, launchArtifactPaths(project, launchId).setup, content);
 }
 
 /** Remove a setup script the root pane never ran (failed launch); a missing file is fine. */
@@ -432,7 +437,37 @@ export function removeRootSetup(project: string, launchId: string): void {
 
 /** D6: write a restored pane's setup script (0600, launch directory 700). */
 export function writePaneSetup(project: string, launchId: string, paneName: string, content: string): void {
-  writeSetupFile(project, launchId, launchArtifactPaths(project, launchId).paneSetup(paneName), content);
+  writeLaunchFile(project, launchId, launchArtifactPaths(project, launchId).paneSetup(paneName), content);
+}
+
+/** When the process started, as `ps` prints it (whole seconds); undefined when no such process is there or `ps` cannot say. */
+export function processStartedAt(pid: number): string | undefined {
+  try {
+    // Fixed locale and zone: the text must compare equal in every later read.
+    return execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "ignore"], env: { LC_ALL: "C", TZ: "UTC" } }).trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The files that a root shell's startup lines write (`bootstrapLine`, `paneFileLine`), written by Summon for a root pane
+ * that runs a program: `pid` is the pane's own process. No trap in that pane removes them, so the pid file also holds
+ * the start time of the process: after a reboot another process can have its pid (`launchLiveness`). The receipt goes
+ * first: a crash before the last file then leaves a launch that reads restored, and the next run restarts it.
+ */
+export function writeResumedRoot(project: string, launchId: string, paneName: string, block: { sessionId: string; blockId: string }, pid: number): void {
+  const startedAt = processStartedAt(pid);
+  if (startedAt === undefined) throw new Error("the start time of its process could not be read");
+  const paths = launchArtifactPaths(project, launchId);
+  writePaneReceipt(project, launchId, paneName, block);
+  writeLaunchFile(project, launchId, paths.pid, [String(pid), startedAt, ""].join("\n"));
+  writeLaunchFile(project, launchId, paths.active, launchId + "\n");
+}
+
+/** A pane's receipt (`paneFileLine`), written by Summon when no shell of the pane writes it. */
+export function writePaneReceipt(project: string, launchId: string, paneName: string, { sessionId, blockId }: { sessionId: string; blockId: string }): void {
+  writeLaunchFile(project, launchId, launchArtifactPaths(project, launchId).pane(paneName).file, [sessionId, blockId, ""].join("\n"));
 }
 
 /** D6: remove the setup scripts of panes that never ran them (failed relaunch); a missing file is fine. */

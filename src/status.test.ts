@@ -62,9 +62,9 @@ vi.mock("./snapshot.js", async (original) => ({
 }));
 
 const { compareStatuses, readMaySpawn, statusesMaySpawn, readStatus, readAllStatuses, readProjectStatus, getGitBranch, resetRexBinaryMemo } = await import("./status.js");
-const { writeStatus, publishStatus, parseWorkspaceStatus, readStatusRecord, withOwnedRecord, statusTestHooks, removeLaunchFileSet, launchRestored, RESTART_GRACE_MS } = await import("./status-record.js");
+const { writeStatus, publishStatus, parseWorkspaceStatus, readStatusRecord, withOwnedRecord, statusTestHooks, removeLaunchFileSet, launchLiveness, launchRestored, RESTART_GRACE_MS } = await import("./status-record.js");
 const { NO_LIVE_PANES } = await import("./backends/rex/status.js");
-const { launchArtifactFiles } = await import("./launch-identity.js");
+const { launchArtifactFiles, processStartedAt } = await import("./launch-identity.js");
 const { writeLaunchManifest } = await import("./launch-identity.js");
 import type { RexWorkspaceStatus, WorkspaceStatus } from "./status-record.js";
 import type { BackendId } from "./backend-detect.js";
@@ -449,6 +449,27 @@ describe("readAllStatuses", () => {
     // Another pane's receipt does not count.
     rmSync(join(launchDir("myapp"), `${id}.pid`));
     expect(launchRestored("myapp", id, "sidebar")).toBe(false);
+  });
+
+  it("a pid file with a start time names one process: another one with the same pid after a reboot does not count", () => {
+    const id = "44444444-4444-4444-8444-444444444444";
+    const asked: number[] = [];
+    const startOf = (value: string | undefined) => (pid: number) => { asked.push(pid); return value; };
+    writeLaunchFiles("myapp", id);
+    // Every launch whose shell wrote its own pid: no start time, no question.
+    expect(launchLiveness("myapp", id, startOf("Tue Nov 24 05:26:13 2026"))).toBe("alive");
+    expect(asked).toEqual([]);
+    writeLaunchFiles("myapp", id, `${process.pid}\nTue Nov 24 05:26:13 2026`);
+    expect(launchLiveness("myapp", id, startOf("Tue Nov 24 05:26:13 2026"))).toBe("alive");
+    expect(launchLiveness("myapp", id, startOf("Wed Dec 23 05:26:13 2026"))).toBe("dead");
+    expect(asked).toEqual([process.pid, process.pid]);
+    // `ps` cannot run: the live pid counts, as without a start time.
+    expect(launchLiveness("myapp", id, startOf(undefined))).toBe("alive");
+    // The real process started at another time, so the workspace reads restored and `summon <project>` restarts it.
+    writeFileSync(join(launchDir("myapp"), `${id}.pane.editor`), "session\nblock\n");
+    expect(launchRestored("myapp", id, "editor")).toBe(true);
+    writeLaunchFiles("myapp", id, `${process.pid}\n${processStartedAt(process.pid)}`);
+    expect(launchRestored("myapp", id, "editor")).toBe(false);
   });
 
   it("D6 launchRestored: a relaunch whose root line has not run reads restored once its root setup file outlives the grace", () => {

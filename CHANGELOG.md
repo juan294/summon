@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.12] - 2026-12-23
+
+This patch fixes the restart of a Rex workspace after a Rex server restart, when Rex has started Claude Code again in its root pane. Install it before you restart the Rex server for an update.
+
+### Fixed
+
+- `summon <project>` restarts a restored Rex workspace also when Rex has started the program of the root pane again after a server restart, such as Claude Code. Before, it refused, and the other panes stayed at an empty shell. The root pane keeps its program, the panes at a shell run their commands again, and the workspace is tracked as active. This works with zsh, bash, sh, dash and ksh as login shell. That root pane has no cleanup trap: the snapshot is saved by the next status read, and a launch with `on-stop` says that the hook will not run. The launcher tab closes after such a restart, unless there is something to read. A root pane that runs another program still refuses.
+- `summon <project>` right after a Rex server restart no longer types into a shell that is still running its startup files; it waits up to 10 seconds for them (with dash only for the programs that they start). Rex starts the earlier program right after them, and that program could receive the line.
+- A shell whose startup files ask for one key, such as an update question, no longer gets the restart line as its answer, except with dash, where Summon cannot see the question. Summon names the pane and asks you to answer the question first. When the question comes up later, during `on-start` or the restart, that pane is left alone and named. A pane whose question took the line, or whose shell was too slow, is now named instead of reported as restarted.
+- With dash as login shell, a pane no longer counts as not started when dash failed to start one of its startup commands.
+- A restored side pane whose program Rex has started again no longer delays the restart by up to 10 seconds.
+- A Rex restart that was interrupted, and whose session Rex then restored once more, no longer loses panes. Summon recorded only the panes that had started, so the next `summon <project>` left the others out. It now discards the unfinished restart, or keeps every open pane in the record when the root pane had started, so the next `summon <project>` restarts every pane.
+
+### Known issues
+
+- With ksh as login shell, a program that a shell function or a sourced file (`. ./file`) runs in a restored pane can receive the restart line (S4, also in earlier versions). End it before `summon <project>`, or use `--new-window`.
+
 ## [2.3.11] - 2026-12-22
 
 This release fixes everything that the audits of 2.3.0 to 2.3.10 noted and left open, including observations that were not listed as known issues.
@@ -1343,7 +1360,8 @@ Found by the release charters on this candidate. None loses data or blocks norma
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.11...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.3.12...develop
+[2.3.12]: https://github.com/juan294/summon/compare/v2.3.11...v2.3.12
 [2.3.11]: https://github.com/juan294/summon/compare/v2.3.10...v2.3.11
 [2.3.10]: https://github.com/juan294/summon/compare/v2.3.9...v2.3.10
 [2.3.9]: https://github.com/juan294/summon/compare/v2.3.8...v2.3.9

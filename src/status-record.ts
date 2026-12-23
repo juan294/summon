@@ -6,7 +6,7 @@ import { escapeControlChars, isDisplaySafe } from "./ui/sanitize.js";
 import { shellQuote } from "./shell-escape.js";
 import { lockObstacle, withFileLock } from "./file-lock.js";
 import { recordedDirectoryConflict, sameProjectDirectory } from "./project-directory.js";
-import { isLaunchId, isPaneNameList, launchArtifactPaths, listLaunchManifests } from "./launch-identity.js";
+import { isLaunchId, isPaneNameList, launchArtifactPaths, listLaunchManifests, processStartedAt } from "./launch-identity.js";
 import type { LaunchFileSet, LaunchManifest } from "./launch-identity.js";
 import { isBackendId } from "./backend-detect.js";
 import type { BackendId } from "./backend-detect.js";
@@ -68,6 +68,8 @@ export interface RexWorkspaceStatus extends WorkspaceStatusFields {
   backend: "rex";
   rex: RexIdentity;
   pendingPredecessor?: PendingPredecessor;
+  /** The panes that an adopted, interrupted restart did not start: their setup files hold the workspace environment, and a later read removes any that stayed (`pendingSetupFiles`). */
+  pendingSetups?: string[];
   native?: undefined;
 }
 
@@ -658,6 +660,12 @@ export function removeLaunchFileSet(files: LaunchFileSet): LaunchRemoval {
 
 export type OwnedLaunchRemoval = { outcome: "superseded" } | ({ outcome: "removed"; recordNotice?: string } & LaunchRemoval);
 
+/** The setup files that the adoption of an interrupted restart could not remove. No other launch may lose one: a slow shell can be about to read it. */
+export function pendingSetupFiles(record: WorkspaceStatus | null): string[] {
+  if (!record?.rex || !record.launchId || !record.pendingSetups) return [];
+  return record.pendingSetups.map(launchArtifactPaths(record.project, record.launchId).paneSetup).filter(existsSync);
+}
+
 /** Remove only the supplied files, while the status record still belongs to the expected generation. */
 export function removeOwnedLaunchFiles(project: string, expected: RecordExpectation, files: LaunchFileSet, predecessorId?: string): OwnedLaunchRemoval {
   let removal: LaunchRemoval = { failures: [] };
@@ -685,11 +693,12 @@ export function unlinkIgnoringMissing(path: string): boolean {
 
 // --- Read ---
 
-function readPidFile(path: string): number | null {
+/** A pid file: the process, and on a second line its start time when Summon wrote the file (`writeResumedRoot`). */
+function readPidFile(path: string): { pid: number; startedAt?: string } | null {
   try {
-    const raw = readRegularFile(path).trim();
-    const pid = Number.parseInt(raw, 10);
-    return Number.isInteger(pid) && pid > 0 ? pid : null;
+    const [first = "", second] = readRegularFile(path).trim().split("\n");
+    const pid = Number.parseInt(first, 10);
+    return Number.isInteger(pid) && pid > 0 ? { pid, ...(second ? { startedAt: second } : {}) } : null;
   } catch {
     return null;
   }
@@ -714,7 +723,8 @@ export const RESTART_GRACE_MS = 10_000;
 /**
  * D6 (plan R1): a launch that Rex restored after a server restart. The root pane's bootstrap writes the `.pid` and the
  * `.active` marker, then (same `&&` chain) the root pane's receipt; the cleanup trap removes only the markers. So the
- * receipt without live markers means the launch's shell ran and has stopped. A launch still starting has no receipt
+ * receipt without live markers means the launch's shell ran and has stopped. A root pane whose program Rex resumed has
+ * no trap: its markers stay and name a process that is gone. A launch still starting has no receipt
  * yet (its record is published on the create answer, before the shell runs the bootstrap), so it is not restored.
  * A relaunch whose typed root line never ran (it reached a script or a program, not the shell) keeps its root setup
  * file, which removes itself first thing when it runs: older than `RESTART_GRACE_MS`, the restart did not happen, and
@@ -738,13 +748,15 @@ export function launchRestored(projectName: string, launchId: string, rootPane: 
  * Liveness of a launch from its own sidecars: `alive` when its `.active` names it and its `.pid` is
  * alive (what a record needs to count as active); `dead` when its `.pid` names a process that is
  * not alive (what a sweep needs before removing anything); `unknown` otherwise, which covers an
- * unreadable pid file and the bootstrap window between the pid and marker writes.
+ * unreadable pid file and the bootstrap window between the pid and marker writes. A pid file with a
+ * start time names one process: a live process that started at another time is not it, so the launch is `dead`.
  */
-export function launchLiveness(projectName: string, launchId: string): LaunchLiveness {
+export function launchLiveness(projectName: string, launchId: string, startOf: (pid: number) => string | undefined = processStartedAt): LaunchLiveness {
   const paths = launchArtifactPaths(projectName, launchId);
-  const pid = readPidFile(paths.pid);
-  if (pid === null) return "unknown";
-  if (!isPidAlive(pid)) return "dead";
+  const root = readPidFile(paths.pid);
+  if (root === null) return "unknown";
+  if (!isPidAlive(root.pid)) return "dead";
+  if (root.startedAt !== undefined && (startOf(root.pid) ?? root.startedAt) !== root.startedAt) return "dead";
   let marker: string | undefined;
   try {
     marker = readRegularFile(paths.active).trim();
@@ -771,8 +783,8 @@ function isPidAlive(pid: number): boolean {
 export function ghosttyLiveness(projectName: string, status: WorkspaceStatus): "active" | "stopped" {
   if (status.launchId) return launchLiveness(projectName, status.launchId) === "alive" ? "active" : "stopped";
   const markerExists = existsSync(markerFilePath(projectName));
-  const shellPid = readPidFile(pidFilePath(projectName));
-  return markerExists && shellPid !== null && isPidAlive(shellPid) ? "active" : "stopped";
+  const shell = readPidFile(pidFilePath(projectName));
+  return markerExists && shell !== null && isPidAlive(shell.pid) ? "active" : "stopped";
 }
 
 /**
@@ -864,10 +876,11 @@ function parseRecord(raw: unknown, file: string, diagnostic: (line: string) => v
   const ended = { ...(endedAt ? { endedAt } : {}) };
   if (backend === "rex") {
     const pending = asRecord(d["pendingPredecessor"]);
+    const setups = d["pendingSetups"];
     const predecessor = rex && launchId && pending?.["project"] === fields.project && isLaunchId(pending["launchId"])
       && pending["launchId"] !== launchId && isPaneNameList(pending["paneOrder"]) && pending["paneOrder"].length > 0
       ? { project: fields.project, launchId: pending["launchId"], paneOrder: pending["paneOrder"] } : undefined;
-    return { ...fields, ...tail, backend, ...(rex ? { rex } : {}), ...(predecessor ? { pendingPredecessor: predecessor } : {}), ...ended };
+    return { ...fields, ...tail, backend, ...(rex ? { rex } : {}), ...(predecessor ? { pendingPredecessor: predecessor } : {}), ...(rex && launchId && isPaneNameList(setups) && setups.length > 0 ? { pendingSetups: setups } : {}), ...ended };
   }
   return { ...fields, ...(native ? { native } : {}), ...tail, ...(backend ? { backend } : {}), ...ended };
 }

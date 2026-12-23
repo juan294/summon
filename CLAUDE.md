@@ -39,7 +39,7 @@ src/
   workspace-focus.ts    focusWorkspace: focus a recorded workspace through its record backend, without the launch path
   backend.ts            LaunchContext, resolveBackendForLaunch, callerRexSession; re-exports BackendId and isBackendId
   backend-detect.ts     Pure backend detection table over an env snapshot plus injected probe results; BackendId, isBackendId
-  launch-identity.ts    Per-launch ids and artifacts: newLaunchId, launchArtifactPaths, bootstrap/trap shell fragments, launch manifests; Ghostty root setup file (writeRootSetup, ghosttyRootSetup, rootSetupLine); resolveLoginShell
+  launch-identity.ts    Per-launch ids and artifacts: newLaunchId, launchArtifactPaths, bootstrap/trap shell fragments, launch manifests; Ghostty root setup file (writeRootSetup, ghosttyRootSetup, rootSetupLine); launch files of a resumed Rex root pane (writeResumedRoot, processStartedAt); resolveLoginShell
   self.ts               How this process was started (node binary, resolved script), registered by index.ts so the cleanup trap runs the same Summon
   file-lock.ts          withFileLock/withFileLockAsync: cross-process lock (directory rename, dead-owner recovery) for config, status records and the Rex launch lock
   system-sleep.ts       When the Mac last slept and its total sleep since it started (kernel times), the launch lock token's sleep stamp, awakeMsSince: the age of a Rex launch lock in awake time for readers
@@ -90,7 +90,7 @@ src/
       layout.ts         buildSessionCreateRequest: LayoutPlan/TreeLayoutPlan -> session.create request, pane order, block labels, the panes to minimize (pure)
       app.ts            App client listing and choice (P7), showInApp (next app when one refuses), waitForAppClient, openRexApp
       launch.ts         createWorkspace (manifest first, token wait, adoption), adoptOrphans (P13), showWorkspace, maybeSwitchToExisting (P2)
-      relaunch.ts       D6: restart a restored session in place (planRelaunch R5 check, relaunchRestored: setup files + one typed line per shell pane, layoutRootMismatch, endPreviousLaunch, dry-run preview)
+      relaunch.ts       D6: restart a restored session in place (planRelaunch R5 check, relaunchRestored: setup files + one typed line per shell pane, a root program that Rex resumed keeps running, layoutRootMismatch, endPreviousLaunch, dry-run preview)
       minimize.ts       The background-pane pass: minimizePanes (float_block, set_layer_state; view as truth, bounded, never fails a launch), floatBounds; re-exported by launch.ts
       status.ts         sessionState (four-state table P10), recordedSessionState (restored, D6), focusRex, inspectRex, titleRex, program status (OSC 7501)
       read.ts           The Rex half of a status read: resolveRexStatus, adoptUnrecordedRex, rex binary memo, rexCommandGate
