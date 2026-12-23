@@ -34,7 +34,7 @@ const launches = () => join(statusDir(), `${PROJECT}.launches`);
 function env(): NodeJS.ProcessEnv {
   const result: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) if (!/^(REX_|SUMMON_|ZDOTDIR$)/.test(key)) result[key] = value;
-  return { ...result, HOME: root, ZDOTDIR: root, SHELL: "/bin/zsh", TERM_PROGRAM: "rex", REX_SERVER: endpoint(), NO_COLOR: "1", PATH: `${dirname(rex!)}:${process.env["PATH"] ?? ""}` };
+  return { ...result, HOME: root, ZDOTDIR: root, HISTFILE: join(root, "history"), SHELL: "/bin/zsh", TERM_PROGRAM: "rex", REX_SERVER: endpoint(), NO_COLOR: "1", PATH: `${dirname(rex!)}:${process.env["PATH"] ?? ""}` };
 }
 
 function rexCall(args: string[], input?: string): { status: number | null; stdout: string; stderr: string } {
@@ -42,8 +42,9 @@ function rexCall(args: string[], input?: string): { status: number | null; stdou
   return { status: run.status, stdout: run.stdout, stderr: run.stderr };
 }
 
-function summon(...args: string[]) {
-  const run = spawnSync(process.execPath, [cliBuild("production"), ...args], { cwd: join(root, "project"), env: env(), encoding: "utf8", input: "", timeout: 90_000 });
+const summon = (...args: string[]) => summonWith({}, ...args);
+function summonWith(extra: NodeJS.ProcessEnv, ...args: string[]) {
+  const run = spawnSync(process.execPath, [cliBuild("production"), ...args], { cwd: join(root, "project"), env: { ...env(), ...extra }, encoding: "utf8", input: "", timeout: 90_000 });
   return { status: run.status, stdout: run.stdout, stderr: run.stderr };
 }
 
@@ -336,6 +337,63 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
     expect(foreground(sessionId, rootBlockId)).toBe("cat");
     expectPaneToOmit(sessionId, rootBlockId, ".setup.");
   }, 60_000);
+
+  it("types nothing into a shell whose startup files ask for one key, and restarts once it is answered", async () => {
+    const { sessionId, rootBlockId } = before.rex;
+    await restartTrusting(["cat", "-u"], 'read -k 1 "x?Update? [Y/n] "\n');
+    const refused = summon(PROJECT, "--layout", "restore");
+    expect(refused.status, refused.stderr).toBe(2);
+    expect(refused.stderr).toContain("the shell of its root pane waits for a key");
+    for (const block of before.rex.blocks) expectPaneToOmit(sessionId, block.blockId, ".setup.");
+    expect(record()).toEqual(before);
+    for (const block of before.rex.blocks) writeTo(sessionId, block.blockId, "y");
+    await waitFor(() => foreground(sessionId, rootBlockId) === "cat", 10_000, "the root program after the answer");
+    const restart = summon(PROJECT, "--layout", "restore");
+    expect(restart.status, restart.stderr).toBe(0);
+    expect(restart.stderr).toContain("left as is: editor runs cat");
+    expectPaneToOmit(sessionId, rootBlockId, ".setup.");
+  }, 90_000);
+
+  // Rex starts these shells only to run the program, and then names the shell or `login`, often without a resume record.
+  it.each(["/bin/sh", "/bin/dash"])("keeps the root program under the login shell %s, and restarts the root pane after it ends", async (shell) => {
+    // Rex takes the login shell of a restored pane from the request that made it: this rex writes another one into it.
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "rex"), `#!/bin/sh\ncase "$*" in *session.create*) /usr/bin/sed 's|"shell":"none"|"shell":"${shell}"|g' | '${rex!}' "$@" ;; *) exec '${rex!}' "$@" ;; esac\n`, { mode: 0o755 });
+    const launched = summonWith({ PATH: `${bin}:${env()["PATH"]}` }, PROJECT, "--layout", "restore", "--new-window");
+    expect(launched.status, launched.stderr).toBe(0);
+    before = record();
+    const { sessionId, rootBlockId } = before.rex;
+    const side = before.rex.blocks.find((block) => block.name === "side")!;
+    const restartServer = async (): Promise<void> => {
+      await stopServer();
+      server = startServer();
+      await waitFor(serverReady, 20_000, "the restarted server");
+    };
+    writeFileSync(join(root, "cfg", "init.lua"), 'rex.set("resume.trust.root", { command = { "cat", "-u" }, detect = true })\n');
+    await restartServer();
+    const atShell = (blockId: string) => /^(bash|dash)$/.test(foreground(sessionId, blockId) ?? "");
+    await waitFor(() => atShell(rootBlockId) && atShell(side.blockId), 20_000, "the shells");
+    writeTo(sessionId, rootBlockId, "cat -u\r");
+    await waitFor(() => rexCall(["block", "call", "-s", sessionId, "-b", rootBlockId, "program_resume_records"]).stdout.includes('"chosen":true'), 10_000, "Rex to record the root program");
+    await restartServer();
+    const restart = summon(PROJECT, "--layout", "restore");
+    expect(restart.status, restart.stderr).toBe(0);
+    expect(restart.stderr).toMatch(/left as is: editor runs (cat|the program that Rex started again)\n/);
+    const after = record();
+    await waitFor(() => paneContains(sessionId, side.blockId, `summon-ran-side-${after.launchId}`), 20_000, "the side pane to run again");
+    expectPaneToOmit(sessionId, rootBlockId, ".setup.");
+    expect(rowOf(summon("status", "--once").stdout)).toContain("active");
+    writeTo(sessionId, rootBlockId, "\u0004");
+    await waitFor(() => atShell(rootBlockId), 10_000, "the plain shell after the program");
+    // Rex can keep the record of a program that ended, and would start it again: without the rule it does not.
+    writeFileSync(join(root, "cfg", "init.lua"), "");
+    await restartServer();
+    await waitFor(() => atShell(rootBlockId) && atShell(side.blockId), 20_000, "the shells without a program");
+    const again = summon(PROJECT, "--layout", "restore");
+    expect(again.status, again.stderr).toBe(0);
+    await waitFor(() => paneContains(sessionId, rootBlockId, `summon-ran-editor-${record().launchId}`), 20_000, "the root pane to run again");
+  }, 120_000);
 
   it("previews and restarts only the smaller layout, naming the restored pane it leaves", async () => {
     const { sessionId, rootBlockId } = before.rex;

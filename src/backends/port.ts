@@ -120,8 +120,8 @@ export interface TerminalBackend {
    * a restored session whose root pane is no longer the layout's first). `paneNames` plans the layout on demand.
    */
   checkLayout?(paneNames: () => string[]): void;
-  /** Whether the decided launch runs on-stop when its workspace ends (default yes): false after a decision to keep the program of a restored root pane, which has no cleanup trap. */
-  onStopRuns?(): boolean;
+  /** The backend itself says that on-stop will run: Rex decides a launch again after on-start, and a restart that keeps the program of its root pane has no cleanup trap to run the hook. Otherwise the launcher says it. */
+  announcesOnStop?: true;
   /** After the nested-workspace check: adjust or comment on the launch options. */
   applyLaunchOptions(input: LaunchOptionsInput): void;
   /**

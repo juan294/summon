@@ -297,6 +297,19 @@ it("skips the retry when one listing takes longer than the retry's deadline", ()
   expect(rows(stdout)).toEqual(rows(run([child], "legacy").stdout));
 });
 
+// Review R3 of 2026-12-23: the adoption of an interrupted restart could not remove a setup file, which holds the workspace environment.
+it("leaves a record with a leftover setup file to the ordinary reader, which removes the file", () => {
+  const alpha = seed("alpha");
+  seed("beta");
+  const pane = alpha.panes[0]!;
+  const file = `${manifest(alpha)}.setup.${pane}`;
+  writeFileSync(file, "private");
+  writeFileSync(join(dir, "alpha.json"), JSON.stringify({ ...alpha, pendingSetups: [pane] }));
+  const { stdout } = run(["status", "--once"]);
+  expect(stdout).toMatch(/alpha.*active/);
+  expect(existsSync(file)).toBe(false);
+});
+
 it("keeps single and Ghostty-only reads ordinary", () => {
   const a = seed("alpha");
   expect(run([child]).calls).toEqual(["ls ", "api ", "block "].map(c=>c+endpoint));

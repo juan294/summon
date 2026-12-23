@@ -15,7 +15,7 @@ vi.mock("../../paths.js", () => ({
 
 const { buildSessionCreateRequest, paneSetupScript, paneStartupLines, startupPanes } = await import("./layout.js");
 const { claimSetupLine, launchArtifactPaths, paneSetupInput, readLaunchManifest, removePaneSetup, writeLaunchManifest, writePaneSetup } = await import("../../launch-identity.js");
-const { endPreviousLaunch, inLineMode, justStarted, planRelaunch, realPaneWait, relaunchRestored, relaunchPreview } = await import("./relaunch.js");
+const { endPreviousLaunch, justStarted, planRelaunch, realPaneWait, relaunchRestored, relaunchPreview, shellState } = await import("./relaunch.js");
 const { launchLiveness, launchRestored, withOwnedRecord } = await import("../../status-record.js");
 const { planLayout, getPreset } = await import("../../layout.js");
 const { parseTreeDSL, resolveTreeCommands, buildTreePlan } = await import("../../tree.js");
@@ -279,11 +279,11 @@ describe("D6 relaunch: the panes it types into and records", () => {
   const recordsOf = (argv: string[], answer: Answer): Answer => {
     if (argv.at(-1) !== "program_resume_records" || !answer.ok) return answer;
     const { records } = answer.json as { records?: unknown };
-    return records === "fails" ? { ok: false, reason: "no such method", outcome: "none" } : { ok: true, json: { records: records ?? [] } };
+    return typeof records === "string" ? { ok: false, reason: records, outcome: "none" } : { ok: true, json: { records: records ?? [] } };
   };
   /**
    * A fake `RexCli`: `process` answers per block, `write` per block (default: written). `program_resume_records` answers
-   * the `records` of the block's `process` answer: none by default, and a failed call for `records: "fails"`.
+   * the `records` of the block's `process` answer: none by default, and a failed call when it is a text, the reason.
    */
   function fakeCli(processes: Record<string, Answer>, writes: Record<string, Answer> = {}, swallowRoot = false, present: () => number[] | undefined = () => [1, 2, 3, 4, 5, 6]): Cli & { written: string[] } {
     const written: string[] = [];
@@ -393,12 +393,38 @@ describe("D6 relaunch: the panes it types into and records", () => {
     it.each([
       ["Rex has no record", resumed({ pid: 1 }, [])],
       ["the record names another process", resumed({ pid: 1 }, [{ program: "claude", owner: { pid: 9 } }])],
-      ["the records cannot be read", resumed({ pid: 1 }, "fails")],
+      ["Rex has no such method", resumed({ pid: 1 }, 'Error: block b28e57 has no method "program_resume_records"; methods: blob_read, clear')],
       ["Rex names no process of the pane", { ok: true, json: { foreground: claude, records: [{ owner: { pid: claude.pid } }] } } as Answer],
     ])("refuses as before when %s", (_label, root) => {
       const cli = fakeCli({ [block(1)]: root });
       expect(planRelaunch(cli, target(panes).record, ALL, undefined)).toEqual({ ok: false, reason: "Workspace [chapa] was restored by Rex, but its root pane runs claude. Close that program and retry, or run summon chapa --new-window." });
       expect(existsSync(paths().dir)).toBe(false);
+    });
+
+    // Charter finding F8 of v2.3.12: the advice to close the program would end Claude Code for a Rex that did not answer.
+    it("is not to be closed when Rex cannot say whether it resumed it; in a side pane it stays, by name", async () => {
+      const silent = resumed({ pid: 1 }, "connection reset by peer");
+      expect(planRelaunch(fakeCli({ [block(1)]: silent }), target(panes).record, ALL, undefined)).toEqual({ ok: false, reason: "Workspace [chapa] was restored by Rex, but Rex could not say whether it started claude in its root pane again (connection reset by peer). Retry, or run summon chapa --new-window." });
+      const cli = fakeCli({ [block(2)]: silent });
+      expect(await relaunchRestored(cli, plan(cli), layout(), panes)).toMatchObject({ notices: ["left as is: side runs claude"], notRestarted: [] });
+    });
+
+    // Charter findings F1, F3 and F6 of v2.3.12: Rex names the shell or `login`, and often has no record.
+    it.each([["bash", { pid: 5, name: "bash" }], ["dash", { pid: 5, name: "dash" }], ["login", { pid: process.pid, name: "login" }], ["a startup helper", { pid: 9, name: "grep" }]])("is recognized by the shell that Rex runs only to start it, when Rex names %s", async (_label, foreground) => {
+      const child = { pid: process.pid, name: "login" };
+      const pane: Answer = { ok: true, json: { foreground, child, ancestors: [child] } };
+      const cli = fakeCli({ [block(1)]: pane, [block(2)]: pane });
+      const now = { ...realPaneWait, isNew: () => true, block: () => { throw new Error("waited"); }, shellState: () => ({ resumes: true, mode: "line" as const }) };
+      const decision = planRelaunch(cli, target(panes).record, ALL, undefined, now);
+      if (!decision.ok) throw new Error(decision.reason);
+      expect(relaunchPreview(decision.target, layout())).toMatchObject({ body: "", notes: ["on-stop will not run for this restart: the root pane keeps the program that Rex started again, so it has no cleanup trap"] });
+      const spy = vi.spyOn(realPaneWait, "shellState").mockReturnValue({ resumes: true });
+      try {
+        const result = await relaunchRestored(cli, decision.target, layout(), panes);
+        expect(result).toMatchObject({ restarted: [], notRestarted: [], routine: ["left as is: editor runs the program that Rex started again, side runs the program that Rex started again"] });
+      } finally { spy.mockRestore(); }
+      expect(cli.written).toEqual([]);
+      expect(launchLiveness("chapa", ID)).toBe("alive");
     });
 
     it("still needs the layout to start with the restored root pane", () => {
@@ -423,6 +449,13 @@ describe("D6 relaunch: the panes it types into and records", () => {
       await expect(relaunchRestored(cli, plan(cli), layout(), panes)).rejects.toThrow("could not track the root pane of [chapa] in its restored Rex session");
       expect(cli.written).toEqual([]);
       for (const file of [paths().manifest, paths().pid, paths().active, paths().pane("editor").file, paths().paneSetup("side")]) expect(existsSync(file)).toBe(false);
+      // Charter finding F9 of v2.3.12: the process is gone because Rex stopped, or because its pane was closed.
+      let present = undefined as number[] | undefined;
+      const ended = fakeCli({ [block(1)]: resumed({ pid: 999_999_999 }) }, {}, false, () => present);
+      await expect(relaunchRestored(ended, plan(ended), layout(), panes)).rejects.toThrow("could not finish the restart of [chapa] in its restored Rex session: server stopped. Run summon chapa again.");
+      present = [2];
+      await expect(relaunchRestored(ended, plan(ended), layout(), panes)).rejects.toThrow("the root pane of [chapa] was closed during its restart. Run summon chapa --new-window.");
+      expect(existsSync(paths().manifest)).toBe(false);
     });
 
     // Review of 2026-12-23: Ctrl+C there left a manifest without a root setup file, which reads as a restart that runs: the retries refused for 30 s.
@@ -457,32 +490,32 @@ describe("D6 relaunch: the panes it types into and records", () => {
     const zsh = (name = "zsh") => ({ foreground: { pid: 5, name }, child: { pid: 3 }, ancestors: [{ pid: 3 }] });
     const program = { foreground: { pid: 8, name: "claude" }, child: { pid: 3 }, ancestors: [{ pid: 5, name: "zsh" }, { pid: 3 }] };
     /** Each pause moves to the next answer; every process is new, or has the given age in ms. */
-    const read = (steps: object[], inLineMode: boolean, ages: Record<number, number> = {}) => {
+    const read = (steps: object[], mode: "line" | "key" | undefined, ages: Record<number, number> = {}) => {
       const processes: Record<string, Answer> = { [block(1)]: { ok: true, json: steps[0] } };
       let now = 0;
-      const wait = { now: () => now, isNew: (pid: number, withinMs = 10_000) => now + (ages[pid] ?? 0) < withinMs, inLineMode: () => inLineMode, block: (ms: number) => { now += ms; if (steps.length > 1) steps.shift(); processes[block(1)] = { ok: true, json: steps[0] }; } };
+      const wait = { now: () => now, isNew: (pid: number, withinMs = 10_000) => now + (ages[pid] ?? 0) < withinMs, shellState: () => ({ resumes: false, ...(mode ? { mode } : {}) }), block: (ms: number) => { now += ms; if (steps.length > 1) steps.shift(); processes[block(1)] = { ok: true, json: steps[0] }; } };
       const decision = planRelaunch(fakeCli(processes), target(["editor"]).record, ALL, undefined, wait);
       return { root: decision.ok ? decision.target.panes[0] : decision.reason, waited: now };
     };
 
     it("is not a prompt: Rex starts the resumed program next, and a line typed now would reach it", () => {
       const steps = [zsh(), program, { ...program, records: [{ owner: { pid: 8 } }] }];
-      expect(read(steps, true)).toEqual({ root: expect.objectContaining({ program: "claude", shell: false, resumed: 3 }), waited: 300 });
+      expect(read(steps, "line")).toEqual({ root: expect.objectContaining({ program: "claude", shell: false, resumed: 3 }), waited: 300 });
     });
 
     it("that needed more than ten seconds has started its program, whose resume record follows: the program itself is new", () => {
       const recorded = { ...program, records: [{ owner: { pid: 8 } }] };
-      expect(read([program, program, recorded], true, { 3: 60_000 })).toEqual({ root: expect.objectContaining({ program: "claude", resumed: 3 }), waited: 300 });
+      expect(read([program, program, recorded], "line", { 3: 60_000 })).toEqual({ root: expect.objectContaining({ program: "claude", resumed: 3 }), waited: 300 });
       // A program that somebody runs has no record: it is waited for only while it is that new.
-      expect(read([program], true, { 3: 60_000 })).toEqual({ root: expect.stringContaining("its root pane runs claude"), waited: 3000 });
-      expect(read([program], true, { 3: 60_000, 8: 60_000 })).toMatchObject({ waited: 0 });
+      expect(read([program], "line", { 3: 60_000 })).toEqual({ root: expect.stringContaining("its root pane runs claude"), waited: 3000 });
+      expect(read([program], "line", { 3: 60_000, 8: 60_000 })).toMatchObject({ waited: 0 });
       // A loop of short commands is a new program at each read: the same limit holds for all of them together.
-      expect(read([program], true, { 3: 60_000, 8: -60_000 })).toMatchObject({ waited: 3000 });
+      expect(read([program], "line", { 3: 60_000, 8: -60_000 })).toMatchObject({ waited: 3000 });
     });
 
     it("does not delay the restart for a side pane whose program Rex has resumed", () => {
       let now = 0;
-      const wait = { now: () => now, isNew: () => true, inLineMode: () => false, block: (ms: number) => { now += ms; } };
+      const wait = { now: () => now, isNew: () => true, shellState: () => ({ resumes: false }), block: (ms: number) => { now += ms; } };
       const processes: Record<string, Answer> = { [block(2)]: { ok: true, json: { ...program, records: [{ owner: { pid: 8 } }] } } };
       expect(planRelaunch(fakeCli(processes), target(["editor", "side"]).record, ALL, undefined, wait)).toMatchObject({ ok: true, target: { panes: [{ shell: true }, { program: "claude", resumed: 3 }] } });
       expect(now).toBe(0);
@@ -493,7 +526,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
       const terminal = spawn("/usr/bin/script", ["-q", "/dev/null", "/bin/sleep", "30"], { stdio: "ignore" });
       try {
         let child = 0;
-        await vi.waitFor(() => { child = Number(spawnSync("/usr/bin/pgrep", ["-P", String(terminal.pid)], { encoding: "utf8" }).stdout); expect(inLineMode(child)).toBe(true); }, 5000);
+        await vi.waitFor(() => { child = Number(spawnSync("/usr/bin/pgrep", ["-P", String(terminal.pid)], { encoding: "utf8" }).stdout); expect(shellState(child)).toEqual({ resumes: false, mode: "line" }); }, 5000);
         const processes: Record<string, Answer> = {};
         const cli = fakeCli(processes);
         const decision = planRelaunch(cli, target(["editor"]).record, ALL, undefined);
@@ -504,32 +537,104 @@ describe("D6 relaunch: the panes it types into and records", () => {
         const clock = { now: () => now, sleep: (ms: number) => { now += ms; processes[block(1)] = { ok: true, json: pane({ pid: 8, name: "claude" }) }; return Promise.resolve(); } };
         await expect(relaunchRestored(cli, decision.target, treeInput("editor"), ["editor"], { clock, intervalMs: 100, timeoutMs: 1000 })).rejects.toThrow("the root pane of [chapa] changed while it restarted");
         expect(cli.written).toEqual([]);
-        // The real wait asks for the age it is given: this process is new, but not under 0 ms old.
-        expect([realPaneWait.isNew(child), realPaneWait.isNew(child, 0)]).toEqual([true, false]);
+        // The real wait asks for the age it is given.
+        expect([realPaneWait.isNew(child), realPaneWait.isNew(child, -1000)]).toEqual([true, false]);
       } finally { terminal.kill(); }
     });
 
     it("at its prompt is typed into at once, and so is dash, which leaves the terminal in line mode", () => {
-      expect(read([zsh()], false)).toMatchObject({ root: { shell: true }, waited: 0 });
-      expect(read([zsh("dash")], true)).toMatchObject({ root: { shell: true }, waited: 0 });
+      expect(read([zsh()], undefined)).toMatchObject({ root: { shell: true }, waited: 0 });
+      expect(read([zsh("dash")], "line")).toMatchObject({ root: { shell: true }, waited: 0 });
     });
 
     it("counts as a prompt again once the shell is ten seconds old", () => {
-      const { root, waited } = read([zsh()], true);
+      const { root, waited } = read([zsh()], "line");
       expect(root).toMatchObject({ shell: true });
       expect(waited).toBe(10_050);
     });
 
-    it("inLineMode asks for the terminal of the process and its mode", () => {
-      const ask = (tty: string, mode: string) => (file: string, args: string[]): string => {
-        if (file === "/bin/ps") return tty;
+    // Charter finding F4 of v2.3.12: the time for the resume record counted from the first read, not from the end of the startup files.
+    it("that needed almost ten seconds still leaves its program the time to get a resume record", () => {
+      const recorded = { ...program, records: [{ owner: { pid: 8 } }] };
+      const late = [...Array<object>(66).fill(zsh()), ...Array<object>(6).fill(program), recorded];
+      expect(read(late, "line", { 8: -9900 })).toEqual({ root: expect.objectContaining({ program: "claude", resumed: 3 }), waited: 72 * 150 });
+    });
+
+    // Charter finding F2 of v2.3.12: `read -k 1`, as in the update question of oh-my-zsh, which waits until somebody answers it.
+    it("asks for one key: nobody types into it, however old the shell is, and the refusal names the question", async () => {
+      const question = "Workspace [chapa] was restored by Rex, but the shell of its root pane waits for a key, for example the answer to a question in its startup files. Answer it and retry, or run summon chapa --new-window.";
+      expect(read([zsh()], "key")).toEqual({ root: question, waited: 10_050 });
+      expect(read([zsh()], "key", { 3: 3_600_000 })).toEqual({ root: question, waited: 0 });
+      const answered = { ...program, records: [{ owner: { pid: 8 } }] };
+      expect(read([zsh(), answered], "key")).toMatchObject({ root: { program: "claude", resumed: 3 }, waited: 150 });
+      const cli = fakeCli({ [block(2)]: { ok: true, json: { ...zsh(), child: { pid: 6 }, ancestors: [{ pid: 6 }] } } });
+      const wait = { ...realPaneWait, isNew: () => false, shellState: (pid: number) => ({ resumes: false, ...(pid === 6 ? { mode: "key" as const } : {}) }) };
+      const decision = planRelaunch(cli, target(["editor", "side"]).record, ALL, undefined, wait);
+      if (!decision.ok) throw new Error(decision.reason);
+      expect(relaunchPreview(decision.target, treeInput("editor | side")).headerLines.join()).toContain("restarts editor; leaves side (its shell waits for a key)");
+      const result = await relaunchRestored(cli, decision.target, treeInput("editor | side"), ["editor", "side"]);
+      expect(result).toMatchObject({ notices: ["left as is: side (its shell waits for a key)"], notRestarted: ["side"] });
+      expect(cli.written).toEqual([block(1)]);
+    });
+
+    // Review R1 of 2026-12-23: Rex starts every pane through this bash, which has `-c` for some milliseconds.
+    it("shellState does not take the login wrapper of a starting pane for a shell that starts a program again", () => {
+      const wrapper = '/bin/bash --noprofile --norc -c name=$1; shift; exec -a "-$name" -- "$@" rex-login zsh /bin/zsh';
+      const list = `  100   1 /usr/bin/login -flp me ${wrapper}\n  200 100 ${wrapper}\n`;
+      expect(shellState(100, (file, asked) => file === "/bin/stty" ? "lflags: icanon echo" : asked.includes("tty=") ? "ttys013\n" : list)).toEqual({ resumes: false, mode: "line" });
+    });
+
+    // Review R4 of 2026-12-23: right after a reboot `ps` can need more than its second. Without its answer nothing says that a line is safe.
+    it("whose state macOS does not give in time is read again, and never typed into unread", async () => {
+      const cli = fakeCli({ [block(1)]: { ok: true, json: zsh() }, [block(2)]: { ok: true, json: { ...zsh(), child: { pid: 6 }, ancestors: [{ pid: 6 }] } } });
+      let now = 0;
+      const wait = (unreadUntil: number, only?: number) => ({ now: () => now, isNew: () => false, block: (ms: number) => { now += ms; }, shellState: (pid: number) => ({ resumes: false, ...(now < unreadUntil && (only ?? pid) === pid ? { unread: true as const } : {}) }) });
+      expect(planRelaunch(cli, target(["editor", "side"]).record, ALL, undefined, wait(450))).toMatchObject({ ok: true });
+      expect(now).toBe(450);
+      now = 0;
+      expect(planRelaunch(cli, target(["editor", "side"]).record, ALL, undefined, wait(Infinity))).toEqual({ ok: false, reason: "Workspace [chapa] was restored by Rex, but its root pane's program could not be read (macOS did not report the state of its shell in time). Retry, or run summon chapa --new-window." });
+      expect(now).toBe(3000);
+      now = 0;
+      const decision = planRelaunch(cli, target(["editor", "side"]).record, ALL, undefined, wait(Infinity, 6));
+      if (!decision.ok) throw new Error(decision.reason);
+      const result = await relaunchRestored(cli, decision.target, treeInput("editor | side"), ["editor", "side"]);
+      expect(result).toMatchObject({ notices: ["left as is: side (its program could not be read)"], notRestarted: ["side"] });
+      expect(cli.written).toEqual([block(1)]);
+    });
+
+    it("shellState reads the terminal of the process: line mode, one key at a time, or neither at a prompt", () => {
+      const state = (mode: string, tty = "ttys013 \n") => shellState(3, (file, args) => {
+        if (file === "/bin/ps") return args.includes("tty=") ? tty : "    3 1 -zsh\n";
         expect([file, ...args]).toEqual(["/bin/stty", "-a", "-f", "/dev/ttys013"]);
         return mode;
-      };
-      expect(inLineMode(3, ask("ttys013 \n", "speed 9600 baud; 24 rows; 80 columns;\nlflags: icanon isig iexten echo\n"))).toBe(true);
-      expect(inLineMode(3, ask("ttys013 \n", "lflags: -icanon isig iexten -echo\n"))).toBe(false);
-      expect(inLineMode(3, ask("??\n", "lflags: icanon\n"))).toBe(false);
-      expect(inLineMode(3, () => { throw new Error("no such process"); })).toBe(false);
+      });
+      const flags = (words: string) => `speed 9600 baud; 24 rows; 80 columns;\nlflags: ${words} echoe echok echoke -echonl echoctl\n`;
+      expect(state(flags("icanon isig iexten echo"))).toEqual({ resumes: false, mode: "line" });
+      expect(state(flags("icanon isig iexten -echo"))).toEqual({ resumes: false, mode: "line" }); // a password question
+      expect(state(flags("-icanon isig iexten echo"))).toEqual({ resumes: false, mode: "key" });
+      expect(state(flags("-icanon isig iexten -echo"))).toEqual({ resumes: false });
+      expect(state(flags("icanon echo"), "??\n")).toEqual({ resumes: false });
+      // A tool that says no is an answer: the process ended. One that ran out of time, or did not start, gave none (review R4).
+      const fails = (status: number | null) => () => { throw Object.assign(new Error("failed"), { status }); };
+      expect(shellState(3, fails(1))).toEqual({ resumes: false });
+      expect(shellState(3, fails(null))).toEqual({ resumes: false, unread: true });
+    });
+
+    // Process lists of restored panes, measured on 2026-12-23 with Rex 1.0.1 and 1.1.0-preview.3 (`ps -ww -t <tty> -o pid=,ppid=,args=`).
+    it.each([
+      [true, "sh, 1.0.1", "-sh +m -ilc \\set +a; \\set +m; \\trap : INT; (\\shift; case $1 in"],
+      [true, "sh, 1.1.0", "-sh +m -ilc \\set -- '/bin/sh' '/bin/cat' '-u'; \\set +a; \\set +m;"],
+      [true, "dash", "-dash +m -ilc \\set +a; \\set +m; \\trap : INT; (\\shift; \\exec \"$@\") || :; \\exec \"$1\" -l rex-run /bin/dash cat -u"],
+      [true, "ksh", "/bin/sh -c rex_s=$1; shift; trap : INT; (exec \"$@\") || :; exec \"$rex_s\" -l rex-run /bin/ksh"],
+      [false, "zsh", "-zsh"],
+      [false, "bash, which goes on after the program", "bash --rcfile /tmp/state -c/terminal/resume-jobs/resume-job-227224763/rc"],
+      [false, "a shell after the program ended", "/bin/sh -l"],
+      [false, "a shell with another option in capitals", "-sh -C"],
+    ])("shellState knows a shell that Rex runs only to start a program (%s): %s", (resumes, _label, args) => {
+      const login = '  100   1 /usr/bin/login -flp me /bin/bash --noprofile --norc -c name=$1; shift; exec -a "-$name" -- "$@" rex-login sh /bin/sh +m -ilc';
+      // The last line is a script that somebody runs at the prompt: its parent is the shell, not the pane's own process.
+      const list = `${login}\n  200 100 ${args}\n  300 200 bash -c sleep 9\n`;
+      expect(shellState(100, (file, asked) => file === "/bin/stty" ? "lflags: -icanon -echo" : asked.includes("tty=") ? "ttys013\n" : list)).toEqual({ resumes });
     });
   });
 
@@ -539,7 +644,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
     const plan = (steps: object[], isNew: boolean) => {
       const processes: Record<string, Answer> = { [block(1)]: { ok: true, json: steps[0] } };
       let now = 0;
-      const wait = { now: () => now, isNew: () => isNew, inLineMode: () => false, block: (ms: number) => { now += ms; processes[block(1)] = { ok: true, json: steps.length > 1 ? steps.splice(0, 1) && steps[0] : steps[0] }; } };
+      const wait = { now: () => now, isNew: () => isNew, shellState: () => ({ resumes: false }), block: (ms: number) => { now += ms; processes[block(1)] = { ok: true, json: steps.length > 1 ? steps.splice(0, 1) && steps[0] : steps[0] }; } };
       return { decision: planRelaunch(fakeCli(processes), target(["editor"]).record, ALL, undefined, wait), waited: () => now };
     };
     expect(plan([grep, { child: { pid: 3 } }, zsh], true)).toMatchObject({ decision: { ok: true } });
@@ -551,7 +656,8 @@ describe("D6 relaunch: the panes it types into and records", () => {
     const old = plan([grep, zsh], false);
     expect([old.decision, old.waited()]).toEqual([{ ok: false, reason: expect.stringContaining("its root pane runs grep") }, 0]);
     const endless = plan([grep], true);
-    expect([endless.decision.ok, endless.waited()]).toEqual([false, 10_050]);
+    // Ten seconds for the startup files, and three for the resume record of a program that is new then.
+    expect([endless.decision.ok, endless.waited()]).toEqual([false, 13_050]);
   });
 
   it("types into panes whose shells come back from a startup helper between the decision and the line", async () => {
@@ -632,8 +738,9 @@ describe("D6 relaunch: the panes it types into and records", () => {
   });
 
   it("justStarted reads the age of a process from ps", () => {
-    expect(justStarted(process.pid, () => "   00:09\n")).toBe(true);
-    for (const age of ["00:10", "01:00", "01:00:01", "02-01:00:01", ""]) expect(justStarted(process.pid, () => age)).toBe(false);
+    // `ps` counts in whole seconds, so 00:10 can be 9.1 s (charter finding F4 of v2.3.12: it typed at 9.4 s).
+    for (const age of ["   00:09\n", "00:10"]) expect(justStarted(process.pid, () => age)).toBe(true);
+    for (const age of ["00:11", "01:00", "01:00:01", "02-01:00:01", ""]) expect(justStarted(process.pid, () => age)).toBe(false);
     expect(justStarted(process.pid, () => { throw new Error("no such process"); })).toBe(false);
   });
 

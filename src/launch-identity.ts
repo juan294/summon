@@ -162,6 +162,9 @@ export function typedPath(path: string): string {
 
 const FALLBACK_LOGIN_SHELL = "/bin/zsh";
 
+/** Says at launch that the cleanup trap will run the on-stop hook; the launcher prints it, or the backend (`announcesOnStop`). */
+export const ON_STOP_NOTICE = "on-stop will run on workspace exit.";
+
 /** `$SHELL` when it is an absolute existing path, else `/bin/zsh`. */
 export function resolveLoginShell(env: NodeJS.ProcessEnv = process.env, exists: (path: string) => boolean = existsSync): string {
   const shell = env["SHELL"];

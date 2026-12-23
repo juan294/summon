@@ -68,6 +68,8 @@ export interface RexWorkspaceStatus extends WorkspaceStatusFields {
   backend: "rex";
   rex: RexIdentity;
   pendingPredecessor?: PendingPredecessor;
+  /** The panes that an adopted, interrupted restart did not start: their setup files hold the workspace environment, and a later read removes any that stayed (`pendingSetupFiles`). */
+  pendingSetups?: string[];
   native?: undefined;
 }
 
@@ -658,6 +660,12 @@ export function removeLaunchFileSet(files: LaunchFileSet): LaunchRemoval {
 
 export type OwnedLaunchRemoval = { outcome: "superseded" } | ({ outcome: "removed"; recordNotice?: string } & LaunchRemoval);
 
+/** The setup files that the adoption of an interrupted restart could not remove. No other launch may lose one: a slow shell can be about to read it. */
+export function pendingSetupFiles(record: WorkspaceStatus | null): string[] {
+  if (!record?.rex || !record.launchId || !record.pendingSetups) return [];
+  return record.pendingSetups.map(launchArtifactPaths(record.project, record.launchId).paneSetup).filter(existsSync);
+}
+
 /** Remove only the supplied files, while the status record still belongs to the expected generation. */
 export function removeOwnedLaunchFiles(project: string, expected: RecordExpectation, files: LaunchFileSet, predecessorId?: string): OwnedLaunchRemoval {
   let removal: LaunchRemoval = { failures: [] };
@@ -868,10 +876,11 @@ function parseRecord(raw: unknown, file: string, diagnostic: (line: string) => v
   const ended = { ...(endedAt ? { endedAt } : {}) };
   if (backend === "rex") {
     const pending = asRecord(d["pendingPredecessor"]);
+    const setups = d["pendingSetups"];
     const predecessor = rex && launchId && pending?.["project"] === fields.project && isLaunchId(pending["launchId"])
       && pending["launchId"] !== launchId && isPaneNameList(pending["paneOrder"]) && pending["paneOrder"].length > 0
       ? { project: fields.project, launchId: pending["launchId"], paneOrder: pending["paneOrder"] } : undefined;
-    return { ...fields, ...tail, backend, ...(rex ? { rex } : {}), ...(predecessor ? { pendingPredecessor: predecessor } : {}), ...ended };
+    return { ...fields, ...tail, backend, ...(rex ? { rex } : {}), ...(predecessor ? { pendingPredecessor: predecessor } : {}), ...(rex && launchId && isPaneNameList(setups) && setups.length > 0 ? { pendingSetups: setups } : {}), ...ended };
   }
   return { ...fields, ...(native ? { native } : {}), ...tail, ...(backend ? { backend } : {}), ...ended };
 }

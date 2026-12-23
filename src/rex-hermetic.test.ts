@@ -1022,6 +1022,37 @@ describe("relaunch of a session Rex restored (D6, plan R3-R7)", () => {
       expect(withConfig(["on-stop=true"], () => summon("shell-hook")).stderr).toContain("on-stop will run on workspace exit");
     });
 
+    // Charter finding F7 of v2.3.12: the notice came before on-start, and the decision is taken again after it.
+    it.each<[string, ProcessInfo, ProcessInfo, string, string]>([
+      ["starts", ZSH, RESUMED, "on-stop will not run for this restart", "on-stop will run on workspace exit"],
+      ["ends", RESUMED, ZSH, "on-stop will run on workspace exit", "on-stop will not run"],
+    ])("one on-stop notice, and the right one, when the root program %s while on-start runs", (label, first, then, said, unsaid) => {
+      const project = `hook-${label}`;
+      const root = restore(project, { editor: first }).rex.rootBlockId;
+      const state = readState();
+      const later = join(home, `${project}.json`);
+      writeFileSync(later, JSON.stringify({ ...state, foregrounds: { ...state.foregrounds, [root]: then } }));
+      const run = withConfig(["on-stop=true", `on-start=/bin/cp ${later} ${stateFile}`], () => summon(project));
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stderr).toContain(said);
+      expect(run.stderr).not.toContain(unsaid);
+    });
+
+    // Review R3 of 2026-12-23: the restored session ends during on-start, so the launch makes a new one.
+    it("one on-stop notice for a restart that becomes a new workspace while on-start runs, and for a plain launch", () => {
+      const notices = (stderr: string) => stderr.match(/on-stop will[^\n]*/g);
+      const before = restore("hook-fresh");
+      const later = join(home, "hook-fresh.json");
+      const state = readState();
+      writeFileSync(later, JSON.stringify({ ...state, sessions: state.sessions.filter((s) => s.session_id !== before.rex.sessionId) }));
+      const run = withConfig(["on-stop=true", `on-start=/bin/cp ${later} ${stateFile}`], () => summon("hook-fresh"));
+      expect(run.status, run.stderr).toBe(0);
+      expect(recorded("hook-fresh").rex.sessionId).not.toBe(before.rex.sessionId);
+      expect(notices(run.stderr)).toEqual(["on-stop will run on workspace exit."]);
+      mkdirSync(projectDir("hook-plain"), { recursive: true });
+      expect(notices(withConfig(["on-stop=true"], () => summon("hook-plain")).stderr)).toEqual(["on-stop will run on workspace exit."]);
+    });
+
     // Owner decision of 2026-12-23: with Claude Code as the root pane of every workspace, the tab stayed after each restart.
     it.each<[string, Record<string, ProcessInfo>, string[], string, boolean]>([
       ["closes the launcher tab when only resumed programs keep running", { editor: RESUMED }, [], "left as is: editor runs claude", true],

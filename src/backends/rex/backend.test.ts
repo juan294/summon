@@ -10,6 +10,7 @@ import * as launchModule from "./launch.js";
 import * as launcherTab from "./launcher-tab.js";
 import { STATUS_DIR } from "../../paths.js";
 import { launchArtifactPaths, writeLaunchManifest } from "../../launch-identity.js";
+import { writingRoutine } from "../../ui/output.js";
 import { recoverStaleLock, withFileLockAsync } from "../../file-lock.js";
 import type { RexCli } from "./cli.js";
 import type { RexResult } from "./types.js";
@@ -268,13 +269,24 @@ describe("createRexBackend", () => {
       const { d } = deps({ kind: "created", ids: IDS, clientId: "client:app", notices: [] });
       const io = capture();
       try {
-        await createRexBackend(CONTEXT, d).launch({ kind: "traditional", plan: planLayout({ editor: "vim", ...getPreset("minimal") }) }, ctx());
+        await createRexBackend(CONTEXT, d).launch({ kind: "traditional", plan: planLayout({ editor: "vim", ...getPreset("minimal") }) }, ctx({ onStop: undefined }));
       } finally {
         io.restore();
       }
       expect(io.out).toEqual(["✓ Workspace [x] ready in Rex.\n"]);
       expect(io.errs).toEqual([]);
     });
+  });
+
+  it("discloses an on-stop hook before it creates the session, marked routine for the D1 watch", async () => {
+    const events: string[] = [];
+    const { d, create } = deps({ kind: "created", ids: IDS, clientId: "client:app", notices: [] });
+    create.mockImplementation(async () => { events.push("create"); return { kind: "created", ids: IDS, clientId: "client:app", notices: [] }; });
+    const spies = [vi.spyOn(process.stdout, "write").mockImplementation(() => true), vi.spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => { events.push(`${writingRoutine() ? "routine" : "to read"} ${String(chunk)}`); return true; })];
+    try {
+      await createRexBackend(CONTEXT, d).launch({ kind: "traditional", plan: planLayout({ editor: "vim" }) }, ctx());
+    } finally { for (const spy of spies) spy.mockRestore(); }
+    expect(events).toEqual(["routine summon: note: on-stop will run on workspace exit.\n", "create"]);
   });
 
   it("launches a tree layout with its leaves as panes", async () => {

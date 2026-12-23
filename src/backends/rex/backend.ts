@@ -1,4 +1,4 @@
-import { listLaunchManifests, readLaunchManifest } from "../../launch-identity.js";
+import { ON_STOP_NOTICE, listLaunchManifests, readLaunchManifest } from "../../launch-identity.js";
 import { dirname, resolve } from "node:path";
 import { traditionalPaneNames } from "../../layout.js";
 import type { PlannedLayout } from "../../tree.js";
@@ -314,6 +314,8 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
 
   async function launchRex(layout: PlannedLayout, ctx: BackendLaunchContext): Promise<BackendLaunchResult> {
     const panes = layout.kind === "tree" ? [...layout.plan.leaves] : traditionalPaneNames(layout.plan);
+    // Said after the last decision (F7 of the v2.3.12 charter). A kept root program has no trap: `relaunchRestored` says that the hook will not run.
+    if (ctx.onStop && (!relaunch || rootRestarts(relaunch))) note(ON_STOP_NOTICE, { routine: true });
     if (relaunch) return relaunchRex(relaunch, layout, ctx, panes);
     const cli = serverCli(context.server);
     const create = deps.createWorkspace ?? createWorkspace;
@@ -490,7 +492,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
       const mismatch = relaunch && layoutRootMismatch(relaunch, paneNames()[0]);
       if (mismatch) throw new SummonError(mismatch);
     },
-    onStopRuns: () => relaunch === undefined || rootRestarts(relaunch),
+    announcesOnStop: true,
     applyLaunchOptions({ overrides, dryRun }) {
       if (dryRun) return;
       for (const line of rexLimitationNotices(overrides)) note(line);

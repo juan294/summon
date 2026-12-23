@@ -4463,11 +4463,12 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
     expect(mockCreateRexBackend).toHaveBeenCalledWith(REX_CONTEXT, expect.objectContaining({ newWindow: true }));
   });
 
-  it("still discloses an on-stop hook under Rex, marked routine for the D1 watch", async () => {
+  // rex-hermetic.test.ts covers the one notice of a real run; the Rex backend prints it after its last decision.
+  it("leaves the on-stop notice under Rex to the backend, which gets the hook", async () => {
     vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"], ["on-stop", "echo bye"]]));
     await launch("/tmp/workspace");
-    expect(stderrText).toContain("summon: note: on-stop will run on workspace exit.\n");
-    expect(routineText).toBe("summon: note: on-stop will run on workspace exit.\n");
+    expect(stderrText).not.toContain("on-stop");
+    expect(rexLaunches[0]!.ctx).toMatchObject({ onStop: "echo bye" });
   });
 
   it("prints the adoption notices for a launch, marked routine only where adoptOrphansForLaunch says so (D1)", async () => {
