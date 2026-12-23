@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.12] - 2026-12-23
+
+This patch fixes the restart of a Rex workspace after a Rex server restart, when Rex has started Claude Code again in its root pane. Install it before you restart the Rex server for an update.
+
 ### Fixed
 
 - `summon <project>` restarts a restored Rex workspace also when Rex has started the program of the root pane again after a server restart, such as Claude Code. Before, it refused, and the other panes stayed at an empty shell. The root pane keeps its program, the panes at a shell run their commands again, and the workspace is tracked as active. That root pane has no cleanup trap: the snapshot is saved by the next status read, and a launch with `on-stop` says that the hook will not run. The launcher tab closes after such a restart, unless there is something to read. A root pane that runs another program still refuses.
@@ -1350,7 +1354,8 @@ Found by the release charters on this candidate. None loses data or blocks norma
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.11...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.3.12...develop
+[2.3.12]: https://github.com/juan294/summon/compare/v2.3.11...v2.3.12
 [2.3.11]: https://github.com/juan294/summon/compare/v2.3.10...v2.3.11
 [2.3.10]: https://github.com/juan294/summon/compare/v2.3.9...v2.3.10
 [2.3.9]: https://github.com/juan294/summon/compare/v2.3.8...v2.3.9
