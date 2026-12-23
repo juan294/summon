@@ -488,8 +488,8 @@ describe("D6 relaunch: the panes it types into and records", () => {
       expect(now).toBe(0);
     });
 
-    it("is not typed into either when it appears between the decision and the line", async () => {
-      // A real process on a terminal in line mode, as a shell that runs its startup files.
+    it.runIf(process.platform === "darwin")("is not typed into either when it appears between the decision and the line", async () => {
+      // A real process on a terminal in line mode, as a shell that runs its startup files (the macOS `script` and `stty`).
       const terminal = spawn("/usr/bin/script", ["-q", "/dev/null", "/bin/sleep", "30"], { stdio: "ignore" });
       try {
         let child = 0;
