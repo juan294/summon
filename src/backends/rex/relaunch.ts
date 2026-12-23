@@ -71,11 +71,16 @@ const UNNAMED_WAIT_MS = 2000;
 /** The answer of a macOS tool; it throws when the tool fails. */
 const systemAnswer = (file: string, args: string[]): string => execFileSync(file, args, { encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "ignore"] });
 
-/** The process may have started less than `withinMs` ago. `ps` gives `MM:SS` for the first hour and counts whole seconds, so `00:10` can be 9.1 s; no answer is no. */
+/** The age that `ps` gives (`[[days-]hours:]minutes:seconds`) in ms; NaN when it gives none. */
+function ageMs(etime: string): number {
+  const [, days = "0", hours = "0", minutes, seconds] = /^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$/.exec(etime.trim()) ?? [];
+  return (((Number(days) * 24 + Number(hours)) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000;
+}
+
+/** The process may have started less than `withinMs` ago. `ps` counts whole seconds, so `00:10` can be 9.1 s; no answer is no. */
 export function justStarted(pid: number, ask = systemAnswer, withinMs = SHELL_START_MS): boolean {
   try {
-    const age = /^\s*(\d+):(\d+)\s*$/.exec(ask("/bin/ps", ["-o", "etime=", "-p", String(pid)]));
-    return age !== null && (Number(age[1]) * 60 + Number(age[2])) * 1000 <= withinMs;
+    return ageMs(ask("/bin/ps", ["-o", "etime=", "-p", String(pid)])) <= withinMs;
   } catch { return false; }
 }
 
@@ -100,10 +105,10 @@ function runsCommand(args: string[]): boolean {
   return args.slice(0, end < 0 ? undefined : end).some((arg) => /^-[A-Za-z]*c$/.test(arg));
 }
 
-/** One process of a terminal: its name without path and login dash, and whether it is in the group that gets the keys. */
-function terminalProcess(line: string): { pid: number; parent: number; front: boolean; name: string; args: string[] } {
-  const [pid, parent, group, foreground, command = "", ...args] = line.trim().split(/\s+/);
-  return { pid: Number(pid), parent: Number(parent), front: group === foreground, name: basename(command).replace(/^-/, ""), args };
+/** One process of a terminal: its name without path and login dash, its age, and whether it is in the group that gets the keys. */
+function terminalProcess(line: string): { pid: number; parent: number; front: boolean; age: number; name: string; args: string[] } {
+  const [pid, parent, group, foreground, etime = "", command = "", ...args] = line.trim().split(/\s+/);
+  return { pid: Number(pid), parent: Number(parent), front: group === foreground, age: ageMs(etime), name: basename(command).replace(/^-/, ""), args };
 }
 
 /** The state of the shell that `child`, the pane's own process, is or runs. */
@@ -112,17 +117,18 @@ export function shellState(child: number, ask = systemAnswer): ShellState {
   try {
     const tty = ask("/bin/ps", ["-o", "tty=", "-p", String(child)]).trim();
     if (!/^ttys\d+$/.test(tty)) return state;
-    const processes = ask("/bin/ps", ["-ww", "-t", tty, "-o", "pid=,ppid=,pgid=,tpgid=,args="]).split("\n").filter((line) => line.trim() !== "").map(terminalProcess);
+    const processes = ask("/bin/ps", ["-ww", "-t", tty, "-o", "pid=,ppid=,pgid=,tpgid=,etime=,args="]).split("\n").filter((line) => line.trim() !== "").map(terminalProcess);
     // Rex starts every pane through a bash with `-c`, which becomes the login shell some milliseconds later (`rex-login`).
-    const command = processes.find(({ pid, parent, name, args }) => (pid === child || parent === child) && SHELLS.has(name) && !args.includes("rex-login") && runsCommand(args));
+    const shell = processes.find(({ pid, parent, name, args }) => (pid === child || parent === child) && SHELLS.has(name) && !args.includes("rex-login"));
+    const command = shell && runsCommand(shell.args) ? shell : undefined;
     // The word that Rex gives such a shell as its name. Without it the user started the command, with `exec`.
     state.resumes = command?.args.includes("rex-run") ?? false;
     const modes = ask("/bin/stty", ["-a", "-f", `/dev/${tty}`]).split(/\s+/);
     if (modes.includes("icanon")) state.mode = "line";
     else if (modes.includes("echo")) state.mode = "key";
-    // ksh runs the program of a function in its own process group (measured), so Rex names ksh. Other shells give it a group.
-    const ksh = processes.find((process) => process.front && process.name === "ksh");
-    if (command || (ksh && processes.some((process) => process.front && process.parent === ksh.pid))) state.runs = true;
+    // ksh runs the program of a function in its own process group (measured), so Rex names ksh; other shells give it a group.
+    // What the startup files of ksh start is in that group too, also a job that they leave: it is about as old as the shell.
+    if (command || (shell?.name === "ksh" && processes.some((process) => process.front && process.parent === shell.pid && shell.age - process.age > SHELL_START_MS))) state.runs = true;
   } catch (error) {
     // With an exit status the tool did answer: the process ended.
     if (typeof (error as { status?: unknown }).status !== "number") state.unread = true;
@@ -175,7 +181,8 @@ function* paneReads(cli: RexCli, sessionId: string, block: RexBlockIdentity, { n
     const isNewShell = child !== undefined && waited < SHELL_START_MS && isNew(child);
     if (!isNewShell) settledAt ??= startedAt + waited;
     const settling = settledAt !== undefined && startedAt + waited - settledAt < RECORD_LAG_MS;
-    const busy = !pane.shell ? undefined : shell?.runs ? "command" : /^-?dash$/.test(pane.program ?? "") ? undefined : shell?.mode;
+    // Rex names a shell that runs a command by the shell or, after `exec`, by login.
+    const busy = shell?.runs && (pane.shell || pane.program === "login") ? "command" : !pane.shell || /^-?dash$/.test(pane.program ?? "") ? undefined : shell?.mode;
     const starting = shell?.unread ? isNewShell || settling
       : pane.shell ? isNewShell && busy !== undefined
       : child === undefined ? pane.program === undefined && waited < UNNAMED_WAIT_MS
@@ -321,7 +328,7 @@ export function layoutRootMismatch(target: RelaunchTarget, firstPane: string | u
   return `Workspace [${project}] was restored by Rex with root pane ${restoredRoot ?? "(unknown)"}, but the layout now starts with ${firstPane ?? "no pane"}. Run summon ${project} --new-window for the new layout.`;
 }
 
-/** Why this layout cannot restart in the restored session: another root pane, or a pane whose shell asks for one key; else undefined. */
+/** Why this layout cannot restart in the restored session: another root pane, or a pane whose shell asks for one key; else undefined. Asked before `on-start`: a question that comes later leaves its pane alone. */
 export function restartObstacle(target: RelaunchTarget, paneNames: readonly string[]): string | undefined {
   const mismatch = layoutRootMismatch(target, paneNames[0]);
   if (mismatch) return mismatch;
@@ -338,8 +345,8 @@ export function restartObstacle(target: RelaunchTarget, paneNames: readonly stri
 function restartPanes(target: RelaunchTarget, input: SessionCreateInput): { typed: TypedPane[]; left: RestoredPane[]; notes: string[] } {
   const planned = startupPanes(input);
   const byName = new Map(target.panes.map((pane) => [pane.block.name, pane]));
-  const obstacle = restartObstacle(target, planned.map((pane) => pane.name));
-  if (obstacle) throw new SummonError(obstacle);
+  const mismatch = layoutRootMismatch(target, planned[0]?.name);
+  if (mismatch) throw new SummonError(mismatch);
   const root = rootPaneOf(target);
   const typed = planned.flatMap((pane) => { const restored = byName.get(pane.name); return restored?.shell ? [{ pane, restored, isRoot: restored === root }] : []; });
   const project = target.record.project;
@@ -583,7 +590,7 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
   if (stay.length > 0) {
     const descriptions = stay.map((pane) => pane.program ? `${pane.block.name} runs ${pane.program}` : `${pane.block.name} (${paneActivity(pane, "its program could not be read")})`);
     // A program that Rex started again is where it was before the server restart: nothing to act on, so the launcher tab may close (D1).
-    (stay.every((pane) => pane.resumed !== undefined) ? routine : notices).push(`left as is: ${descriptions.join(", ")}`);
+    (stay.every((pane) => pane.resumed !== undefined) ? routine : notices).push(`left as is: ${descriptions.join(", ")}${stay.some((pane) => pane.waitsForKey) ? `; after the answer, summon ${project} --new-window starts the full layout` : ""}`);
   }
   notices.push(...notes);
   return { identity: { ...identity, blocks: identity.blocks.filter((block) => recorded.includes(block.name)) }, panes: recorded, restarted: [...restarted], notRestarted: panes.filter((name) => !restarted.has(name) && !leftRunning(name)), routine, notices, removed, ...(failure ? { failure } : {}) };

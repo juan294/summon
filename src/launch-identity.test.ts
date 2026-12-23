@@ -100,7 +100,7 @@ describe("shell fragments", () => {
   it("paneFileLine names only that pane's file and its .tmp and publishes atomically", () => {
     const line = paneFileLine("chapa", ID, "sidebar");
     expect(line).toContain(
-      ` > "${dir}/${ID}.pane.sidebar.tmp"`
+      ` >| "${dir}/${ID}.pane.sidebar.tmp"`
       + ` && mv -f "${dir}/${ID}.pane.sidebar.tmp" "${dir}/${ID}.pane.sidebar"`,
     );
     expect(line).not.toContain("pane.editor");

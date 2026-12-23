@@ -34,7 +34,7 @@ const launches = () => join(statusDir(), `${PROJECT}.launches`);
 function env(): NodeJS.ProcessEnv {
   const result: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) if (!/^(REX_|SUMMON_|ZDOTDIR$)/.test(key)) result[key] = value;
-  return { ...result, HOME: root, ZDOTDIR: root, HISTFILE: join(root, "history"), SHELL: "/bin/zsh", TERM_PROGRAM: "rex", REX_SERVER: endpoint(), NO_COLOR: "1", PATH: `${dirname(rex!)}:${process.env["PATH"] ?? ""}` };
+  return { ...result, HOME: root, ZDOTDIR: root, HISTFILE: join(root, "history"), ENV: join(root, ".kshrc"), SHELL: "/bin/zsh", TERM_PROGRAM: "rex", REX_SERVER: endpoint(), NO_COLOR: "1", PATH: `${dirname(rex!)}:${process.env["PATH"] ?? ""}` };
 }
 
 function rexCall(args: string[], input?: string): { status: number | null; stdout: string; stderr: string } {
@@ -379,6 +379,9 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
     const refused = summon(PROJECT, "--layout", "restore");
     expect(refused.status, refused.stderr).toBe(1);
     expect(refused.stderr).toContain("the shell of pane side waits for a key");
+    const preview = summon(PROJECT, "--layout", "restore", "--dry-run");
+    expect(preview.status, preview.stdout).toBe(1);
+    expect(preview.stderr).toContain("the shell of pane side waits for a key");
     for (const block of before.rex.blocks) expectPaneToOmit(sessionId, block.blockId, ".setup.");
     expect(record()).toEqual(before);
 
@@ -403,8 +406,16 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
   it("types nothing into a program that a ksh function runs, or that the user started with exec", async () => {
     launchWithShell("/bin/ksh");
     const { sessionId, rootBlockId } = before.rex;
+    // A job that the startup files leave in the background shares the group of ksh, as the program of a function does.
+    writeFileSync(join(root, ".kshrc"), "/bin/sleep 300 &\n");
     await restartServer();
     await waitFor(() => foreground(sessionId, rootBlockId) === "ksh", 20_000, "the ksh prompt");
+    await new Promise((done) => setTimeout(done, 1000));
+    const preview = summon(PROJECT, "--layout", "restore", "--dry-run");
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(preview.stdout).toMatch(/restarts editor, side$/m);
+    // What a user starts later than 10 s after the shell came up is no part of its startup.
+    await new Promise((done) => setTimeout(done, 10_500));
     const refuses = (program: RegExp): void => {
       const refused = summon(PROJECT, "--layout", "restore");
       expect(refused.status, refused.stdout + refused.stderr).toBe(2);
@@ -423,9 +434,10 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
     refuses(/its root pane runs a shell command\./);
     writeTo(sessionId, rootBlockId, ":q!\r");
     await waitFor(() => paneContains(sessionId, rootBlockId, "closed\n"), 5000, "the end of the editor");
-    writeTo(sessionId, rootBlockId, "exec sh -c 'cat -u; echo end'\r");
+    // ksh refuses exec while a job runs.
+    writeTo(sessionId, rootBlockId, "kill %1; wait; exec sh -c 'cat -u; echo end'\r");
     await new Promise((done) => setTimeout(done, 1500));
-    refuses(/its root pane runs (?!the program that Rex started again)/);
+    refuses(/its root pane runs a shell command\./);
   }, 90_000);
 
   // Rex starts these shells only to run the program, and then names the shell or `login`, often without a resume record.

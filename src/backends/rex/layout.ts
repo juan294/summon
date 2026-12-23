@@ -160,8 +160,8 @@ export interface StartupPane {
 
 /** A line of external commands gets a second try: dash sometimes cannot start one ("Cannot set tty process group"), and a pane without its receipt counts as not started. */
 function triedTwice(line: string, fish: boolean): string {
-  const group = fish ? `begin; ${line}; end` : `{ ${line}; }`;
-  return `${group} || ${group}`;
+  const group = (list: string): string => fish ? `begin; ${list}; end` : `{ ${list}; }`;
+  return group(`${group(line)} || ${group(line)}`);
 }
 
 /**
@@ -174,7 +174,7 @@ export function paneStartupLines(input: SessionCreateInput, pane: StartupPane, i
   const receipt = paneFileLine(input.project, input.launchId, pane.name, fish);
   const lines: string[] = [];
   if (isRoot) {
-    lines.push(triedTwice(`${bootstrapLine(input.project, input.launchId, fish)} && ${receipt}`, fish));
+    lines.push(`${triedTwice(bootstrapLine(input.project, input.launchId, fish), fish)} && ${triedTwice(receipt, fish)}`);
     const trap = cleanupTrapLine(input.project, input.launchId, { onStop: input.onStop, targetDir: input.targetDir, layout: input.layoutLabel, fish });
     lines.push("eval " + shellQuote(trap, fish));
   } else {

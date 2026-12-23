@@ -244,13 +244,14 @@ export function bootstrapLine(project: string, launchId: string, fish = false): 
  */
 export function paneFileLine(project: string, launchId: string, paneName: string, fish = false): string {
   const { file, tmp } = shellPaneFile(project, launchId, paneName);
-  // Use the same receipt format for every interactive shell. plutil ships with macOS.
+  // Use the same receipt format for every interactive shell. plutil ships with macOS. A second try replaces the file of the
+  // first also when the startup files set `noclobber`, which fish does not have.
   const receipt = [
     'session=$REX_SESSION',
     'if [ -z "$session" ]; then session=$(rex --autostart=false --timeout 2s -S "$REX_SERVER" block inspect -s "$REX_BLOCK" "$REX_BLOCK" --json 2>/dev/null | /usr/bin/plutil -extract session_id raw -o - - 2>/dev/null); fi',
     'printf "%s\\n%s\\n" "$session" "$REX_BLOCK"',
   ].join("; ");
-  return `/bin/sh -c ${shellQuote(receipt, fish)} > ${tmp} && mv -f ${tmp} ${file}`; // lint-allow-escape: both paths come from shellPaneFile
+  return `/bin/sh -c ${shellQuote(receipt, fish)} ${fish ? ">" : ">|"} ${tmp} && mv -f ${tmp} ${file}`; // lint-allow-escape: both paths come from shellPaneFile
 }
 
 export interface CleanupTrapOptions {
