@@ -57,6 +57,20 @@ Mutation proof for these repairs: 13 wrong edits on private copies, each failed 
 
 The review also noted a possible double `on-stop` notice when a plain launch becomes a restart during `on-start`. The Rex backend now always prints the notice itself, after its last decision, so there is one place for it.
 
+### Recheck findings (run v2312b1 on candidate 9354942, 2026-12-23) and repairs
+
+F1 to F9 were verified as repaired on Rex 1.0.1 and 1.1.0-preview.3. The recheck found five more, all S4. G1 and G2 came from the repairs above; G3 to G5 are older.
+
+| ID | Finding | Disposition |
+|---|---|---|
+| G1, S4 | A program that the user started with `exec` (`exec sh -c ...`, `exec tail -c 5 -f ...`) counted as started again by Rex | Fixed: only a shell with the word `rex-run` counts, the name that Rex gives it on both versions. Another shell with `-c` is `a shell command`: no line, and the root refuses. Unit and live cases |
+| G2, S4 | A side pane whose startup files wait for a key got no command and no advice | Fixed: when the layout contains such a pane, the launch and its dry run refuse before the prompts (exit 1) and name it (`restartObstacle`). A pane outside the layout does not count. Unit and live cases |
+| G3, S4 | A side pane whose question needs Enter took the line, and the launch reported a full restart | Fixed: Summon waits up to 8 s for the receipts of the side panes and names a pane without one. Its setup file stays for a shell that is only slow. Unit and live cases |
+| G4, S4 | ksh as login shell: the line went into a program that a shell function runs | Fixed: ksh runs such a program in its own process group (measured, also for vim), so a second process in the group of a ksh in the foreground means that it is not at a prompt. Only for ksh: the other shells give the program its own group, and a slow zsh startup must not count. Limit: a function that runs only built-in commands (documented). Unit and live cases |
+| G5, S4 | dash sometimes cannot start a command ("Cannot set tty process group"), and the pane stayed without its receipt although it ran | Fixed: the markers and the receipt get a second try in the setup lines (1 failure in 24,000 commands, none twice), and Summon writes the receipt of a root pane whose markers say that its launch is alive. Unit cases |
+
+Mutation proof for these repairs: 19 wrong edits on private copies, each failed the test that names the behavior. The live case that stops the server while a restart waits for a side pane failed once on Rex 1.0.1 with six private servers in parallel: it must stop the server within the first 10 s of the shell. It passed 4 of 4 repeats at normal load.
+
 ## Results
 
 - Red first: 11 unit and 3 hermetic cases failed for the intended reason before the production code (188 existing tests in the two unit files passed).

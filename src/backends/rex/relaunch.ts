@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { SummonError } from "../../errors.js";
 import { existsSync, unlinkSync } from "node:fs";
-import { resolve } from "node:path";
-import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, matchesLaunchProject, paneSetupInput, readLaunchManifest, removePaneSetup, writeLaunchManifest, writePaneSetup, writeResumedRoot } from "../../launch-identity.js";
+import { basename, resolve } from "node:path";
+import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, matchesLaunchProject, paneSetupInput, readLaunchManifest, removePaneSetup, writeLaunchManifest, writePaneReceipt, writePaneSetup, writeResumedRoot } from "../../launch-identity.js";
 import type { LaunchManifest } from "../../launch-identity.js";
 import { deliverPendingSignals } from "../../file-lock.js";
 import { launchLiveness, removeOwnedLaunchFiles } from "../../status-record.js";
@@ -88,6 +88,8 @@ export interface ShellState {
    * A shell that edits the line itself (zsh, bash, fish, and ksh with an editing mode) does neither at its prompt.
    */
   mode?: "line" | "key";
+  /** It runs a command or a program itself, so it is not at a prompt, although Rex can name it as the foreground program. */
+  runs?: true;
   /** macOS gave no answer in time, so nothing says that a typed line is safe. */
   unread?: true;
 }
@@ -98,20 +100,29 @@ function runsCommand(args: string[]): boolean {
   return args.slice(0, end < 0 ? undefined : end).some((arg) => /^-[A-Za-z]*c$/.test(arg));
 }
 
+/** One process of a terminal: its name without path and login dash, and whether it is in the group that gets the keys. */
+function terminalProcess(line: string): { pid: number; parent: number; front: boolean; name: string; args: string[] } {
+  const [pid, parent, group, foreground, command = "", ...args] = line.trim().split(/\s+/);
+  return { pid: Number(pid), parent: Number(parent), front: group === foreground, name: basename(command).replace(/^-/, ""), args };
+}
+
 /** The state of the shell that `child`, the pane's own process, is or runs. */
 export function shellState(child: number, ask = systemAnswer): ShellState {
   const state: ShellState = { resumes: false };
   try {
     const tty = ask("/bin/ps", ["-o", "tty=", "-p", String(child)]).trim();
     if (!/^ttys\d+$/.test(tty)) return state;
-    state.resumes = ask("/bin/ps", ["-ww", "-t", tty, "-o", "pid=,ppid=,args="]).split("\n").some((line) => {
-      const [pid, parent, , ...args] = line.trim().split(/\s+/);
-      // Rex starts every pane through a bash with `-c`, which becomes the login shell some milliseconds later.
-      return (Number(pid) === child || Number(parent) === child) && !args.includes("rex-login") && runsCommand(args);
-    });
+    const processes = ask("/bin/ps", ["-ww", "-t", tty, "-o", "pid=,ppid=,pgid=,tpgid=,args="]).split("\n").filter((line) => line.trim() !== "").map(terminalProcess);
+    // Rex starts every pane through a bash with `-c`, which becomes the login shell some milliseconds later (`rex-login`).
+    const command = processes.find(({ pid, parent, name, args }) => (pid === child || parent === child) && SHELLS.has(name) && !args.includes("rex-login") && runsCommand(args));
+    // The word that Rex gives such a shell as its name. Without it the user started the command, with `exec`.
+    state.resumes = command?.args.includes("rex-run") ?? false;
     const modes = ask("/bin/stty", ["-a", "-f", `/dev/${tty}`]).split(/\s+/);
     if (modes.includes("icanon")) state.mode = "line";
     else if (modes.includes("echo")) state.mode = "key";
+    // ksh runs the program of a function in its own process group (measured), so Rex names ksh. Other shells give it a group.
+    const ksh = processes.find((process) => process.front && process.name === "ksh");
+    if (command || (ksh && processes.some((process) => process.front && process.parent === ksh.pid))) state.runs = true;
   } catch (error) {
     // With an exit status the tool did answer: the process ended.
     if (typeof (error as { status?: unknown }).status !== "number") state.unread = true;
@@ -129,6 +140,8 @@ function hasResumeRecord(cli: RexCli, sessionId: string, block: RexBlockIdentity
 
 /** How messages name a program that Rex started again and neither names itself nor has a record for. */
 const RESUMED_PROGRAM = "the program that Rex started again";
+/** How messages name what a shell runs itself: Rex names only the shell. */
+const SHELL_COMMAND = "a shell command";
 
 /**
  * A pane that Rex restored a moment ago still runs the startup files of its shell, and the helpers they start (`grep`,
@@ -140,7 +153,8 @@ const RESUMED_PROGRAM = "the program that Rex started again";
  * comes a moment after the program, so a program that is itself new is read again also when its shell is not new, or no
  * longer. In sh, dash and ksh Rex runs a shell only to start the program, and that shell says so by itself: Rex can then
  * name the shell or `login` as the foreground program (v2.3.12 charter). A shell whose state macOS did not give is read
- * again too, and gets no line without it. It yields the pause (ms) before each next look.
+ * again too, and gets no line without it. Neither does a shell that runs a command itself, which Rex can name as the
+ * foreground program. It yields the pause (ms) before each next look.
  */
 function* paneReads(cli: RexCli, sessionId: string, block: RexBlockIdentity, { now, isNew, shellState }: Pick<PaneWait, "now" | "isNew" | "shellState">): Generator<number, RestoredPane, void> {
   const startedAt = now();
@@ -161,13 +175,14 @@ function* paneReads(cli: RexCli, sessionId: string, block: RexBlockIdentity, { n
     const isNewShell = child !== undefined && waited < SHELL_START_MS && isNew(child);
     if (!isNewShell) settledAt ??= startedAt + waited;
     const settling = settledAt !== undefined && startedAt + waited - settledAt < RECORD_LAG_MS;
-    const busy = pane.shell && !/^-?dash$/.test(pane.program ?? "") ? shell?.mode : undefined;
+    const busy = !pane.shell ? undefined : shell?.runs ? "command" : /^-?dash$/.test(pane.program ?? "") ? undefined : shell?.mode;
     const starting = shell?.unread ? isNewShell || settling
       : pane.shell ? isNewShell && busy !== undefined
       : child === undefined ? pane.program === undefined && waited < UNNAMED_WAIT_MS
       : isNewShell || (settling && foreground !== undefined && isNew(foreground, RECORD_LAG_MS));
     if (!starting) {
       if (pane.shell && shell?.unread) return { block, unreadable: "macOS did not report the state of its shell in time", shell: false, fish: false };
+      if (busy === "command") return { block, program: SHELL_COMMAND, shell: false, fish: false };
       if (busy === "key") return { block, waitsForKey: true, unreadable: "its shell waits for a key", shell: false, fish: false };
       return typeof recorded === "string" ? { ...pane, unreadable: recorded } : pane;
     }
@@ -245,10 +260,15 @@ function paneActivity(pane: RestoredPane, unread: string): string {
   return pane.program ?? (pane.waitsForKey ? "its shell waits for a key" : unread);
 }
 
+/** The refusal while a shell asks for one key: a line would be the answer, and a pane that is left has no other way to its command (G2 of the v2.3.12 recheck). */
+function keyRefusal(project: string, who: string): string {
+  return `Workspace [${project}] was restored by Rex, but ${who} for a key, for example the answer to a question in its startup files. Answer it and retry, or run summon ${project} --new-window.`;
+}
+
 /** Why a root pane that is not at a shell prompt refuses the relaunch, and the ways on. */
 function rootRefusal(project: string, root: RestoredPane): string {
   if (root.closed) return `Workspace [${project}] was restored by Rex, but its root pane was closed. Run summon ${project} --new-window.`;
-  if (root.waitsForKey) return `Workspace [${project}] was restored by Rex, but the shell of its root pane waits for a key, for example the answer to a question in its startup files. Answer it and retry, or run summon ${project} --new-window.`;
+  if (root.waitsForKey) return keyRefusal(project, "the shell of its root pane waits");
   if (root.program && root.unreadable) return `Workspace [${project}] was restored by Rex, but Rex could not say whether it started ${root.program} in its root pane again (${escapeControlChars(root.unreadable)}). Retry, or run summon ${project} --new-window.`;
   return root.program
     ? `Workspace [${project}] was restored by Rex, but its root pane runs ${root.program}. Close that program and retry, or run summon ${project} --new-window.`
@@ -301,6 +321,15 @@ export function layoutRootMismatch(target: RelaunchTarget, firstPane: string | u
   return `Workspace [${project}] was restored by Rex with root pane ${restoredRoot ?? "(unknown)"}, but the layout now starts with ${firstPane ?? "no pane"}. Run summon ${project} --new-window for the new layout.`;
 }
 
+/** Why this layout cannot restart in the restored session: another root pane, or a pane whose shell asks for one key; else undefined. */
+export function restartObstacle(target: RelaunchTarget, paneNames: readonly string[]): string | undefined {
+  const mismatch = layoutRootMismatch(target, paneNames[0]);
+  if (mismatch) return mismatch;
+  const waiting = target.panes.filter((pane) => pane.waitsForKey && paneNames.includes(pane.block.name)).map((pane) => pane.block.name);
+  if (waiting.length === 0) return undefined;
+  return keyRefusal(target.record.project, waiting.length === 1 ? `the shell of pane ${waiting[0]} waits` : `the shells of panes ${waiting.join(", ")} wait`);
+}
+
 /**
  * The panes a relaunch types into, in the layout's order: the restored ones at a shell. The layout's first pane must be
  * the restored root, which carries the bootstrap and the trap: it is the first of the list, or not in it when its program
@@ -309,8 +338,8 @@ export function layoutRootMismatch(target: RelaunchTarget, firstPane: string | u
 function restartPanes(target: RelaunchTarget, input: SessionCreateInput): { typed: TypedPane[]; left: RestoredPane[]; notes: string[] } {
   const planned = startupPanes(input);
   const byName = new Map(target.panes.map((pane) => [pane.block.name, pane]));
-  const mismatch = layoutRootMismatch(target, planned[0]?.name);
-  if (mismatch) throw new SummonError(mismatch);
+  const obstacle = restartObstacle(target, planned.map((pane) => pane.name));
+  if (obstacle) throw new SummonError(obstacle);
   const root = rootPaneOf(target);
   const typed = planned.flatMap((pane) => { const restored = byName.get(pane.name); return restored?.shell ? [{ pane, restored, isRoot: restored === root }] : []; });
   const project = target.record.project;
@@ -430,6 +459,8 @@ async function restartRoot(cli: RexCli, manifest: LaunchManifest, sessionId: str
   await deliverPendingSignals();
   const receipt = launchArtifactPaths(project, launchId).pane(root.block.name).file;
   const ran = await pollUntil(() => existsSync(receipt) ? true : undefined, receiptWait);
+  // Its line ran, for its markers are there, but its shell could not write the receipt (G5 of the v2.3.12 recheck).
+  if (!ran && launchLiveness(project, launchId) === "alive") return writePaneReceipt(project, launchId, root.block.name, { sessionId, blockId: root.block.blockId });
   if (!ran) {
     throw rootGone(cli, project, sessionId, root, { unfinished: " Its root pane did not run the restart line.", closed: "before it ran the restart line" }) ?? new SummonError(`the root pane of [${project}] did not run the restart line within ${receiptWait.timeoutMs / 1000} s; it may be at a continuation prompt (for example after an unclosed quote) or at a question in its startup files. Press Ctrl+C in that pane, then run summon ${project} again.`);
   }
@@ -524,23 +555,30 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
     restarted.add(pane.name);
   }
   for (const name of unsent) removePaneSetup(project, launchId, name);
+  // A line that was sent can still go to a question, or wait for a slow shell: only the receipt says that the pane ran it
+  // (G3 of the v2.3.12 recheck). The setup file stays, because the slow shell needs it.
+  const unanswered = (): string[] => [...restarted].filter((name) => !existsSync(launchArtifactPaths(project, launchId).pane(name).file));
+  await pollUntil(() => unanswered().length === 0 ? true : undefined, receiptWait);
+  const unrun = typed.filter(({ pane }) => unanswered().includes(pane.name)).map(({ restored }) => restored.block);
+  for (const { name } of unrun) restarted.delete(name);
   // Rex can run a line and answer too late: the pane's receipt says that it ran (F3 of the v2.3.11 charter on d3bc8df).
   for (const { block } of unwritten) if (existsSync(launchArtifactPaths(project, launchId).pane(block.name).file)) restarted.add(block.name);
   // A Rex that no longer answers, or that lost the session, is no restart (D2 of the v2.3.11 charter on 826130b). It is
   // returned, not thrown: only a published record keeps the panes that did not restart for the next run (E1 on c5f5a0e).
   // With every line sent, only a Rex or a session that is gone counts, not a slow answer (F1 on d3bc8df).
   const viewed = viewSession(cli, identity.sessionId);
-  const missed = unsent.filter((name) => !leftRunning(name) && !restarted.has(name));
+  const missed = [...unsent, ...unrun.map(({ name }) => name)].filter((name) => !leftRunning(name) && !restarted.has(name));
   const failure = !viewed.ok && (missed.length > 0 || isGone(viewed))
     ? `could not finish the restart of [${project}] in its restored Rex session: ${viewed.reason}.${missed.length > 0 ? ` Not restarted: ${missed.join(", ")}.` : ""} Run summon ${project} again; if the workspace still runs, summon ${project} --new-window starts the full layout`
     : undefined;
   const present = viewed.ok ? viewBlockIds(viewed.view) : undefined;
   const isClosed = (block: RexBlockIdentity): boolean => present !== undefined && !present.has(block.blockId);
   const silent = left.filter((pane) => pane.program === undefined);
-  const closed = [...silent.map((pane) => pane.block), ...unwritten.map(({ block }) => block)].filter((block) => isClosed(block) && !restarted.has(block.name));
+  const closed = [...silent.map((pane) => pane.block), ...unwritten.map(({ block }) => block), ...unrun].filter((block) => isClosed(block) && !restarted.has(block.name));
   if (closed.length > 0) notices.push(`closed during the restart: ${closed.map((block) => block.name).join(", ")}; summon ${project} --new-window starts the full layout`);
   // The failure names the panes that did not answer.
   if (!failure) for (const { block, reason } of unwritten) if (!isClosed(block) && !restarted.has(block.name)) notices.push(`could not restart pane ${block.name} (${reason}); it stays at its shell prompt`);
+  if (!failure) for (const block of unrun) if (!isClosed(block)) notices.push(`${block.name} did not run its restart line within ${receiptWait.timeoutMs / 1000} s: its shell may still be starting, or a question in its startup files took the line. If it stays empty, summon ${project} --new-window starts the full layout`);
   const stay = left.filter((pane) => pane.program !== undefined || (!failure && !isClosed(pane.block)));
   if (stay.length > 0) {
     const descriptions = stay.map((pane) => pane.program ? `${pane.block.name} runs ${pane.program}` : `${pane.block.name} (${paneActivity(pane, "its program could not be read")})`);

@@ -257,7 +257,7 @@ describe("buildSessionCreateRequest: blocks", () => {
     const root = blocks(request.initial_windows[0].layout)[0]!;
     const setup = script(root);
     expect(setup).toContain(
-      `${bootstrapLine("chapa", ID)} && ${paneFileLine("chapa", ID, "editor")}\n`
+      `{ ${bootstrapLine("chapa", ID)} && ${paneFileLine("chapa", ID, "editor")}; } || { ${bootstrapLine("chapa", ID)} && ${paneFileLine("chapa", ID, "editor")}; }\n`
       + "eval " + shellQuote(cleanupTrapLine("chapa", ID, { onStop: "echo bye", targetDir: DIR })),
     );
     expect(setup).toContain(`rm -f "$HOME/.config/summon/status/chapa.launches/${ID}.pid" "$HOME/.config/summon/status/chapa.launches/${ID}.active" 2>/dev/null`);
@@ -272,7 +272,7 @@ describe("buildSessionCreateRequest: blocks", () => {
     for (let i = 1; i < all.length; i++) {
       const name = paneOrder[i]!;
       const input = script(all[i]!);
-      expect(input.startsWith(paneFileLine("chapa", ID, name) + "\n")).toBe(true);
+      expect(input.startsWith(`{ ${paneFileLine("chapa", ID, name)}; } || { ${paneFileLine("chapa", ID, name)}; }\n`)).toBe(true);
       expect(input).not.toContain(".pid");
       expect(input).not.toContain(".active");
       expect(input).not.toContain("trap ");
@@ -307,6 +307,23 @@ describe("buildSessionCreateRequest: blocks", () => {
       expect(readFileSync(join(home, "after-env"), "utf8")).not.toMatch(/^SUMMON_REX_STARTUP_/m);
       // The pane script's session lookup reached the stub, not the host's rex.
       expect(rex.calls()).toMatch(/^--autostart=false .*block inspect/m);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  // Finding G5 of the v2.3.12 recheck: dash sometimes cannot start a command ("Cannot set tty process group"), and the pane stayed without its receipt.
+  it.each([0, 1])("writes the receipt of pane %s also when a command of its first try fails", (index) => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "summon-pane-retry-")));
+    try {
+      mkdirSync(join(home, ".config/summon/status/chapa.launches"), { recursive: true });
+      const { request, paneOrder } = traditional({ ...preset("minimal"), editor: "", sidebarCommand: "" }, { targetDir: home });
+      const failOnce = '/bin/sh() { unset -f /bin/sh; echo failed once; return 2; }\n';
+      const result = spawnSync("/bin/bash", ["--noprofile", "--norc"], {
+        timeout: 10_000, input: `${failOnce}${script(blocks(request.initial_windows[0].layout)[index]!)}\n`, encoding: "utf8", cwd: home,
+        env: { HOME: home, PATH: stubRexPath(home, "/usr/bin:/bin").PATH, TERM: "xterm", REX_SESSION: "session:x", REX_BLOCK: "block:y" },
+      });
+      expect(readFileSync(join(home, `.config/summon/status/chapa.launches/${ID}.pane.${paneOrder[index]!}`), "utf8"), result.stderr).toBe("session:x\nblock:y\n");
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

@@ -22,7 +22,7 @@ import type { PollOptions } from "./app.js";
 import { discoverRexApp, openRexApp } from "./app.js";
 import { buildSessionCreateRequest } from "./layout.js";
 import { adoptDeps, adoptOrphansForLaunch, awaitDiedLauncher, awaitInterruptedLaunch, awaitOrphanedCreate, createWorkspace, findsRunning, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace, showWorkspace } from "./launch.js";
-import { endPreviousLaunch, predecessorFiles, layoutRootMismatch, relaunchPreview, relaunchRestored, rootRestarts, unconfirmedRestarts } from "./relaunch.js";
+import { endPreviousLaunch, predecessorFiles, relaunchPreview, relaunchRestored, restartObstacle, rootRestarts, unconfirmedRestarts } from "./relaunch.js";
 import type { RelaunchTarget } from "./relaunch.js";
 import type { CreateContext, LaunchOutcome, SwitchDecision, SwitchDeps } from "./launch.js";
 import { sessionListings } from "./status.js";
@@ -489,8 +489,8 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
 
     checkLayout(paneNames) {
       // D6 (R-4): refuse a layout the restored session cannot restart before the prompts and on-start, not inside create.
-      const mismatch = relaunch && layoutRootMismatch(relaunch, paneNames()[0]);
-      if (mismatch) throw new SummonError(mismatch);
+      const obstacle = relaunch && restartObstacle(relaunch, paneNames());
+      if (obstacle) throw new SummonError(obstacle);
     },
     announcesOnStop: true,
     applyLaunchOptions({ overrides, dryRun }) {

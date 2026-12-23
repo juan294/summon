@@ -15,7 +15,7 @@ vi.mock("../../paths.js", () => ({
 
 const { buildSessionCreateRequest, paneSetupScript, paneStartupLines, startupPanes } = await import("./layout.js");
 const { claimSetupLine, launchArtifactPaths, paneSetupInput, readLaunchManifest, removePaneSetup, writeLaunchManifest, writePaneSetup } = await import("../../launch-identity.js");
-const { endPreviousLaunch, justStarted, planRelaunch, realPaneWait, relaunchRestored, relaunchPreview, shellState } = await import("./relaunch.js");
+const { endPreviousLaunch, justStarted, planRelaunch, realPaneWait, relaunchRestored, restartObstacle, relaunchPreview, shellState } = await import("./relaunch.js");
 const { launchLiveness, launchRestored, withOwnedRecord } = await import("../../status-record.js");
 const { planLayout, getPreset } = await import("../../layout.js");
 const { parseTreeDSL, resolveTreeCommands, buildTreePlan } = await import("../../tree.js");
@@ -285,11 +285,11 @@ describe("D6 relaunch: the panes it types into and records", () => {
    * A fake `RexCli`: `process` answers per block, `write` per block (default: written). `program_resume_records` answers
    * the `records` of the block's `process` answer: none by default, and a failed call when it is a text, the reason.
    */
-  function fakeCli(processes: Record<string, Answer>, writes: Record<string, Answer> = {}, swallowRoot = false, present: () => number[] | undefined = () => [1, 2, 3, 4, 5, 6]): Cli & { written: string[] } {
+  function fakeCli(processes: Record<string, Answer>, writes: Record<string, Answer> = {}, swallow: string[] = [], present: () => number[] | undefined = () => [1, 2, 3, 4, 5, 6]): Cli & { written: string[] } {
     const written: string[] = [];
     return {
       binary: "/mock/rex", server: "unix:///tmp/rex.sock", written,
-      call(op: string, argv: string[]) {
+      call(op: string, argv: string[], options?: { input?: string }) {
         if (op === "session-view") {
           const numbers = present();
           if (!numbers) return { ok: false, op, kind: "unreachable", outcome: "none", reason: "server stopped", raw: { code: 1, signal: null, timedOut: false, enoent: false, stdout: "", stderr: "" } };
@@ -300,7 +300,8 @@ describe("D6 relaunch: the panes it types into and records", () => {
         const answer = op === "block-write" ? (writes[blockId] ?? { ok: true, json: {} }) : recordsOf(argv, processes[blockId] ?? { ok: true, json: { foreground: { pid: 7, name: "-zsh" } } });
         if (op === "block-write" && answer.ok) {
           written.push(blockId);
-          if (blockId === block(1) && !swallowRoot) writeFileSync(launchArtifactPaths("chapa", ID).pane("editor").file, `${SESSION}\n${blockId}\n`);
+          const pane = /\.setup\.([\w-]+)'/.exec(options?.input ?? "")?.[1];
+          if (pane && !swallow.includes(pane)) writeFileSync(launchArtifactPaths("chapa", ID).pane(pane).file, `${SESSION}\n${blockId}\n`);
         }
         return answer.ok ? { ok: true, op, stdout: JSON.stringify(answer.json), json: answer.json } : { ok: false, op, kind: "rejected", outcome: answer.outcome, reason: answer.reason, raw: { code: 1, signal: null, timedOut: false, enoent: false, stdout: "", stderr: "" } };
       },
@@ -451,7 +452,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
       for (const file of [paths().manifest, paths().pid, paths().active, paths().pane("editor").file, paths().paneSetup("side")]) expect(existsSync(file)).toBe(false);
       // Charter finding F9 of v2.3.12: the process is gone because Rex stopped, or because its pane was closed.
       let present = undefined as number[] | undefined;
-      const ended = fakeCli({ [block(1)]: resumed({ pid: 999_999_999 }) }, {}, false, () => present);
+      const ended = fakeCli({ [block(1)]: resumed({ pid: 999_999_999 }) }, {}, [], () => present);
       await expect(relaunchRestored(ended, plan(ended), layout(), panes)).rejects.toThrow("could not finish the restart of [chapa] in its restored Rex session: server stopped. Run summon chapa again.");
       present = [2];
       await expect(relaunchRestored(ended, plan(ended), layout(), panes)).rejects.toThrow("the root pane of [chapa] was closed during its restart. Run summon chapa --new-window.");
@@ -567,20 +568,55 @@ describe("D6 relaunch: the panes it types into and records", () => {
       expect(read([zsh()], "key", { 3: 3_600_000 })).toEqual({ root: question, waited: 0 });
       const answered = { ...program, records: [{ owner: { pid: 8 } }] };
       expect(read([zsh(), answered], "key")).toMatchObject({ root: { program: "claude", resumed: 3 }, waited: 150 });
-      const cli = fakeCli({ [block(2)]: { ok: true, json: { ...zsh(), child: { pid: 6 }, ancestors: [{ pid: 6 }] } } });
-      const wait = { ...realPaneWait, isNew: () => false, shellState: (pid: number) => ({ resumes: false, ...(pid === 6 ? { mode: "key" as const } : {}) }) };
-      const decision = planRelaunch(cli, target(["editor", "side"]).record, ALL, undefined, wait);
+      // Finding G2 of the v2.3.12 recheck: a side pane that was left had no way to its command. Nothing starts before the answer.
+      const at = (n: number): Answer => ({ ok: true, json: { ...zsh(), child: { pid: n }, ancestors: [{ pid: n }] } });
+      const cli = fakeCli({ [block(1)]: at(11), [block(2)]: at(12), [block(3)]: at(13) });
+      const waiting = (...pids: number[]) => ({ ...realPaneWait, isNew: () => false, shellState: (pid: number) => ({ resumes: false, ...(pids.includes(pid) ? { mode: "key" as const } : {}) }) });
+      const plan3 = (...pids: number[]) => planRelaunch(cli, target(["editor", "side", "shell"]).record, ALL, undefined, waiting(...pids));
+      const named = (who: string, waits = "waits") => ({ ok: false, reason: question.replace("the shell of its root pane waits", `the ${who} ${waits}`) });
+      expect(plan3(11, 13)).toEqual(named("shell of its root pane"));
+      const obstacle = (names: string[], ...pids: number[]) => {
+        const planned = plan3(...pids);
+        if (!planned.ok) throw new Error(planned.reason);
+        return restartObstacle(planned.target, names);
+      };
+      expect(obstacle(["editor", "side", "shell"], 12)).toBe(named("shell of pane side").reason);
+      expect(obstacle(["editor", "side", "shell"], 12, 13)).toBe(named("shells of panes side, shell", "wait").reason);
+      expect(obstacle(["editor", "side", "shell"])).toBeUndefined();
+      expect(obstacle(["editor", "shell"], 12)).toBeUndefined(); // This layout leaves the pane alone.
+      const asked = plan3(12);
+      if (!asked.ok) throw new Error(asked.reason);
+      expect(() => relaunchPreview(asked.target, treeInput("editor | side | shell"))).toThrow(named("shell of pane side").reason);
+      await expect(relaunchRestored(cli, asked.target, treeInput("editor | side | shell"), ["editor", "side", "shell"])).rejects.toThrow(named("shell of pane side").reason);
+      expect(cli.written).toEqual([]);
+      // The question comes after the decision.
+      const decision = plan3();
       if (!decision.ok) throw new Error(decision.reason);
-      expect(relaunchPreview(decision.target, treeInput("editor | side")).headerLines.join()).toContain("restarts editor; leaves side (its shell waits for a key)");
+      const layout = treeInput("editor | side | shell");
+      expect(relaunchPreview(decision.target, layout).headerLines.join()).toContain("restarts editor, side, shell");
+      const spy = vi.spyOn(realPaneWait, "shellState").mockImplementation(waiting(12).shellState);
+      try {
+        expect(await relaunchRestored(cli, decision.target, layout, ["editor", "side", "shell"])).toMatchObject({ notices: ["left as is: side (its shell waits for a key)"], notRestarted: ["side"] });
+      } finally { spy.mockRestore(); }
+      expect(cli.written).toEqual([block(1), block(3)]);
+    });
+
+    // Findings G1 and G4 of the v2.3.12 recheck: a shell that runs a command itself is no prompt, and no program of Rex.
+    it("that runs a command itself gets no line: the refusal says so, and a side pane stays by name", async () => {
+      const cli = fakeCli({ [block(2)]: { ok: true, json: { ...zsh("ksh"), child: { pid: 6 }, ancestors: [{ pid: 6 }] } } });
+      const wait = (pid?: number) => ({ ...realPaneWait, isNew: () => false, shellState: (child: number) => ({ resumes: false, mode: "line" as const, ...((pid ?? child) === child ? { runs: true as const } : {}) }) });
+      expect(planRelaunch(fakeCli({ [block(1)]: { ok: true, json: zsh("dash") } }), target(["editor"]).record, ALL, undefined, wait())).toEqual({ ok: false, reason: "Workspace [chapa] was restored by Rex, but its root pane runs a shell command. Close that program and retry, or run summon chapa --new-window." });
+      const decision = planRelaunch(cli, target(["editor", "side"]).record, ALL, undefined, wait(6));
+      if (!decision.ok) throw new Error(decision.reason);
       const result = await relaunchRestored(cli, decision.target, treeInput("editor | side"), ["editor", "side"]);
-      expect(result).toMatchObject({ notices: ["left as is: side (its shell waits for a key)"], notRestarted: ["side"] });
+      expect(result).toMatchObject({ notices: ["left as is: side runs a shell command"], notRestarted: [] });
       expect(cli.written).toEqual([block(1)]);
     });
 
     // Review R1 of 2026-12-23: Rex starts every pane through this bash, which has `-c` for some milliseconds.
     it("shellState does not take the login wrapper of a starting pane for a shell that starts a program again", () => {
       const wrapper = '/bin/bash --noprofile --norc -c name=$1; shift; exec -a "-$name" -- "$@" rex-login zsh /bin/zsh';
-      const list = `  100   1 /usr/bin/login -flp me ${wrapper}\n  200 100 ${wrapper}\n`;
+      const list = `  100   1  100  100 /usr/bin/login -flp me ${wrapper}\n  200 100  100  100 ${wrapper}\n`;
       expect(shellState(100, (file, asked) => file === "/bin/stty" ? "lflags: icanon echo" : asked.includes("tty=") ? "ttys013\n" : list)).toEqual({ resumes: false, mode: "line" });
     });
 
@@ -604,7 +640,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
 
     it("shellState reads the terminal of the process: line mode, one key at a time, or neither at a prompt", () => {
       const state = (mode: string, tty = "ttys013 \n") => shellState(3, (file, args) => {
-        if (file === "/bin/ps") return args.includes("tty=") ? tty : "    3 1 -zsh\n";
+        if (file === "/bin/ps") return args.includes("tty=") ? tty : "    3 1 3 3 -zsh\n";
         expect([file, ...args]).toEqual(["/bin/stty", "-a", "-f", "/dev/ttys013"]);
         return mode;
       });
@@ -620,21 +656,37 @@ describe("D6 relaunch: the panes it types into and records", () => {
       expect(shellState(3, fails(null))).toEqual({ resumes: false, unread: true });
     });
 
-    // Process lists of restored panes, measured on 2026-12-23 with Rex 1.0.1 and 1.1.0-preview.3 (`ps -ww -t <tty> -o pid=,ppid=,args=`).
+    // Process lists of restored panes, measured on 2026-12-23 with Rex 1.0.1 and 1.1.0-preview.3 (the arguments in `ps`, shortened in the middle).
     it.each([
-      [true, "sh, 1.0.1", "-sh +m -ilc \\set +a; \\set +m; \\trap : INT; (\\shift; case $1 in"],
-      [true, "sh, 1.1.0", "-sh +m -ilc \\set -- '/bin/sh' '/bin/cat' '-u'; \\set +a; \\set +m;"],
+      [true, "sh, 1.0.1", "-sh +m -ilc \\set +a; \\set +m; \\trap : INT; (\\shift; case $1 in esac; \\exec \"$1\" -l rex-run /bin/sh cat -u"],
+      [true, "sh, 1.1.0", "-sh +m -ilc \\set -- '/bin/sh' '/bin/cat' '-u'; \\set +a; \\set +m; \\exec \"$1\" -l rex-run"],
       [true, "dash", "-dash +m -ilc \\set +a; \\set +m; \\trap : INT; (\\shift; \\exec \"$@\") || :; \\exec \"$1\" -l rex-run /bin/dash cat -u"],
       [true, "ksh", "/bin/sh -c rex_s=$1; shift; trap : INT; (exec \"$@\") || :; exec \"$rex_s\" -l rex-run /bin/ksh"],
       [false, "zsh", "-zsh"],
       [false, "bash, which goes on after the program", "bash --rcfile /tmp/state -c/terminal/resume-jobs/resume-job-227224763/rc"],
       [false, "a shell after the program ended", "/bin/sh -l"],
       [false, "a shell with another option in capitals", "-sh -C"],
+      // Finding G1 of the v2.3.12 recheck: programs that the user started with `exec` counted as started by Rex.
+      [false, "a program with an option that ends in c", "tail -c 5 -f /dev/null"],
     ])("shellState knows a shell that Rex runs only to start a program (%s): %s", (resumes, _label, args) => {
-      const login = '  100   1 /usr/bin/login -flp me /bin/bash --noprofile --norc -c name=$1; shift; exec -a "-$name" -- "$@" rex-login sh /bin/sh +m -ilc';
+      const login = '  100   1  100  200 /usr/bin/login -flp me /bin/bash --noprofile --norc -c name=$1; shift; exec -a "-$name" -- "$@" rex-login sh /bin/sh +m -ilc';
       // The last line is a script that somebody runs at the prompt: its parent is the shell, not the pane's own process.
-      const list = `${login}\n  200 100 ${args}\n  300 200 bash -c sleep 9\n`;
-      expect(shellState(100, (file, asked) => file === "/bin/stty" ? "lflags: -icanon -echo" : asked.includes("tty=") ? "ttys013\n" : list)).toEqual({ resumes });
+      const list = `${login}\n  200 100  200  200 ${args}\n  300 200  300  200 bash -c sleep 9\n`;
+      expect(shellState(100, (file, asked) => file === "/bin/stty" ? "lflags: -icanon -echo" : asked.includes("tty=") ? "ttys013\n" : list)).toEqual(resumes ? { resumes, runs: true } : { resumes });
+    });
+
+    // Measured on 2026-12-23: ksh runs the program of a function in its own process group, so Rex names ksh.
+    it.each([
+      [true, "a command that the user started with exec", "-icanon -echo", ["  200 100  200  200 sh -c cat -u; echo end"]],
+      [true, "a program that a ksh function runs", "icanon echo", ["  200 100  200  200 -ksh", "  300 200  200  200 cat -u"]],
+      [true, "a full-screen program that a ksh function runs", "-icanon -echo", ["  200 100  200  200 -ksh", "  300 200  200  200 vim -u NONE"]],
+      [false, "ksh or dash at a prompt, with a job in the background", "icanon echo", ["  200 100  200  200 -ksh", "  300 200  300  200 sleep 60"]],
+      [false, "zsh in slow startup files, which reads the line later", "icanon echo", ["  200 100  200  200 -zsh", "  300 200  200  200 sleep 30"]],
+      [false, "a helper of the prompt in the group of a shell that edits its line", "-icanon -echo", ["  200 100  200  200 -zsh", "  300 200  200  200 gitstatusd"]],
+    ])("shellState knows a shell that runs a command itself (%s): %s", (runs, _label, flags, rows) => {
+      const list = ["  100   1  100  200 /usr/bin/login -flp me /bin/ksh", ...rows, ""].join("\n");
+      const state = shellState(100, (file, asked) => file === "/bin/stty" ? `lflags: ${flags}` : asked.includes("tty=") ? "ttys013\n" : list);
+      expect(state).toEqual({ resumes: false, ...(runs ? { runs } : {}), ...(flags === "icanon echo" ? { mode: "line" } : {}) });
     });
   });
 
@@ -679,14 +731,14 @@ describe("D6 relaunch: the panes it types into and records", () => {
     const decision = planRelaunch(cli, target(["editor", "side", "shell"]).record, ALL, undefined);
     if (!decision.ok) throw new Error(decision.reason);
     const call = cli.call.bind(cli);
-    cli.call = ((op: string, argv: string[]) => {
+    cli.call = ((op: string, argv: string[], options?: object) => {
       const pane = argv[argv.indexOf("-b") + 1];
       order.push(`${op} ${pane === block(2) ? "side" : pane === block(3) ? "shell" : "root"}`);
       if (op === "block-call" && pane === block(2)) {
         setImmediate(() => order.push("SIGINT"));
         return { ok: false, op, kind: "failed", outcome: "none", reason: "interrupted", raw: { code: null, signal: "SIGINT", timedOut: false, enoent: false, stdout: "", stderr: "" } };
       }
-      return call(op as never, argv);
+      return call(op as never, argv, options);
     }) as typeof cli.call;
     await relaunchRestored(cli, decision.target, treeInput("editor | side | shell"), ["editor", "side", "shell"]);
     expect(order.indexOf("SIGINT")).toBeGreaterThan(-1);
@@ -699,7 +751,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
     const layout = treeInput("editor | side");
     const restart = (present: number[] | undefined) => {
       const processes: Record<string, Answer> = {};
-      const cli = fakeCli(processes, {}, false, () => present);
+      const cli = fakeCli(processes, {}, [], () => present);
       const decision = planRelaunch(cli, target(["editor", "side"]).record, ALL, undefined);
       if (!decision.ok) throw new Error(decision.reason);
       processes[block(2)] = silent;
@@ -714,15 +766,15 @@ describe("D6 relaunch: the panes it types into and records", () => {
     });
     // The v2.3.11 charter on d3bc8df: F1 (gone after the last line), F2 (gone before the root pane ran its line).
     const all = () => target(["editor", "side"]);
-    const gone = await relaunchRestored(fakeCli({}, {}, false, () => undefined), all(), layout, ["editor", "side"]);
+    const gone = await relaunchRestored(fakeCli({}, {}, [], () => undefined), all(), layout, ["editor", "side"]);
     expect(gone).toMatchObject({ notRestarted: [], failure: "could not finish the restart of [chapa] in its restored Rex session: server stopped. Run summon chapa again; if the workspace still runs, summon chapa --new-window starts the full layout" });
     rmSync(launchArtifactPaths("chapa", ID).pane("editor").file);
-    await expect(relaunchRestored(fakeCli({}, {}, true, () => undefined), all(), layout, ["editor", "side"], { clock: { now: () => Date.now(), sleep: async () => {} }, intervalMs: 1, timeoutMs: 5 }))
+    await expect(relaunchRestored(fakeCli({}, {}, ["editor"], () => undefined), all(), layout, ["editor", "side"], { clock: { now: () => Date.now(), sleep: async () => {} }, intervalMs: 1, timeoutMs: 5 }))
       .rejects.toThrow("server stopped. Its root pane did not run the restart line. Run summon chapa again.");
     // G1 of the charter on 342c36b: the root pane itself was closed before it ran its line.
     const brief = { clock: { now: () => Date.now(), sleep: async () => {} }, intervalMs: 1, timeoutMs: 5 };
-    await expect(relaunchRestored(fakeCli({}, {}, true, () => [2]), all(), layout, ["editor", "side"], brief)).rejects.toThrow("the root pane of [chapa] was closed before it ran the restart line. Run summon chapa --new-window.");
-    await expect(relaunchRestored(fakeCli({}, {}, true), all(), layout, ["editor", "side"], brief)).rejects.toThrow("Press Ctrl+C in that pane");
+    await expect(relaunchRestored(fakeCli({}, {}, ["editor"], () => [2]), all(), layout, ["editor", "side"], brief)).rejects.toThrow("the root pane of [chapa] was closed before it ran the restart line. Run summon chapa --new-window.");
+    await expect(relaunchRestored(fakeCli({}, {}, ["editor"]), all(), layout, ["editor", "side"], brief)).rejects.toThrow("Press Ctrl+C in that pane");
     // F3: Rex ran the line of the side pane and answered too late.
     const receipt = launchArtifactPaths("chapa", ID).pane("side").file;
     const slow = fakeCli({}, { [block(2)]: { ok: false, reason: "rex did not answer in time", outcome: "unknown" } });
@@ -730,9 +782,9 @@ describe("D6 relaunch: the panes it types into and records", () => {
     expect(await relaunchRestored(slow, all(), layout, ["editor", "side"])).toMatchObject({ notRestarted: [], notices: [] });
     rmSync(receipt);
     // E2 on c5f5a0e: closed between its read and its line.
-    const late = fakeCli({}, { [block(2)]: silent }, false, () => [1]);
+    const late = fakeCli({}, { [block(2)]: silent }, [], () => [1]);
     expect(await relaunchRestored(late, target(["editor", "side"]), layout, ["editor", "side"])).toMatchObject({ notices: ["closed during the restart: side; summon chapa --new-window starts the full layout"], notRestarted: ["side"] });
-    const plan = (present: number[], gone: number) => planRelaunch(fakeCli({ [block(gone)]: silent }, {}, false, () => present), target(["editor", "side"]).record, ALL, undefined);
+    const plan = (present: number[], gone: number) => planRelaunch(fakeCli({ [block(gone)]: silent }, {}, [], () => present), target(["editor", "side"]).record, ALL, undefined);
     expect(plan([2], 1)).toEqual({ ok: false, reason: "Workspace [chapa] was restored by Rex, but its root pane was closed. Run summon chapa --new-window." });
     expect(plan([1], 2)).toMatchObject({ ok: true, target: { panes: [{ shell: true }, { closed: true }] } });
   });
@@ -787,7 +839,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
 
   it("waits for the root receipt before writing any other pane and retains the files on timeout", async () => {
     const layout = treeInput("editor | side");
-    const cli = fakeCli({}, {}, true);
+    const cli = fakeCli({}, {}, ["editor"]);
     let now = 0;
     const clock = { now: () => now, sleep: async (ms: number) => { now += ms; } };
     const paths = launchArtifactPaths("chapa", ID);
@@ -804,7 +856,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
   ] as const)("leaves side untouched when its foreground becomes %s during the receipt wait", async (_label, current, expectedNote) => {
     const panes = ["editor", "side"];
     const processes: Record<string, Answer> = {};
-    const cli = fakeCli(processes, {}, true);
+    const cli = fakeCli(processes, {}, ["editor"]);
     const paths = launchArtifactPaths("chapa", ID);
     let now = 0;
     const clock = {
@@ -819,6 +871,39 @@ describe("D6 relaunch: the panes it types into and records", () => {
     expect(cli.written).toEqual([block(1)]);
     expect(result.notices).toContain(`left as is: ${expectedNote}`);
     expect(existsSync(paths.paneSetup("side"))).toBe(false);
+  });
+
+  // Finding G3 of the v2.3.12 recheck: a question that needs Enter took the line, and the launch reported a full restart.
+  it("names a side pane that did not run its line; its setup file stays for a shell that is only slow", async () => {
+    const panes = ["editor", "side", "shell"];
+    let now = 0;
+    const wait = { clock: { now: () => now, sleep: async (ms: number) => { now += ms; } }, intervalMs: 100, timeoutMs: 8000 };
+    const layout = treeInput("editor | side | shell");
+    expect(await relaunchRestored(fakeCli({}), target(panes), layout, panes, wait)).toMatchObject({ restarted: panes, notRestarted: [], notices: [] });
+    expect(now).toBe(0);
+    const again = (present?: () => number[] | undefined) => {
+      for (const name of panes) rmSync(launchArtifactPaths("chapa", ID).pane(name).file, { force: true });
+      return relaunchRestored(fakeCli({}, {}, ["side"], present), target(panes), layout, panes, wait);
+    };
+    const result = await again();
+    expect(result).toMatchObject({ restarted: ["editor", "shell"], notRestarted: ["side"], notices: ["side did not run its restart line within 8 s: its shell may still be starting, or a question in its startup files took the line. If it stays empty, summon chapa --new-window starts the full layout"] });
+    expect(now).toBe(8000);
+    expect(existsSync(launchArtifactPaths("chapa", ID).paneSetup("side"))).toBe(true);
+    // Closed, or Rex stopped, after the line was typed.
+    expect(await again(() => [1, 3])).toMatchObject({ notRestarted: ["side"], notices: ["closed during the restart: side; summon chapa --new-window starts the full layout"] });
+    const stopped = await again(() => undefined);
+    expect(stopped).toMatchObject({ notices: [], failure: expect.stringContaining("server stopped. Not restarted: side.") });
+  });
+
+  // Finding G5 of the v2.3.12 recheck: the root pane ran, but dash could not start the command that writes its receipt.
+  it("writes the receipt of a root pane that ran its line without one, and restarts the other panes", async () => {
+    const paths = launchArtifactPaths("chapa", ID);
+    let now = 0;
+    const sleep = async (ms: number) => { now += ms; writeFileSync(paths.pid, `${process.pid}\n`); writeFileSync(paths.active, `${ID}\n`); };
+    const cli = fakeCli({}, {}, ["editor"]);
+    const result = await relaunchRestored(cli, target(["editor", "side"]), treeInput("editor | side"), ["editor", "side"], { clock: { now: () => now, sleep }, intervalMs: 100, timeoutMs: 8000 });
+    expect(result).toMatchObject({ restarted: ["editor", "side"], notices: [] });
+    expect(readFileSync(paths.pane("editor").file, "utf8")).toBe(`${SESSION}\n${block(1)}\n`);
   });
 
   it("a non-root write that fails is a note, its setup file goes, and the root restart stands; an unreadable pane is named", async () => {

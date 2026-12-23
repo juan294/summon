@@ -715,7 +715,8 @@ describe("createRexBackend", () => {
           now += 10_000; // Each bounded Rex call takes 10 seconds on this simulated clock.
           expect(launchModule.launchLockHold("chapa").kind).toBe("held");
           if (op === "block-call") return ok(op, { foreground: { pid: 7, name: "zsh" } });
-          if (argv.includes(root.blockId)) writeFileSync(launchArtifactPaths("chapa", ID).pane(root.name).file, `${SESSION}\n${root.blockId}\n`);
+          const pane = blocks.find(({ blockId }) => argv.includes(blockId))!;
+          writeFileSync(launchArtifactPaths("chapa", ID).pane(pane.name).file, `${SESSION}\n${pane.blockId}\n`);
           return ok(op, {});
         }
         return base.call(op, argv, opts);

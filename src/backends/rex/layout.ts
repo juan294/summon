@@ -158,6 +158,12 @@ export interface StartupPane {
   command: string;
 }
 
+/** A line of external commands gets a second try: dash sometimes cannot start one ("Cannot set tty process group"), and a pane without its receipt counts as not started. */
+function triedTwice(line: string, fish: boolean): string {
+  const group = fish ? `begin; ${line}; end` : `{ ${line}; }`;
+  return `${group} || ${group}`;
+}
+
 /**
  * The lines a pane runs once its login shell is up, after the transport variable is gone: the root pane writes the
  * markers, its receipt and the cleanup trap; every other pane its receipt. Then the pane changes to its directory,
@@ -168,11 +174,11 @@ export function paneStartupLines(input: SessionCreateInput, pane: StartupPane, i
   const receipt = paneFileLine(input.project, input.launchId, pane.name, fish);
   const lines: string[] = [];
   if (isRoot) {
-    lines.push(`${bootstrapLine(input.project, input.launchId, fish)} && ${receipt}`);
+    lines.push(triedTwice(`${bootstrapLine(input.project, input.launchId, fish)} && ${receipt}`, fish));
     const trap = cleanupTrapLine(input.project, input.launchId, { onStop: input.onStop, targetDir: input.targetDir, layout: input.layoutLabel, fish });
     lines.push("eval " + shellQuote(trap, fish));
   } else {
-    lines.push(receipt);
+    lines.push(triedTwice(receipt, fish));
   }
   lines.push(`cd ${shellQuote(pane.cwd, fish)} && ${fish ? "begin" : "{"}`, "clear");
   // Parse each trusted fragment separately: a syntax error must not discard the earlier

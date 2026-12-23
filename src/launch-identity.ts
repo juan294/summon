@@ -459,10 +459,14 @@ export function writeResumedRoot(project: string, launchId: string, paneName: st
   const startedAt = processStartedAt(pid);
   if (startedAt === undefined) throw new Error("the start time of its process could not be read");
   const paths = launchArtifactPaths(project, launchId);
-  const write = (file: string, ...lines: string[]): void => writeLaunchFile(project, launchId, file, [...lines, ""].join("\n"));
-  write(paths.pane(paneName).file, block.sessionId, block.blockId);
-  write(paths.pid, String(pid), startedAt);
-  write(paths.active, launchId);
+  writePaneReceipt(project, launchId, paneName, block);
+  writeLaunchFile(project, launchId, paths.pid, [String(pid), startedAt, ""].join("\n"));
+  writeLaunchFile(project, launchId, paths.active, launchId + "\n");
+}
+
+/** A pane's receipt (`paneFileLine`), written by Summon when no shell of the pane writes it. */
+export function writePaneReceipt(project: string, launchId: string, paneName: string, { sessionId, blockId }: { sessionId: string; blockId: string }): void {
+  writeLaunchFile(project, launchId, launchArtifactPaths(project, launchId).pane(paneName).file, [sessionId, blockId, ""].join("\n"));
 }
 
 /** D6: remove the setup scripts of panes that never ran them (failed relaunch); a missing file is fine. */
