@@ -71,16 +71,11 @@ const UNNAMED_WAIT_MS = 2000;
 /** The answer of a macOS tool; it throws when the tool fails. */
 const systemAnswer = (file: string, args: string[]): string => execFileSync(file, args, { encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "ignore"] });
 
-/** The age that `ps` gives (`[[days-]hours:]minutes:seconds`) in ms; NaN when it gives none. */
-function ageMs(etime: string): number {
-  const [, days = "0", hours = "0", minutes, seconds] = /^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$/.exec(etime.trim()) ?? [];
-  return (((Number(days) * 24 + Number(hours)) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000;
-}
-
-/** The process may have started less than `withinMs` ago. `ps` counts whole seconds, so `00:10` can be 9.1 s; no answer is no. */
+/** The process may have started less than `withinMs` ago. `ps` gives `MM:SS` for the first hour and counts whole seconds, so `00:10` can be 9.1 s; no answer is no. */
 export function justStarted(pid: number, ask = systemAnswer, withinMs = SHELL_START_MS): boolean {
   try {
-    return ageMs(ask("/bin/ps", ["-o", "etime=", "-p", String(pid)])) <= withinMs;
+    const age = /^\s*(\d+):(\d+)\s*$/.exec(ask("/bin/ps", ["-o", "etime=", "-p", String(pid)]));
+    return age !== null && (Number(age[1]) * 60 + Number(age[2])) * 1000 <= withinMs;
   } catch { return false; }
 }
 
@@ -93,7 +88,7 @@ export interface ShellState {
    * A shell that edits the line itself (zsh, bash, fish, and ksh with an editing mode) does neither at its prompt.
    */
   mode?: "line" | "key";
-  /** It runs a command or a program itself, so it is not at a prompt, although Rex can name it as the foreground program. */
+  /** It was started to run a command (`-c`), so it never comes to a prompt. */
   runs?: true;
   /** macOS gave no answer in time, so nothing says that a typed line is safe. */
   unread?: true;
@@ -105,30 +100,21 @@ function runsCommand(args: string[]): boolean {
   return args.slice(0, end < 0 ? undefined : end).some((arg) => /^-[A-Za-z]*c$/.test(arg));
 }
 
-/** One process of a terminal: its name without path and login dash, its age, and whether it is in the group that gets the keys. */
-function terminalProcess(line: string): { pid: number; parent: number; front: boolean; age: number; name: string; args: string[] } {
-  const [pid, parent, group, foreground, etime = "", command = "", ...args] = line.trim().split(/\s+/);
-  return { pid: Number(pid), parent: Number(parent), front: group === foreground, age: ageMs(etime), name: basename(command).replace(/^-/, ""), args };
-}
-
 /** The state of the shell that `child`, the pane's own process, is or runs. */
 export function shellState(child: number, ask = systemAnswer): ShellState {
   const state: ShellState = { resumes: false };
   try {
     const tty = ask("/bin/ps", ["-o", "tty=", "-p", String(child)]).trim();
     if (!/^ttys\d+$/.test(tty)) return state;
-    const processes = ask("/bin/ps", ["-ww", "-t", tty, "-o", "pid=,ppid=,pgid=,tpgid=,etime=,args="]).split("\n").filter((line) => line.trim() !== "").map(terminalProcess);
+    const lines = ask("/bin/ps", ["-ww", "-t", tty, "-o", "pid=,ppid=,args="]).split("\n").map((line) => line.trim().split(/\s+/));
     // Rex starts every pane through a bash with `-c`, which becomes the login shell some milliseconds later (`rex-login`).
-    const shell = processes.find(({ pid, parent, name, args }) => (pid === child || parent === child) && SHELLS.has(name) && !args.includes("rex-login"));
-    const command = shell && runsCommand(shell.args) ? shell : undefined;
+    const command = lines.find(([pid, parent, name = "", ...args]) => (Number(pid) === child || Number(parent) === child) && SHELLS.has(basename(name).replace(/^-/, "")) && !args.includes("rex-login") && runsCommand(args));
     // The word that Rex gives such a shell as its name. Without it the user started the command, with `exec`.
-    state.resumes = command?.args.includes("rex-run") ?? false;
+    state.resumes = command?.includes("rex-run") ?? false;
+    if (command) state.runs = true;
     const modes = ask("/bin/stty", ["-a", "-f", `/dev/${tty}`]).split(/\s+/);
     if (modes.includes("icanon")) state.mode = "line";
     else if (modes.includes("echo")) state.mode = "key";
-    // ksh runs the program of a function in its own process group (measured), so Rex names ksh; other shells give it a group.
-    // What the startup files of ksh start is in that group too, also a job that they leave: it is about as old as the shell.
-    if (command || (shell?.name === "ksh" && processes.some((process) => process.front && process.parent === shell.pid && shell.age - process.age > SHELL_START_MS))) state.runs = true;
   } catch (error) {
     // With an exit status the tool did answer: the process ended.
     if (typeof (error as { status?: unknown }).status !== "number") state.unread = true;
@@ -146,7 +132,7 @@ function hasResumeRecord(cli: RexCli, sessionId: string, block: RexBlockIdentity
 
 /** How messages name a program that Rex started again and neither names itself nor has a record for. */
 const RESUMED_PROGRAM = "the program that Rex started again";
-/** How messages name what a shell runs itself: Rex names only the shell. */
+/** How messages name what the user started with `exec`: Rex names the shell or `login`. */
 const SHELL_COMMAND = "a shell command";
 
 /**
@@ -159,8 +145,8 @@ const SHELL_COMMAND = "a shell command";
  * comes a moment after the program, so a program that is itself new is read again also when its shell is not new, or no
  * longer. In sh, dash and ksh Rex runs a shell only to start the program, and that shell says so by itself: Rex can then
  * name the shell or `login` as the foreground program (v2.3.12 charter). A shell whose state macOS did not give is read
- * again too, and gets no line without it. Neither does a shell that runs a command itself, which Rex can name as the
- * foreground program. It yields the pause (ms) before each next look.
+ * again too, and gets no line without it. Neither does a program that replaced the shell (`exec`),
+ * which Rex names `login`. It yields the pause (ms) before each next look.
  */
 function* paneReads(cli: RexCli, sessionId: string, block: RexBlockIdentity, { now, isNew, shellState }: Pick<PaneWait, "now" | "isNew" | "shellState">): Generator<number, RestoredPane, void> {
   const startedAt = now();
@@ -181,15 +167,14 @@ function* paneReads(cli: RexCli, sessionId: string, block: RexBlockIdentity, { n
     const isNewShell = child !== undefined && waited < SHELL_START_MS && isNew(child);
     if (!isNewShell) settledAt ??= startedAt + waited;
     const settling = settledAt !== undefined && startedAt + waited - settledAt < RECORD_LAG_MS;
-    // Rex names a shell that runs a command by the shell or, after `exec`, by login.
-    const busy = shell?.runs && (pane.shell || pane.program === "login") ? "command" : !pane.shell || /^-?dash$/.test(pane.program ?? "") ? undefined : shell?.mode;
+    const busy = pane.program === "login" || (pane.shell && shell?.runs) ? "command" : !pane.shell || /^-?dash$/.test(pane.program ?? "") ? undefined : shell?.mode;
     const starting = shell?.unread ? isNewShell || settling
       : pane.shell ? isNewShell && busy !== undefined
       : child === undefined ? pane.program === undefined && waited < UNNAMED_WAIT_MS
       : isNewShell || (settling && foreground !== undefined && isNew(foreground, RECORD_LAG_MS));
     if (!starting) {
       if (pane.shell && shell?.unread) return { block, unreadable: "macOS did not report the state of its shell in time", shell: false, fish: false };
-      if (busy === "command") return { block, program: SHELL_COMMAND, shell: false, fish: false };
+      if (busy === "command") return { block, program: SHELL_COMMAND, shell: false, fish: false, ...(typeof recorded === "string" ? { unreadable: recorded } : {}) };
       if (busy === "key") return { block, waitsForKey: true, unreadable: "its shell waits for a key", shell: false, fish: false };
       return typeof recorded === "string" ? { ...pane, unreadable: recorded } : pane;
     }

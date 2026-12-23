@@ -403,10 +403,10 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
     await waitFor(() => paneContains(sessionId, side.blockId, `summon-ran-side-${record().launchId}`), 20_000, "the side pane");
   }, 120_000);
 
-  it("types nothing into a program that a ksh function runs, or that the user started with exec", async () => {
+  it.each(["cat -u", "sh -c 'cat -u; echo end'"])("restarts ksh with a job from its startup files, and types nothing into what the user started with exec %s", async (command) => {
     launchWithShell("/bin/ksh");
     const { sessionId, rootBlockId } = before.rex;
-    // A job that the startup files leave in the background shares the group of ksh, as the program of a function does.
+    // ksh has no job control in these files, so the job shares its process group, as a running program does.
     writeFileSync(join(root, ".kshrc"), "/bin/sleep 300 &\n");
     await restartServer();
     await waitFor(() => foreground(sessionId, rootBlockId) === "ksh", 20_000, "the ksh prompt");
@@ -414,30 +414,13 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
     const preview = summon(PROJECT, "--layout", "restore", "--dry-run");
     expect(preview.status, preview.stderr).toBe(0);
     expect(preview.stdout).toMatch(/restarts editor, side$/m);
-    // What a user starts later than 10 s after the shell came up is no part of its startup.
-    await new Promise((done) => setTimeout(done, 10_500));
-    const refuses = (program: RegExp): void => {
-      const refused = summon(PROJECT, "--layout", "restore");
-      expect(refused.status, refused.stdout + refused.stderr).toBe(2);
-      expect(refused.stderr).toMatch(program);
-      for (const block of before.rex.blocks) expectPaneToOmit(sessionId, block.blockId, ".setup.");
-    };
-    await new Promise((done) => setTimeout(done, 1000));
-    writeTo(sessionId, rootBlockId, "f() { cat -u; echo end; }; f\r");
-    await waitFor(() => paneContains(sessionId, rootBlockId, "; f"), 5000, "the function");
-    await new Promise((done) => setTimeout(done, 1000));
-    refuses(/its root pane runs a shell command\./);
-    writeTo(sessionId, rootBlockId, "\u0004");
-    await waitFor(() => paneContains(sessionId, rootBlockId, "end\n"), 5000, "the end of the function");
-    writeTo(sessionId, rootBlockId, "g() { vi -u NONE -i NONE; echo closed; }; g\r");
-    await new Promise((done) => setTimeout(done, 2000));
-    refuses(/its root pane runs a shell command\./);
-    writeTo(sessionId, rootBlockId, ":q!\r");
-    await waitFor(() => paneContains(sessionId, rootBlockId, "closed\n"), 5000, "the end of the editor");
     // ksh refuses exec while a job runs.
-    writeTo(sessionId, rootBlockId, "kill %1; wait; exec sh -c 'cat -u; echo end'\r");
-    await new Promise((done) => setTimeout(done, 1500));
-    refuses(/its root pane runs a shell command\./);
+    writeTo(sessionId, rootBlockId, `kill %1; wait; exec ${command}\r`);
+    await waitFor(() => foreground(sessionId, rootBlockId) !== "ksh", 10_000, "the program");
+    const refused = summon(PROJECT, "--layout", "restore");
+    expect(refused.status, refused.stdout + refused.stderr).toBe(2);
+    expect(refused.stderr).toContain("its root pane runs a shell command.");
+    for (const block of before.rex.blocks) expectPaneToOmit(sessionId, block.blockId, ".setup.");
   }, 90_000);
 
   // Rex starts these shells only to run the program, and then names the shell or `login`, often without a resume record.

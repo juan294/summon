@@ -66,7 +66,7 @@ F1 to F9 were verified as repaired on Rex 1.0.1 and 1.1.0-preview.3. The recheck
 | G1, S4 | A program that the user started with `exec` (`exec sh -c ...`, `exec tail -c 5 -f ...`) counted as started again by Rex | Fixed: only a shell with the word `rex-run` counts, the name that Rex gives it on both versions. Another shell with `-c` is `a shell command`: no line, and the root refuses. Unit and live cases |
 | G2, S4 | A side pane whose startup files wait for a key got no command and no advice | Fixed: when the layout contains such a pane, the launch and its dry run refuse before the prompts (exit 1) and name it (`restartObstacle`). A pane outside the layout does not count. Unit and live cases |
 | G3, S4 | A side pane whose question needs Enter took the line, and the launch reported a full restart | Fixed: Summon waits up to 8 s for the receipts of the side panes and names a pane without one. Its setup file stays for a shell that is only slow. Unit and live cases |
-| G4, S4 | ksh as login shell: the line went into a program that a shell function runs | Fixed, and corrected for H1 and H2: ksh runs such a program in its own process group (measured, also for vim). A child of the shell in that group that started more than 10 s after the shell means that the pane is not at a prompt. Only for ksh: the other shells give the program its own group. Limits: a function that runs only built-in commands, or one started in the first 10 s (documented). Unit and live cases |
+| G4, S4 | ksh as login shell: the line went into a program that a shell function runs | Known issue, also in 2.3.11, for owner approval. Two repairs (d31a970, db7843f) used the process group and the age of the program. Both took startup files of ksh, or jobs that they leave, for such a program (H1, H2, J1, all S3), because `ps` shows both in the same way. The rule is removed. Named in `docs/rex.md` and the CHANGELOG |
 | G5, S4 | dash sometimes cannot start a command ("Cannot set tty process group"), and the pane stayed without its receipt although it ran | Fixed: the markers and the receipt each get a second try in the setup lines (1 failure in 24,000 commands, none twice), and Summon writes the receipt of a root pane whose markers say that its launch is alive. Unit cases |
 
 Mutation proof for these repairs: 19 wrong edits on private copies, each failed the test that names the behavior. The live case that stops the server while a restart waits for a side pane failed once on Rex 1.0.1 with six private servers in parallel: it must stop the server within the first 10 s of the shell. It passed 4 of 4 repeats at normal load.
@@ -77,13 +77,25 @@ G1 to G5 were verified as repaired on both Rex versions. BLOCKED with H1 and H2 
 
 | ID | Finding | Disposition |
 |---|---|---|
-| H1, S3 | ksh: a job that the startup files leave in the background counted as `a shell command`, and the root refused | Fixed: ksh has no job control in its startup files, so what they start shares its group. Such a process is about as old as the shell and does not count. Unit cases, live case with `/bin/sleep 300 &` |
-| H2, S3 | ksh: startup files that need more than 10 s counted in the same way, so a side pane lost its command | Fixed with H1. Unit case |
+| H1, S3 | ksh: a job that the startup files leave in the background counted as `a shell command`, and the root refused | Fixed by the removal of the G4 rule (see J1). Unit case, live case with `/bin/sleep 300 &` |
+| H2, S3 | ksh: startup files that need more than 10 s counted in the same way, so a side pane lost its command | Fixed with H1 |
 | H3, S4 | A key question of a side pane during `on-start` stopped the restart after the hook ran | Fixed: only the check before `on-start` refuses (`checkLayout`). Later the pane is left with a note, which names `--new-window`. Unit case |
 | H4, S4 | With `noclobber` in the startup files the second try could not write the receipt | Fixed: the receipt is written with `>|`, and the markers have a try of their own. The shared bootstrap line, and so Ghostty, is unchanged. Unit cases |
 | H5, S4 | After `exec sh -c ...` the message named `login` | Fixed: `a shell command`. Unit and live cases |
 
 Mutation proof: 8 wrong edits on private copies, each failed the test that names the behavior (one only after its test case was made stricter).
+
+### Third recheck (run v2312d1 on candidate db7843f, 2026-12-23) and repairs
+
+H3 to H5 were verified as repaired. BLOCKED with J1.
+
+| ID | Finding | Disposition |
+|---|---|---|
+| J1, S3 | ksh: a command or job that the startup files start more than 10 s after the shell still counted as `a shell command` | Fixed: the G4 rule is removed, so ksh behaves as in 2.3.11 and G4 is a known issue |
+| J2, S4 | After `exec tail`, `exec cat` or `exec` of a script the message named `login` (also in 2.3.11) | Fixed: a pane that Rex names `login` after its startup time is `a shell command`. Unit and live cases |
+| J3, S4 | Two sentences in the CHANGELOG promised too much | Fixed |
+
+Mutation proof: 5 wrong edits on private copies, each failed the test that names the behavior (one only after a case was added).
 
 ## Results
 

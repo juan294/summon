@@ -613,7 +613,10 @@ describe("D6 relaunch: the panes it types into and records", () => {
       // After `exec sh -c ...` Rex names login (finding H5 of the second recheck).
       const login = { ok: true, json: { foreground: { pid: 5, name: "login" }, child: { pid: 5 }, ancestors: [] } } as const;
       expect(planRelaunch(fakeCli({ [block(1)]: login }), target(["editor"]).record, ALL, undefined, wait())).toMatchObject({ reason: expect.stringContaining("its root pane runs a shell command.") });
-      expect(planRelaunch(fakeCli({ [block(1)]: login }), target(["editor"]).record, ALL, undefined, wait(6))).toMatchObject({ reason: expect.stringContaining("its root pane runs login.") });
+      const unanswered = { ok: true, json: { ...login.json, records: "connection reset" } } as const;
+      expect(planRelaunch(fakeCli({ [block(1)]: unanswered }), target(["editor"]).record, ALL, undefined, wait())).toMatchObject({ reason: expect.stringContaining("Rex could not say whether it started a shell command in its root pane again (connection reset). Retry") });
+      // Also when the program is no shell, as after `exec tail` (finding J2 of the third recheck).
+      expect(planRelaunch(fakeCli({ [block(1)]: login }), target(["editor"]).record, ALL, undefined, wait(6))).toMatchObject({ reason: expect.stringContaining("its root pane runs a shell command.") });
       const decision = planRelaunch(cli, target(["editor", "side"]).record, ALL, undefined, wait(6));
       if (!decision.ok) throw new Error(decision.reason);
       const result = await relaunchRestored(cli, decision.target, treeInput("editor | side"), ["editor", "side"]);
@@ -624,7 +627,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
     // Review R1 of 2026-12-23: Rex starts every pane through this bash, which has `-c` for some milliseconds.
     it("shellState does not take the login wrapper of a starting pane for a shell that starts a program again", () => {
       const wrapper = '/bin/bash --noprofile --norc -c name=$1; shift; exec -a "-$name" -- "$@" rex-login zsh /bin/zsh';
-      const list = `  100   1  100  100    00:00 /usr/bin/login -flp me ${wrapper}\n  200 100  100  100    00:00 ${wrapper}\n`;
+      const list = `  100   1 /usr/bin/login -flp me ${wrapper}\n  200 100 ${wrapper}\n`;
       expect(shellState(100, (file, asked) => file === "/bin/stty" ? "lflags: icanon echo" : asked.includes("tty=") ? "ttys013\n" : list)).toEqual({ resumes: false, mode: "line" });
     });
 
@@ -648,7 +651,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
 
     it("shellState reads the terminal of the process: line mode, one key at a time, or neither at a prompt", () => {
       const state = (mode: string, tty = "ttys013 \n") => shellState(3, (file, args) => {
-        if (file === "/bin/ps") return args.includes("tty=") ? tty : "    3 1 3 3 00:07 -zsh\n";
+        if (file === "/bin/ps") return args.includes("tty=") ? tty : "    3 1 -zsh\n";
         expect([file, ...args]).toEqual(["/bin/stty", "-a", "-f", "/dev/ttys013"]);
         return mode;
       });
@@ -677,28 +680,19 @@ describe("D6 relaunch: the panes it types into and records", () => {
       // Finding G1 of the v2.3.12 recheck: programs that the user started with `exec` counted as started by Rex.
       [false, "a program with an option that ends in c", "tail -c 5 -f /dev/null"],
     ])("shellState knows a shell that Rex runs only to start a program (%s): %s", (resumes, _label, args) => {
-      const login = '  100   1  100  200    05:00 /usr/bin/login -flp me /bin/bash --noprofile --norc -c name=$1; shift; exec -a "-$name" -- "$@" rex-login sh /bin/sh +m -ilc';
+      const login = '  100   1 /usr/bin/login -flp me /bin/bash --noprofile --norc -c name=$1; shift; exec -a "-$name" -- "$@" rex-login sh /bin/sh +m -ilc';
       // The last line is a script that somebody runs at the prompt: its parent is the shell, not the pane's own process.
-      const list = `${login}\n  200 100  200  200    05:00 ${args}\n  300 200  300  200    01:00 bash -c sleep 9\n`;
+      const list = `${login}\n  200 100 ${args}\n  300 200 bash -c sleep 9\n`;
       expect(shellState(100, (file, asked) => file === "/bin/stty" ? "lflags: -icanon -echo" : asked.includes("tty=") ? "ttys013\n" : list)).toEqual(resumes ? { resumes, runs: true } : { resumes });
     });
 
-    // Measured on 2026-12-23: ksh runs the program of a function in its own process group, so Rex names ksh.
+    // Findings H1, H2 and J1 of the v2.3.12 rechecks: in ksh, `ps` shows the program of a function as it shows slow startup files and the jobs they leave.
     it.each([
-      [true, "a command that the user started with exec", "-icanon -echo", ["  200 100  200  200    05:00 sh -c cat -u; echo end"]],
-      [true, "a program that a ksh function runs", "icanon echo", ["  200 100  200  200    05:00 -ksh", "  300 200  200  200    04:49 cat -u"]],
-      [true, "a full-screen program that a ksh function runs", "-icanon -echo", ["  200 100  200  200 2-03:00:00 -ksh", "  300 200  200  200 04:00:00 vim -u NONE"]],
-      // Findings H1 and H2 of the second v2.3.12 recheck: ksh has no job control in its startup files, so what they start shares its group too.
-      [false, "ksh at a prompt, with a job that its startup files left", "-icanon -echo", ["  200 100  200  200 01:05:00 -ksh", "  300 200  200  200 01:04:50 sleep 9999"]],
-      [false, "ksh in slow startup files, which reads the line later", "icanon echo", ["  200 100  200  200    00:12 -ksh", "  300 200  200  200    00:12 sleep 30"]],
-      [false, "ksh with a loop that its startup files left", "-icanon -echo", ["  200 100  200  200    09:00 -ksh", "  300 200  200  200    09:00 -ksh", "  400 300  200  200    00:03 sleep 60"]],
-      [false, "ksh or dash at a prompt, with a job in the background", "icanon echo", ["  200 100  200  200    05:00 -ksh", "  300 200  300  200    00:09 sleep 60"]],
-      [false, "zsh in slow startup files, which reads the line later", "icanon echo", ["  200 100  200  200    00:40 -zsh", "  300 200  200  200    00:09 sleep 30"]],
-      [false, "a helper of the prompt in the group of a shell that edits its line", "-icanon -echo", ["  200 100  200  200    05:00 -zsh", "  300 200  200  200    04:00 gitstatusd"]],
-    ])("shellState knows a shell that runs a command itself (%s): %s", (runs, _label, flags, rows) => {
-      const list = ["  100   1  100  200 2-03:00:00 /usr/bin/login -flp me /bin/ksh", ...rows, ""].join("\n");
-      const state = shellState(100, (file, asked) => file === "/bin/stty" ? `lflags: ${flags}` : asked.includes("tty=") ? "ttys013\n" : list);
-      expect(state).toEqual({ resumes: false, ...(runs ? { runs } : {}), ...(flags === "icanon echo" ? { mode: "line" } : {}) });
+      [true, "a command that the user started with exec", ["  200 100 sh -c cat -u; echo end"]],
+      [false, "ksh with a program that it started", ["  200 100 -ksh", "  300 200 /bin/sleep 300"]],
+    ])("shellState knows a shell that runs a command itself (%s): %s", (runs, _label, rows) => {
+      const list = ["  100   1 /usr/bin/login -flp me /bin/ksh", ...rows, ""].join("\n");
+      expect(shellState(100, (file, asked) => file === "/bin/stty" ? "lflags: icanon echo" : asked.includes("tty=") ? "ttys013\n" : list)).toEqual({ resumes: false, mode: "line", ...(runs ? { runs } : {}) });
     });
   });
 
