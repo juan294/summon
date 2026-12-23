@@ -292,6 +292,8 @@ interface RelaunchResult {
   restarted: string[];
   /** The panes of the layout that did not restart: no line could be sent, the program could not be read, or the session lacks them. One that runs a program is left on purpose. */
   notRestarted: string[];
+  /** Lines with nothing to act on, printed as routine notes. */
+  routine: string[];
   notices: string[];
   /** Earlier restarts that never ran, whose files are gone. */
   removed: string[];
@@ -415,6 +417,7 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
   writeLaunchManifest(manifest);
 
   const notices: string[] = [];
+  const routine: string[] = [];
   const restarted = new Set<string>();
   try {
     for (const { pane, restored, isRoot } of typed) writePaneSetup(project, launchId, pane.name, paneSetupScript(input, pane, isRoot, restored.fish));
@@ -474,10 +477,11 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
   const stay = left.filter((pane) => pane.program !== undefined || (!failure && !isClosed(pane.block)));
   if (stay.length > 0) {
     const descriptions = stay.map((pane) => pane.program ? `${pane.block.name} runs ${pane.program}` : `${pane.block.name} (its program could not be read)`);
-    notices.push(`left as is: ${descriptions.join(", ")}`);
+    // A program that Rex started again is where it was before the server restart: nothing to act on, so the launcher tab may close (D1).
+    (stay.every((pane) => pane.resumed !== undefined) ? routine : notices).push(`left as is: ${descriptions.join(", ")}`);
   }
   notices.push(...notes);
-  return { identity: { ...identity, blocks: identity.blocks.filter((block) => recorded.includes(block.name)) }, panes: recorded, restarted: [...restarted], notRestarted: panes.filter((name) => !restarted.has(name) && !leftRunning(name)), notices, removed, ...(failure ? { failure } : {}) };
+  return { identity: { ...identity, blocks: identity.blocks.filter((block) => recorded.includes(block.name)) }, panes: recorded, restarted: [...restarted], notRestarted: panes.filter((name) => !restarted.has(name) && !leftRunning(name)), routine, notices, removed, ...(failure ? { failure } : {}) };
 }
 
 /** The newest live restart of the same session, if adoption has yet to publish it. */

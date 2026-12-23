@@ -296,6 +296,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     progress.show(`Summoning ${project}… restarting its restored Rex session`);
     const result = await relaunchRestored(cli, target, requestInput(layout, ctx, ctx.resolveStarship()), panes, deps.receiptWait, () => sayShellWait(project, progress)).finally(() => progress.clear());
     for (const id of result.removed) note(removedRestartNotice(id), { routine: true });
+    for (const line of result.routine) note(line, { routine: true });
     for (const line of result.notices) note(line);
     restartFailure = result.failure;
     const shown = result.failure ? undefined : showWorkspace(cli, { ...target.record, rex: result.identity }, [], deps.callerSession);

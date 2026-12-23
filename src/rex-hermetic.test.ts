@@ -1022,6 +1022,25 @@ describe("relaunch of a session Rex restored (D6, plan R3-R7)", () => {
       expect(withConfig(["on-stop=true"], () => summon("shell-hook")).stderr).toContain("on-stop will run on workspace exit");
     });
 
+    // Owner decision of 2026-12-23: with Claude Code as the root pane of every workspace, the tab stayed after each restart.
+    it.each<[string, Record<string, ProcessInfo>, string[], string, boolean]>([
+      ["closes the launcher tab when only resumed programs keep running", { editor: RESUMED }, [], "left as is: editor runs claude", true],
+      ["keeps the launcher tab when another program runs in a pane", { editor: RESUMED, sidebar: program(4244) }, [], "left as is: editor runs claude, sidebar runs claude", false],
+      ["keeps the launcher tab when on-stop will not run", { editor: RESUMED }, ["on-stop=true"], "on-stop will not run for this restart", false],
+    ])("%s", async (_label, foregrounds, config, line, closes) => {
+      const project = `resumed-tab-${[closes ? "closes" : "stays", config.length].join("-")}`;
+      restore(project, foregrounds);
+      // The launch before the server restart closed its own launcher tab: this run is typed in a new one.
+      await settle(() => !launcherAlive());
+      const state = readState();
+      writeState({ ...state, sessions: [structuredClone(LAUNCHER), ...state.sessions.filter((s) => s.session_id !== LAUNCHER.session_id)] });
+      const run = withConfig(config, () => summon(project));
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stderr).toContain(line);
+      expect(await settle(() => !launcherAlive(), closes ? 5000 : 1000)).toBe(closes);
+      expect(row(project)).toContain("active");
+    });
+
     it("a restart killed before its active marker is finished by the next run", () => {
       const before = restore("resumed-crash", { editor: RESUMED });
       const KILLED = "7a7a7a7a-7a7a-4a7a-8a7a-7a7a7a7a7a7a";

@@ -362,7 +362,7 @@ describe("D6 relaunch: the panes it types into and records", () => {
       expect(launchLiveness("chapa", ID)).toBe("alive");
       expect([existsSync(paths().paneSetup("editor")), existsSync(paths().paneSetup("side"))]).toEqual([false, true]);
       expect(readFileSync(paths().paneSetup("side"), "utf8")).not.toContain("trap");
-      expect(result).toMatchObject({ panes, restarted: ["side"], notRestarted: [], notices: ["left as is: editor runs claude", ON_STOP] });
+      expect(result).toMatchObject({ panes, restarted: ["side"], notRestarted: [], routine: ["left as is: editor runs claude"], notices: [ON_STOP] });
       expect(result.identity.blocks.map((b) => b.name)).toEqual(panes);
       expect(readLaunchManifest("chapa", ID)?.notRestarted).toBeUndefined();
     });
@@ -376,8 +376,17 @@ describe("D6 relaunch: the panes it types into and records", () => {
       expect([preview.body, preview.notes]).toEqual(["", []]);
       const result = await relaunchRestored(cli, restored, quiet, panes);
       expect(cli.written).toEqual([]);
-      expect(result).toMatchObject({ restarted: [], notRestarted: [], notices: ["left as is: editor runs claude, side runs claude"] });
+      expect(result).toMatchObject({ restarted: [], notRestarted: [], routine: ["left as is: editor runs claude, side runs claude"], notices: [] });
       expect(launchLiveness("chapa", ID)).toBe("alive");
+    });
+
+    it.each([
+      ["runs a program that Rex did not resume", { ok: true, json: { foreground: { pid: 9, name: "vim" } } } as Answer, "left as is: editor runs claude, side runs vim"],
+      ["does not say what it runs", { ok: false, reason: "timed out", outcome: "none" } as Answer, "left as is: editor runs claude, side (its program could not be read)"],
+    ])("is something to read when another pane %s", async (_label, side, line) => {
+      const cli = fakeCli({ [block(1)]: resumed(), [block(2)]: side });
+      const result = await relaunchRestored(cli, plan(cli), { ...layout(), onStop: undefined }, panes);
+      expect(result).toMatchObject({ routine: [], notices: [line] });
     });
 
     // The preservation case (R5): only a record of exactly that process proves a program that Rex resumed.
