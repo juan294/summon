@@ -14,15 +14,15 @@ This patch fixes the restart of a Rex workspace after a Rex server restart, when
 ### Fixed
 
 - `summon <project>` restarts a restored Rex workspace also when Rex has started the program of the root pane again after a server restart, such as Claude Code. Before, it refused, and the other panes stayed at an empty shell. The root pane keeps its program, the panes at a shell run their commands again, and the workspace is tracked as active. This works with zsh, bash, sh, dash and ksh as login shell. That root pane has no cleanup trap: the snapshot is saved by the next status read, and a launch with `on-stop` says that the hook will not run. The launcher tab closes after such a restart, unless there is something to read. A root pane that runs another program still refuses.
-- `summon <project>` right after a Rex server restart no longer types into a shell that is still running its startup files; it waits up to 10 seconds for them. Rex starts the earlier program right after them, and that program could receive the line.
-- A shell whose startup files ask for one key, such as an update question, no longer gets the restart line as its answer. Summon names the pane and asks you to answer the question first. When the question comes up later, during `on-start` or the restart, that pane is left alone and named. A pane whose question took the line, or whose shell was too slow, is now named instead of reported as restarted.
+- `summon <project>` right after a Rex server restart no longer types into a shell that is still running its startup files; it waits up to 10 seconds for them (with dash only for the programs that they start). Rex starts the earlier program right after them, and that program could receive the line.
+- A shell whose startup files ask for one key, such as an update question, no longer gets the restart line as its answer, except with dash, where Summon cannot see the question. Summon names the pane and asks you to answer the question first. When the question comes up later, during `on-start` or the restart, that pane is left alone and named. A pane whose question took the line, or whose shell was too slow, is now named instead of reported as restarted.
 - With dash as login shell, a pane no longer counts as not started when dash failed to start one of its startup commands.
 - A restored side pane whose program Rex has started again no longer delays the restart by up to 10 seconds.
 - A Rex restart that was interrupted, and whose session Rex then restored once more, no longer loses panes. Summon recorded only the panes that had started, so the next `summon <project>` left the others out. It now discards the unfinished restart, or keeps every open pane in the record when the root pane had started, so the next `summon <project>` restarts every pane.
 
 ### Known issues
 
-- With ksh as login shell, a program that a shell function runs in a restored pane can receive the restart line (S4, also in earlier versions). End it before `summon <project>`, or use `--new-window`.
+- With ksh as login shell, a program that a shell function or a sourced file (`. ./file`) runs in a restored pane can receive the restart line (S4, also in earlier versions). End it before `summon <project>`, or use `--new-window`.
 
 ## [2.3.11] - 2026-12-22
 

@@ -97,6 +97,10 @@ H3 to H5 were verified as repaired. BLOCKED with J1.
 
 Mutation proof: 5 wrong edits on private copies, each failed the test that names the behavior (one only after a case was added).
 
+### Fourth recheck (run v2312e1 on candidate 217b41a, 2026-12-23): no fault in the behavior
+
+J1 to J3 were verified as repaired, and G4 as not worse than in 2.3.11. Three text findings, all S4 and corrected: the known issue of ksh also concerns a sourced file (L1), the CHANGELOG did not except dash (L2), and `docs/rex.md` said that a pane never gets the line after `exec`, which is wrong for `exec zsh` (L3).
+
 ## Results
 
 - Red first: 11 unit and 3 hermetic cases failed for the intended reason before the production code (188 existing tests in the two unit files passed).
