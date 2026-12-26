@@ -1,16 +1,15 @@
-import { noteChange } from "./ui/output.js";
-import { existsSync, readFileSync, statSync, promises as fsPromises } from "node:fs";
+import { note, noteChange } from "./ui/output.js";
+import { promises as fsPromises } from "node:fs";
 import { join } from "node:path";
-import { MAX_CONFIG_FILE_BYTES, readKVFromString, listProjects } from "./config.js";
+import { readCappedRegularFile, readKVFromString, listProjects } from "./config.js";
 import { readAllStatuses } from "./status.js";
 import type { ResolvedStatus } from "./status.js";
 import { isRunningState } from "./status-record.js";
 import type { WorkspaceState } from "./status-record.js";
-import { isTrustedContent, readSummonFile, SummonFileRefusedError } from "./trust.js";
+import { isTrustedContent, portTrustLookup, readSummonFile, SummonFileRefusedError } from "./trust.js";
 import { getErrorMessage, runPool, IO_CONCURRENCY } from "./utils.js";
 import type { LivePort, LivePortsResult, LivePortsStatus } from "./backends/port.js";
 import { escapeControlChars } from "./ui/sanitize.js";
-import { note } from "./ui/output.js";
 
 export interface PortAssignment {
   port: number;
@@ -49,7 +48,7 @@ const FRAMEWORK_DEFAULTS: ReadonlyArray<{ pattern: string; port: number; name: s
   { pattern: "svelte.config", port: 5173, name: "SvelteKit" },
 ];
 
-// Hoisted regex for port flag parsing — /g flag makes it stateful; reset lastIndex before each use.
+// matchAll uses its own iterator for each script.
 // BE-H2 (#591): capture the full non-whitespace token so that "3000abc" is captured as-is
 // and rejected by the strict /^\d+$/ check below (not silently truncated to 3000).
 const PORT_FLAG_RE = /(?:-p|--port)[=\s]+(\S+)/g;
@@ -63,8 +62,8 @@ function fixedPort(raw: string | undefined): number | undefined {
   return port >= 1 && port <= 65535 ? port : undefined;
 }
 
-/** Why a project's `.summon` was not read, in the refusal's own words (display-safe). */
-function summonSkipReason(error: unknown): string {
+/** Why a project file was not read, in the refusal's own words (display-safe). */
+function sourceReadReason(error: unknown): string {
   if (error instanceof SummonFileRefusedError) return error.reason;
   const code = (error as NodeJS.ErrnoException).code;
   return code === "EACCES" || code === "EPERM" ? "permission denied" : escapeControlChars(getErrorMessage(error));
@@ -75,76 +74,91 @@ export async function detectProjectPorts(
   projectDir: string,
   state: WorkspaceState,
 ): Promise<PortAssignment[]> {
+  const result = await projectClaims(projectName, projectDir, state, isTrustedContent);
+  reportRefusals(result.notes);
+  return result.assignments;
+}
+
+export interface ClaimNote {
+  project: string;
+  source: "directory" | ".summon" | "trust.json" | "package.json";
+  reason: string;
+}
+
+function reportRefusals(notes: ClaimNote[]): void {
+  for (const { project, source, reason } of notes) {
+    if (source === ".summon" && reason !== UNTRUSTED) {
+      note(`${escapeControlChars(project)}: .summon not read (${reason}); its port claims are skipped`);
+    }
+  }
+}
+
+function packageScripts(raw: string): unknown[] {
+  const pkg: unknown = JSON.parse(raw);
+  if (pkg && typeof pkg === "object" && !Array.isArray(pkg)) {
+    if (!("scripts" in pkg)) return [];
+    const { scripts } = pkg;
+    if (scripts && typeof scripts === "object" && !Array.isArray(scripts)) return Object.values(scripts);
+  }
+  throw new Error("invalid package or scripts");
+}
+
+const UNTRUSTED = "not trusted";
+
+async function projectClaims(projectName: string, projectDir: string, state: WorkspaceState, trusted: ReturnType<typeof portTrustLookup>) {
   const assignments: PortAssignment[] = [];
+  const notes: ClaimNote[] = [];
+  const omit = (source: ClaimNote["source"], reason: string) => notes.push({ project: projectName, source, reason });
   const seenPorts = new Set<number>();
+  const add = (port: number | undefined, source: PortAssignment["source"]) => {
+    if (port === undefined || seenPorts.has(port)) return;
+    seenPorts.add(port);
+    assignments.push({ port, project: projectName, source, state });
+  };
 
-  // 1. Read .summon env vars, only if trusted. SE-L1: read once, bounded; the bytes checked are the bytes parsed. A file
-  // that cannot be read or is refused (a FIFO, device or oversized file) gives no ports, and the other projects report.
-  // WB I7: one note says so, for `summon ports` and `summon doctor` alike.
-  let summon: string | null;
-  try {
-    summon = readSummonFile(projectDir);
-  } catch (error) {
-    summon = null;
-    note(`${escapeControlChars(projectName)}: .summon not read (${summonSkipReason(error)}); its port claims are skipped`);
-  }
-  if (summon !== null && isTrustedContent(projectDir, summon)) {
-    const config = readKVFromString(summon);
-    for (const envKey of PORT_ENV_KEYS) {
-      const port = fixedPort(config.get(`env.${envKey}`));
-      if (port !== undefined && !seenPorts.has(port)) {
-        seenPorts.add(port);
-        assignments.push({ port, project: projectName, source: "config", state });
-      }
-    }
-  }
-
-  // 2. Read package.json scripts for port flags
-  const pkgPath = join(projectDir, "package.json");
-  if (existsSync(pkgPath)) {
-    try {
-      // BE-H2 (#591): skip files larger than 1MB to prevent DoS via oversized package.json
-      const pkgStat = statSync(pkgPath);
-      if (pkgStat.size <= MAX_CONFIG_FILE_BYTES) {
-        const pkg = JSON.parse(readFileSync(pkgPath, "utf-8")) as {
-          scripts?: Record<string, string>;
-        };
-        const scripts = pkg.scripts ?? {};
-        for (const script of Object.values(scripts)) {
-          if (!isDevServerScript(script)) continue;
-          PORT_FLAG_RE.lastIndex = 0; // reset stateful /g regex before each reuse
-          let match;
-          while ((match = PORT_FLAG_RE.exec(script)) !== null) {
-            const port = fixedPort(match[1]);
-            if (port !== undefined && !seenPorts.has(port)) {
-              seenPorts.add(port);
-              assignments.push({ port, project: projectName, source: "package.json", state });
-            }
-          }
-        }
-      }
-    } catch {
-      /* stat/read/parse failure, skip */
-    }
-  }
-
-  // 3. Framework defaults — single readdir instead of 24 access probes per project.
-  let entries: Set<string>;
+  let entries: Set<string> | undefined;
   try {
     entries = new Set(await fsPromises.readdir(projectDir));
   } catch {
-    entries = new Set(); // dir unreadable → no framework defaults (same as all-access-fail today)
-  }
-  for (const fw of FRAMEWORK_DEFAULTS) {
-    if (seenPorts.has(fw.port)) continue;
-    const hit = EXTENSIONS.some((ext) => entries.has(fw.pattern + ext));
-    if (hit) {
-      seenPorts.add(fw.port);
-      assignments.push({ port: fw.port, project: projectName, source: "framework-default", state });
-    }
+    omit("directory", "missing or inaccessible");
   }
 
-  return assignments;
+  // An inaccessible listing can still allow reads by name. A listed but missing target can be a broken symlink.
+  try {
+    const content = readSummonFile(projectDir);
+    if (content !== null) {
+      const match = trusted(projectDir, content);
+      if (match === undefined) omit("trust.json", "trust database unavailable");
+      else if (!match) omit(".summon", UNTRUSTED);
+      else {
+        const config = readKVFromString(content);
+        for (const key of PORT_ENV_KEYS) add(fixedPort(config.get(`env.${key}`)), "config");
+      }
+    } else if (entries?.has(".summon")) throw new Error("file or link target is missing");
+  } catch (error) {
+    const reason = sourceReadReason(error);
+    omit(".summon", reason);
+  }
+
+  try {
+    const raw = readCappedRegularFile(join(projectDir, "package.json"), reason => new Error(reason));
+    if (raw !== null) {
+      const scripts = packageScripts(raw);
+      if (scripts.some(script => typeof script !== "string")) omit("package.json", "invalid package or scripts");
+      for (const script of scripts) {
+        if (typeof script !== "string" || !isDevServerScript(script)) continue;
+        for (const match of script.matchAll(PORT_FLAG_RE)) add(fixedPort(match[1]), "package.json");
+      }
+    } else if (entries?.has("package.json")) omit("package.json", "file or link target is missing");
+  } catch (error) {
+    omit("package.json", error instanceof SyntaxError ? "invalid JSON" : sourceReadReason(error));
+  }
+
+  for (const fw of FRAMEWORK_DEFAULTS) {
+    if (seenPorts.has(fw.port)) continue;
+    if (EXTENSIONS.some(ext => entries?.has(fw.pattern + ext))) add(fw.port, "framework-default");
+  }
+  return { assignments, notes };
 }
 
 /** The macOS ephemeral range starts here: agents and helpers listen above it, dev servers below (owner decision D1). */
@@ -184,6 +198,7 @@ export interface PortsReport {
   live: LivePortRow[];
   held: HeldConflict[];
   notes: LiveNote[];
+  claimNotes?: ClaimNote[];
   /** Running workspaces whose backend has live ports (Rex). */
   liveWorkspaces: number;
   /** Of those, the ones read completely or partially. */
@@ -204,7 +219,9 @@ async function readLive(statuses: readonly ResolvedStatus[]): Promise<Pick<Ports
   const [{ workspaceBackendFor }, { createLiveBudget }] = await Promise.all([import("./backends/workspace.js"), import("./backends/live-budget.js")]);
   const readable = running.flatMap((status) => {
     const read = workspaceBackendFor(status.backend).livePorts;
-    return read ? [{ status, read }] : [];
+    if (read) return [{ status, read }];
+    notes.push({ project: status.project, status: "unsupported", reason: `Ghostty does not report live ports for ${status.project}` });
+    return [];
   });
   const budget = createLiveBudget();
   const results = await runPool(readable, IO_CONCURRENCY, async ({ status, read }): Promise<LivePortsResult> => {
@@ -271,17 +288,32 @@ export function liveNoteLines(notes: readonly LiveNote[]): string[] {
     : `live ports incomplete for ${escapeControlChars(named(counts))} (${escapeControlChars(key)})`);
 }
 
+/** Refused .summon reads already have a single stderr notice. Group the projects affected by one trust failure. */
+export function claimNoteLines(notes: ClaimNote[] = []): string[] {
+  const lines: string[] = [];
+  const affected: string[] = [];
+  for (const { project, source, reason } of notes) {
+    if (source === "trust.json") affected.push(project);
+    else if (source !== ".summon" || reason === UNTRUSTED) lines.push(`${project}: ${source} claims skipped (${reason})`);
+  }
+  if (affected.length) lines.push(`.summon claims skipped for ${affected.join(", ")}`);
+  return lines.map(line => escapeControlChars(line));
+}
+
 export async function detectAllPorts(): Promise<PortsReport> {
   const projects = listProjects();
   const statuses = readAllStatuses({ batch: true, onChange: noteChange });
   const statusMap = new Map(statuses.map((status) => [status.project, status.state]));
 
   const entries = [...projects];
+  const trusted = portTrustLookup();
   const [perProject, liveRead] = await Promise.all([
-    runPool(entries, IO_CONCURRENCY, ([name, dir]) => detectProjectPorts(name, dir, statusMap.get(name) ?? "stopped")),
+    runPool(entries, IO_CONCURRENCY, ([name, dir]) => projectClaims(name, dir, statusMap.get(name) ?? "stopped", trusted)),
     readLive(statuses),
   ]);
-  const allAssignments: PortAssignment[] = perProject.flat();
+  const allAssignments = perProject.flatMap(r => r.assignments);
+  const claimNotes = perProject.flatMap(r => r.notes);
+  reportRefusals(claimNotes);
 
   // Sort by port number
   allAssignments.sort((a, b) => a.port - b.port);
@@ -298,5 +330,5 @@ export async function detectAllPorts(): Promise<PortsReport> {
     if (projs.length > 1) conflicts.set(port, projs);
   }
 
-  return { assignments: allAssignments, conflicts, projectCount: entries.length, ...liveRead, held: heldConflicts(liveRead.live, allAssignments) };
+  return { assignments: allAssignments, conflicts, projectCount: entries.length, ...(claimNotes.length ? { claimNotes } : {}), ...liveRead, held: heldConflicts(liveRead.live, allAssignments) };
 }

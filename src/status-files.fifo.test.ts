@@ -141,7 +141,7 @@ describe("a named pipe in the config directory", () => {
       vi.spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => { warnings.push(String(chunk)); return true; });
       return isTrusted(project);
     })).toBe(false);
-    expect(warnings).toEqual([`summon: warning: could not read trust database at ${file}: ${file} is not a regular file. No project is trusted until it is repaired; trusting a project now replaces it.\n`]);
+    expect(warnings).toEqual([`summon: warning: could not read trust database at ${file}: ${file} is not a regular file. Back up the trust database, restore access or remove obsolete entries, then retry summon trust <directory>. No project is trusted until then.\n`]);
   });
 
   it("a snapshot reads as absent", async () => {

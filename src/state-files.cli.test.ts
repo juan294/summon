@@ -148,15 +148,23 @@ describe("a launch forecasts and refuses what the v2.3.11 review found", () => {
 });
 
 describe("what the v2.3.11 recheck found", () => {
-  it("a link to a file that its owner cannot read becomes readable by a write (R2)", () => {
+  it("a grant preserves an unreadable linked trust map until its owner restores access (R2)", () => {
     const { base, config, project, run } = sandbox();
     writeFileSync(join(project, ".summon"), "editor=vim\n");
     const target = join(base, "trust-target.json");
-    writeFileSync(target, "{}", { mode: 0o000 });
-    symlinkSync(target, join(config, "trust.json"));
+    const other = "a".repeat(64);
+    const prior = JSON.stringify({ other });
+    writeFileSync(target, prior, { mode: 0o000 });
+    const link = join(config, "trust.json");
+    symlinkSync(target, link);
+    expect(run("trust", project)).toEqual({ status: 1, out: expect.stringContaining("restore access") });
+    expect(lstatSync(target).mode & 0o777).toBe(0);
+    chmodSync(target, 0o600);
+    expect(readFileSync(target, "utf8")).toBe(prior);
     expect(run("trust", project)).toMatchObject({ status: 0 });
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
     expect(lstatSync(target).mode & 0o777).toBe(0o600);
-    expect(Object.keys(JSON.parse(readFileSync(target, "utf8")) as object)).toEqual([project]);
+    expect(JSON.parse(readFileSync(target, "utf8"))).toEqual({ other, [project]: expect.any(String) });
   });
 
   it("a config or projects link that leads nowhere, to itself or to a directory is named by a read (R3, R4)", () => {

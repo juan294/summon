@@ -386,7 +386,7 @@ Detect and display port assignments across all registered projects. Scans `.summ
 summon ports
 ```
 
-A project whose `.summon` Summon refuses to read (not a regular file, larger than 1 MiB, or permission denied) is named in one note on stderr, `summon: note: <project>: .summon not read (<reason>); its port claims are skipped`, and the other projects are still reported. `summon ports --json` keeps stdout pure JSON. `summon doctor` prints the same note in its port check. An untrusted or missing `.summon` is skipped without a note.
+A project whose `.summon` Summon refuses to read (not a regular file, larger than 1 MiB, or permission denied) is named in one note on stderr, `summon: note: <project>: .summon not read (<reason>); its port claims are skipped`, and the other projects are still reported. `summon ports --json` keeps stdout pure JSON. `summon doctor` prints the same note in its port check. A missing optional file is normal. If a directory is unavailable, an input is invalid or a `.summon` is untrusted, the report identifies the omission. JSON includes `claimNotes` only for missing claim data. Each entry gives the project, source and reason. Live read problems remain in `notes`. The report keeps confirmed conflicts and limits any all-clear to the sources it read. Restore access or trust the reviewed configuration and run the command again.
 
 ### `summon session`
 
@@ -1166,7 +1166,7 @@ summon trust .                    # trust the .summon file in current directory
 summon trust ~/code/myapp         # trust a specific project
 ```
 
-Trust is stored in `~/.config/summon/trust.json` and revoked automatically if the `.summon` file content changes. When that file is damaged, Summon trusts no project and says so; `summon trust` then replaces it, which drops the trust of every other project. `trust.json`, `config`, `projects` and layouts can be symbolic links (for example into a dotfiles checkout): Summon writes to the target and keeps the link, and refuses to write when the link leads to no file. Re-run `summon trust <dir>` after any edit.
+Trust is stored in `~/.config/summon/trust.json` and revoked automatically if the `.summon` file content changes. If the JSON is damaged, Summon warns that a new grant replaces it and drops all other grants. An unreadable or oversized database blocks new grants. Summon also refuses a grant that would take the file over 1,048,576 bytes, including the final newline. Back up the file, restore access or remove obsolete entries, then retry `summon trust <dir>`. `trust.json`, `config`, `projects` and layouts can be symbolic links (for example into a dotfiles checkout): Summon writes to the target and keeps the link, and refuses to write when the link leads to no file. Re-run `summon trust <dir>` after any edit.
 
 A `.summon` must be a regular file of at most 1 MiB. A symlink to such a file is fine (for example from a dotfiles repository). Summon refuses a `.summon` that is a directory, a FIFO, a device or a socket, or that is larger than 1 MiB, without reading it, and `summon trust` refuses it too. `summon session` skips such a project like an untrusted one and lists it as `skipped (refused .summon)`.
 

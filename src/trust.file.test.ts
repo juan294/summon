@@ -3,7 +3,7 @@
 // process with a timeout: a regression fails the test instead of hanging the suite.
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -20,7 +20,7 @@ const home = realpathSync(mkdtempSync(join(tmpdir(), "summon-trust-file-")));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 // paths.ts reads the home directory when it loads: stub HOME before importing trust.ts.
 vi.stubEnv("HOME", home);
-const { hashSummonFile, isTrusted, assertTrusted, clearTrustCache, readSummonFile, trustProject } = await import("./trust.js");
+const { hashSummonFile, isTrusted, assertTrusted, clearTrustCache, readSummonFile, trustProject, withTrustPrompt, assertTrustedContent } = await import("./trust.js");
 
 const MIB = 1_048_576;
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -49,6 +49,35 @@ describe("a trust database that cannot be used", () => {
       spy.mockRestore();
     }
   }
+
+  it("preserves the previous trust bytes on oversized direct and prompted grants", async () => {
+    const content = "env.PORT=4242\n";
+    const dir = project(path => writeFileSync(path, content));
+    const prior = project(path => writeFileSync(path, content));
+    const digest = sha256(content);
+    const db = { [prior]: digest, "é": digest };
+    const encode = () => JSON.stringify(db, null, 2) + "\n";
+    const increase = Buffer.byteLength(JSON.stringify({ ...db, [dir]: digest }, null, 2) + "\n") - Buffer.byteLength(encode());
+    const rest = MIB + 1 - increase - Buffer.byteLength(encode()) - 74;
+    const raw = JSON.stringify({ ...db, ["x".repeat(rest)]: digest }, null, 2) + "\n";
+    expect(Buffer.byteLength(raw) + increase).toBe(MIB + 1);
+    mkdirSync(join(home, ".config", "summon"), { recursive: true });
+    writeFileSync(file, raw);
+    expect.soft(() => trustProject(dir)).toThrow(/1048576/);
+    expect.soft(readFileSync(file, "utf8") === raw, "previous trust bytes preserved").toBe(true);
+    expect.soft(() => assertTrustedContent(prior, content)).not.toThrow();
+    const io = { interactive: true, confirm: async () => true, write: vi.fn() };
+    await expect(withTrustPrompt(async () => assertTrustedContent(dir, content), io)).rejects.toThrow(/1048576/);
+    expect(readFileSync(file, "utf8")).toBe(raw);
+    const oversized = raw + " ".repeat(increase);
+    writeFileSync(file, oversized);
+    expect(() => trustProject(dir)).toThrow(/1048576/);
+    expect(readFileSync(file, "utf8")).toBe(oversized);
+    trust({ [prior]: digest });
+    await withTrustPrompt(async () => assertTrustedContent(dir, content), io);
+    expect(() => assertTrustedContent(prior, content)).not.toThrow();
+    expect(() => assertTrustedContent(dir, content)).not.toThrow();
+  });
 
   it("says to restore or remove a symbolic link to a missing file, and a grant never replaces it", () => {
     mkdirSync(join(home, ".config", "summon"), { recursive: true });
@@ -193,6 +222,22 @@ describe("SE-L1: a hostile .summon cannot hang the CLI (child processes)", () =>
       expect(result.status).toBe(1);
       expect(result.stderr).toBe(`summon: error: ${join(dir, ".summon")}: not a regular file. A .summon must be a regular file of at most 1 MiB (a symlink to one is fine).\n`);
     }
+  });
+
+  it("summon ports skips a package FIFO and keeps other sources", () => {
+    const bad = project();
+    fifo(join(bad, "package.json"));
+    const good = project();
+    writeFileSync(join(good, "package.json"), JSON.stringify({ scripts: { dev: "vite --port 4545" } }));
+    const config = join(home, ".config", "summon");
+    mkdirSync(config, { recursive: true });
+    writeFileSync(join(config, "projects"), `bad=${bad}\ngood=${good}\n`);
+    const result = run(["ports", "--json"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      claims: [{ project: "good", port: 4545 }],
+      claimNotes: [{ project: "bad", source: "package.json" }],
+    });
   });
 
   it("summon ports skips a FIFO project and still reports the others", () => {

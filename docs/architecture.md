@@ -96,7 +96,7 @@ Technical reference for contributors.
 | `monitor-input.ts` | `createMonitorInputDecoder` — terminal replies and user keys share one byte stream; CSI payloads are never dispatched as keys | **pure** | none |
 | `monitor-visibility.ts` | `createMonitorVisibility` — the monitor's visibility protocol policy; the TUI owns IO and schedules the single deadline it returns | **pure** | monitor-input (types) |
 | `monitor-read.ts` | The monitor's child status read (PE-H1): the hidden `MONITOR_READ_ARG`, `writeMonitorRead`; a leaf module that loads the status code only when it reads | yes | status (dynamic) |
-| `ports.ts` | Port detection — scans `.summon` env vars, `package.json`, framework configs for port assignments; a refused `.summon` gets one note on stderr | yes | config, status, trust, utils, ui/output, ui/sanitize |
+| `ports.ts` | Static port claims from trusted `.summon` files, bounded `package.json` reads and framework configs. Each scan loads trust once on demand. `claimNotes` and live `notes` track omissions separately. Launch checks trust independently. | yes | config, status, trust, utils, ui/output, ui/sanitize |
 | `snapshot.ts` | Context snapshot save/restore — git branch, dirty files, recent commits, layout | yes | paths, ui/ansi, ui/output, ui/sanitize, utils |
 | `keybindings.ts` | Ghostty key table config generator (pure function) | **pure** | none |
 | `project-directory.ts` | Directory identity for projects: `sameProjectDirectory`, `canonicalDirectory`, `registeredProjectName`, `workspaceDirectoryConflict`, `recordedDirectoryConflict` (a path typed in another letter case or through a symlink is the same project) | yes | ui/sanitize |

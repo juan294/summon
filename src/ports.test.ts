@@ -23,6 +23,7 @@ vi.mock("./status.js", () => ({
 vi.mock("./trust.js", async (original) => ({
   ...((await original()) as typeof import("./trust.js")),
   isTrustedContent: vi.fn(() => true),
+  portTrustLookup: () => isTrustedContent,
 }));
 
 // Record backends: Rex reads live ports through `livePorts`; Ghostty has none.
@@ -318,6 +319,23 @@ describe("detectProjectPorts", () => {
       make(join(dir, ".summon"));
       await detectProjectPorts("proj-quiet", dir, "stopped");
       expect(notes()).toEqual([]);
+    });
+
+    it("prints refusals in registry order even when the second directory is listed first", async () => {
+      const first = projectDir("first");
+      const second = projectDir("second");
+      for (const dir of [first, second]) mkdirSync(join(dir, ".summon"));
+      listProjects.mockReturnValue(new Map([["first", first], ["second", second]]));
+      const listing = vi.spyOn(nodeFs.promises, "readdir")
+        .mockImplementationOnce(() => new Promise(resolve => setImmediate(() => resolve([]))))
+        .mockResolvedValueOnce([]);
+      try {
+        const report = await detectAllPorts();
+        expect(report.claimNotes?.map(n => n.project)).toEqual(["first", "second"]);
+        expect(notes()).toEqual([expect.stringContaining("first:"), expect.stringContaining("second:")]);
+      } finally {
+        listing.mockRestore();
+      }
     });
 
     it("summon ports and doctor (detectAllPorts): one note per refused project, the others report", async () => {
@@ -634,14 +652,37 @@ describe("live ports (plan 2026-11-19-rex-live-ports)", async () => {
 
   const port = (p: number, pane: string, process: string | null = "node", address = "127.0.0.1") => ({ port: p, address, pane, recorded: true, process, pid: process ? 7 : null });
 
-  it("a Ghostty-only registry reads no live ports and returns the static result unchanged", async () => {
+  it("names an active Ghostty workspace with no live port reader while retaining its claims", async () => {
     const dir = claim("web", "env.PORT=3000\n");
     listProjects.mockReturnValue([["web", dir]]);
     readAllStatuses.mockReturnValue([{ project: "web", state: "active", backend: "ghostty" }]);
     const result = await detectAllPorts();
     expect(result.assignments).toEqual([{ port: 3000, project: "web", source: "config", state: "active" }]);
-    expect(result).toMatchObject({ live: [], held: [], notes: [], liveWorkspaces: 0, readWorkspaces: 0 });
+    expect(result).toMatchObject({ live: [], held: [], notes: [{ project: "web", status: "unsupported" }], liveWorkspaces: 0, readWorkspaces: 0 });
     expect(livePorts).not.toHaveBeenCalled();
+  });
+
+  it("keeps a verified holder and discloses a missing claimant until recovery", async () => {
+    const api = projectDir("api");
+    const web = projectDir("web");
+    const write = (dir: string) => writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { invalid: null, dev: "vite --port 4545" } }));
+    write(web);
+    listProjects.mockReturnValue([["api", api], ["web", web]]);
+    readAllStatuses.mockReturnValue([{ project: "api", state: "active", backend: "rex" }]);
+    livePorts.mockResolvedValue({ status: "ok", ports: [port(4545, "server")] });
+    const partial = await detectAllPorts();
+    expect(partial.claimNotes).toMatchObject([{ project: "web", source: "package.json" }]);
+    expect(partial.held).toMatchObject([{ holder: "api", port: 4545 }]);
+    rmSync(web, { recursive: true });
+    const missing = await detectAllPorts();
+    expect(missing.claimNotes).toMatchObject([{ project: "web", source: "directory" }]);
+    expect(missing.live).toHaveLength(1);
+    expect(missing.held).toHaveLength(0);
+    mkdirSync(web);
+    writeFileSync(join(web, "package.json"), JSON.stringify({ scripts: { dev: "vite --port 4545" } }));
+    const complete = await detectAllPorts();
+    expect(complete).not.toHaveProperty("claimNotes");
+    expect(complete.held).toEqual(partial.held);
   });
 
   it("reads only running Rex workspaces, with one budget for the whole command", async () => {

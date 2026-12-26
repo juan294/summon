@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { atomicWriteUserFile, brokenLink, confirm, isBrokenLink, isInteractiveTerminal, linkToDirectory, PromptCancelled, readRegularFile } from "./utils.js";
+import { atomicWriteUserFile, brokenLink, confirm, isBrokenLink, isInteractiveTerminal, linkToDirectory, PromptCancelled, MAX_STATE_FILE_BYTES, readRegularFile } from "./utils.js";
 import { TRUST_FILE, CONFIG_DIR } from "./paths.js";
 import { readCappedRegularFile } from "./config.js";
 import type { CappedReadRefusal } from "./config.js";
@@ -85,7 +85,7 @@ export function clearTrustCache(): void {
 
 /**
  * The fault last reported for the trust database. One command reads the database several times (a refusal reads it
- * twice, `summon ports` once for each project, `summon doctor --verbose` once more for its count): the warning is
+ * twice, `summon doctor --verbose` once more for its count): the warning is
  * printed once while the fault stays the same (charter finding locks-reads F1 of v2.3.7), and again after the database
  * was readable or absent in between, and at each prompted attempt (`withTrustPrompt`).
  */
@@ -102,22 +102,34 @@ function isDirectory(path: string): boolean {
   try { return statSync(path).isDirectory(); } catch { return false; }
 }
 
-function trustDbRead(db: Record<string, string>, fault?: string, blocked = false): Record<string, string> {
+function trustDbRead(db: Record<string, string>, fault?: string, blocked = false) {
   // `blocked`: a grant cannot be written there either; the fault then says what to do.
   const next = blocked ? "No project is trusted until then" : "No project is trusted until it is repaired; trusting a project now replaces it";
   if (fault !== undefined && fault !== trustDbFault) process.stderr.write(`summon: warning: ${escapeControlChars(fault.replace(/\.$/, ""))}. ${next}.\n`);
   trustDbFault = fault;
-  return db;
+  return { entries: db, failed: fault !== undefined };
 }
 
-/** Load the trust database. Returns empty object if not found or invalid. */
-function loadTrustDb(): Record<string, string> {
-  if (!existsSync(TRUST_FILE)) {
-    // A target that is missing (an unmounted disk, moved dotfiles) is never replaced by a new, empty database.
-    return isBrokenLink(TRUST_FILE) ? trustDbRead({}, `trust database: ${brokenLink(TRUST_FILE)}`, true) : trustDbRead({});
+const TRUST_RECOVERY = "Back up the trust database, restore access or remove obsolete entries, then retry summon trust <directory>.";
+
+/** Only an absent file or readable, damaged JSON can be replaced by an explicit grant. */
+function loadTrustDb(forGrant = false) {
+  let raw: string;
+  try {
+    raw = readRegularFile(TRUST_FILE);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    const broken = (code === "ENOENT" || code === "ELOOP") && isBrokenLink(TRUST_FILE);
+    if (code === "ENOENT" && !broken) return trustDbRead({});
+    const directory = isDirectory(TRUST_FILE);
+    const reason = broken ? brokenLink(TRUST_FILE)
+      : directory && lstatSync(TRUST_FILE, { throwIfNoEntry: false })?.isSymbolicLink() ? linkToDirectory(TRUST_FILE)
+      : (error as Error).message;
+    if (forGrant) throw new SummonError(`${escapeControlChars(reason)}. ${TRUST_RECOVERY}`);
+    const fault = broken || directory ? `trust database: ${reason}` : `could not read trust database at ${TRUST_FILE}: ${reason}. ${TRUST_RECOVERY}`;
+    return trustDbRead({}, fault, true);
   }
   try {
-    const raw = readRegularFile(TRUST_FILE);
     const parsed: unknown = JSON.parse(raw);
     if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
       // BE-L3: only string values are hashes; any other entry is dropped (never trusted, and not kept on the next save).
@@ -126,19 +138,14 @@ function loadTrustDb(): Record<string, string> {
     }
     // Wrong shape (e.g. an array) — warn and return empty
     return trustDbRead({}, `trust database at ${TRUST_FILE} has an unexpected shape`);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return trustDbRead({}); // vanished between existsSync and the read — normal
-    // A link to a directory: the link is what is wrong, as the refusal of a grant says.
-    if (isDirectory(TRUST_FILE) && lstatSync(TRUST_FILE, { throwIfNoEntry: false })?.isSymbolicLink()) return trustDbRead({}, `trust database: ${linkToDirectory(TRUST_FILE)}`, true);
-    // Corrupt JSON or permission denied — warn and return empty (BE-M4)
-    return trustDbRead({}, `could not read trust database at ${TRUST_FILE}: ${(err as Error).message ?? String(err)}`, isDirectory(TRUST_FILE));
+  } catch {
+    return trustDbRead({}, `could not read trust database at ${TRUST_FILE}: invalid JSON`);
   }
 }
 
 /** How many projects the trust database holds (`summon doctor`), read as the trust check reads it. */
 export function trustedProjectCount(): number {
-  return Object.keys(loadTrustDb()).length;
+  return Object.keys(loadTrustDb().entries).length;
 }
 
 /**
@@ -210,16 +217,31 @@ function normalizeDir(dir: string): string {
 function storeTrust(normalizedDir: string, hash: string): void {
   mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
   withFileLock(TRUST_FILE, "trust", () => {
-    const db = loadTrustDb();
+    const db = loadTrustDb(true).entries;
     db[normalizedDir] = hash;
-    atomicWriteUserFile(TRUST_FILE, JSON.stringify(db, null, 2) + "\n", { encoding: "utf-8", mode: 0o600 });
+    const bytes = JSON.stringify(db, null, 2) + "\n";
+    if (Buffer.byteLength(bytes) > MAX_STATE_FILE_BYTES) throw new SummonError(`Trust grant exceeds the ${MAX_STATE_FILE_BYTES}-byte limit. ${TRUST_RECOVERY}`);
+    atomicWriteUserFile(TRUST_FILE, bytes, { encoding: "utf-8", mode: 0o600 });
   });
   trustCache.delete(normalizedDir);
 }
 
 /** SE-L1: whether exactly these `.summon` bytes are trusted for `dir`, for a read-only caller that parses the same bytes (ports). */
 export function isTrustedContent(dir: string, content: string): boolean {
-  return loadTrustDb()[normalizeDir(dir)] === hashContent(content);
+  return matchesTrust(loadTrustDb().entries, dir, content);
+}
+
+function matchesTrust(entries: Record<string, string>, dir: string, content: string): boolean {
+  return entries[normalizeDir(dir)] === hashContent(content);
+}
+
+/** For one static port report only. Launches always perform their own exact-content check. */
+export function portTrustLookup() {
+  let db: ReturnType<typeof loadTrustDb> | undefined;
+  return (dir: string, content: string): boolean | undefined => {
+    db ??= loadTrustDb();
+    return db.failed ? undefined : matchesTrust(db.entries, dir, content);
+  };
 }
 
 /**
@@ -242,7 +264,7 @@ export function isTrustedContent(dir: string, content: string): boolean {
 export function assertTrustedContent(targetDir: string, content: string): void {
   if (isTrustedContent(targetDir, content)) return;
   const normalizedDir = normalizeDir(targetDir);
-  throw new UntrustedSummonError(normalizedDir, content, loadTrustDb()[normalizedDir] !== undefined);
+  throw new UntrustedSummonError(normalizedDir, content, loadTrustDb().entries[normalizedDir] !== undefined);
 }
 
 /**
@@ -314,7 +336,7 @@ function showable(line: string): string {
  */
 export async function withTrustPrompt<T>(attempt: () => Promise<T>, io: TrustPromptIO = terminalIO()): Promise<T> {
   // One prompted attempt is one command, also in the monitor (one process, a launch at each Enter): a trust database
-  // that cannot be read is named again, because a yes at this prompt replaces it.
+  // that cannot be read is named again, because an explicit grant can replace damaged JSON.
   trustDbFault = undefined;
   try {
     return await attempt();

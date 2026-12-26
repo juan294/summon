@@ -660,6 +660,19 @@ describe("doctor live ports (plan 2026-11-19-rex-live-ports)", () => {
     });
   });
 
+  it("never passes a held comparison with missing static claims", async () => {
+    const { livePortsCheck } = await import("./doctor.js");
+    const partial = report({
+      live: [live(4545)], liveWorkspaces: 1, readWorkspaces: 1,
+      claimNotes: [{ project: "web", source: "directory", reason: "unavailable" }],
+    });
+    const result = livePortsCheck(partial);
+    expect(result.counted).toBe(false);
+    expect(result.lines[0]?.level).toBe("INFO");
+    partial.held = [{ port: 4545, holder: "api", pane: "server", process: "node", claimants: [{ project: "other", source: "package.json" }] }];
+    expect(livePortsCheck(partial)).toMatchObject({ counted: true, issues: 1 });
+  });
+
   it("passes with the count of live ports read when nothing is held", async () => {
     const { livePortsCheck } = await import("./doctor.js");
     expect(livePortsCheck(report({ live: [live(3000)], liveWorkspaces: 2, readWorkspaces: 2 }))).toEqual({
@@ -670,8 +683,8 @@ describe("doctor live ports (plan 2026-11-19-rex-live-ports)", () => {
   it("reports an incomplete read as INFO, and with nothing read the check is not counted", async () => {
     const { livePortsCheck } = await import("./doctor.js");
     const partial = livePortsCheck(report({ live: [live(3000), live(3001)], notes: [{ project: "web", status: "unavailable", reason: "timed out" }], liveWorkspaces: 2, readWorkspaces: 1 }));
-    expect(partial).toEqual({ counted: true, issues: 0, lines: [
-      { level: "PASS", text: "None of the live ports that could be read is one another project claims (2 live ports read)" },
+    expect(partial).toEqual({ counted: false, issues: 0, lines: [
+      { level: "INFO", text: "Held port check incomplete (2 live ports read)" },
       { level: "INFO", text: "live ports incomplete for web (timed out)" },
     ] });
     const unknown = livePortsCheck(report({ notes: [{ project: "lost", status: "unavailable", reason: "server did not answer" }] }));
@@ -692,6 +705,13 @@ describe("doctor live ports (plan 2026-11-19-rex-live-ports)", () => {
     const [basePassed, baseTotal] = counts(summary());
     reportSpy.mockClear();
     try {
+      const claimNotes = [{ project: "web", source: "directory" as const, reason: "missing" }];
+      portsReport.value = report({ live: [live(3000)], liveWorkspaces: 1, readWorkspaces: 1, claimNotes });
+      await handleDoctorCommand(context());
+      expect(output()).toContain("web: directory claims skipped");
+      expect(output()).toContain("Held port check incomplete");
+      expect(counts(summary())).toEqual([basePassed! - 1, baseTotal! - 1]);
+      reportSpy.mockClear();
       portsReport.value = report({ live: [live(3000)], liveWorkspaces: 1, readWorkspaces: 1 });
       await handleDoctorCommand(context()).catch(() => {});
       expect(output()).toContain("No running workspace holds a port another project claims (1 live port read)");
@@ -717,7 +737,8 @@ describe("doctor live ports (plan 2026-11-19-rex-live-ports)", () => {
     await handleDoctorCommand(context());
     const notes = stderr.mock.calls.map((call) => String(call[0])).filter((text) => text.startsWith("summon: note:"));
     expect(notes).toEqual(["summon: note: proj-refused: .summon not read (not a regular file); its port claims are skipped\n"]);
-    expect(output()).toMatch(/No port conflicts \(1 projects checked\)/);
+    expect(output()).toContain("Port claim check incomplete");
+    expect(output()).not.toContain("No port conflicts");
   });
 
   // Charter finding locks-reads F1 (v2.3.7): the port check and the verbose count each read the trust database, and
@@ -735,6 +756,8 @@ describe("doctor live ports (plan 2026-11-19-rex-live-ports)", () => {
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain(`could not read trust database at ${join(home, ".config/summon/trust.json")}`);
     expect(output()).toContain("Trusted projects: 0 projects");
+    expect(output()).toContain(".summon claims skipped for proj-trust");
+    expect(output()).not.toContain("trust database unavailable");
   });
 
   it("the doctor run prints the live-ports section after the port conflicts and keeps the check count", async () => {

@@ -362,6 +362,25 @@ describe("handlePortsCommand with live ports (plan 2026-11-19-rex-live-ports)", 
     return spy.mock.calls.map((call: unknown[]) => String(call[0]));
   }
 
+  it("explains an incomplete empty scan and groups a failed trust read without hiding conflicts", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const claimNotes = ["web", "docs"].map(project => ({ project, source: "trust.json", reason: "trust database unavailable" }));
+    const empty = { assignments: [], conflicts: new Map(), projectCount: 2, claimNotes };
+    mockDetectAllPorts.mockReturnValue(empty);
+    await handlePortsCommand();
+    expect(lines(log).join("\n")).toContain("Port scan incomplete");
+    expect(lines(log).join("\n")).toContain(".summon claims skipped for web, docs");
+    log.mockClear();
+    const assignments = ["web", "docs"].map(project => ({ project, port: 3000, source: "package.json", state: "stopped" }));
+    mockDetectAllPorts.mockReturnValue({ ...empty, assignments, conflicts: new Map([[3000, ["web", "docs"]]]) });
+    await handlePortsCommand();
+    expect(lines(log).filter(line => line.includes(".summon claims skipped"))).toHaveLength(1);
+    expect(lines(log).join("\n")).toContain("Port 3000");
+    log.mockClear();
+    await handlePortsCommand({ values: { json: true } });
+    expect(JSON.parse(lines(log)[0]!)).toMatchObject({ claimNotes, claims: assignments, notes: [] });
+  });
+
   it("adds a DETAIL column: listening for a claim its own workspace holds, held by for one another workspace holds", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     mockDetectAllPorts.mockReturnValue({

@@ -101,7 +101,7 @@ function portsJson(report: PortsReport): string {
     ...[...report.conflicts].map(([port, projects]) => ({ port, kind: "claimed", projects })),
     ...report.held.map((held) => ({ port: held.port, kind: "held", holder: held.holder, pane: held.pane, process: held.process, claimants: held.claimants })),
   ].sort((a, b) => a.port - b.port);
-  return JSON.stringify({ claims: report.assignments, live: report.live, conflicts, notes: report.notes }, null, 2);
+  return JSON.stringify({ claims: report.assignments, live: report.live, conflicts, notes: report.notes, ...(report.claimNotes?.length ? { claimNotes: report.claimNotes } : {}) }, null, 2);
 }
 
 interface PortRow {
@@ -158,7 +158,7 @@ function hiddenLine(hidden: readonly LivePortRow[]): string {
 }
 
 export async function handlePortsCommand({ values }: Pick<CommandContext, "values"> = { values: {} }): Promise<void> {
-  const { detectAllPorts, heldLine, holderLabel, liveNoteLines } = await import("../ports.js");
+  const { detectAllPorts, heldLine, holderLabel, liveNoteLines, claimNoteLines } = await import("../ports.js");
   const report = await detectAllPorts();
   if (values.json === true) {
     console.log(portsJson(report));
@@ -171,11 +171,15 @@ export async function handlePortsCommand({ values }: Pick<CommandContext, "value
   const { rows, hidden } = portRows(report, holderLabel);
   const footer = (): void => {
     if (hidden.length > 0) console.log(dim(hiddenLine(hidden)));
+    for (const line of claimNoteLines(report.claimNotes)) console.log(dim(`note: ${line}`));
     for (const line of liveNoteLines(report.notes)) console.log(dim(`note: ${line}`));
   };
 
+  const incomplete = report.notes.length > 0 || Boolean(report.claimNotes?.length);
   if (rows.length === 0) {
-    if (projectCount === 0) {
+    if (incomplete) {
+      console.log("Port scan incomplete. No assignments found in the sources that were read.");
+    } else if (projectCount === 0) {
       console.log("No port assignments detected.");
       console.log("Run `summon add <name> <path>` to register a project.");
     } else {
@@ -210,8 +214,8 @@ export async function handlePortsCommand({ values }: Pick<CommandContext, "value
   }
 
   if (conflicts.size === 0 && report.held.length === 0) {
-    // An incomplete live read (the notes below) can hide a held port: no check mark over what was not read.
-    console.log(report.notes.length === 0 ? `${green(sym.ok)} No port conflicts` : "No port conflicts in the claims and live ports that were read");
+    // Missing claims or live data can hide a conflict.
+    console.log(!incomplete ? `${green(sym.ok)} No port conflicts` : "No port conflicts in the claims and live ports that were read");
   } else {
     console.log();
     for (const [port, projects] of conflicts) {
