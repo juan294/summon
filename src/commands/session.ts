@@ -1,4 +1,4 @@
-import { launch } from "../launcher.js";
+import { launch, type LaunchOutcome } from "../launcher.js";
 import { resolveBackendForLaunch } from "../backend.js";
 import { createTerminalBackend } from "../backends/select.js";
 import { listProjects, getProject } from "../config.js";
@@ -113,15 +113,15 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
   if (missing.length > 0) exitUnknownProjects(missing);
 
   const total = projects.length;
-  // Every project that succeeded (launched, switched to, or printed as a dry run), in order: under Rex the first is shown again at the end.
-  const launched: string[] = [];
-  const counts = { launched: 0, restarted: 0, switched: 0, unshown: 0, "dry-run": 0 };
+  const results: Record<LaunchOutcome, string[]> = { launched: [], restarted: [], switched: [], unshown: [], "dry-run": [] };
+  const labels = { launched: "Launched", restarted: "Restarted", switched: "Switched to", unshown: "Already running, could not show", "dry-run": "Dry run printed for" };
+  // Only projects that took a place determine the next tab and the final Rex switch.
+  const placed: string[] = [];
   const skipped: Record<SkipReason, string[]> = { untrusted: [], refused: [], blocked: [] };
   const failedTab: string[] = [];
   // Treat first-launch placement the same regardless of whether earlier
   // projects were skipped: the first *successful* launch opens the window,
   // every subsequent one opens a new tab.
-  let openedFirst = false;
   const baseOverrides = { ...ctx.overrides };
   // Plan P11: the backend decides whether later projects open as tabs of the first one's window (Ghostty) or each
   // as its own session, with the first one shown again at the end (Rex).
@@ -134,20 +134,17 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
   for (let i = 0; i < total; i++) {
     const proj = projects[i]!;
     const dir = getProject(proj)!;
-    const overrides = { ...baseOverrides, "new-tab": openedFirst && opensTabs ? "true" : undefined };
-    if (openedFirst) {
+    const newTab = opensTabs && (placed.length > 0 || baseOverrides["new-tab"] === "true");
+    const overrides = { ...baseOverrides, "new-tab": newTab ? "true" : undefined };
+    if (placed.length > 0) {
       delete overrides["new-window"];
     }
     try {
       const outcome = await spinWhile(`[${i + 1}/${total}] Summoning ${proj}...`, () => launch(dir, overrides));
       const step = `[${i + 1}/${total}]`;
-      const labels = { launched: "Launched", restarted: "Restarted", switched: "Switched to", unshown: "Already running, could not show", "dry-run": "Dry run printed for" };
       console.log(`${step} ${labels[outcome]} ${proj}`);
-      counts[outcome]++;
-      if (outcome !== "unshown") {
-        launched.push(proj);
-        openedFirst = true;
-      }
+      results[outcome].push(proj);
+      if (outcome !== "unshown") placed.push(proj);
     } catch (caught) {
       // Trust failures are recoverable: warn, tell user how to fix, continue. SE-L1: a .summon that is not a regular
       // file or is larger than 1 MiB is refused unread; skip it the same way. Any other SummonError is a launch failure.
@@ -171,25 +168,26 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
       }
       // UX-L3: a user cancel (a declined prompt, Ctrl+C) stops the run quietly with 130; any other failure is an error (1).
       if (!(caught instanceof PromptCancelled)) fail(`launching ${proj}: ${getErrorMessage(caught)}`);
-      if (launched.length > 0) {
-        err(`Already launched: ${launched.join(", ")}`);
+      const prior = { launched: "Already launched", switched: "Already switched to", restarted: "Already restarted", unshown: "Running but not shown", "dry-run": "Already previewed" };
+      for (const kind of Object.keys(prior) as LaunchOutcome[]) {
+        if (results[kind].length) err(`${prior[kind]}: ${results[kind].join(", ")}`);
       }
       process.exit(exitCodeFor(caught));
     }
-    if (i < total - 1) {
+    if (!ctx.overrides.dryRun && i < total - 1) {
       await new Promise((r) => setTimeout(r, INTER_LAUNCH_DELAY_MS));
     }
   }
 
   // A dry run never switches (P2): each project printed its request or a switch preview (R2 K2); nothing was launched or shown.
-  if (backend?.showAgain && launched.length > 1 && !ctx.overrides.dryRun) backend.showAgain(launched[0]!);
+  if (backend?.showAgain && placed.length > 1 && !ctx.overrides.dryRun) backend.showAgain(placed[0]!);
 
   const parts: string[] = [];
-  if (counts.launched > 0 || launched.length === 0) parts.push(`${counts.launched} launched`);
-  if (counts.restarted > 0) parts.push(`${counts.restarted} restarted`);
-  if (counts.switched > 0) parts.push(`${counts.switched} switched`);
-  if (counts.unshown > 0) parts.push(`${counts.unshown} already running but not shown`);
-  if (counts["dry-run"] > 0) parts.push(`${counts["dry-run"]} dry run${counts["dry-run"] === 1 ? "" : "s"} printed`);
+  if (results.launched.length > 0 || (placed.length === 0 && !ctx.overrides.dryRun)) parts.push(`${results.launched.length} launched`);
+  if (results.restarted.length > 0) parts.push(`${results.restarted.length} restarted`);
+  if (results.switched.length > 0) parts.push(`${results.switched.length} switched`);
+  if (results.unshown.length > 0) parts.push(`${results.unshown.length} already running but not shown`);
+  if (ctx.overrides.dryRun || results["dry-run"].length > 0) parts.push(`${results["dry-run"].length} dry run${results["dry-run"].length === 1 ? "" : "s"} printed`);
   if (failedTab.length > 0) {
     parts.push(`${failedTab.length} failed (tab did not open): ${failedTab.join(", ")}`);
   }
@@ -197,7 +195,9 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
     const names = skipped[reason];
     if (names.length > 0) parts.push(`${names.length} skipped (${SKIP_REASONS[reason].summary}): ${names.join(", ")}`);
   }
-  console.log(`${sym.ok} Session complete: ${parts.join(", ")}.`);
+  const incomplete = failedTab.length > 0 || Object.values(skipped).some(names => names.length > 0);
+  const title = incomplete ? `${sym.warn} Session incomplete` : `${sym.ok} Session complete`;
+  console.log(`${title}: ${parts.join(", ")}.`);
 }
 
 async function cmdAdd(rest: string[], _ctx: CommandContext): Promise<void> {

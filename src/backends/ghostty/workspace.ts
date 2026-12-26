@@ -131,7 +131,10 @@ function inspectGhostty(project: string, status: ResolvedStatus, json: boolean):
 
 export const GhosttyWorkspace: WorkspaceBackend = {
   id: "ghostty",
-  previewFocus: () => ({ kind: "focused" }),
+  previewFocus(project, status) {
+    const target = resolveWorkspaceTerminal(project, undefined, status);
+    return target.kind === "target" ? { kind: "focused" } : target;
+  },
   focus(project, status, pane) {
     const target = resolveWorkspaceTerminal(project, pane, status);
     return target.kind === "target" ? focusTerminal(target.terminalId) : target;

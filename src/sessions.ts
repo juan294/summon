@@ -86,7 +86,7 @@ export function readSession(name: string): string[] | null {
 
 export function writeSession(name: string, projects: string[]): void {
   for (const proj of projects) {
-    if (!SESSION_NAME_RE.test(proj)) {
+    if (!PROJECT_NAME_RE.test(proj)) {
       throw new Error(`Invalid project name in session: "${proj}"`);
     }
   }
@@ -117,7 +117,8 @@ export function deleteSession(name: string): boolean {
   try {
     unlinkSync(sessionPath(name));
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
   }
 }

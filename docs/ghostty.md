@@ -79,7 +79,7 @@ summon set clean true        # every launch
 summon <project> --no-clean  # skip it once when enabled in config
 ```
 
-Clean is off by default. When enabled, Summon counts the panes in the front window's selected tab, prints `Clearing <n> stale panes from previous session...` and closes every pane except the first. It does nothing inside a running Summon workspace (`SUMMON_WORKSPACE` is set), with `--new-window`, or when the tab has one pane. A dry run skips the pane count and shows the close step only for an explicit `--clean`. Rex ignores clean.
+Clean is off by default. When enabled, Summon counts the panes in the front window's selected tab, prints `Clearing <n> stale panes from previous session...` and closes every pane except the first. It does nothing inside a running Summon workspace (`SUMMON_WORKSPACE` is set), when opening a new tab or window, or when the tab has one pane. Later projects in a session open in separate tabs and leave the first tab intact. A dry run skips the pane count and shows the close step only for an explicit `--clean`. Rex ignores clean.
 
 A program in a closed pane, such as LazyGit or vim, receives SIGHUP. Save your work before launching with clean from a restored tab.
 

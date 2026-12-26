@@ -883,7 +883,9 @@ describe("summon open <project> (guide F1: the documented direct form)", () => {
 });
 
 describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
-  const live = { name: "gamma", directory: "/src/gamma", state: "active", recordedStatus: { directory: "/src/gamma" }, uptime: "1h", gitBranch: "\u2026" };
+  const id = "550e8400-e29b-41d4-a716-446655440000";
+  const native = { rootTerminalId: id, panes: [{ name: "editor", terminalId: id }] };
+  const live = { name: "gamma", directory: "/src/gamma", state: "active", recordedStatus: { directory: "/src/gamma", native }, uptime: "1h", gitBranch: "\u2026" };
   const stopped = { name: "alpha-one", directory: "/src/one/alpha", state: "stopped", uptime: "\u2014", gitBranch: "\u2014" };
   const unknown = { name: "web", directory: "/src/web", state: "unknown", uptime: "\u2014", gitBranch: "\u2014", reason: "unverified launch" };
   beforeEach(() => {
@@ -952,7 +954,7 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
   });
 
   it("refuses a running workspace recorded from another checkout, as the real focus does (v2.2.0 F2, review D1)", async () => {
-    mockLoadProjectRow.mockReturnValue({ ...live, recordedStatus: { directory: "/src/other/gamma" } });
+    mockLoadProjectRow.mockReturnValue({ ...live, recordedStatus: { directory: "/src/other/gamma", native } });
     const { out, exit } = await run({ args: ["gamma"], overrides: { dryRun: true } });
     expect(mockLoadProjectRow).toHaveBeenCalledExactlyOnceWith("gamma", { reconcile: false, onChange: expect.any(Function) });
     expect(mockReadProjectStatus).not.toHaveBeenCalled();
@@ -963,7 +965,7 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
   });
 
   it("still predicts the switch when the record is from the registered directory", async () => {
-    mockLoadProjectRow.mockReturnValue({ ...live, recordedStatus: { directory: "/src/gamma" } });
+    mockLoadProjectRow.mockReturnValue(live);
     const { out, exit } = await run({ args: ["gamma"], overrides: { dryRun: true } });
     expect(mockLoadProjectRow).toHaveBeenCalledExactlyOnceWith("gamma", { reconcile: false, onChange: expect.any(Function) });
     expect(mockReadProjectStatus).not.toHaveBeenCalled();

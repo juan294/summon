@@ -325,7 +325,7 @@ describe("session launch — skip untrusted projects and continue", () => {
     expect(stderr).toContain("summon: warning: [2/3] Skipped web \u2014 untrusted .summon file.\n  Run 'summon trust /tmp/web' to allow it, then re-run.\n");
     expect(routineDuringWrite).not.toContain(true);
     const allLogs = logSpy.mock.calls.map((c) => c[0] as string).join("\n");
-    expect(allLogs).toContain("Session complete");
+    expect(allLogs).toContain("Session incomplete");
 
     logSpy.mockRestore();
     warnSpy.mockRestore();
@@ -353,7 +353,7 @@ describe("session launch — skip untrusted projects and continue", () => {
       expect(stderr).toContain("summon: warning: [2/3] Skipped web \u2014 refused .summon file.\n  /tmp/web/.summon: not a regular file. A .summon must be a regular file of at most 1 MiB (a symlink to one is fine).\n");
       expect(stderr).toContain("summon: warning: [3/3] Skipped worker \u2014 refused .summon file.\n  /tmp/worker/.summon: larger than 1 MiB.");
       const logs = logSpy.mock.calls.map((c) => String(c[0])).join("\n");
-      expect(logs).toContain("Session complete: 1 launched, 2 skipped (refused .summon): web, worker.");
+      expect(logs).toContain("Session incomplete: 1 launched, 2 skipped (refused .summon): web, worker.");
     } finally {
       logSpy.mockRestore();
       writeSpy.mockRestore();
@@ -419,7 +419,7 @@ describe("session launch — skip tab-open failures and continue", () => {
     const stderr = writeSpy.mock.calls.map((c) => String(c[0])).join("");
     expect(stderr).toContain("summon: warning: [2/3] web: tab failed to open \u2014 continuing.\n");
     const allLogs = logSpy.mock.calls.map((c) => c[0] as string).join("\n");
-    expect(allLogs).toContain("Session complete");
+    expect(allLogs).toContain("Session incomplete");
     expect(allLogs).toContain("failed (tab did not open)");
 
     logSpy.mockRestore();
@@ -1034,6 +1034,57 @@ describe("session launch reports what each project did (F19)", () => {
       expect(logs.join("\n")).not.toContain("switched");
     } finally {
       logSpy.mockRestore();
+    }
+  });
+
+  it.each([false, true])("paces live session launches only (dry run %s)", async (dryRun) => {
+    const log = setup();
+    mockReadSession.mockReturnValue(["api", "web", "worker", "tools"]);
+    mockGetProject.mockImplementation((name: string) => "/tmp/" + name);
+    mockLaunch.mockResolvedValue(dryRun ? "dry-run" : "launched");
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    try {
+      await handleSessionCommand(makeContext({ args: ["myteam"], overrides: { dryRun } }));
+      expect(timers.mock.calls.filter(([, ms]) => ms === 200)).toHaveLength(dryRun ? 0 : 3);
+    } finally {
+      timers.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it("names all skipped projects even when none succeeded", async () => {
+    const { ProjectBlockedError } = await import("../errors.js");
+    const log = setup();
+    const warnings = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    mockLaunch.mockRejectedValue(new ProjectBlockedError("blocked"));
+    try {
+      await handleSessionCommand(makeContext({ args: ["myteam"] }));
+      expect(log.mock.calls.flat().join("\n")).toContain("Session incomplete: 0 launched, 2 skipped (blocked state files): api, web.");
+    } finally {
+      warnings.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it.each([
+    ["dry-run", "Already previewed"],
+    ["restarted", "Already restarted"],
+    ["switched", "Already switched to"],
+    ["unshown", "Running but not shown"],
+  ] as const)("reports a prior %s accurately after a fatal error", async (outcome, label) => {
+    const log = setup();
+    const errors = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const exit = vi.spyOn(process, "exit").mockImplementation((code) => { throw new Error(`exit ${code}`); });
+    mockLaunch.mockResolvedValueOnce(outcome).mockRejectedValueOnce(new Error("missing directory"));
+    try {
+      await expect(handleSessionCommand(makeContext({ args: ["myteam"], overrides: { dryRun: outcome === "dry-run" } }))).rejects.toThrow("exit 1");
+      const lines = errors.mock.calls.map(call => String(call[0])).join("");
+      expect(lines).toContain(`${label}: api`);
+      expect(lines).not.toContain("Already launched");
+    } finally {
+      errors.mockRestore();
+      exit.mockRestore();
+      log.mockRestore();
     }
   });
 

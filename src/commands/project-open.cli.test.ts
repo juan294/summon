@@ -147,6 +147,31 @@ function runOpen(args: string[], answer: string, seed: (sandbox: Sandbox) => voi
 }
 
 describe("summon open --dry-run (UX-M1)", () => {
+  it.each([true, false])("checks the exact Ghostty target for named and numbered selections (identity %s)", (exact) => {
+    const seed = ({ root, status, register }: Sandbox) => {
+      const project = "api";
+      const directory = join(root, project);
+      mkdirSync(directory);
+      register([[project, directory]]);
+      const launchId = "00000000-0000-4000-8000-000000000001";
+      const id = "550e8400-e29b-41d4-a716-446655440000";
+      const native = exact ? { rootTerminalId: id, panes: [{ name: "editor", terminalId: id }] } : undefined;
+      const startedAt = new Date().toISOString();
+      manifest(status, project, launchId, directory, "ghostty", startedAt);
+      const prefix = join(status, "api.launches", launchId);
+      writeFileSync(prefix + ".pid", String(process.pid));
+      writeFileSync(prefix + ".active", launchId);
+      writeFileSync(join(status, "api.json"), record(project, directory, startedAt, { launchId, backend: "ghostty", native }));
+    };
+    for (const names of [[], ["api"]]) {
+      const run = runOpen([...names, "--dry-run"], "1", seed);
+      expect(run.status, run.stderr + run.stdout).toBe(exact ? 0 : 2);
+      expect(run.stdout).toContain(exact ? "switches to [api]" : "Exact native identity is unavailable");
+      expect(run.wrote).toBe(false);
+      expect(run.rexCalls).toEqual([]);
+    }
+  });
+
   it("lists live rows first, as the real picker does, and predicts the switch reading Rex without changing it or writing", () => {
     const run = runOpen(["--dry-run"], "1");
     expect(run.status, run.stderr).toBe(0);

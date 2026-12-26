@@ -2967,6 +2967,13 @@ describe("decideCleanRestoredPanes", () => {
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
+  it("skips the pane count even with configured cleanup for a new tab", () => {
+    const opts: Record<string, unknown> = { newTab: true };
+    decideCleanRestoredPanes(opts, {}, new Map([["clean", "true"]]), new Map(), false);
+    expect(opts["cleanRestoredPanes"]).toBeUndefined();
+    expect(mockExecFileSync.mock.calls.some(call => call[0] === "osascript")).toBe(false);
+  });
+
   it("no-op when newWindow=true", () => {
     mockProbe(5);
     const opts: Record<string, unknown> = { newWindow: true };

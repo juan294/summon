@@ -410,7 +410,7 @@ export function probePaneCount(): number | null {
 /**
  * Decide whether to auto-clean restored panes from the front window's selected tab.
  * Runs only when clean is enabled (--clean or clean=true), outside a summon workspace,
- * without --new-window, and when the tab has more than one pane. It does not check the
+ * in the existing tab when it has more than one pane. It does not check the
  * tab's title, so every pane but the first is closed.
  * When all trigger conditions are met, sets opts.cleanRestoredPanes=true and prints a notice.
  */
@@ -422,7 +422,7 @@ export function decideCleanRestoredPanes(
   dryRun: boolean | undefined,
 ): void {
   if (process.env[SUMMON_WORKSPACE_ENV]) return;
-  if (opts.newWindow) return;
+  if (opts.newWindow || opts.newTab) return;
 
   const cleanRaw = pickConfigValue(cliOverrides.clean, "clean", project, machineConfig);
   // Default to false — clean must be explicitly enabled via --clean or clean=true (BE-H1 #362).
@@ -440,7 +440,7 @@ export function decideCleanRestoredPanes(
   if (count === null || count <= 1) return;
 
   // Clean every pane in the front tab regardless of how it got there.
-  // Users who don't want this can pass --no-clean or --new-window.
+  // A new tab or window never uses the caller's panes.
   const stale = count - 1;
   const noun = stale === 1 ? "pane" : "panes";
   console.log(`Clearing ${stale} stale ${noun} from previous session...`);

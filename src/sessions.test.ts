@@ -174,8 +174,24 @@ describe("writeSession validation", () => {
     expect(() => writeSession("s", ["valid", "bad name"])).toThrow("Invalid project name");
   });
 
-  it("rejects project names starting with a digit", () => {
-    expect(() => writeSession("s", ["1invalid"])).toThrow("Invalid project name");
+  it("round trips valid project names and rejects an invalid leading hyphen", () => {
+    const names = ["api.v2", "2demo", "_tools"];
+    writeSession("s", names);
+    expect(readSession("s")).toEqual(names);
+    expect(() => writeSession("s", ["-invalid"])).toThrow("Invalid project name");
+    expect(readSession("s")).toEqual(names);
+  });
+
+  it("reports an unlink failure without losing the saved group", () => {
+    writeSession("group", ["api"]);
+    fs.chmodSync(TEST_SESSIONS_DIR, 0o500);
+    try {
+      expect(() => deleteSession("group")).toThrow();
+      expect(readSession("group")).toEqual(["api"]);
+    } finally {
+      fs.chmodSync(TEST_SESSIONS_DIR, 0o700);
+    }
+    expect(deleteSession("group")).toBe(true);
   });
 
   it("creates SESSIONS_DIR with mode 0o700 and file with mode 0o600", () => {
