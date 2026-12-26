@@ -40,7 +40,13 @@ function inspectRexWorkspace(project: string, status: ResolvedStatus, json: bool
     : { availability: "unavailable" as const, reason: gate.failure.reason, panes: [] };
   const available = inspected.availability === "available";
   // D6: a restored workspace is inspectable; its hint says its commands are not running.
-  const reason = inspected.reason ?? (status.state === "restored" ? status.reason : undefined);
+  const reasons = [inspected.reason];
+  if (status.state === "restored") reasons.push(status.reason);
+  if (inspected.programUnavailable) reasons.push("root pane activity unavailable");
+  if (inspected.detailsUnavailable || inspected.programUnavailable || inspected.portsStatus === "partial") {
+    reasons.push(`retry with summon inspect ${project}`);
+  }
+  const reason = reasons.filter(Boolean).join("; ");
   const result = {
     project,
     state: status.state,
@@ -56,7 +62,7 @@ function inspectRexWorkspace(project: string, status: ResolvedStatus, json: bool
   else {
     console.log(`${project}: ${result.state} (${result.availability}, Rex)`);
     for (const pane of inspected.panes) {
-      console.log(`  ${pane.name}  ${pane.blockId ?? "UNVERIFIED"}  PID ${pane.pid ?? "UNAVAILABLE"}  UNAVAILABLE  ${escapeControlChars(pane.title ?? "UNAVAILABLE")}`);
+      console.log(`  ${escapeControlChars(pane.name)}  ${pane.blockId ?? "UNVERIFIED"}  PID ${pane.pid ?? "UNAVAILABLE"}  UNAVAILABLE  ${escapeControlChars(pane.title ?? "UNAVAILABLE")}`);
       // Addresses and labels come from the pane's programs and the server: escaped.
       if (pane.ports && pane.ports.length > 0)
         console.log(`    ports: ${pane.ports.map((p) => escapeControlChars(`${p.port} ${p.address}${p.process ? ` (${p.process})` : ""}`)).join(", ")}`);
@@ -69,7 +75,7 @@ function inspectRexWorkspace(project: string, status: ResolvedStatus, json: bool
       console.log(`  program: ${[program.state, ...fields.map(escapeControlChars)].join(" ")}`);
     }
     if (inspected.portsReason) console.log(`  live ports: ${escapeControlChars(inspected.portsReason)}`);
-    if (reason) console.log(reason);
+    if (reason) console.log(escapeControlChars(reason));
   }
   if (!available) process.exit(2);
 }

@@ -753,6 +753,21 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     expect(result).toMatchObject({ project: "demo", state: "restored", backend: "rex", availability: "available", reason: "restored by Rex after a server restart; run summon demo to restart its commands" });
   });
 
+  it("keeps restored guidance alongside unavailable activity and the inspect retry", async () => {
+    seedRex(BLOCKS, { running: false });
+    rexExec({ program: null });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await handleInspectCommand(context(["demo"], { json: true }));
+      const row = JSON.parse(String(log.mock.calls[0]![0]));
+      expect(row).toMatchObject({ state: "restored", programUnavailable: true, availability: "available" });
+      expect(row.reason).toContain("restart its commands");
+      expect(row.reason).toContain("summon inspect demo");
+      await handleInspectCommand(context(["demo"]));
+      expect(log.mock.calls.at(-1)?.[0]).toBe(row.reason);
+    } finally { log.mockRestore(); }
+  });
+
   it("inspect prints block ids, pids and titles with the tty UNAVAILABLE and exit 0 when every recorded block is present", async () => {
     seedRex();
     rexExec();
@@ -792,6 +807,23 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     expect(text).toContain("live ports: some processes could not be read; a port may be missing");
     expect(text.split("\n").filter((l) => l.startsWith("    ports:"))).toHaveLength(1);
     logSpy.mockRestore();
+  });
+
+  it("keeps the inspect retry for a failed live read when another pane is closed", async () => {
+    seedRex();
+    rexExec({ live: ["editor", "shell"], ports: (id) => {
+      if (id === block(1)) throw Object.assign(new Error("exit 4"), { status: 4, stderr: "Error: connecting to Rex server unix:///mock/server.sock timed out after 1s" });
+    } });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await expect(handleInspectCommand(context(["demo"], { json: true }))).rejects.toThrow("exit:2");
+      const row = JSON.parse(String(log.mock.calls[0]![0]));
+      expect(row.portsReason).toContain("editor");
+      expect(row.reason).toContain("closed in Rex");
+      expect(row.reason).toContain("retry with summon inspect demo");
+      await expect(handleInspectCommand(context(["demo"]))).rejects.toThrow("exit:2");
+      expect(log.mock.calls.at(-1)?.[0]).toBe(row.reason);
+    } finally { log.mockRestore(); }
   });
 
   it("inspect on a partial or unknown session is unavailable with the reason and exit 2", async () => {
