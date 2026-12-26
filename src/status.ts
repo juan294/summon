@@ -42,6 +42,7 @@ interface ResolvedFields {
   liveBlocks?: string[];
   /** Rex only: the root pane's program status (OSC 7501), when its programs report one. */
   programStatus?: ProgramStatus;
+  programUnavailable?: true;
   /**
    * Set on every `unknown` row when it is built: what can settle it (BE-L1), so each consumer's advice fits. An
    * unreadable record's rows say `record-unreadable`: their reason names the launch that fixes it.
@@ -284,13 +285,14 @@ function prepareReads(names: string[], read: StatusRead) {
 }
 
 /** Every recorded workspace and unverified launch, live rows first; reconciles as `readStatus` does. */
-export function readAllStatuses(options: ReadOptions & { batch?: boolean } = {}): ResolvedStatus[] {
+export function readAllStatuses(options: ReadOptions & { batch?: boolean | "preview" } = {}): ResolvedStatus[] {
   const { recorded, launchDirProjects } = scanStatusDir();
   const statuses: ResolvedStatus[] = [];
   const read = newStatusRead(options);
   const registered = registryLookup();
 
-  const prepared = options.batch && read.options.reconcile && recorded.length > 1 && !isDebug()
+  const batch = read.options.reconcile ? options.batch === true : options.batch === "preview";
+  const prepared = batch && recorded.length > 1 && !isDebug()
     ? prepareReads(recorded, read) : undefined;
   const exactNames = new Set<string>();
   const namesByCase = new Map<string, string>();

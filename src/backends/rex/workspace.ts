@@ -48,6 +48,7 @@ function inspectRexWorkspace(project: string, status: ResolvedStatus, json: bool
     availability: available ? "available" : "unavailable",
     ...(reason ? { reason } : {}),
     panes: inspected.panes,
+    ...(inspected.programUnavailable ? { programUnavailable: true } : {}),
     ...(inspected.programStatus ? { programStatus: inspected.programStatus } : {}),
     ...(inspected.portsStatus ? { portsStatus: inspected.portsStatus, portsReason: inspected.portsReason } : {}),
   };
@@ -60,6 +61,7 @@ function inspectRexWorkspace(project: string, status: ResolvedStatus, json: bool
       if (pane.ports && pane.ports.length > 0)
         console.log(`    ports: ${pane.ports.map((p) => escapeControlChars(`${p.port} ${p.address}${p.process ? ` (${p.process})` : ""}`)).join(", ")}`);
     }
+    if (inspected.programUnavailable) console.log("  program: ? (unavailable)");
     const program = inspected.programStatus;
     // Every program-status text comes from the pane's programs (OSC 7501): all of it is escaped.
     if (program) {

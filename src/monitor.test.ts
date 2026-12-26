@@ -1904,6 +1904,7 @@ describe("program status glyph (Rex, Phase 5)", () => {
     expect(programGlyph("done")).toContain("\u2713");
     expect(programGlyph("idle")).toBe(" ");
     expect(programGlyph(undefined)).toBe(" ");
+    expect(renderRow(makeRow({ programUnavailable: true }), 80, false)).toContain("?");
     const row = renderRow(makeRow({ programStatus: "blocked" }), 80, false);
     expect(row).toContain("\u26A0");
     expect(renderRow(makeRow(), 80, false)).not.toContain("\u26A0");
@@ -2070,6 +2071,7 @@ describe("monitor interaction (FE-M1, FE-M2, UX-L1)", () => {
       expect(help).toMatch(new RegExp(`${glyph}.*${word}`));
     }
     expect(help).toContain("idle");
+    expect(help).toContain("? = program status unavailable   blank = idle or no report");
     // The help screen fits the narrowest supported terminal.
     for (const line of visibleText(help).split("\n")) {
       expect(getDisplayWidth(line)).toBeLessThanOrEqual(60);

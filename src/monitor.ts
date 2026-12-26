@@ -15,7 +15,7 @@ import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled, debugLog, is
 import { createMonitorInputDecoder, type MonitorInput } from "./monitor-input.js";
 import { createMonitorVisibility, type VisibilityEffects } from "./monitor-visibility.js";
 import { selfInvocation } from "./self.js";
-import { MONITOR_READ_ARG, MONITOR_READ_OPTIONS, MONITOR_REX_BINARY_ENV } from "./monitor-read.js";
+import { MONITOR_READ_ARG, MONITOR_READ_OPTIONS, MONITOR_REX_BINARY_ENV, PROGRAM_UNAVAILABLE_HINT } from "./monitor-read.js";
 
 export { MONITOR_READ_ARG } from "./monitor-read.js";
 
@@ -39,6 +39,7 @@ export interface ProjectRow {
   notices?: string[];
   /** Rex only: the root pane's program status (OSC 7501), shown as a glyph before the dot. */
   programStatus?: ProgramState;
+  programUnavailable?: true;
   /** An `unknown` row only: what can settle it, so a refusal gives advice that fits (BE-L1). */
   cause?: UnknownCause;
   /** Resolved by this row's read, including the record a read-only adoption forecasts. */
@@ -156,7 +157,7 @@ export function renderRow(row: ProjectRow, width: number, selected: boolean, { l
   const branchText = truncate(rawBranchText, branchWidth);
   const branch = isStopped || detail ? dim(branchText) : branchText;
 
-  const line = pad + rowPrefix(programGlyph(row.programStatus), dot, name, stateLabel + statePad, uptime) + branch;
+  const line = pad + rowPrefix(row.programUnavailable ? "?" : programGlyph(row.programStatus), dot, name, stateLabel + statePad, uptime) + branch;
 
   if (selected) {
     return invert(line);
@@ -328,6 +329,7 @@ function statusToRow(name: string, directory: string, status: ResolvedStatus, no
     recordedStatus: status,
     ...(status.reason ? { reason: status.reason } : {}),
     ...(notices?.length ? { notices } : {}),
+    ...(status.programUnavailable ? { programUnavailable: true } : {}),
     ...(status.programStatus ? { programStatus: status.programStatus.state } : {}),
     ...(state === "unknown" && status.cause ? { cause: status.cause } : {}),
   };
@@ -359,7 +361,7 @@ function readMonitorStatuses(): ResolvedStatus[] {
  * Every row, read as the monitor reads them (the root pane's program status included). `summon open --dry-run`
  * (UX-M1) passes `{ reconcile: false }`: the same rows in the same order, read without writing.
  */
-export function loadProjectRows(options: ReadOptions = {}): ProjectRow[] {
+export function loadProjectRows(options: Parameters<typeof readAllStatuses>[0] = {}): ProjectRow[] {
   return rowsFromStatuses(readAllStatuses({ ...MONITOR_READ_OPTIONS, ...options }));
 }
 
@@ -495,6 +497,7 @@ export async function printStatusOnce(): Promise<void> {
     if (detail && getDisplayWidth(detail) > detailWidth) console.log(`      ${dim(`reason: ${detail}`)}`);
     for (const line of row.notices ?? []) console.log(`      ${dim(`note: ${escapeControlChars(line)}`)}`);
   }
+  if (rows.some(row => row.programUnavailable)) console.log(PROGRAM_UNAVAILABLE_HINT);
 }
 
 // --- TUI Monitor ---
@@ -584,7 +587,8 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
           `  ${dim("dim = stopped or unknown")}`,
           "",
           `  ${bold("Program status (Rex, left of the dot):")}`,
-          `  ${programGlyph("blocked")} ${dim("blocked")}   ${programGlyph("error")} ${dim("error")}   ${programGlyph("working")} ${dim("working")}   ${programGlyph("done")} ${dim("done")}   ${dim("blank = idle")}`,
+          `  ${dim(`${PROGRAM_UNAVAILABLE_HINT}   blank = idle or no report`)}`,
+          `  ${programGlyph("blocked")} ${dim("blocked")}   ${programGlyph("error")} ${dim("error")}   ${programGlyph("working")} ${dim("working")}   ${programGlyph("done")} ${dim("done")}`,
           "",
           `  ${dim("Press any key to dismiss...")}`,
         ];

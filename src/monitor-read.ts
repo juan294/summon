@@ -17,6 +17,8 @@ export const MONITOR_REX_BINARY_ENV = "SUMMON_MONITOR_REX_BINARY";
 /** What the monitor reads: every row, with the Rex program status, reconciling as every status read does. */
 export const MONITOR_READ_OPTIONS = { programStatus: true } as const;
 
+export const PROGRAM_UNAVAILABLE_HINT = "? = program status unavailable";
+
 /** The child side of MONITOR_READ_ARG: one status read, as JSON on stdout. */
 export async function writeMonitorRead(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const { readAllStatuses, seedRexBinaryPath } = await import("./status.js");

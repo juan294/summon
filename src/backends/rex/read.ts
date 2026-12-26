@@ -11,7 +11,7 @@ import { batchStatus, batchable } from "./status-batch.js";
 import type { BatchObservation } from "./status-batch.js";
 import { createRexCli, discoverRex } from "./cli.js";
 import type { RexCli } from "./cli.js";
-import { checkRestored, SESSION_GONE, stateFromView, NO_LIVE_PANES, listingAfterRead, programStatusOf, recordedSessionState, sessionListings } from "./status.js";
+import { checkRestored, SESSION_GONE, stateFromView, NO_LIVE_PANES, listingAfterRead, programFields, programStatusOf, recordedSessionState, sessionListings } from "./status.js";
 import type { ProgramStatus, RexSessionState, SessionListings } from "./status.js";
 import type { RexIdentity } from "./types.js";
 import { ENDED_OUTSIDE, endsLaunch, needsReconciliation, adoptOnce, reconcileStoppedLaunch, refreshUnverifiedPanes } from "./reconcile.js";
@@ -136,6 +136,8 @@ export function prepareRexStatuses(records: StatusCandidate[], read: StatusRead)
     if (!server.startsWith("unix://")) continue;
     if (launchLockHold(record.project).kind !== "free") continue;
     const manifests = listLaunchManifests(record.project);
+    // The preview planner can forecast a different record when an earlier launch exists.
+    if (!read.options.reconcile && manifests.some(m => m.launchId !== record.launchId)) continue;
     const history = earlierRoots(record, manifests);
     if (!history) continue;
     // An ID that is not in its full form: this project alone is the ordinary reader's (known issue S4 of v2.3.7).
@@ -188,6 +190,7 @@ export function prepareRexStatuses(records: StatusCandidate[], read: StatusRead)
     const state = view
       ? checkRestored(stateFromView(view, current.rex, project), current, project)
       : { state: "stopped" as const, reason: SESSION_GONE, liveBlocks: [] };
+    if (!read.options.reconcile && state.state !== "active") return;
     if (state.state === "stopped" && needsReconciliation(project, current, state.reason === SESSION_GONE)) return;
     // The same note as the ordinary reader prints (`planAdoption`): each launch under the project that owns it.
     let own: { directory: string | undefined } | undefined;
@@ -281,7 +284,7 @@ function resolveRexGeneration(projectName: string, record: WorkspaceStatus, bina
   return { kind: "resolved", status: statusRow(current, probed, notices, programStatus, reason) };
 }
 
-function statusRow(current: WorkspaceStatus, probed: RexSessionState, notices: string[], programStatus?: ProgramStatus, reason = probed.reason): ResolvedStatus {
+function statusRow(current: WorkspaceStatus, probed: RexSessionState, notices: string[], programStatus?: ProgramStatus | null, reason = probed.reason): ResolvedStatus {
   const unreachable = probed.state === "active" && current.launchId ? launchFilesUnreachable(current.project) : undefined;
   if (unreachable !== undefined) notices = [...notices, unreachable];
   return {
@@ -292,7 +295,7 @@ function statusRow(current: WorkspaceStatus, probed: RexSessionState, notices: s
     ...(probed.state === "unknown" ? { cause: "rex" as const } : {}),
     ...(notices.length > 0 ? { notices } : {}),
     liveBlocks: probed.liveBlocks,
-    ...(programStatus ? { programStatus } : {}),
+    ...programFields(programStatus),
   };
 }
 

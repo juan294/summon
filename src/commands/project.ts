@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { PROGRAM_UNAVAILABLE_HINT } from "../monitor-read.js";
 import {
   addProject,
   removeProject,
@@ -195,7 +196,7 @@ export async function handleOpenCommand({ args, overrides }: CommandContext): Pr
 
   const { loadProjectRows, renderRow, isRunningState } = await import("../monitor.js");
 
-  const rows = dryRun ? loadProjectRows(PREVIEW_READ) : loadProjectRows(REAL_READ);
+  const rows = dryRun ? loadProjectRows({ ...PREVIEW_READ, batch: "preview" }) : loadProjectRows({ ...REAL_READ, batch: true });
   if (rows.length === 0) noProjects();
 
   const activeCount = rows.filter((row) => isRunningState(row.state)).length;
@@ -209,6 +210,7 @@ export async function handleOpenCommand({ args, overrides }: CommandContext): Pr
     const num = String(index + 1).padStart(numWidth);
     console.log(`  ${num}  ${renderRow(row, width - prefixWidth, false, { leadingPad: false })}`);
   }
+  if (rows.some(row => row.programUnavailable)) console.log(PROGRAM_UNAVAILABLE_HINT);
   console.log(`(↑↓/jk in 'summon status' for interactive mode)`);
 
   await openRow(rows[await pickProjectIndex(rows.length)]!, overrides);

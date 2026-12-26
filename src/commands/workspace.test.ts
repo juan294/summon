@@ -577,7 +577,7 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     writeFileSync(paths.pid, `${process.pid}\n`);
     writeFileSync(paths.active, `${launchId}\n`);
   }
-  type RexAnswers = { present?: boolean; live?: string[]; unreachable?: boolean; windowLabel?: string; program?: Array<Record<string, unknown>>; ports?: (blockId: string) => unknown };
+  type RexAnswers = { present?: boolean; live?: string[]; unreachable?: boolean; windowLabel?: string; program?: Array<Record<string, unknown>> | null; ports?: (blockId: string) => unknown };
   function rexExec(answers: RexAnswers = {}) {
     const live = (answers.live ?? BLOCKS.map((b) => b.name)).map((name) => BLOCKS.find((b) => b.name === name)!.blockId);
     const calls: string[][] = [];
@@ -592,7 +592,7 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
       if (sub.includes("client.list")) return JSON.stringify({ clients: [{ client_id: "client:app", connected_at: "2026-10-29T08:00:00Z", connection_state: "connected", info: { kind: "app" } }] });
       if (sub.includes("session.select")) return "{}";
       if (sub[0] === "block" && sub[1] === "ls") return JSON.stringify({ blocks: live.map((id) => ({ block_id: id, label: BLOCKS.find((b) => b.blockId === id)!.label, window_id: WINDOW })) });
-      if (sub[0] === "block" && sub[1] === "call" && sub.at(-1) === "program_status") return JSON.stringify({ records: answers.program ?? [] });
+      if (sub[0] === "block" && sub[1] === "call" && sub.at(-1) === "program_status") return JSON.stringify({ records: answers.program === null ? null : answers.program ?? [] });
       if (sub[0] === "block" && sub[1] === "call" && sub.at(-1) === "ports") return JSON.stringify(answers.ports?.(sub[5]!) ?? { status: "ok", ports: [], processes: [] });
       if (sub[0] === "block" && sub[1] === "call") return sub.at(-1) === "title" ? JSON.stringify({ title: "vim ~/x" }) : JSON.stringify({ foreground: { pid: 4242, cwd: "/tmp/demo" }, child: { pid: 4000 } });
       if (sub.includes("session.set_block_label") || sub.includes("session.set_window_label")) return JSON.stringify({ revision: 4 });
@@ -843,6 +843,19 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     expect(calls.some((c) => c.includes("block"))).toBe(false);
     errSpy.mockRestore();
     logSpy.mockRestore();
+  });
+
+  it("reports an unreadable program reply without losing a verified root", async () => {
+    seedRex();
+    rexExec({ program: null });
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await handleInspectCommand(context(["demo"]));
+      expect(output.mock.calls.flat()).toContain("  program: ? (unavailable)");
+      output.mockClear();
+      await handleInspectCommand(context(["demo"], { json: true }));
+      expect(JSON.parse(String(output.mock.calls[0]![0]))).toMatchObject({ programUnavailable: true, availability: "available" });
+    } finally { output.mockRestore(); }
   });
 
   it("inspect prints the root pane's program status when its programs report one", async () => {

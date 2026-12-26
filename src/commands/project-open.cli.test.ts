@@ -46,6 +46,8 @@ function fakeRexBody(server: RexServer, mutated: string, calls: string): string 
     "const a = process.argv.slice(2);",
     `fs.appendFileSync(${JSON.stringify(calls)}, a.join(' ') + '\\n');`,
     "let input = ''; try { input = fs.readFileSync(0, 'utf8'); } catch {}",
+    // This older CLI does not support combined status reads. The picker must fall back to individual calls.
+    "if (a.includes('do') && a[a.indexOf('-e') + 1]?.includes('program_status')) process.exit(2);",
     "if (a.includes('ls')) { console.log(JSON.stringify({ sessions: Object.keys(server).map((id) => ({ session_id: id, label: 'x' })) })); process.exit(0); }",
     "if (a.includes('session.view')) {",
     "  const id = JSON.parse(input || '{}').session_id;",
@@ -54,7 +56,7 @@ function fakeRexBody(server: RexServer, mutated: string, calls: string): string 
     "  process.exit(0);",
     "}",
     "if (a.slice(-4).join(' ') === 'api call client.list -') { console.log(JSON.stringify({ clients: [{ client_id: 'client:app', connected_at: '2026-10-29T08:00:00Z', info: { kind: 'app' } }] })); process.exit(0); }",
-    "if (a.includes('program_status')) { console.log(JSON.stringify({})); process.exit(0); }",
+    "if (a.includes('program_status')) { console.log(JSON.stringify({ records: [] })); process.exit(0); }",
     `fs.writeFileSync(${JSON.stringify(mutated)}, a.join(' '));`,
     "process.exit(1);",
   ].join("\n") + "\n";

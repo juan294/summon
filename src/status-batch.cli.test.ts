@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -69,7 +69,7 @@ if(cmd==="do"){
   const first=records.find(r=>r.project==="alpha");
   const path=dir+"alpha.json";
   const row=rows.find(r=>r.sid===first?.rex.sessionId);
-  if(MODE==="program") delete row.program;
+  if(MODE==="program" || MODE==="program-down") delete row.program;
   if(MODE==="empty") { delete row.program; row.emptyProgram=true; }
   if(MODE==="absent") { delete row.view; delete row.program; row.absent=true; }
   if(MODE==="same") {
@@ -161,7 +161,7 @@ else if(cmd==="block" && sub==="inspect") {
   console.error("Error: session scope: no open block has ID "+bid);
   process.exit(3);
 }
-else if(cmd==="block" && args.at(-1)==="program_status") answer(program);
+else if(cmd==="block" && args.at(-1)==="program_status") { if (MODE==="program-down") process.exit(4); answer(program); }
 else process.exit(2);
 `);
 });
@@ -614,7 +614,7 @@ it.each(["held", "broken-lock"])("does not use a historical answer after a new %
   expect(retried.rows.find(row => row.project === "alpha")?.notices).toEqual([old.notice]);
 });
 
-it("keeps the selection visible in a real dashboard and restores the terminal on quit", () => {
+it.each(["", "program-down"])("keeps selection and activity in a real dashboard and restores the terminal on quit (%s)", (mode) => {
   seed("alpha");
   seed("beta");
   const drive = String.raw`
@@ -646,17 +646,17 @@ sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:], master_read=read_fram
   writeFileSync(join(home, "beta-ready"), JSON.stringify({ ...b, rex: undefined, launchId: randomUUID() }));
   const result = spawnSync("python3", ["-c", drive, cliBuild("production"), "status"], {
     cwd: home, encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, HOME: home, PATH: home + ":" + process.env["PATH"], PROGRAM: JSON.stringify(program), SUMMON_NO_VISIBILITY: "1", NO_COLOR: "1" },
+    env: { ...process.env, MODE: mode, HOME: home, PATH: home + ":" + process.env["PATH"], PROGRAM: JSON.stringify(program), SUMMON_NO_VISIBILITY: "1", NO_COLOR: "1" },
   });
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toMatch(/>⚠● alpha/);
+  expect(result.stdout).toMatch(mode ? />\?● alpha.*active/ : />⚠● alpha.*active/);
   expect(result.stdout).toMatch(/> . beta.*partial/);
   expect(result.stdout).toContain("Opening beta...");
   expect(result.stdout).toContain("Focus failed");
   expect(result.stdout).toContain("Rex identity");
   expect(result.stdout).toContain("\x1b[?1049l");
-  expect(calls()).toEqual(["do " + endpoint]);
+  expect(calls()).toEqual(mode ? ["do " + endpoint, "block " + endpoint] : ["do " + endpoint]);
 });
 
 it("aborts the actual batch subprocess and refreshes successfully in a new child", async () => {
@@ -905,6 +905,71 @@ it("retries cleanup for an ended record without touching other generations or re
   expect(readChild().ops).toEqual(["do"]);
 });
 
+it.each(["open", "open --dry-run", "switch", "switch --dry-run"])("reads the entire picker with one Rex call (%s)", (cmd) => {
+  const args = cmd.split(" ");
+  const members = Array.from({ length: 16 }, (_, i) => seed("p" + i.toString().padStart(3, "0")));
+  writeFileSync(join(home, ".config", "summon", "projects"), members.map(r => r.project + "=" + home).join("\n"));
+  const result = run(args, "", 130);
+  expect(result.stdout).toContain("16 active / 16 total");
+  expect(result.stdout.match(/p\d{3}/g)).toEqual(members.map(r => r.project));
+  expect(result.stdout.match(/⚠● p/g)).toHaveLength(16);
+  expect(result.calls).toEqual(["do " + endpoint]);
+  for (const r of members) expect(readFileSync(join(dir, r.project + ".json"), "utf8")).toBe(JSON.stringify(r));
+});
+
+it("checks the selected record again before focus after a combined list", async () => {
+  const a = seed("alpha");
+  seed("beta");
+  const picker = spawn(cliBuild("production"), ["open"], {
+    cwd: home, timeout: 15_000,
+    env: { ...process.env, HOME: home, PATH: home + ":" + process.env["PATH"], PROGRAM: JSON.stringify(program), NO_COLOR: "1" },
+  });
+  let screen = "";
+  let errors = "";
+  picker.stderr.on("data", chunk => { errors += String(chunk); });
+  picker.stdout.on("data", chunk => {
+    screen += String(chunk);
+    if (!picker.stdin.writableEnded && screen.includes("interactive mode")) {
+      writeFileSync(join(dir, "alpha.json"), JSON.stringify({ ...a, launchId: randomUUID(), rex: undefined }));
+      picker.stdin.end("1\n");
+    }
+  });
+  const exit = await new Promise((resolve, reject) => picker.once("error", reject).once("close", resolve));
+  expect(screen).toMatch(/1\s+⚠● alpha/);
+  expect(exit, errors).toBe(2);
+  expect(errors).toContain("Rex identity");
+  expect(calls()).toEqual(["do " + endpoint]);
+});
+
+it("excludes earlier launches from preview batches and does not reconcile", () => {
+  const a = seed("alpha");
+  seed("bravo");
+  const old = history(a);
+  const bytes = readFileSync(old.receipt);
+  const preview = run(["open", "--dry-run"], "", 130);
+  expect(preview.calls[0]).toBe("ls " + endpoint);
+  expect(preview.calls).not.toContain("do " + endpoint);
+  expect(readFileSync(old.receipt)).toEqual(bytes);
+  expect(run(["open"], "", 130).calls).toEqual(["do " + endpoint]);
+});
+
+it("keeps unavailable program status separate from both liveness and idle", () => {
+  seed("alpha");
+  seed("beta");
+  const failed = readChild("program-down");
+  expect(failed.ops).toEqual(["do", "block"]);
+  expect(failed.rows[0]).toMatchObject({ state: "active", programUnavailable: true });
+  expect(failed.rows[0]?.programStatus).toBeUndefined();
+  expect(failed.rows[1]).not.toHaveProperty("programUnavailable");
+  for (const args of [["status", "--once"], ["open"], ["open", "--dry-run"]]) {
+    const { stdout } = run(args, "program-down", args[0] === "status" ? 0 : 130);
+    expect(stdout).toMatch(/\?● alpha.*active/);
+    expect(stdout).toContain("? = program status unavailable");
+  }
+  expect(readChild("empty").rows[0]).not.toHaveProperty("programUnavailable");
+  expect(readChild().rows[0]?.programStatus).toEqual(program);
+});
+
 it("retries only failed programs and treats a verified empty response as final", () => {
   seed("alpha");
   seed("beta");
@@ -992,7 +1057,7 @@ it("requires explicit opt-in, reconciliation and debug off for each read, and re
   seed("beta");
   const readAllStatuses = await inProcessReader();
   const batch = { batch: true, programStatus: true };
-  for (const opts of [{ programStatus: true }, { ...batch, reconcile: false }, batch]) {
+  for (const opts of [{ programStatus: true }, { ...batch, reconcile: false }, { batch: "preview" as const, programStatus: true }, batch]) {
     vi.stubEnv("SUMMON_DEBUG", opts === batch ? "1" : "0");
     writeFileSync(join(home, "calls"), "");
     expect(readAllStatuses(opts)).toHaveLength(2);
@@ -1003,7 +1068,7 @@ it("requires explicit opt-in, reconciliation and debug off for each read, and re
   writeFileSync(join(home, "calls"), "");
   const plain = readAllStatuses({ batch: true });
   expect(plain).toMatchObject([{ state: "active" }, { state: "partial" }]);
-  expect(plain.some(row => row.programStatus)).toBe(false);
+  expect(plain.some(row => row.programStatus || row.programUnavailable)).toBe(false);
   expect(calls()).toEqual(["do " + endpoint]);
   for (const mode of ["", "program", "same", "absent", "partial", "held"]) {
     vi.stubEnv("MODE", mode);

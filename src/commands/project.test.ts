@@ -914,7 +914,7 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
 
   it("lists the real picker's rows in its order, rendered as it renders them, without a reconciling read", async () => {
     const { out, errText } = await run({ overrides: { dryRun: true } }, "2");
-    expect(mockLoadProjectRows).toHaveBeenCalledExactlyOnceWith({ reconcile: false, onChange: expect.any(Function) });
+    expect(mockLoadProjectRows).toHaveBeenCalledExactlyOnceWith({ batch: "preview", reconcile: false, onChange: expect.any(Function) });
     expect(mockRenderRow.mock.calls.map((call) => call[0])).toEqual([live, stopped, unknown]);
     expect(mockRenderRow).toHaveBeenCalledWith(live, 75, false, { leadingPad: false });
     expect(out).toContain("1 active / 3 total");

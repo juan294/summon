@@ -388,6 +388,7 @@ export interface RexInspectResult {
   panes: RexInspectPane[];
   /** The root pane's most severe program status, when its programs report one. */
   programStatus?: ProgramStatus;
+  programUnavailable?: true;
   /** Set when the live ports are not complete: some missing, or no such read on this server. */
   portsStatus?: Exclude<LivePortsStatus, "ok" | "unavailable">;
   portsReason?: string;
@@ -495,7 +496,7 @@ export function inspectRex(cli: RexCli, identity: RexIdentity, panes: readonly s
   }
   const root = rows.find((row) => row.blockId === identity.rootBlockId && row.availability === "available");
   const programStatus = root ? programStatusOf(cli, identity.sessionId, identity.rootBlockId) : undefined;
-  return { availability: closed.length > 0 ? "unavailable" : "available", ...(problems.length > 0 ? { reason: problems.join("; ") } : {}), panes: rows, ...(programStatus ? { programStatus } : {}), ...portsNote(serverPorts === "lacks", portReplies, notAsked(reads.timeouts.get("ports"))) };
+  return { availability: closed.length > 0 ? "unavailable" : "available", ...(problems.length > 0 ? { reason: problems.join("; ") } : {}), panes: rows, ...programFields(programStatus), ...portsNote(serverPorts === "lacks", portReplies, notAsked(reads.timeouts.get("ports"))) };
 }
 
 /** One `api describe` of the ports method (2 s): only a server that does not know it (`not-found`) lacks it; a failed probe decides nothing. */
@@ -597,8 +598,19 @@ export function mostSevereProgramStatus(json: unknown): ProgramStatus | undefine
   return best;
 }
 
-/** `block call program_status` for one block (the root pane in the readers). */
-export function programStatusOf(cli: RexCli, sessionId: string, blockId: string): ProgramStatus | undefined {
-  return mostSevereProgramStatus(answer(blockCall(cli, sessionId, blockId, "program_status")));
+/** A valid empty list has no report. A failed or malformed read is unavailable for this observation. */
+export function parseProgramReport(reply: unknown): ProgramStatus | null | undefined {
+  const records = asRecord(reply)?.["records"];
+  if (!Array.isArray(records) || records.some(item => !asRecord(item))) return null;
+  return mostSevereProgramStatus(reply);
+}
+
+export function programFields(report: ProgramStatus | null | undefined) {
+  if (report === null) return { programUnavailable: true as const };
+  return report ? { programStatus: report } : {};
+}
+
+export function programStatusOf(cli: RexCli, sessionId: string, blockId: string): ProgramStatus | null | undefined {
+  return parseProgramReport(answer(blockCall(cli, sessionId, blockId, "program_status")));
 }
 
