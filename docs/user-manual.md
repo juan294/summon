@@ -435,6 +435,8 @@ Snapshots are stored as JSON files in `~/.config/summon/snapshots/`.
 
 ### `summon clean <project> [--orphans]`
 
+If a create reply was lost, wait for the panes to start and run `summon status --once`. Check the original Rex session before requesting another one. Cleanup cannot prove that a command never ran. A record without valid Rex identity cannot be cleaned.
+
 Close a project's empty Rex session and remove the files of its launch. `summon status` recommends it with the reason `empty Rex session remains; run summon clean <project>`.
 
 `summon clean <project>` closes the recorded Rex session only when Summon's own check (`session.view`) shows it empty: no blocks at all. The check runs twice, the second time immediately before the close. After the close, Summon saves a snapshot, marks the record as ended and removes the launch's files, in that order. A step that fails is reported and retried on the next status read.

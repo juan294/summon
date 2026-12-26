@@ -62,6 +62,10 @@ async function cleanCurrent(project: string): Promise<void> {
     process.exit(2);
   }
   refuseNamesake(project, record);
+  if (record.backend === "rex" && !record.rex) {
+    fail(`[${project}] has no valid Rex identity. Check the original workspace before relaunching.`);
+    process.exit(2);
+  }
   const swept = sweptLaunches(project, record.launchId);
   const sweptNote = swept > 0 ? ` ${swept} stale launch file pair${swept === 1 ? "" : "s"} removed.` : "";
   workspaceBackendFor(record.backend).close(project, record, sweptNote);

@@ -546,8 +546,8 @@ export type EarlierSessionFate =
   | { kind: "present"; view: SessionView };
 
 /**
- * BE-M1: the session is gone only when a listing taken after the pane-file read lacks it (or `session.view` says
- * not-found) and no launch of the project holds its lock; a launch in progress may own it, so its files stay.
+ * BE-M1: the session is gone only when a listing taken after the pane-file read lacks it (or a missing view is
+ * confirmed by a fresh listing) and no launch of the project holds its lock; a launch in progress may own it, so its files stay.
  */
 export function earlierSessionFate(project: string, listings: SessionListings, cli: RexCli, sessionId: string, lock: () => LaunchLockHold = () => launchLockHold(project)): EarlierSessionFate {
   const listed = listingAfterRead(listings, cli, sessionId);
@@ -558,7 +558,14 @@ export function earlierSessionFate(project: string, listings: SessionListings, c
   };
   if (!listed.sessions.some((s) => s.sessionId === sessionId)) return gone();
   const viewed = viewSession(cli, sessionId);
-  if (!viewed.ok) return viewed.kind === "not-found" ? gone() : { kind: "unreadable", reason: viewed.reason };
+  if (!viewed.ok) {
+    if (viewed.kind === "not-found") {
+      const again = listings.refresh(cli);
+      if (!again.ok) return { kind: "unlisted", reason: again.reason };
+      if (!again.sessions.some(s => s.sessionId === sessionId)) return gone();
+    }
+    return { kind: "unreadable", reason: viewed.reason };
+  }
   return { kind: "present", view: viewed.view };
 }
 
@@ -867,7 +874,12 @@ export interface LaunchNotice {
   done?: true;
 }
 
-interface AdoptionResult {
+interface LaunchEvidence {
+  /** A prior create without a verified outcome may still start its panes. */
+  pendingCreate?: LaunchManifest;
+}
+
+interface AdoptionResult extends LaunchEvidence {
   notices: LaunchNotice[];
   /** A verified workspace of another checkout prevents recovery of an unreadable record. */
   refusal?: string;
@@ -885,7 +897,9 @@ function plain(texts: string[]): LaunchNotice[] {
 
 function adoptNotices(project: string, deps: AdoptDeps, options: AdoptOptions): AdoptionResult {
   const plan = planAdoption(project, deps, options);
-  return plan.kind === "settled" ? { notices: plan.notices } : applyAdoption(project, plan, deps, options);
+  if (plan.kind === "settled") return plan;
+  const result = applyAdoption(project, plan, deps, options);
+  return plan.pendingCreate ? { ...result, pendingCreate: plan.pendingCreate } : result;
 }
 
 interface AdoptOptions {
@@ -905,9 +919,9 @@ interface AdoptOptions {
  * a call that adopts and removes nothing (an older record, a launch that could not be verified, nothing to do); a
  * `plan` holds the decisions PASS 2 (`applyAdoption`) carries out under the lock, against the generation read here.
  */
-export type AdoptionPlan =
+export type AdoptionPlan = LaunchEvidence & (
   | { kind: "settled"; notices: LaunchNotice[] }
-  | { kind: "plan"; file: RecordFile; gen: string | null; decisions: Decision[] };
+  | { kind: "plan"; file: RecordFile; gen: string | null; decisions: Decision[] });
 
 /**
  * PASS 1 (R2 K1): verify every orphan and decide its fate. It reads the record, the manifests, the pane files, the
@@ -916,11 +930,10 @@ export type AdoptionPlan =
  * write can call it alone and use `adoptionPreview` on the result.
  */
 export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOptions = {}): AdoptionPlan {
-  const settled = (notices: LaunchNotice[]): AdoptionPlan => ({ kind: "settled", notices });
   const reportLeftovers = options.reportLeftovers ?? true;
   const file = readRecordFile(project);
   const current = recordOf(file);
-  if (current && !current.launchId) return settled(options.forLaunch ? [] : plain([`${project} has a record from an older Summon; run summon ${project} to replace it`]));
+  if (current && !current.launchId && !options.forLaunch) return { kind: "settled", notices: plain([`${project} has a record from an older Summon; run summon ${project} to replace it`]) };
   const gen = current?.launchId ?? null;
   // One `ls` per server for the whole call, the current record included (PE-L1).
   const listings = deps.listings ?? sessionListings();
@@ -932,7 +945,16 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
   let directory: { path: string | undefined } | undefined;
   const directoryOf = (): string | undefined => (directory ??= { path: options.targetDir ?? ownDirectory(project, current) }).path;
   const considered = options.owns ? allManifests.filter(options.owns) : allManifests;
-  const manifests = considered.filter((m): m is LaunchManifest & { server: string } => m.launchId !== gen && m.launchId !== pendingPrevious?.launchId && m.backend === "rex" && m.server !== undefined);
+  const earlier = considered.filter(m => m.launchId !== gen && m.launchId !== pendingPrevious?.launchId && m.backend === "rex");
+  const manifests = earlier.filter((m): m is LaunchManifest & { server: string } => m.server !== undefined);
+  // Only a launch needs this evidence. A failed PASS 1 can suppress even a verified adoption.
+  const pending = options.forLaunch ? new Set(earlier.filter(m => !m.restarts && earlierLaunchOwner(project, m, directoryOf) === project)) : undefined;
+  const evidence = (): LaunchEvidence => {
+    const pendingCreate = pending?.values().next().value;
+    return pendingCreate ? { pendingCreate } : {};
+  };
+  const settled = (notices: LaunchNotice[]): AdoptionPlan => ({ kind: "settled", notices, ...evidence() });
+  if (current && !current.launchId) return settled([]);
   // Retry any private setup files that the adoption of an interrupted restart left. Before v2.3.12 its record had no block for those panes.
   const unmapped = identity && current && unverifiedPanes(current) > 0 && currentManifest?.backend === "rex"
     && currentManifest.restarts === identity.sessionId && currentManifest.server === identity.server
@@ -987,7 +1009,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     // Charter finding apps-names F1 (v2.3.7): another command removed this launch after its manifest was listed here. A
     // removal takes the manifest before the root pane's file (`removeLaunchFileSet`), so a root file that is gone
     // together with the manifest is a removed launch, never one that did not confirm its session: nothing to say.
-    if (root === "absent" && !existsSync(paths.manifest)) continue;
+    if (root === "absent" && !existsSync(paths.manifest)) { pending?.delete(manifest); continue; }
     const mapping = typeof root === "string" ? undefined : readPaneMapping(manifest, root, lookup);
     // WB L2: while a launch of the project holds its lock, a launch without a confirmed session may be that one.
     const restartingRecorded = recorded?.restored && manifest.restarts === recorded.sessionId && manifest.server === recorded.server;
@@ -996,7 +1018,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     const hold = sessionUnconfirmed || restartingRecorded ? lock() : undefined;
     if (hold && hold.kind !== "free") { report(`earlier launch ${id} of ${ownerName}: ${leftForLock(project, hold)}`); continue; }
     if (root === "block-gone") { report(closedRootNotice(ownerName, id)); continue; }
-    if (root === "absent" && neverCreated(project, manifest, recorded?.sessionId, listings, () => deps.cliFor(manifest.server))) { decisions.push({ kind: "remove", manifest, uncreated: true }); continue; }
+    if (root === "absent" && neverCreated(project, manifest, recorded?.sessionId, listings, () => deps.cliFor(manifest.server))) { pending?.delete(manifest); decisions.push({ kind: "remove", manifest, uncreated: true }); continue; }
     if (root === "absent") { report(`earlier launch ${id} of ${ownerName} never confirmed its session; ${cleanHint(ownerName)}`); continue; }
     if (root === "malformed" || mapping === undefined) { report(`earlier launch ${id} of ${ownerName} left an unreadable pane file (${rootName ?? "root"}); ${cleanHint(ownerName)}`); continue; }
     if (mapping.malformed.length > 0) { report(`earlier launch ${id} of ${ownerName} left an unreadable pane file (${mapping.malformed.join(", ")}); ${cleanHint(ownerName)}`); continue; }
@@ -1006,7 +1028,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     // A launch in progress may own the session: its files stay until a later read (BE-M1). An unreadable lock keeps
     // them too, and says so: no later read removes them until the lock is fixed (R2 K5).
     if (fate.kind === "in-progress") { if (fate.hold.kind === "unreadable") report(`earlier launch ${id} of ${ownerName}: ${leftForLock(project, fate.hold)}`); continue; }
-    if (fate.kind === "gone") { decisions.push({ kind: "remove", manifest }); continue; }
+    if (fate.kind === "gone") { pending?.delete(manifest); decisions.push({ kind: "remove", manifest }); continue; }
     if (mapping.foreign.length > 0) { report(`earlier launch ${id} of ${ownerName} has pane files that do not belong to its session (${mapping.foreign.join(", ")}); ${cleanHint(ownerName)}`, false); continue; }
     // D6 (R3): a launch of the recorded session itself is a relaunch of it. Interrupted before it published (the
     // record still reads restored), it is adopted; once a later launch of that session is the record, its files are left over.
@@ -1016,6 +1038,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     // adoption would record only the panes that have a receipt; the current record names them all and still reads restored.
     if (sameSession && rootName !== undefined && launchRestored(project, id, rootName)) { decisions.push({ kind: "remove", manifest, unfinished: true }); continue; }
     if (!sameSession && live) {
+      pending?.delete(manifest);
       if (announced.has(id)) continue;
       // Charter F1 (v2.3.5): a --new-window launch owns a live session before it publishes its record, and holds the
       // launch lock until then. While the lock is held, or the record moved since it was read, `rex kill` could end the
@@ -1067,7 +1090,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
 
   const reports = decisions.filter((d): d is Extract<Decision, { kind: "report" }> => d.kind === "report").map((d) => d.notice);
   if (unknowns.length > 0) return settled(plain([...unknowns, ...reports]));
-  return { kind: "plan", file, gen, decisions };
+  return { kind: "plan", file, gen, decisions, ...evidence() };
 }
 
 /** Prefer the oldest live orphan of the requested checkout. A launch may repair an unreadable record only for that checkout. */
@@ -1250,7 +1273,7 @@ export interface SwitchDeps {
 }
 
 /** What a launch's late adoption would report and publish (R2-S2), decided without a write. */
-export interface AdoptionForecast {
+export interface AdoptionForecast extends LaunchEvidence {
   refusal?: string;
   /** The texts `adoptOrphansForLaunch` would print, in its order. */
   notices: string[];
@@ -1277,7 +1300,7 @@ export function previewAdoptionForLaunch(project: string, deps: AdoptDeps, targe
 
 /** PASS 2 of a plan without its writes: what a reconciling read or a launch would say and publish. */
 export function forecastAdoption(project: string, plan: AdoptionPlan, options: AdoptOptions = {}): Omit<AdoptionForecast, "notices"> & { notices: LaunchNotice[] } {
-  if (plan.kind === "settled") return { notices: plan.notices };
+  if (plan.kind === "settled") return { notices: plan.notices, ...(plan.pendingCreate ? { pendingCreate: plan.pendingCreate } : {}) };
   let record: WorkspaceStatus | null = null;
   const result = walkAdoption(project, plan, options, {
     remove: () => ({ outcome: "removed", failures: [] }),
@@ -1287,7 +1310,7 @@ export function forecastAdoption(project: string, plan: AdoptionPlan, options: A
     },
     minimize: () => [],
   });
-  return { ...result, ...(record ? { record } : {}) };
+  return { ...result, ...(plan.pendingCreate ? { pendingCreate: plan.pendingCreate } : {}), ...(record ? { record } : {}) };
 }
 
 /**

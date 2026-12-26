@@ -92,9 +92,8 @@ function refuseLive(project: string, sessionId: string, names: { recorded: strin
  */
 function closeRex(project: string, record: Parameters<WorkspaceBackend["close"]>[1], sweptNote: string): void {
   if (!record.rex) {
-    // The record's Rex identity was discarded by the parser: there is no session to check (unchanged wording).
-    out(`[${project}] is a Ghostty workspace; nothing to close.${sweptNote}`);
-    return;
+    fail(`[${project}] has no valid Rex identity. Check the original workspace before relaunching.`);
+    process.exit(2);
   }
   const identity = record.rex;
   const cli = createRexCli(requireRexBinary(), identity.server);

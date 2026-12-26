@@ -89,7 +89,7 @@ function lockDecision(project: string, decision: LaunchDecision, dryRun: boolean
   // for a lock that expired while the Mac slept does not apply, so the kernel is never asked here.
   const hold = launchLockHold(project, () => undefined, () => undefined);
   if (hold.kind === "unreadable") return lockRefusal(hold) ?? decision;
-  if (hold.kind === "held" && dryRun) note(`a real run waits for the launch of ${project} in progress, then switches to it or launches`);
+  if (hold.kind === "held" && dryRun) note(`a real run waits for the launch of ${project} in progress, then checks whether it can safely launch`);
   return decision;
 }
 
@@ -167,9 +167,9 @@ export function unreachableMessage(server: string, reason: string): string {
   return `Rex server at ${server} is not reachable (${reason}). Open the Rex app and retry, or run summon doctor.`;
 }
 
-export function unknownOutcomeMessage(project: string, candidates: string[] | "unlisted", reason: string): string {
+export function unknownOutcomeMessage(project: string, server: string, launchId: string, candidates: string[] | "unlisted", reason: string): string {
   const seen = candidates === "unlisted" ? "unknown (the session list could not be read)" : candidates.length === 0 ? "none" : candidates.join(", ");
-  return `Rex did not confirm the workspace (${reason}). Sessions that appeared meanwhile: ${seen}. Check the Rex picker for [${project}]; nothing was recorded. If it is there, the next summon ${project} adopts it.`;
+  return `Rex did not confirm the workspace (${reason}). Request ${launchId} on ${escapeControlChars(server)}. Sessions that appeared meanwhile: ${seen}. Check the Rex picker for [${project}]. Wait for startup, run summon status --once and retry after confirmation.`;
 }
 
 /**
@@ -219,27 +219,30 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
    * exist or still be created. Under the lock, such a launch is waited for and adopted as `beforeLaunch` does, so the
    * decision that follows switches to it instead of creating a second session.
    */
-  async function adoptDiedLauncher(project: string, targetDir: string): Promise<LaunchDecision> {
-    const known = decidedLaunches;
-    // A record that moved since is a launch that ended normally: the decision that follows switches to it.
-    const recorded = readStatusRecord(project)?.launchId ?? null;
-    if (newWindow || !known || recorded !== decidedOn || !listLaunchManifests(project).some(({ launchId }) => launchId !== recorded && !known.has(launchId))) return { kind: "proceed" };
+  async function recheckEarlierLaunches(project: string, targetDir: string): Promise<LaunchDecision | undefined> {
+    if (newWindow) return;
+    const recorded = readStatusRecord(project)?.launchId;
+    const earlier = listLaunchManifests(project).filter(m => m.backend === "rex" && m.launchId !== recorded);
+    if (!earlier.length) return;
+    // A receipt may arrive while the user is in a prompt without changing any manifest ID.
+    const wait = earlier.some(m => !decidedLaunches?.has(m.launchId));
     const waitLine = transientLine();
     const onWait = (): void => showWait(waitLine, `Summoning ${project}… waiting for its interrupted launch`);
     let unfinished: string | undefined;
     try {
-      unfinished = await awaitDiedLauncher(project, serverCli, onWait);
+      if (wait) unfinished = await awaitDiedLauncher(project, serverCli, onWait);
     } finally {
       waitLine.clear();
     }
     if (unfinished !== undefined) return { kind: "refused", reason: unfinished };
-    const adopted = adoptOrphansForLaunch(project, { ...adoptDeps(context.rexBinary, sessionListings()), ownsLock: true }, targetDir);
+    const listings = sessionListings();
+    const adopted = adoptOrphansForLaunch(project, { ...adoptDeps(context.rexBinary, listings), ownsLock: true }, targetDir);
     if (adopted.refusal) return { kind: "refused", reason: adopted.refusal };
     // `beforeLaunch` named the launches that it left in place: only what changed about them is said here.
     for (const notice of adopted.notices) {
       if (notice.done || ![...presentLaunches].some((id) => notice.text.includes(id))) note(notice.text, { routine: notice.routine === true });
     }
-    return { kind: "proceed" };
+    return decideExisting(project, { targetDir, listings }, adopted.pendingCreate);
   }
 
   /** The port's view of a decision: a relaunch is a launch (`proceed`) whose target this backend keeps. */
@@ -272,10 +275,14 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     else showWait(line, `Summoning ${project}… waiting for its restored shells to start`);
   }
 
-  function decideExisting(project: string, options: Omit<SwitchDeps, "cliFor" | "callerSession" | "onShellWait">): LaunchDecision {
+  function decideExisting(project: string, options: Omit<SwitchDeps, "cliFor" | "callerSession" | "onShellWait">, pending?: LaunchManifest): LaunchDecision {
     const line = transientLine();
     try {
-      return settle(maybeSwitchToExisting(project, newWindow, { ...options, cliFor: serverCli, callerSession: deps.callerSession, onShellWait: () => sayShellWait(project, line, options.dryRun === true) }));
+      const decision = maybeSwitchToExisting(project, newWindow, { ...options, cliFor: serverCli, callerSession: deps.callerSession, onShellWait: () => sayShellWait(project, line, options.dryRun === true) });
+      if (decision.kind === "proceed" && pending && !newWindow) {
+        return { kind: "refused", reason: `Earlier Rex launch ${pending.launchId} of [${project}] is unconfirmed on ${escapeControlChars(pending.server ?? "an unknown Rex server")}. Wait for startup, run summon status --once and retry after confirmation. Only use summon ${project} --new-window if you accept a possible duplicate.` };
+      }
+      return settle(decision);
     } finally {
       line.clear();
       shellWaitSaid &&= isStaticLaunchSpinner() || options.dryRun === true;
@@ -364,12 +371,12 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     }
     for (const line of outcome.notices) note(line);
     if (outcome.kind === "failed") throw new Error(outcome.failure.hint ? `${outcome.reason}. ${outcome.failure.hint}` : outcome.reason);
-    if (outcome.kind === "unknown") throw new Error(unknownOutcomeMessage(ctx.projectName, outcome.candidates, outcome.reason));
+    if (outcome.kind === "unknown") throw new Error(unknownOutcomeMessage(ctx.projectName, context.server, ctx.launchId, outcome.candidates, outcome.reason));
     if (kept) note(kept.notice);
     const minimized = outcome.ids.minimized ?? [];
     out(minimized.length > 0
-      ? `${sym.ok} Workspace [${ctx.projectName}] ready in Rex (minimized: ${minimized.join(", ")}; summon focus ${ctx.projectName} ${minimized[0]} shows one).`
-      : `${sym.ok} Workspace [${ctx.projectName}] ready in Rex.`);
+      ? `${sym.ok} Workspace [${ctx.projectName}] created in Rex (minimized: ${minimized.join(", ")}; summon focus ${ctx.projectName} ${minimized[0]} shows one).`
+      : `${sym.ok} Workspace [${ctx.projectName}] created in Rex.`);
     // `ids.blocks` names only the panes Summon shows (createWorkspace applies the display-pane policy).
     const identity: RexIdentity = {
       server: context.server,
@@ -416,7 +423,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
         let waitedFor: string[] = [];
         const waits = (launchIds: string[]): void => {
           waitedFor = launchIds;
-          note(`a real run first waits for the interrupted launch of ${project}, then adopts it or launches`);
+          note(`a real run first waits for the interrupted launch of ${project}, then checks whether it can safely launch`);
         };
         if (!newWindow) awaitOrphanedCreate(project, serverCli, waits, null);
         if (waitedFor.length === 0) awaitInterruptedLaunch(project, { cliFor: serverCli }, waits, null);
@@ -425,7 +432,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
         if (adoption.refusal) return { kind: "refused", reason: adoption.refusal };
         // What the read finds about a launch that the real run waits for is not what that run will find.
         for (const text of adoption.notices) if (!waitedFor.some((id) => text.includes(id))) realRunReports(text);
-        return lockDecision(project, decideExisting(project, { targetDir, listings, dryRun: true, record: adoption.record }), true);
+        return lockDecision(project, decideExisting(project, { targetDir, listings, dryRun: true, record: adoption.record }, adoption.pendingCreate), true);
       }
       startLauncherTabWatch(context);
       const waitLine = transientLine();
@@ -445,7 +452,8 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
       // Launches that exist while no launcher holds the lock are decided here; any other is decided under the lock (D3 of the v2.3.11 review).
       const present = listLaunchManifests(project).map(({ launchId }) => launchId);
       presentLaunches = new Set(present);
-      decidedLaunches = launchLockHold(project).kind === "free" ? presentLaunches : new Set();
+      const free = launchLockHold(project).kind === "free";
+      decidedLaunches = free ? presentLaunches : new Set();
       const listings = sessionListings();
       // An adoption that minimizes background panes can take a while when Rex is slow: the transient line says so, and is gone before any notice.
       const progress = transientLine();
@@ -458,7 +466,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
       if (adopted.refusal) return { kind: "refused", reason: adopted.refusal };
       for (const notice of adopted.notices) note(notice.text, { routine: notice.routine === true });
       decidedOn = readStatusRecord(project)?.launchId ?? null;
-      return lockDecision(project, decideExisting(project, { targetDir, listings }), false);
+      return lockDecision(project, decideExisting(project, { targetDir, listings }, free ? adopted.pendingCreate : undefined), false);
     },
 
     /**
@@ -468,10 +476,10 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
      */
     async exclusiveLaunch(project: string, targetDir: string, create: (verifyOwnership?: () => void) => Promise<void>, launchId?: string): Promise<LaunchDecision> {
       return underLaunchLock(project, async (): Promise<LaunchDecision> => {
-        const died = await adoptDiedLauncher(project, targetDir);
-        if (died.kind === "refused") return died;
+        const checked = await recheckEarlierLaunches(project, targetDir);
+        if (checked && checked.kind !== "proceed") return checked;
         // D6: a relaunch is always decided again here: the panes' programs may have changed during the prompts.
-        if (decidedOn === undefined || relaunch || (readStatusRecord(project)?.launchId ?? null) !== decidedOn) {
+        if (!checked && (decidedOn === undefined || relaunch || (readStatusRecord(project)?.launchId ?? null) !== decidedOn)) {
           const decision = decideExisting(project, { targetDir });
           if (decision.kind !== "proceed") return decision;
         }

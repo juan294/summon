@@ -397,6 +397,32 @@ describe("summon clean <project> (plan P17)", () => {
     expect(readStatusRecord("chapa")!.endedAt).toBeDefined();
   });
 
+  it("refuses a discarded Rex identity before sweeping any launch", async () => {
+    writeStatus({ ...record(), rex: undefined });
+    writeLaunchManifest(manifest(GEN2, { backend: "ghostty", server: undefined }));
+    writeSidecars(GEN2, 2147483647);
+    await expect(handleCleanCommand(context(["chapa"]))).rejects.toThrow("exit:2");
+    expect(stderr()).toContain("Rex");
+    expect(stdout()).not.toContain("Ghostty");
+    expect(existsSync(paths(GEN2).manifest)).toBe(true);
+    expect(rex.calls).toHaveLength(0);
+  });
+
+  it.each(["present", "failed", "absent"])("confirms a missing orphan view against a fresh listing (%s)", async (refresh) => {
+    writeLaunchManifest(manifest(GEN2));
+    writePane(GEN2, SESSION2);
+    let lists = 0;
+    server({}, { ls: () => {
+      lists++;
+      if (lists > 1 && refresh === "failed") return fail("ls", "unreachable", "offline");
+      return ok("ls", { sessions: lists > 1 && refresh === "absent" ? [] : [{ session_id: SESSION2, label: "chapa" }] });
+    } });
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(lists).toBeGreaterThan(1);
+    expect(existsSync(paths(GEN2).manifest)).toBe(refresh !== "absent");
+    expect(existsSync(paths(GEN2).pane("editor").file)).toBe(refresh !== "absent");
+  });
+
   it("a session that is already gone is reconciled without a kill; a Ghostty record only sweeps dead launches", async () => {
     writeStatus(record());
     writeSidecars(GEN);

@@ -368,7 +368,7 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
   it("launches a workspace, records its identity, and closes the single-pane launcher tab by ending its session", async () => {
     const run = summon("alpha");
     expect(run.status, run.stderr).toBe(0);
-    expect(run.stdout).toContain("Workspace [alpha] ready in Rex.");
+    expect(run.stdout).toContain("Workspace [alpha] created in Rex.");
     expect(run.stderr).toBe("");
     const created = readState().sessions.find((s) => s.label === "alpha")!;
     expect(created.windows[0]!.label).toBe("[alpha]");
@@ -518,7 +518,7 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     try {
       const preview = summon("held", "--dry-run");
       expect(preview.status, preview.stderr).toBe(0);
-      expect(preview.stderr).toContain("summon: note: a real run waits for the launch of held in progress, then switches to it or launches");
+      expect(preview.stderr).toContain("summon: note: a real run waits for the launch of held in progress, then checks whether it can safely launch");
       expect(preview.stdout).toContain("\"initial_windows\"");
       expect(opsOf(rexCalls())).not.toContain("api call session.create");
       expect(readdirSync(statusDir).sort()).toEqual(before);
@@ -793,7 +793,7 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     expect(opsOf(rexCalls()).filter((op) => op === "api call session.create")).toHaveLength(1);
     const sessions = readState().sessions.filter((s) => s.label === "delta");
     expect(sessions).toHaveLength(1);
-    expect(runs.filter((run) => run.stdout.includes("Workspace [delta] ready in Rex."))).toHaveLength(1);
+    expect(runs.filter((run) => run.stdout.includes("Workspace [delta] created in Rex."))).toHaveLength(1);
     expect(runs.filter((run) => run.stderr.includes("Workspace [delta] is already running in Rex; switched to it (use --new-window for a fresh one)"))).toHaveLength(1);
     expect(record("delta")).toMatchObject({ backend: "rex", rex: { sessionId: sessions[0]!.session_id } });
   });
@@ -1248,7 +1248,7 @@ describe("Rex background panes through the built CLI and the fake rex (plan Phas
     writeBackgroundLayout(home);
     const run = summon("epsilon", "--layout", "bgtree");
     expect(run.status, run.stderr).toBe(0);
-    expect(run.stdout).toContain("Workspace [epsilon] ready in Rex (minimized: server; summon focus epsilon server shows one).");
+    expect(run.stdout).toContain("Workspace [epsilon] created in Rex (minimized: server; summon focus epsilon server shows one).");
     expect(run.stderr).toBe("");
     const created = readState().sessions.find((s) => s.label === "epsilon")!;
     const window = created.windows[0]!;
@@ -1266,7 +1266,7 @@ describe("Rex background panes through the built CLI and the fake rex (plan Phas
     writeState({ ...readState(), noLayerState: true });
     const run = summon("zeta", "--layout", "bgtree");
     expect(run.status, run.stderr).toBe(0);
-    expect(run.stdout).toContain("Workspace [zeta] ready in Rex.");
+    expect(run.stdout).toContain("Workspace [zeta] created in Rex.");
     expect(run.stdout).not.toContain("minimized:");
     expect(run.stderr).toContain("summon: note: this Rex build cannot minimize floating panes (session.set_layer_state is missing); server stays in the layout. Update Rex to use background panes.\n");
     const window = readState().sessions.find((s) => s.label === "zeta")!.windows[0]!;

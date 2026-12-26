@@ -672,7 +672,7 @@ describe("rex cli e2e", () => {
     // by the next read. One session, the launch of the one manifest.
     const prompt = summon([six], { env: withheldAnswer() });
     if (prompt.status === 0) {
-      contains(prompt.stdout, `Workspace [${six}] ready in Rex.`);
+      contains(prompt.stdout, `Workspace [${six}] created in Rex.`);
     } else {
       // A loaded server can answer the confirming session.view after Summon's 8 s read timeout (observed at a
       // 15-minute load of 34, 2026-10-31). The launch then takes the documented unknown path: nothing recorded,
@@ -694,19 +694,37 @@ describe("rex cli e2e", () => {
     for (const pane of inspected.panes) expect(pane.blockId, `${pane.name} mapped`).toMatch(/^block:/);
     expect(new Set(inspected.panes.map((p) => p.blockId))).toEqual(new Set(liveBlocks(six1.rex!.sessionId)));
 
-    // C21b the answer is withheld and every pane's zsh is slow (ZDOTDIR with a sleeping .zshenv longer than
+    // C21b the answer is withheld and every pane's zsh is slow (ZDOTDIR with a gated .zshenv longer than
     // the 8 s token wait): the launch ends with the unknown outcome, names the session that appeared and
     // records nothing. Once the panes have written their files the next `summon <p>` adopts that session
     // (manifest plus pane files, plan P13) and switches to it: one session, no duplicate.
     const slowZdot = join(home, "slow-zdot");
     mkdirSync(slowZdot);
-    writeFileSync(join(slowZdot, ".zshenv"), "sleep 12\n");
-    const lost = summon([seven, "--env", `ZDOTDIR=${slowZdot}`], { env: withheldAnswer() });
-    expect(lost.status, lost.out).toBe(1);
+    const gate = join(slowZdot, "hold");
+    writeFileSync(gate, "");
+    writeFileSync(join(slowZdot, ".zshenv"), 'while [[ -e "$ZDOTDIR/hold" ]]; do sleep 0.2; done\n');
+    const interrupted = [seven, "--env", `ZDOTDIR=${slowZdot}`];
+    let lost;
+    try {
+      lost = summon(interrupted, { env: withheldAnswer() });
+      expect(lost.status, lost.out).toBe(1);
+      const pending = sessionsLabelled(seven);
+      for (const id of pending) owned.add(id);
+      expect(pending).toHaveLength(1);
+      const retry = summon(interrupted, { env: withheldAnswer() });
+      const remaining = sessionsLabelled(seven);
+      for (const id of remaining) owned.add(id);
+      expect(retry.status, retry.out).toBe(2);
+      contains(retry.stderr, "summon status --once");
+      expect(remaining).toEqual(pending);
+    } finally {
+      rmSync(gate, { force: true });
+    }
     const appeared = sessionsLabelled(seven);
     expect(appeared).toHaveLength(1);
     owned.add(appeared[0]!);
-    contains(lost.stderr, `Rex did not confirm the workspace (rex exited with status 1; no pane file confirmed the session within 8 s). Sessions that appeared meanwhile: ${appeared[0]}. Check the Rex picker for [${seven}]; nothing was recorded. If it is there, the next summon ${seven} adopts it.`);
+    contains(lost.stderr, `Rex did not confirm the workspace (rex exited with status 1; no pane file confirmed the session within 8 s). Request `);
+    contains(lost.stderr, `Sessions that appeared meanwhile: ${appeared[0]}. Check the Rex picker for [${seven}]. Wait for startup, run summon status --once and retry after confirmation.`);
     expect(readRecord(seven)).toBeNull();
     const manifestId = readdirSync(launchesDirOf(seven)).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5));
     expect(manifestId).toHaveLength(1);
@@ -780,7 +798,7 @@ describe("rex cli e2e", () => {
     // The log follower is in the command table: it opens minimized, and the launch says so.
     const launch = summon([ten, "--layout", "bgtree"]);
     expect(launch.status, launch.out).toBe(0);
-    contains(launch.stdout, `Workspace [${ten}] ready in Rex (minimized: logs; summon focus ${ten} logs shows one).`);
+    contains(launch.stdout, `Workspace [${ten}] created in Rex (minimized: logs; summon focus ${ten} logs shows one).`);
     const record = launched(ten);
     const sessionId = record.rex!.sessionId;
     const logs = record.rex!.blocks.find((b) => b.name === "logs")!.blockId;
@@ -882,7 +900,7 @@ describe("rex cli e2e", () => {
     contains(rowOf(summon(["status", "--once"]).stdout, two), /stopped/);
     const relaunched = summon(["open", two, "--float"]);
     expect(relaunched.status, relaunched.out).toBe(0);
-    contains(relaunched.stdout, `Workspace [${two}] ready in Rex.`);
+    contains(relaunched.stdout, `Workspace [${two}] created in Rex.`);
     contains(relaunched.stderr, "Rex cannot honor float; ignored");
     const fresh = launched(two);
     expect(fresh.launchId).not.toBe(ended.launchId);
@@ -891,7 +909,7 @@ describe("rex cli e2e", () => {
     expect(readRecord(eight)).toBeNull();
     const first = summon(["open", eight]);
     expect(first.status, first.out).toBe(0);
-    contains(first.stdout, `Workspace [${eight}] ready in Rex.`);
+    contains(first.stdout, `Workspace [${eight}] created in Rex.`);
     expect(launched(eight).backend).toBe("rex");
     // A record whose server does not answer is unknown: refused with the reason, nothing launched.
     const record = requireRecord(four);

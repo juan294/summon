@@ -142,7 +142,7 @@ describe("createRexBackend", () => {
     expect(context).toMatchObject({ cli, hostId: "host-1", callerSession: "session:caller", newWindow: false, app: d.app });
     expect(result).toEqual({ backend: "rex", rex: { server: "unix:///tmp/rex.sock", hostId: "host-1", sessionId: IDS.sessionId, windowId: IDS.windowId, rootBlockId: IDS.rootBlockId, blocks: IDS.blocks } });
     expect(errSpy.mock.calls.map((c) => String(c[0])).join("")).toContain("summon: note: Several Rex apps are connected");
-    expect(outSpy.mock.calls.map((c) => String(c[0])).join("")).toContain("Workspace [x] ready in Rex.");
+    expect(outSpy.mock.calls.map((c) => String(c[0])).join("")).toContain("Workspace [x] created in Rex.");
     errSpy.mockRestore();
     outSpy.mockRestore();
   });
@@ -246,7 +246,7 @@ describe("createRexBackend", () => {
       } finally {
         io.restore();
       }
-      expect(io.out).toEqual(["⠋ Summoning x…", "\r\x1b[K⠋ Summoning x… opening the Rex app", "\r\x1b[K", "✓ Workspace [x] ready in Rex.\n"]);
+      expect(io.out).toEqual(["⠋ Summoning x…", "\r\x1b[K⠋ Summoning x… opening the Rex app", "\r\x1b[K", "✓ Workspace [x] created in Rex.\n"]);
       expect(io.errs.join("")).not.toContain("Summoning");
       expect(io.errs.join("")).toContain("summon: note: Several Rex apps are connected");
     });
@@ -273,7 +273,7 @@ describe("createRexBackend", () => {
       } finally {
         io.restore();
       }
-      expect(io.out).toEqual(["✓ Workspace [x] ready in Rex.\n"]);
+      expect(io.out).toEqual(["✓ Workspace [x] created in Rex.\n"]);
       expect(io.errs).toEqual([]);
     });
   });
@@ -310,9 +310,9 @@ describe("createRexBackend", () => {
     await expect(createRexBackend(CONTEXT, d).launch({ kind: "traditional", plan: planLayout({ editor: "vim" }) }, ctx())).rejects.toThrow("bad_request: nope. fix it");
 
     const { d: d2 } = deps({ kind: "unknown", reason: "rex did not answer in time; no pane file", candidates: ["session:1"], notices: [] });
-    await expect(createRexBackend(CONTEXT, d2).launch({ kind: "traditional", plan: planLayout({ editor: "vim" }) }, ctx())).rejects.toThrow(unknownOutcomeMessage("x", ["session:1"], "rex did not answer in time; no pane file"));
-    expect(unknownOutcomeMessage("x", "unlisted", "r")).toContain("unknown (the session list could not be read)");
-    expect(unknownOutcomeMessage("x", [], "r")).toContain("Sessions that appeared meanwhile: none.");
+    await expect(createRexBackend(CONTEXT, d2).launch({ kind: "traditional", plan: planLayout({ editor: "vim" }) }, ctx())).rejects.toThrow(unknownOutcomeMessage("x", CONTEXT.server, ID, ["session:1"], "rex did not answer in time; no pane file"));
+    expect(unknownOutcomeMessage("x", CONTEXT.server, ID, "unlisted", "r")).toContain("unknown (the session list could not be read)");
+    expect(unknownOutcomeMessage("x", CONTEXT.server, ID, [], "r")).toContain("Sessions that appeared meanwhile: none.");
   });
 
   describe("background panes (plan D1, D4, D5, S9, S10)", () => {
@@ -375,7 +375,7 @@ describe("createRexBackend", () => {
       } finally {
         io.restore();
       }
-      expect(io.out()).toBe("✓ Workspace [x] ready in Rex (minimized: b, c; summon focus x b shows one).\n");
+      expect(io.out()).toBe("✓ Workspace [x] created in Rex (minimized: b, c; summon focus x b shows one).\n");
       const plain = deps({ kind: "created", ids: IDS, clientId: "client:app", notices: [] });
       io = spies();
       try {
@@ -383,7 +383,7 @@ describe("createRexBackend", () => {
       } finally {
         io.restore();
       }
-      expect(io.out()).toBe("✓ Workspace [x] ready in Rex.\n");
+      expect(io.out()).toBe("✓ Workspace [x] created in Rex.\n");
     });
 
     it("S9: a background=true that cannot apply (the first pane, a pane without a command) is said once per pane and the launch goes on", async () => {
@@ -462,6 +462,7 @@ describe("createRexBackend", () => {
             const ids = Array.isArray(block) ? block : [block];
             return ok(op, { session_id: id, label: "chapa", revision: 3, windows: [{ window_id: WINDOW, label: "[chapa]", layers: [{ layer_id: "layer:1", kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks: ids.map((block_id) => ({ block_id, host_id: "host-1" })) }] }] });
           }
+          if (op === "block-inspect") return { ok: false, op, kind: "not-found", outcome: "none", reason: "session scope: no open block has ID", raw: { code: 1, signal: null, timedOut: false, enoent: false, stdout: "", stderr: "" } };
           if (op === "client-ls") return ok(op, { clients: [CLIENT] });
           if (op === "focus" || op === "do-select") return ok(op, {});
           throw new Error(`unexpected rex op ${op}`);
@@ -840,7 +841,7 @@ describe("createRexBackend", () => {
       mkdirSync(lockDir());
       writeFileSync(join(lockDir(), `${process.pid}-${randomUUID()}.owner`), "");
       expect(backend.beforeLaunch!("chapa", TARGET, { dryRun: true })).toEqual({ kind: "proceed" });
-      expect(stderrText).toBe("summon: note: a real run waits for the launch of chapa in progress, then switches to it or launches\n");
+      expect(stderrText).toBe("summon: note: a real run waits for the launch of chapa in progress, then checks whether it can safely launch\n");
     });
 
     // Review of 4b91269: a status read counts the age of this lock in awake time and takes it as held. A real run
@@ -929,6 +930,89 @@ describe("createRexBackend", () => {
       expect(stderrText).toContain(`adopted earlier launch ${ID2} of chapa (Rex session ${SESSION})`);
     });
 
+    it.each(["absent", "unreadable"])("refuses a second create after a lost reply with %s status until the receipt arrives", (state) => {
+      const { backend } = backendWith(server({ [SESSION]: blockId(1) }));
+      if (state === "unreadable") writeFileSync(join(STATUS_DIR, "chapa.json"), "{");
+      const paths = earlier();
+      for (const dryRun of [true, false]) {
+        expect(backend.beforeLaunch!("chapa", TARGET, { dryRun })).toMatchObject({ kind: "refused", reason: expect.stringContaining(ID2) });
+      }
+      expect(existsSync(paths.manifest)).toBe(true);
+      publishReceipt(paths);
+      expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "switched" });
+      expect(records.readStatusRecord("chapa")?.launchId).toBe(ID2);
+    });
+
+    function earlier(extra: Partial<Parameters<typeof writeLaunchManifest>[0]> = {}) {
+      writeLaunchManifest({ version: 1, launchId: ID2, project: "chapa", directory: TARGET, layout: "minimal", panes: ["editor"], paneOrder: ["editor"], blockLabels: { editor: "editor" }, backend: "rex", server: SERVER, startedAt: "2026-01-01T00:00:00Z", ...extra });
+      return launchArtifactPaths("chapa", ID2);
+    }
+
+    function publishReceipt(paths: ReturnType<typeof earlier>) {
+      writeFileSync(paths.pid, `${process.pid}\n`);
+      writeFileSync(paths.active, `${ID2}\n`);
+      writeFileSync(paths.pane("editor").file, `${SESSION}\n${blockId(1)}\n`);
+    }
+
+    it.each(["closed root", "missing endpoint"])("a %s cannot prove the whole session ended", (scenario) => {
+      const paths = earlier();
+      if (scenario === "missing endpoint") {
+        const { server: _server, ...manifest } = JSON.parse(readFileSync(paths.manifest, "utf8"));
+        writeFileSync(paths.manifest, JSON.stringify(manifest));
+      } else {
+        writeFileSync(paths.pane("editor").file, `\n${blockId(1)}\n`);
+      }
+      const cli = server({ [SESSION]: blockId(2) });
+      const { backend } = backendWith(cli);
+      for (const dryRun of [true, false]) {
+        expect(backend.beforeLaunch!("chapa", TARGET, { dryRun })).toMatchObject({ kind: "refused", reason: expect.stringContaining(ID2) });
+        expect(existsSync(paths.manifest)).toBe(true);
+      }
+    });
+
+    it("rechecks a previously decided restart ID when a receipt lands during prompts", async () => {
+      const paths = earlier({ restarts: SESSION });
+      const { backend, create } = backendWith(server({ [SESSION]: blockId(1) }));
+      expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "proceed" });
+      publishReceipt(paths);
+      expect(await backend.exclusiveLaunch!("chapa", TARGET, async () => { await create(); })).toEqual({ kind: "switched" });
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it.each(["present", "unreadable", "absent"])("confirms a contradictory missing view before removal (%s)", (refresh) => {
+      const paths = earlier();
+      publishReceipt(paths);
+      const cli = server({ [SESSION]: blockId(1) });
+      const empty = server({});
+      const { backend } = backendWith(cli);
+      const good = cli.call.bind(cli);
+      let listed = 0;
+      cli.call = (op, argv, opts) => {
+        if (op === "session-view") return empty.call(op, argv, opts);
+        if (op === "ls" && ++listed === 2) {
+          if (refresh === "absent") return empty.call(op, argv, opts);
+          if (refresh === "unreadable") return ok("ls", {});
+        }
+        return good(op, argv, opts);
+      };
+      const expected = refresh === "absent" ? "proceed" : "refused";
+      expect(backend.beforeLaunch!("chapa", TARGET, { dryRun: true }).kind).toBe(expected);
+      expect(existsSync(paths.manifest)).toBe(true);
+      listed = 0;
+      if (refresh !== "absent") {
+        launchModule.adoptOrphans("chapa", launchModule.adoptDeps(cli.binary));
+        expect(existsSync(paths.manifest)).toBe(true);
+        listed = 0;
+      }
+      expect(backend.beforeLaunch!("chapa", TARGET).kind).toBe(expected);
+      expect(existsSync(paths.manifest)).toBe(refresh !== "absent");
+      expect(existsSync(paths.pane("editor").file)).toBe(refresh !== "absent");
+      if (refresh !== "absent") {
+        cli.call = good;
+        expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "switched" });
+      }
+    });
+
     it("an old launch that was named before the wait for the lock is not named again after it (review N3 of v2.3.11)", async () => {
       const { backend } = backendWith(server({ "session:0000dddd-0000-0000-0000-000000000001": blockId(4) }));
       mkdirSync(lockDir(), { recursive: true });
@@ -936,7 +1020,7 @@ describe("createRexBackend", () => {
       writeLaunchManifest({ version: 1, launchId: ID2, project: "chapa", directory: TARGET, layout: "minimal", panes: ["editor"], paneOrder: ["editor"], blockLabels: { editor: "editor" }, backend: "rex", server: SERVER, startedAt: new Date(Date.now() - 15 * 60_000).toISOString() });
       expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "proceed" });
       rmSync(lockDir(), { recursive: true });
-      expect(await backend.exclusiveLaunch!("chapa", TARGET, async () => {})).toEqual({ kind: "proceed" });
+      expect(await backend.exclusiveLaunch!("chapa", TARGET, async () => { throw new Error("duplicate"); })).toMatchObject({ kind: "refused", reason: expect.stringContaining(ID2) });
       expect(stderrText.split(ID2)).toHaveLength(2);
     });
 
