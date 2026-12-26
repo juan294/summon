@@ -272,7 +272,9 @@ Legacy records require an explicit relaunch to capture native identity. Unavaila
   clean: `Usage: summon clean <project> [--orphans]
 
 Close the project's Rex session when Summon's own check shows it empty (no blocks), then
-save a snapshot, mark the record ended and remove this launch's files. Refuses (exit 2) when
+try to save a snapshot, mark the record ended and remove this launch's files.
+If Git data is unavailable, that capture is skipped. Storage failures are retried
+on the next status read. Refuses (exit 2) when
 the session cannot be verified or still has panes, naming them. Rex has no conditional destroy:
 anything added to the session between the check and the close is closed with it.
 
@@ -317,7 +319,7 @@ Manage workspace context snapshots.
 Actions:
   save [--dir <path>] [--project <name>] [--layout <name>] [--launch <id>]
         Save a snapshot of the current project state. --launch <id> (used by the
-        workspace cleanup trap) saves only while that launch still owns the record.
+        workspace cleanup trap) saves only for the same open launch.
   show <project>    Display a saved snapshot
   clear <project>   Remove a saved snapshot`,
 

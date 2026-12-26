@@ -3,7 +3,6 @@ import { exitWithUsageHint } from "../utils.js";
 import { validateProjectNameOrExit } from "../validation.js";
 import type { CommandContext } from "./types.js";
 import type { WorkspaceState } from "../status-record.js";
-import type { ContextSnapshot } from "../snapshot.js";
 import type { LivePortRow, PortsReport } from "../ports.js";
 import { escapeControlChars } from "../ui/sanitize.js";
 
@@ -33,7 +32,7 @@ export async function handleSnapshotCommand({ args, values }: CommandContext): P
       const project = values.project ?? snapshotArgs[0] ?? (resolve(dir).split("/").pop() || "unknown");
       const layout = values.layout ?? "unknown";
       validateProjectNameOrExit(project, "snapshot project name");
-      let snapshot: ContextSnapshot | null;
+      let snapshot: ReturnType<typeof collectSnapshot>;
       if (values.launch === undefined) {
         snapshot = saveSnapshot(project, dir, layout);
       } else {
@@ -45,15 +44,26 @@ export async function handleSnapshotCommand({ args, values }: CommandContext): P
           exitWithUsageHint("Usage: summon snapshot save --launch <launch-id> (a UUID written by summon)");
         }
         const { withOwnedRecord } = await import("../status-record.js");
-        snapshot = collectSnapshot(project, dir, layout);
-        const collected = snapshot;
-        const { outcome } = withOwnedRecord(project, { launchId: values.launch }, () => {
-          if (collected) writeSnapshotFile(collected);
+        let failure: unknown;
+        try {
+          snapshot = collectSnapshot(project, dir, layout);
+        } catch (error) {
+          failure = error;
+        }
+        let open = false;
+        withOwnedRecord(project, { launchId: values.launch }, current => {
+          // A detached trap may finish after reconciliation or a manual recovery save.
+          if (!current || current.endedAt) return null;
+          open = true;
+          if (failure) throw failure;
+          if (snapshot) writeSnapshotFile(snapshot);
           return null;
         });
-        if (outcome === "superseded") return;
+        if (!open) return;
       }
-      console.log(snapshot ? `Snapshot saved for ${project}` : `No git repo found in ${dir}`);
+      if (snapshot) console.log(`Snapshot saved for ${project}`);
+      else if (snapshot === null) console.log(`No git repo found in ${escapeControlChars(dir)}`);
+      else console.log(`Snapshot skipped for ${project}. The repository has no commits yet.`);
       return;
     }
     case "show": {
@@ -62,7 +72,7 @@ export async function handleSnapshotCommand({ args, values }: CommandContext): P
         exitWithUsageHint("Usage: summon snapshot show <project>");
       }
       validateProjectNameOrExit(project, "snapshot project name");
-      const snapshot = readSnapshot(project);
+      const snapshot = readSnapshot(project, { strict: true });
       console.log(snapshot ? formatRestorationBanner(snapshot) : `No snapshot found for ${project}`);
       return;
     }
@@ -79,7 +89,7 @@ export async function handleSnapshotCommand({ args, values }: CommandContext): P
       exitWithUsageHint(
         "Usage: summon snapshot <save|show|clear> [project]\n\n" +
         "Subcommands:\n" +
-        "  summon snapshot save [name]    Save current workspace state (--launch <id>: only while that launch owns the record)\n" +
+        "  summon snapshot save [name]    Save current workspace state (--launch <id>: only for the same open launch)\n" +
         "  summon snapshot show [name]    Show a saved snapshot\n" +
         "  summon snapshot clear [name]   Remove a saved snapshot\n\n" +
         "Examples:\n" +

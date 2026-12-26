@@ -339,7 +339,7 @@ A Ghostty workspace is `active` or `stopped` (or `unknown` when its status recor
 | `stopped` | The session no longer exists, or it exists with no live recorded pane (reason `empty Rex session remains; run summon clean <project>` or `no live panes`) |
 | `unknown` | Summon could not read the workspace's liveness: the Rex server did not answer, its answer had a shape Summon cannot read, the record's Rex identity could not be read, the `rex` CLI is missing, or the status record file itself cannot be read (any backend; for example, a newer Summon wrote it). Summon assumes nothing and never launches over it. For an unreadable record the reason gives the fix, `record unreadable; run summon '<directory>' to replace it`: a launch from that directory replaces the record. When the recorded directory is not an absolute path that can be shown safely, the reason names the project's registered directory instead; when that cannot be used either, the reason is `record unreadable; launch <project> again to replace it` |
 
-A registered project that was never launched has no record and is `stopped`. For a Rex workspace, a glyph before the project name shows the program status that the root pane's program announced through OSC 7501 (`blocked`, `error`, `working`, `done`). In status and the project picker, `?` beside the dot means the program report was unavailable. The workspace can still be active. A blank column can mean idle or no report. A later read tries again. A Rex workspace that ended outside Summon (for example, `rex kill`) is reconciled on the next status read: Summon saves a snapshot, marks the record as ended and removes the launch's files. `summon status --once` (and `summon status` with piped output) prints one notice for what its own read ended.
+A registered project that was never launched has no record and is `stopped`. For a Rex workspace, a glyph before the project name shows the program status that the root pane's program announced through OSC 7501 (`blocked`, `error`, `working`, `done`). In status and the project picker, `?` beside the dot means the program report was unavailable. The workspace can still be active. A blank column can mean idle or no report. A later read tries again. A Rex workspace that ended outside Summon (for example, `rex kill`) is reconciled on the next status read. Summon attempts a snapshot, marks the record as ended and removes the launch files. If Git is unavailable, the previous snapshot stays in place. A storage failure can be retried on a later read. `summon status --once` (and `summon status` with piped output) prints one notice for what its own read ended.
 
 ```bash
 summon status                     # interactive TUI with auto-refresh
@@ -375,6 +375,8 @@ Morning briefing across all registered projects. Shows overnight commits, dirty 
 ```bash
 summon briefing
 ```
+
+After reading workspace status, Summon gives Git five seconds across the project list. An unavailable branch, history or working tree is marked separately. A slow repository can leave later projects unread. Run `summon briefing` again after restoring access.
 
 The briefing detects agent commits (Claude, Copilot, etc.) via regex heuristics and highlights them separately. Workspaces in the `unknown` state (a Rex workspace whose liveness could not be read, or any workspace whose status record file cannot be read) are listed as unverified.
 
@@ -433,7 +435,9 @@ summon snapshot show <project>    # display a saved snapshot
 summon snapshot clear <project>   # remove a saved snapshot
 ```
 
-Snapshots are stored as JSON files in `~/.config/summon/snapshots/`.
+Snapshots are stored as JSON files in `~/.config/summon/snapshots/`. Summon saves the current branch, changed paths and recent commits together. A directory outside Git or a repository without a first commit is skipped. A failed read or a snapshot larger than 1 MiB leaves the previous file intact. Check the timestamp in `summon snapshot show <project>`.
+
+If a workspace ended while Git was unavailable, Summon cannot reconstruct the missed state. The dashboard and the shell cleanup trap can finish without a visible notice. Restore access, then run `summon snapshot save <project> --dir <directory>` to record the current state and check it with `summon snapshot show <project>`. A delayed cleanup trap cannot replace that save after the workspace has ended. If writing the snapshot failed, fix storage access and run `summon status --once` to retry reconciliation.
 
 ### `summon clean <project> [--orphans]`
 
@@ -441,7 +445,7 @@ If a create reply was lost, wait for the panes to start and run `summon status -
 
 Close a project's empty Rex session and remove the files of its launch. `summon status` recommends it with the reason `empty Rex session remains; run summon clean <project>`.
 
-`summon clean <project>` closes the recorded Rex session only when Summon's own check (`session.view`) shows it empty: no blocks at all. The check runs twice, the second time immediately before the close. After the close, Summon saves a snapshot, marks the record as ended and removes the launch's files, in that order. A step that fails is reported and retried on the next status read.
+`summon clean <project>` closes the recorded Rex session only when Summon's own check (`session.view`) shows it empty: no blocks at all. The check runs twice, the second time immediately before the close. After the close, Summon attempts a snapshot, marks the record as ended and removes the launch files, in that order. A storage failure is reported and retried on the next status read. If Git data is unavailable, Summon skips that capture and finishes cleanup.
 
 It refuses with exit code 2 when the session cannot be verified (for example, the Rex server does not answer) or still has panes. The refusal names the recorded panes that are alive and counts the unrecorded blocks. A project with no workspace record (or with a record file that cannot be read) also exits 2. For a Ghostty workspace there is nothing to close.
 

@@ -10,8 +10,10 @@ import { existsSync } from "node:fs";
 import { getErrorMessage } from "../../utils.js";
 import { launchArtifactFiles, launchFileList, readLaunchManifest } from "../../launch-identity.js";
 import type { LaunchFileSet } from "../../launch-identity.js";
-import { collectSnapshot, writeSnapshotFile } from "../../snapshot.js";
-import { RecordWriteError, readStatusRecord, removeLaunchFileSet, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
+import { PROJECT_NAME_RE } from "../../validation.js";
+import { shellQuote } from "../../shell-escape.js";
+import { collectSnapshot, SnapshotUnavailable, writeSnapshotFile } from "../../snapshot.js";
+import { RecordWriteError, readStatusRecord, removeLaunchFileSet, unverifiedPanes, usableDirectory, withOwnedRecord } from "../../status-record.js";
 import type { WorkspaceStatus } from "../../status-record.js";
 import { createRexCli, resolveBlockSession } from "./cli.js";
 import { SESSION_GONE, listingsAfterTimeout } from "./status.js";
@@ -133,11 +135,15 @@ export function endRexLaunch(project: string, record: WorkspaceStatus, options: 
   const completed: string[] = [];
   const fileFailures: string[] = [];
   let snapshot: ReturnType<typeof collectSnapshot>;
+  let missed: SnapshotUnavailable | undefined;
   try {
     snapshot = record.endedAt ? null : collectSnapshot(project, record.directory, record.layout);
   } catch (error) {
-    options.onFailure?.();
-    return `${label}; snapshot failed: ${getErrorMessage(error)}; will retry on the next read`;
+    if (error instanceof SnapshotUnavailable) missed = error;
+    else {
+      options.onFailure?.();
+      return `${label}; snapshot failed: ${getErrorMessage(error)}; will retry on the next read`;
+    }
   }
   try {
     const { outcome } = withOwnedRecord(
@@ -148,9 +154,17 @@ export function endRexLaunch(project: string, record: WorkspaceStatus, options: 
         try {
           if (snapshot) writeSnapshotFile(snapshot);
         } catch (error) {
-          throw new SnapshotStepFailure(getErrorMessage(error));
+          if (error instanceof SnapshotUnavailable) missed = error;
+          else throw new SnapshotStepFailure(getErrorMessage(error));
         }
-        completed.push(snapshot ? `snapshot saved ${snapshot.timestamp}` : "snapshot skipped (no git repository)");
+        if (missed) {
+          options.onFailure?.();
+          const advice = PROJECT_NAME_RE.test(project) && usableDirectory(record.directory)
+            ? `To capture current state, run summon snapshot save ${project} --dir ${shellQuote(record.directory)}`
+            : "To capture current state, save a new snapshot from the project directory with a valid project name.";
+          completed.push(`${missed.message} ${advice}`);
+        } else if (snapshot) completed.push(`snapshot saved ${snapshot.timestamp}`);
+        else completed.push(snapshot === null ? "snapshot skipped (no git repository)" : "snapshot skipped (no commits yet)");
         return { ...current, endedAt: new Date().toISOString() };
       },
       (_outcome, final) => {

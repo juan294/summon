@@ -21,7 +21,7 @@ vi.mock("./paths.js", async (original) => ({ ...(await original<typeof import(".
 
 const { readStatus, readAllStatuses, readProjectStatus, resetRexBinaryMemo } = await import("./status.js");
 const { readStatusRecord, statusTestHooks, writeStatus } = await import("./status-record.js");
-const { readSnapshot } = await import("./snapshot.js");
+const { readSnapshot, saveSnapshot } = await import("./snapshot.js");
 const { NO_LIVE_PANES, SESSION_GONE } = await import("./backends/rex/status.js");
 const { writeLaunchManifest, launchArtifactPaths } = await import("./launch-identity.js");
 const { gitSafeEnv } = await import("./utils.js");
@@ -128,6 +128,74 @@ describe("stopped reader with the real snapshot writer and a real repository", (
     expect(snapshot.git.recentCommits[0]).toMatch(/initial$/);
     expect(readStatusRecord(PROJECT)!.endedAt).toBeDefined();
     expect(files()).toEqual({ pid: false, active: false, manifest: false, pane: false });
+  });
+
+  it.each(["single", "batch"])("ends after missed Git capture and preserves the old bytes on the %s reader", { timeout: 15000 }, (mode) => {
+    seed(["editor"], [["editor", EDITOR]]);
+    if (mode === "batch") seedControls();
+    else server([], []);
+    saveSnapshot(PROJECT, repoDir, "prior");
+    const old = readFileSync(snapshotFile);
+    const read = mode === "batch" ? () => readBatch(SESSION, 2) : () => readStatus(PROJECT, { reconcile: true })!;
+    chmodSync(repoDir, 0);
+    try {
+      const row = read();
+      expect(row.notices?.join(" ")).toContain("summon snapshot save repo --dir");
+      expect(row.notices?.join(" ")).not.toContain("will retry");
+      expect(readStatusRecord(PROJECT)?.endedAt).toBeDefined();
+      expect(files()).toEqual({ pid: false, active: false, manifest: false, pane: false });
+    } finally {
+      chmodSync(repoDir, 0o700);
+    }
+    readStatus(PROJECT, { reconcile: true });
+    expect(readFileSync(snapshotFile)).toEqual(old);
+  });
+
+  it.each([["odd name", "/absent"], ["normal", "/absent\nexample"]])("omits unrepresentable recovery commands for %s", (project, directory) => {
+    const record = { ...singlePane(project), directory };
+    writeStatus(record);
+    server([], []);
+    const row = readAllStatuses().find(s => s.project === project);
+    expect(row?.endedAt).toBeDefined();
+    expect(row?.notices?.join(" ")).toContain("Snapshot not saved");
+    expect(row?.notices?.join(" ")).not.toContain("summon snapshot save");
+  });
+
+  it.each(["saved", "missed", "trap failed"])("keeps an explicit recovery when the same generation ends during trap collection (%s)", async mode => {
+    const { handleSnapshotCommand } = await import("./commands/runtime.js");
+    const { endRexLaunch } = await import("./backends/rex/reconcile.js");
+    seed(["editor"], [["editor", EDITOR]]);
+    const record = readStatusRecord(PROJECT)!;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const tracked = join(repoDir, "tracked.txt");
+    let after: Map<string, string> | undefined;
+    statusTestHooks.beforeLock = () => {
+      delete statusTestHooks.beforeLock;
+      if (mode === "missed") chmodSync(repoDir, 0);
+      const notice = endRexLaunch(PROJECT, record, { confirmedGone: true });
+      chmodSync(repoDir, 0o700);
+      expect(notice).toContain(mode === "missed" ? "summon snapshot save" : "snapshot saved");
+      writeFileSync(tracked, "recovery\n");
+      expect(saveSnapshot(PROJECT, repoDir, "recovery")?.git.dirty).toEqual(["tracked.txt"]);
+      after = configTree();
+    };
+    try {
+      const args = ["save", PROJECT];
+      const values = { launch: GEN, dir: mode === "trap failed" ? join(repoDir, "missing") : repoDir };
+      await handleSnapshotCommand({ subcommand: "snapshot", args, values, overrides: {}, parsed: { args, positionals: [], values } });
+      expect(after).toBeDefined();
+      expect(readStatusRecord(PROJECT)?.endedAt).toBeDefined();
+      expect(configTree()).toEqual(after);
+      expect(log).not.toHaveBeenCalled();
+      expect(stderr).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+      stderr.mockRestore();
+      delete statusTestHooks.beforeLock;
+      chmodSync(repoDir, 0o700);
+      writeFileSync(tracked, "clean\n");
+    }
   });
 
   it.each(["single", "batch"])("preserves the launch after a snapshot write failure and retries on the next %s read", { timeout: 15_000 }, (mode) => {

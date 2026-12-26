@@ -338,11 +338,38 @@ describe("collectGitData", () => {
     expect(result.dirty).toBeNull();
   });
 
+  it("consumes copy and rename sources and retries a truncated status", async () => {
+    getGitBranch.mockReturnValue("main");
+    const dir = "/tmp/retry-status";
+    for (const bad of [" M cut", "R  destination\0", "?? \0", "bad data\0"]) {
+      execFileSync.mockReturnValueOnce("").mockReturnValueOnce(bad);
+      expect((await collectGitData(dir)).dirty).toBeNull();
+    }
+    execFileSync.mockReturnValueOnce("").mockReturnValueOnce("C  copy\0from\0R  renamed\0to\0 M spaced \0");
+    expect((await collectGitData(dir)).dirty).toEqual(["copy", "renamed", "spaced "]);
+  });
+
+  it("retries a missing branch even when both other reads completed", async () => {
+    getGitBranch.mockReturnValueOnce(null).mockReturnValue("main");
+    execFileSync.mockReturnValue("");
+    expect((await collectGitData("/tmp/branch-retry")).branch).toBeNull();
+    expect((await collectGitData("/tmp/branch-retry")).branch).toBe("main");
+  });
+
+  it("does not start a child after the briefing deadline or cache an expired result", async () => {
+    getGitBranch.mockReturnValue(null);
+    const before = _execFileCustomCalls.length;
+    expect(await collectGitData("/tmp/expired", performance.now() - 1)).toEqual({ branch: null, commits: null, dirty: null });
+    expect(_execFileCustomCalls).toHaveLength(before);
+    getGitBranch.mockReturnValue("main");
+    expect(await collectGitData("/tmp/expired")).toEqual({ branch: "main", commits: [], dirty: [] });
+  });
+
   it("parses dirty files from git status --porcelain", async () => {
     getGitBranch.mockReturnValue("main");
     execFileSync
       .mockReturnValueOnce("") // git log
-      .mockReturnValueOnce("M  src/index.ts\n?? new-file.ts");
+      .mockReturnValueOnce("M  src/index.ts\0?? new-file.ts\0");
 
     const result = await collectGitData("/tmp/myapp");
     expect(result.dirty).toEqual(["src/index.ts", "new-file.ts"]);
@@ -360,7 +387,7 @@ describe("collectGitData", () => {
     getGitBranch.mockReturnValue("develop");
     execFileSync
       .mockReturnValueOnce(logLines(["abc123", "Juan", "feat: add auth"]))
-      .mockReturnValueOnce(" M src/index.ts");
+      .mockReturnValueOnce(" M src/index.ts\0");
 
     const first = await collectGitData("/tmp/cached-project");
     const callsAfterFirst = getGitBranch.mock.calls.length;
@@ -423,7 +450,7 @@ describe("collectBriefingData", () => {
     listProjects.mockReturnValue([["app", "/tmp/app"]]);
     const failure = new Error("Git read failed");
     execFileSync.mockReturnValueOnce(failed === "history" ? failure : logLines(["abc", "Juan", "Reviewed commit"]))
-      .mockReturnValueOnce(failed === "status" ? failure : "?? local.txt");
+      .mockReturnValueOnce(failed === "status" ? failure : "?? local.txt\0");
 
     const { projects, summary } = await collectBriefingData();
     const output = formatFullBriefing(projects, summary);
@@ -489,7 +516,7 @@ describe("collectBriefingData", () => {
     getGitBranch.mockReturnValue("main");
     execFileSync
       .mockReturnValueOnce("")
-      .mockReturnValueOnce(" M dirty-file.ts");
+      .mockReturnValueOnce(" M dirty-file.ts\0");
 
     const { summary } = await collectBriefingData();
     expect(summary.recommendation).toBe("dirtyapp (uncommitted changes)");

@@ -432,16 +432,32 @@ async function getGitExecFileAsync(): Promise<ExecFileAsyncFn> {
   return _gitExecFileAsyncInitPromise;
 }
 
-export async function gitOutput(dir: string, args: string[]): Promise<string> {
+/** Porcelain v1 -z has two status columns, a space, and an unquoted destination. Rename and copy add a source. */
+export function dirtyPaths(raw: string): string[] {
+  const entries = raw.split("\0");
+  if (entries.pop() !== "") throw new Error("Truncated git status");
+  const paths: string[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (entry.length < 4 || entry.startsWith("  ") || !/^(?:[ MTADRCU]{2}|\?\?|!!) /.test(entry)) throw new Error("Invalid git status");
+    paths.push(entry.slice(3));
+    if (/[RC]/.test(entry.slice(0, 2)) && !entries[++i]) throw new Error("Missing git status source");
+  }
+  return paths;
+}
+
+export async function gitOutput(dir: string, args: string[], options: { raw?: boolean; deadline?: number } = {}): Promise<string> {
   const execFileAsync = await getGitExecFileAsync();
+  const timeout = options.deadline === undefined ? 5000 : Math.min(5000, Math.floor(options.deadline - performance.now()));
+  if (timeout <= 0) throw new Error("Briefing Git deadline expired");
   const { stdout } = await execFileAsync("git", ["-C", dir, ...args], {
     encoding: "utf-8",
-    timeout: 5000,
+    timeout,
     // BE-L3 #619: force-kill a git process that ignores SIGTERM on timeout
     killSignal: "SIGKILL",
     env: gitSafeEnv(),
   });
-  return stdout.trim();
+  return options.raw ? stdout : stdout.trim();
 }
 
 /** @internal — exported for testing only (AR-M1 #603) */
@@ -452,18 +468,18 @@ export function resetGitOutputCache(): void {
 
 /**
  * AR-M1 #603: Shared sync git helper used by snapshot.ts.
- * Runs `git -C <dir> <args>` synchronously and returns trimmed stdout.
- * Throws on non-zero exit (callers catch and map to null / []).
+ * Capture stderr privately in a stable locale so the caller can identify a non-repository.
  */
-export function gitOutputSync(dir: string, args: string[]): string {
-  return execFileSync("git", ["-C", dir, ...args], {
+export function gitOutputSync(dir: string, args: string[], options: { raw?: boolean } = {}): string {
+  const stdout = execFileSync("git", ["-C", dir, ...args], {
     encoding: "utf-8",
     timeout: 5000,
     // BE-L3 #619: force-kill a git process that ignores SIGTERM on timeout
     killSignal: "SIGKILL",
-    stdio: ["ignore", "pipe", "ignore"],
-    env: gitSafeEnv(),
-  }).trim();
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...gitSafeEnv(), LC_ALL: "C" },
+  });
+  return options.raw ? stdout : stdout.trim();
 }
 
 /**

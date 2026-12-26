@@ -35,7 +35,7 @@ vi.mock("../backends/rex/cli.js", async (original) => ({
 }));
 vi.mock("../snapshot.js", async (original) => ({
   ...(await original<typeof import("../snapshot.js")>()),
-  collectSnapshot: () => null,
+  collectSnapshot: vi.fn(() => null),
 }));
 
 const { handleCleanCommand } = await import("./clean.js");
@@ -380,6 +380,21 @@ describe("summon clean <project> (plan P17)", () => {
     expect([p.pid, p.active, p.manifest, p.pane("editor").file].some(existsSync)).toBe(false);
     expect(stderr()).toContain("summon: note: session closed; snapshot skipped (no git repository)");
     expect(stderr()).not.toContain("ended outside Summon");
+  });
+
+  it.each(["gone", "closed"])("reports a missed Git capture without repeating cleanup (%s)", async mode => {
+    const { collectSnapshot, SnapshotUnavailable } = await import("../snapshot.js");
+    vi.mocked(collectSnapshot).mockImplementationOnce(() => { throw new SnapshotUnavailable("Git unavailable."); });
+    writeStatus(record({ directory: "/tmp/Jo's repo" }));
+    writeSidecars(GEN);
+    server(mode === "closed" ? { [SESSION]: [] } : {});
+    await handleCleanCommand(context(["chapa"]));
+    expect(stderr()).toContain("Git unavailable.");
+    expect(stderr()).toContain("summon snapshot save chapa --dir '/tmp/Jo'\\''s repo'");
+    expect(stderr()).not.toContain("will retry");
+    expect(readStatusRecord("chapa")!.endedAt).toBeDefined();
+    expect(existsSync(paths().pid)).toBe(false);
+    expect(rex.calls.filter(c => c.op === "kill")).toHaveLength(mode === "closed" ? 1 : 0);
   });
 
   it("reports a step failure the same way as reconciliation and exits 0 (the session is closed)", async () => {

@@ -102,7 +102,7 @@ export function rexIdentityMissing(project: string): string {
 }
 
 /** An absolute, display-safe directory a fix can name; undefined otherwise. */
-function usableDirectory(directory: string | undefined): string | undefined {
+export function usableDirectory(directory: string | undefined): string | undefined {
   return isDisplaySafe(directory) && directory.startsWith("/") ? directory : undefined;
 }
 

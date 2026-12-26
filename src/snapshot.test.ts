@@ -16,6 +16,7 @@ vi.mock("./paths.js", () => ({
 const {
   saveSnapshot,
   readSnapshot,
+  writeSnapshotFile,
   clearSnapshot,
   formatTimeSince,
   formatRestorationBanner,
@@ -58,20 +59,16 @@ function stderrOf(action: () => void): string[] {
 }
 
 describe("saveSnapshot", () => {
-  it("warns through the summon voice and returns null if directory does not exist (UX-L1)", () => {
-    let result: unknown;
-    const lines = stderrOf(() => { result = saveSnapshot("gone", "/nonexistent/path/that/does/not/exist", "full"); });
-    expect(result).toBeNull();
-    expect(lines).toEqual(["summon: warning: snapshot not saved: project directory no longer exists: /nonexistent/path/that/does/not/exist\n"]);
+  it("refuses a missing directory without publishing a snapshot", () => {
+    expect(() => saveSnapshot("gone", "/nonexistent/path/that/does/not/exist", "full")).toThrow("in /nonexistent/path/that/does/not/exist");
+    expect(readSnapshot("gone")).toBeNull();
   });
 
   it("escapes control characters in the missing directory it names (SE-M1)", () => {
-    const lines = stderrOf(() => saveSnapshot("gone", "/nonexistent/\x1b[2Jgone", "full"));
-    expect(lines.join("")).not.toContain("\x1b");
-    expect(lines.join("")).toContain("/nonexistent/\\u001b[2Jgone");
+    expect(() => saveSnapshot("gone", "/nonexistent/\x1b[2Jgone", "full")).toThrow("/nonexistent/\\u001b[2Jgone");
   });
 
-  it("captures dirty file paths from git status", { timeout: 15000 }, () => {
+  it("keeps literal paths from the first unstaged edit through snapshot and briefing", { timeout: 15000 }, async () => {
     const repoDir = join(TEST_SNAPSHOTS_DIR, "dirty-repo");
     mkdirSync(repoDir, { recursive: true });
     // Unset git env vars that the pre-commit hook injects — they'd redirect
@@ -89,12 +86,55 @@ describe("saveSnapshot", () => {
     writeFileSync(join(repoDir, "tracked.txt"), "clean\n");
     execFileSync("git", ["add", "tracked.txt"], { cwd: repoDir, env: gitEnv });
     execFileSync("git", ["commit", "-m", "initial"], { cwd: repoDir, stdio: "ignore", env: gitEnv });
+    writeFileSync(join(repoDir, "tracked.txt"), "changed\n");
+    const { collectGitData, resetGitDataCache } = await import("./briefing.js");
+    const { gitOutputSync } = await import("./utils.js");
+    expect(gitOutputSync(repoDir, ["status", "--porcelain=v1", "-z"], { raw: true })).toBe(" M tracked.txt\0");
+    expect((await collectGitData(repoDir)).dirty).toEqual(["tracked.txt"]);
+    expect(saveSnapshot("dirty", repoDir, "full")?.git.dirty).toEqual(["tracked.txt"]);
+    expect(formatRestorationBanner(readSnapshot("dirty")!)).toContain("tracked.txt");
+    execFileSync("git", ["reset", "--hard", "HEAD"], { cwd: repoDir, stdio: "ignore", env: gitEnv });
+    const renamed = " face\tnew\nΩ ";
+    execFileSync("git", ["mv", "tracked.txt", renamed], { cwd: repoDir, env: gitEnv });
     writeFileSync(join(repoDir, "untracked.txt"), "dirty\n");
+    resetGitDataCache();
+    expect((await collectGitData(repoDir)).dirty).toEqual([renamed, "untracked.txt"]);
 
     const result = saveSnapshot("dirty", repoDir, "full");
 
     expect(result).not.toBeNull();
-    expect(result!.git.dirty).toEqual(["untracked.txt"]);
+    expect(result!.git.dirty).toEqual([renamed, "untracked.txt"]);
+  });
+
+  it("rejects an empty directory instead of saving the working repository over another project", () => {
+    const prior = makeSnapshot({ directory: process.cwd(), layout: "prior" });
+    writeSnapshotFile(prior);
+    const file = join(TEST_SNAPSHOTS_DIR, "testapp.json");
+    const bytes = readFileSync(file, "utf8");
+    expect(() => saveSnapshot("testapp", "", "replacement")).toThrow(/directory/);
+    expect(readFileSync(file, "utf8")).toBe(bytes);
+  });
+
+  it.each([undefined, "nonsense"])("refuses a missing or invalid timestamp on show (%s)", timestamp => {
+    mkdirSync(TEST_SNAPSHOTS_DIR, { recursive: true });
+    const file = join(TEST_SNAPSHOTS_DIR, "testapp.json");
+    const bytes = JSON.stringify({ ...makeSnapshot({ directory: process.cwd() }), timestamp });
+    writeFileSync(file, bytes);
+    expect(() => readSnapshot("testapp", { strict: true })).toThrow(/Restore the file/);
+    expect(readFileSync(file, "utf8")).toBe(bytes);
+  });
+
+  it("checks the serialized byte cap including multibyte names and the final newline", () => {
+    const snapshot = makeSnapshot({ directory: process.cwd(), layout: "é" });
+    const room = 1048576 - Buffer.byteLength(JSON.stringify(snapshot, null, 2) + "\n");
+    snapshot.layout += "x".repeat(room);
+    writeSnapshotFile(snapshot);
+    const file = join(TEST_SNAPSHOTS_DIR, "testapp.json");
+    const bytes = readFileSync(file, "utf8");
+    expect(Buffer.byteLength(bytes)).toBe(1048576);
+    expect(() => writeSnapshotFile({ ...snapshot, layout: snapshot.layout + "!" })).toThrow("1048576");
+    expect(readFileSync(file, "utf8")).toBe(bytes);
+    expect(readSnapshot("testapp")).toEqual(snapshot);
   });
 
   it("creates snapshots directory if missing", { timeout: 15000 }, () => {
@@ -163,13 +203,14 @@ describe("saveSnapshot", () => {
 
 describe("readSnapshot", () => {
   it("returns null for missing project", () => {
-    expect(readSnapshot("nonexistent")).toBeNull();
+    expect(readSnapshot("nonexistent", { strict: true })).toBeNull();
   });
 
   it("returns null for invalid JSON", () => {
     mkdirSync(TEST_SNAPSHOTS_DIR, { recursive: true });
     writeFileSync(join(TEST_SNAPSHOTS_DIR, "bad.json"), "not json{{{");
     expect(readSnapshot("bad")).toBeNull();
+    expect(() => readSnapshot("bad", { strict: true })).toThrow(/Restore the file/);
   });
 
   it("returns null when a snapshot file cannot be read", () => {
@@ -197,6 +238,7 @@ describe("readSnapshot", () => {
     mkdirSync(TEST_SNAPSHOTS_DIR, { recursive: true });
     writeFileSync(join(TEST_SNAPSHOTS_DIR, "bad.json"), JSON.stringify({ version: 99 }));
     expect(readSnapshot("bad")).toBeNull();
+    expect(() => readSnapshot("bad", { strict: true })).toThrow(/upgrade to read it/);
   });
 
   // BE-M5 #606: unconditional stderr warning for future schema versions

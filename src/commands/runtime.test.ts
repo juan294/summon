@@ -192,7 +192,7 @@ describe("handleSnapshotCommand", () => {
 
     await handleSnapshotCommand(makeContext({ args: ["show", "api"] }));
 
-    expect(mockReadSnapshot).toHaveBeenCalledWith("api");
+    expect(mockReadSnapshot).toHaveBeenCalledWith("api", { strict: true });
     expect(mockFormatRestorationBanner).toHaveBeenCalled();
     expect(logSpy).toHaveBeenCalledWith("banner");
   });
@@ -533,10 +533,10 @@ describe("handleSnapshotCommand save --launch <id> (plan P12)", () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     const snapshot = { project: "api" };
     mockCollectSnapshot.mockReturnValue(snapshot);
-    mockWithOwnedRecord.mockImplementation((_project: string, _expectation: unknown, action: (current: null) => unknown) => {
+    mockWithOwnedRecord.mockImplementation((_project: string, _expectation: unknown, action: (current: { launchId: string }) => unknown) => {
       expect(mockCollectSnapshot).toHaveBeenCalledTimes(1);
       expect(mockWriteSnapshotFile).not.toHaveBeenCalled();
-      expect(action(null)).toBeNull();
+      expect(action({ launchId: LAUNCH })).toBeNull();
       expect(mockWriteSnapshotFile).toHaveBeenCalledWith(snapshot);
       return { outcome: "unchanged", afterErrors: [] };
     });
@@ -568,8 +568,8 @@ describe("handleSnapshotCommand save --launch <id> (plan P12)", () => {
   it("reports a missing git repo without writing when collectSnapshot returns null", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     mockCollectSnapshot.mockReturnValue(null);
-    mockWithOwnedRecord.mockImplementation((_project: string, _expectation: unknown, action: (current: null) => unknown) => {
-      action(null);
+    mockWithOwnedRecord.mockImplementation((_project: string, _expectation: unknown, action: (current: { launchId: string }) => unknown) => {
+      action({ launchId: LAUNCH });
       return { outcome: "unchanged", afterErrors: [] };
     });
 

@@ -8,7 +8,7 @@ import { bold, dim, green, yellow, cyan } from "./ui/ansi.js";
 import { escapeControlChars } from "./ui/sanitize.js";
 import { sym } from "./ui/symbols.js";
 import { stateColor, styledDot } from "./ui/state-style.js";
-import { gitOutput, runPool, IO_CONCURRENCY } from "./utils.js";
+import { dirtyPaths, gitOutput, runPool, IO_CONCURRENCY } from "./utils.js";
 
 // --- Types ---
 
@@ -69,9 +69,9 @@ export function resetGitDataCache(): void {
  * Run `git -C <dir> <args>` and return trimmed stdout split into lines (null on failure).
  * AR-M1 #603: delegates to shared gitOutput helper in utils.ts.
  */
-async function gitLines(directory: string, args: string[]): Promise<string[] | null> {
+async function gitLines(directory: string, args: string[], deadline?: number): Promise<string[] | null> {
   try {
-    const raw = await gitOutput(directory, args);
+    const raw = await gitOutput(directory, args, { deadline });
     return raw ? raw.split("\n") : [];
   } catch {
     return null;
@@ -82,8 +82,8 @@ async function gitLines(directory: string, args: string[]): Promise<string[] | n
  * SE-M1: the fields are split on NUL, which git cannot store in an author or subject, and the subject comes last, so
  * any text in it stays in it. The subject is kept raw: agent detection reads it, and display escapes it.
  */
-async function gitLog(directory: string): Promise<CommitSummary[] | null> {
-  const lines = await gitLines(directory, ["log", "--format=%H%x00%an%x00%s", "--since=yesterday 00:00"]);
+async function gitLog(directory: string, deadline?: number): Promise<CommitSummary[] | null> {
+  const lines = await gitLines(directory, ["log", "--format=%H%x00%an%x00%s", "--since=yesterday 00:00"], deadline);
   if (!lines) return null;
   return lines.map(line => {
     const [hash = "", author = "", ...rest] = line.split("\0");
@@ -92,30 +92,33 @@ async function gitLog(directory: string): Promise<CommitSummary[] | null> {
   });
 }
 
-async function gitStatus(directory: string): Promise<string[] | null> {
-  const lines = await gitLines(directory, ["status", "--porcelain"]);
-  return lines?.map(l => l.slice(3).trim()) ?? null;
+async function gitStatus(directory: string, deadline?: number): Promise<string[] | null> {
+  try {
+    return dirtyPaths(await gitOutput(directory, ["status", "--porcelain=v1", "-z"], { raw: true, deadline }));
+  } catch {
+    return null;
+  }
 }
 
-export async function collectGitData(directory: string): Promise<GitData> {
+export async function collectGitData(directory: string, deadline?: number): Promise<GitData> {
   const cached = gitDataCache.get(directory);
   if (cached && Date.now() - cached.timestamp <= MAX_CACHE_AGE_MS) return cached.data;
 
   const [branch, log, dirty] = await Promise.all([
-    getGitBranch(directory),
-    gitLog(directory),
-    gitStatus(directory),
+    getGitBranch(directory, deadline),
+    gitLog(directory, deadline),
+    gitStatus(directory, deadline),
   ]);
 
   // git log fails on unborn branches as well as damaged repositories. Only Git's
   // explicit (initial) marker establishes an empty history.
   let commits = log;
   if (log === null && dirty !== null) {
-    const headers = await gitLines(directory, ["status", "--porcelain=v2", "--branch", "--untracked-files=no"]);
+    const headers = await gitLines(directory, ["status", "--porcelain=v2", "--branch", "--untracked-files=no"], deadline);
     if (headers?.includes("# branch.oid (initial)")) commits = [];
   }
   const result: GitData = { branch, commits, dirty };
-  if (commits && dirty) gitDataCache.set(directory, { data: result, timestamp: Date.now() });
+  if (branch && commits && dirty) gitDataCache.set(directory, { data: result, timestamp: Date.now() });
   return result;
 }
 
@@ -149,9 +152,10 @@ export async function collectBriefingData(): Promise<{ projects: ProjectBriefing
   for (const s of statuses) statusMap.set(s.project, s);
 
   const sortedProjects = [...registeredProjects].sort(([a], [b]) => a.localeCompare(b));
+  const deadline = performance.now() + 5000;
   const projects = await runPool(sortedProjects, IO_CONCURRENCY, async ([name, directory]) => {
     const status = statusMap.get(name);
-    const gitData = await collectGitData(directory);
+    const gitData = await collectGitData(directory, deadline);
     return {
       name,
       directory,
@@ -169,7 +173,7 @@ export async function collectBriefingData(): Promise<{ projects: ProjectBriefing
   const unverifiedCount = projects.filter(p => p.state === "unknown").length;
   const totalOvernightCommits = projects.reduce((sum, p) => sum + (p.overnightCommits?.length ?? 0), 0);
   const allClean = projects.length > 0 && projects.every(
-    p => p.dirtyFiles?.length === 0 && p.overnightCommits?.length === 0,
+    p => p.gitBranch !== null && p.dirtyFiles?.length === 0 && p.overnightCommits?.length === 0,
   );
 
   return {
@@ -203,6 +207,8 @@ export function formatProjectBriefing(project: ProjectBriefing): string {
 
   if (project.gitBranch) {
     lines.push(`  \u251C\u2500 Branch: ${cyan(escapeControlChars(project.gitBranch))}`);
+  } else {
+    lines.push("  \u251C\u2500 Branch unavailable");
   }
 
   if (project.overnightCommits === null) {

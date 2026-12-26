@@ -329,10 +329,10 @@ export function compareStatuses(a: Pick<ResolvedStatus, "state" | "startedAt">, 
 
 // --- Git ---
 
-export async function getGitBranch(directory: string): Promise<string | null> {
+export async function getGitBranch(directory: string, deadline?: number): Promise<string | null> {
   // AR-M1 #603: use shared gitOutput helper from utils.ts
   try {
-    return (await gitOutput(directory, ["rev-parse", "--abbrev-ref", "HEAD"])) || null;
+    return (await gitOutput(directory, ["rev-parse", "--abbrev-ref", "HEAD"], { deadline })) || null;
   } catch {
     return null;
   }
