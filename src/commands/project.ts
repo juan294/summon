@@ -198,8 +198,9 @@ export async function handleOpenCommand({ args, overrides }: CommandContext): Pr
 
   const waiting = new Set<string>();
   const onChange: typeof REAL_READ.onChange = (text, options) => {
-    if (options?.waits === undefined) REAL_READ.onChange(text, options);
-    else waiting.add(options.waits);
+    if (options?.waits === undefined) return REAL_READ.onChange(text, options);
+    waiting.add(options.waits);
+    noteChange(text); // now, because the prompt can be cancelled
   };
   const rows = dryRun ? loadProjectRows({ ...PREVIEW_READ, batch: "preview" }) : loadProjectRows({ onChange, batch: true });
   if (rows.length === 0) noProjects();
@@ -222,7 +223,10 @@ export async function handleOpenCommand({ args, overrides }: CommandContext): Pr
   console.log(`(↑↓/jk in 'summon status' for interactive mode)`);
 
   const row = rows[await pickProjectIndex(rows.length)]!;
-  if (waiting.has(row.name)) {
+  const chosenWaits = waiting.delete(row.name);
+  // What was said about another project must not go with the launcher tab.
+  if (waiting.size > 0) markEarlierAttention();
+  if (chosenWaits) {
     // The list shares one Git time among the workspaces it ends (`EndBudget`). This one has its own before a launch replaces its record.
     const { readProjectStatus } = await import("../status.js");
     readProjectStatus(row.name, REAL_READ);

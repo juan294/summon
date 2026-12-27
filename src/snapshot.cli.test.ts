@@ -386,8 +386,17 @@ it("a workspace whose end had no Git time in the list is ended before open launc
   expect(ended("a")).toBe(true);
   expect(ended("b")).toBe(true);
   expect(opened.stderr).toContain(`summon: note: b: workspace ended outside Summon; snapshot saved ${stored("b").timestamp}\n`);
-  expect(opened.stderr).not.toContain("waits for");
   expect(stored("b").git.dirty).toEqual([".summon"]);
+});
+
+// Recheck finding G8 of v2.3.13: a later launch of the other project by its name would drop its snapshot.
+it.each([["another project is chosen", "1\n"], ["nothing is chosen", ""]])("open names the workspace whose snapshot waits when %s", { timeout: 30_000 }, (_case, input) => {
+  const { run, ended } = twoEnded({ slowGit: true });
+  const opened = run(input, "open");
+  expect(opened.stdout).toMatch(/^ {2}2 .* b +stopped/m);
+  expect(opened.stderr.match(/note: b: .* its snapshot waits for the next status read, .* Run summon inspect b before you launch it again\.\n/g)).toHaveLength(1);
+  expect(opened.stderr).not.toContain("note: a: workspace ended outside Summon; its snapshot waits");
+  expect(ended("b")).toBe(false);
 });
 
 // Review finding G2 of v2.3.13: the launch that follows replaces the record, and then no snapshot can be made.

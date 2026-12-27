@@ -473,6 +473,35 @@ describe("handleOpenCommand", () => {
     }
   });
 
+  it.each([
+    ["the chosen project", "2", false, [["web", expect.anything()]]],
+    ["another project", "1", true, []],
+  ])("a snapshot that waits for %s: only another project's notice keeps the launcher tab (recheck G8 of v2.3.13)", async (_case, choice, kept, reads) => {
+    const { needsAttention, resetAttentionForTests } = await import("../ui/attention.js");
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockLoadProjectRows.mockImplementation((read: { onChange: (text: string, options?: { waits?: string }) => void }) => {
+      read.onChange("web: its snapshot waits", { waits: "web" });
+      return ["api", "web"].map((name) => ({ name, directory: `/tmp/${name}`, state: "stopped", uptime: "1h", gitBranch: "main" }));
+    });
+    mockPromptUser.mockImplementationOnce(() => {
+      expect(errSpy).toHaveBeenCalledWith("summon: note: web: its snapshot waits\n");
+      return Promise.resolve(choice);
+    });
+    mockReadProjectStatus.mockClear();
+    resetAttentionForTests();
+    try {
+      await handleOpenCommand(makeContext());
+      expect(needsAttention()).toBe(kept);
+      expect(mockReadProjectStatus.mock.calls).toEqual(reads);
+    } finally {
+      resetAttentionForTests();
+      mockLoadProjectRows.mockReset();
+      errSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+
   it("launches an unregistered recorded workspace under its recorded name (UX-M1)", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     mockLoadProjectRows.mockReturnValue([
