@@ -784,10 +784,10 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     }
   });
 
-  /** The panes of the recorded workspace report, as their shells do after their startup files. */
-  function report(status: string) {
+  const recordedLaunch = (status: string): string => (JSON.parse(readFileSync(join(status, "repair.json"), "utf8")) as { launchId: string }).launchId;
+  /** The panes of a workspace (the recorded one, or the last one made) report, as their shells do after their startup files. */
+  function report(status: string, launchId = recordedLaunch(status)) {
     const launches = join(status, "repair.launches");
-    const { launchId } = JSON.parse(readFileSync(join(status, "repair.json"), "utf8")) as { launchId: string };
     const { paneOrder } = JSON.parse(readFileSync(join(launches, `${launchId}.json`), "utf8")) as { paneOrder: string[] };
     const session = readState().sessions.filter((s) => s.label === "repair").at(-1)!;
     paneOrder.forEach((pane, i) => writeFileSync(join(launches, `${launchId}.pane.${pane}`), `${session.session_id}\n${session.windows[0]!.blocks[i]}\n`));
@@ -818,11 +818,45 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     expect(run("clean", "repair", "--orphans").stdout).not.toContain("rm -f");
   });
 
+  // Recheck finding N1 of v2.3.13, route A: no launch replaces the record of the first workspace, but an adoption.
+  it("a workspace closed before its panes reported does not block a launch after the next one was adopted", { timeout: 60_000 }, () => {
+    const { run, launch, status } = repairFixture();
+    noWorkspace();
+    expect(launch().status).toBe(0);
+    const first = recordedLaunch(status);
+    writeState({ ...readState(), sessions: [LAUNCHER], createMode: "lost" });
+    expect(launch().stderr).toContain("Rex did not confirm the workspace (");
+    writeState({ ...readState(), createMode: undefined } as FakeState);
+    const lost = readdirSync(join(status, "repair.launches")).find((name) => name.endsWith(".json") && !name.startsWith(first))!.replace(".json", "");
+    report(status, lost);
+    expect(run("status", "--once").stdout).toContain(`adopted earlier launch ${lost}`);
+    noWorkspace();
+    const next = launch();
+    expect(next.status, next.stderr).toBe(0);
+    expect(next.stdout).toContain("Workspace [repair] created in Rex");
+  });
+
+  // Route B: when the record of the first workspace was replaced, its session was still open.
+  it.each([["closed since", true], ["open", false]])("a workspace beside a --new-window one, whose panes never reported and that is %s", { timeout: 60_000 }, (_case, closed) => {
+    const { launch, status } = repairFixture();
+    noWorkspace();
+    expect(launch().status).toBe(0);
+    const [first] = readState().sessions.filter((s) => s.label === "repair");
+    const second = launch("--new-window");
+    expect(second.status, second.stderr).toBe(0);
+    report(status);
+    writeState({ ...readState(), sessions: closed ? [LAUNCHER] : [LAUNCHER, first!] });
+    const next = launch();
+    expect(next.status, next.stderr).toBe(closed ? 0 : 2);
+    if (closed) expect(next.stdout).toContain("Workspace [repair] created in Rex");
+    else expect(next.stderr).toContain(`${first!.session_id} "repair"`);
+  });
+
   it("--new-window keeps the files of an earlier workspace that is open and has not reported yet", { timeout: 60_000 }, () => {
     const { launch, status } = repairFixture();
     noWorkspace();
     expect(launch().status).toBe(0);
-    const { launchId } = JSON.parse(readFileSync(join(status, "repair.json"), "utf8")) as { launchId: string };
+    const launchId = recordedLaunch(status);
     const second = launch("--new-window");
     expect(second.status, second.stderr).toBe(0);
     expect(existsSync(join(status, "repair.launches", `${launchId}.json`))).toBe(true);

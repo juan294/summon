@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
-import { launchArtifactFiles, launchArtifactPaths, launchFileList, launchFilesOf, listLaunchManifests, listUnusableManifests, livingLauncher, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
+import { launchArtifactFiles, launchArtifactPaths, launchFileList, launchFilesOf, listLaunchManifests, listUnusableManifests, livingLauncher, noteSession, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
 import type { LaunchArtifactPaths, LaunchFileSet, LaunchManifest, UnusableManifest } from "../../launch-identity.js";
 import { STATUS_DIR } from "../../paths.js";
 import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, launchRestored, ownDirectory, pendingSetupFiles, readBatchRecord, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
@@ -875,7 +875,8 @@ export function unusableLaunches(project: string): UnusableManifest[] {
  * After a launch replaced the record of a workspace that had ended: its files go when only that record told so, because
  * its manifest cannot be used or its root pane never reported (it was closed before). No later review could tell that it
  * ended, and the next launch would refuse. A workspace that still has its session (`--new-window` beside it) keeps them,
- * and so does one that can still have a pane that its record does not know.
+ * and so does one that can still have a pane that its record does not know. Its manifest then names the session, so that
+ * a later read removes the files when the session is gone (`planAdoption`).
  */
 export function forgetEndedLaunch(project: string, launchId: string, replaced: WorkspaceStatus, cliFor: AdoptDeps["cliFor"]): void {
   const id = replaced.launchId;
@@ -883,7 +884,7 @@ export function forgetEndedLaunch(project: string, launchId: string, replaced: W
   const rootName = readLaunchManifest(project, id)?.paneOrder[0];
   if (rootName !== undefined ? existsSync(launchArtifactPaths(project, id).pane(rootName).file) : !listUnusableManifests(project).some((unusable) => unusable.launchId === id)) return;
   const { state, reason } = recordedSessionState(cliFor(replaced.rex.server), { rex: replaced.rex, launchId: id }, project);
-  if (state !== "stopped" || hasUnverifiedLiveBlocks(replaced, reason)) return;
+  if (state !== "stopped" || hasUnverifiedLiveBlocks(replaced, reason)) return noteSession(project, id, replaced.rex.sessionId);
   const removal = removeOwnedLaunchFiles(project, { launchId }, { liveness: launchFilesOf(project, id), panes: [] });
   if (removal.outcome === "removed" && removal.failures[0]) note(`could not remove the files of ended launch ${id}: ${removal.failures[0]}`);
 }
@@ -1192,6 +1193,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     const hold = sessionUnconfirmed || restartingRecorded ? lock() : undefined;
     if (hold && hold.kind !== "free") { report(`earlier launch ${id} of ${ownerName}: ${leftForLock(project, hold)}`); continue; }
     if (root === "block-gone") { report(closedRootNotice(ownerName, id)); continue; }
+    if (root === "absent" && isKindId(manifest.session, "session") && earlierSessionFate(project, listings, deps.cliFor(manifest.server), manifest.session, lock).kind === "gone") { pending?.delete(manifest); decisions.push({ kind: "remove", manifest }); continue; }
     if (root === "absent" && neverCreated(project, manifest, recorded?.sessionId, listings, () => deps.cliFor(manifest.server))) { pending?.delete(manifest); decisions.push({ kind: "remove", manifest, uncreated: true }); continue; }
     if (root === "absent") { report(`earlier launch ${id} of ${ownerName} never confirmed its session; ${cleanHint(ownerName)}`); continue; }
     if (root === "malformed" || mapping === undefined) { report(`earlier launch ${id} of ${ownerName} left an unreadable pane file (${rootName ?? "root"}); ${cleanHint(ownerName)}`); continue; }
@@ -1312,7 +1314,12 @@ interface AdoptionSteps {
 function applyAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan" }>, deps: AdoptDeps, options: AdoptOptions): AdoptionResult {
   return walkAdoption(project, plan, options, {
     remove: (files, expected, predecessorId) => removeOwnedLaunchFiles(project, expected, files, predecessorId),
-    publish: (record, expected) => withOwnedRecord(project, expected, () => record).outcome,
+    publish: (record, expected) => {
+      const before: { record?: WorkspaceStatus | null } = {};
+      const { outcome } = withOwnedRecord(project, expected, (current) => { before.record = current; return record; });
+      if (outcome === "written" && record?.launchId && before.record) forgetEndedLaunch(project, record.launchId, before.record, deps.cliFor);
+      return outcome;
+    },
     minimize: (decision) => {
       deps.progress?.(`Summoning ${project}… minimizing background panes`);
       return minimizePanes(deps.cliFor(decision.server), decision.sessionId, decision.minimize, { onlyTiled: true }).notices;

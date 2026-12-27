@@ -505,6 +505,8 @@ export interface LaunchManifest {
   notRestarted?: string[];
   /** The Summon process that works on this launch: while it lives (a suspended one too) the session can still be created. Gone once it gave up. */
   launcherPid?: number;
+  /** The session Rex confirmed, noted when its record was replaced before its root pane reported: a later read can then tell that it ended. */
+  session?: string;
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -557,6 +559,7 @@ export function parseLaunchManifest(raw: unknown): LaunchManifest | null {
     ...(typeof d["restarts"] === "string" ? { restarts: d["restarts"] } : {}),
     ...(isPaneNameList(d["notRestarted"]) ? { notRestarted: d["notRestarted"] } : {}),
     ...(Number.isSafeInteger(d["launcherPid"]) && (d["launcherPid"] as number) > 1 ? { launcherPid: d["launcherPid"] as number } : {}),
+    ...(typeof d["session"] === "string" ? { session: d["session"] } : {}),
   };
 }
 
@@ -581,16 +584,25 @@ export function livingLauncher(manifest: Pick<LaunchManifest, "launcherPid" | "s
   return Date.parse(`${startOf(pid) ?? ""} UTC`) > Date.parse(manifest.startedAt) ? undefined : pid;
 }
 
-/** The launcher gave the launch up but lives on (the monitor, a session of several projects): nothing more comes from it. Best effort. */
-export function forgetLauncher(project: string, launchId: string): void {
+/** Write a launch's manifest again with a change; `change` gives undefined when there is none. Best effort. */
+function amendManifest(project: string, launchId: string, change: (manifest: LaunchManifest) => LaunchManifest | undefined): void {
   try {
     const manifest = readLaunchManifest(project, launchId);
-    if (manifest?.launcherPid === undefined) return;
-    const { launcherPid: _launcherPid, ...rest } = manifest;
-    writeLaunchManifest(rest);
+    const next = manifest && change(manifest);
+    if (next) writeLaunchManifest(next);
   } catch (error) {
-    debugLog(`the launcher of ${launchId} could not be taken out of its manifest`, error);
+    debugLog(`the manifest of ${launchId} could not be changed`, error);
   }
+}
+
+/** The launcher gave the launch up but lives on (the monitor, a session of several projects): nothing more comes from it. */
+export function forgetLauncher(project: string, launchId: string): void {
+  amendManifest(project, launchId, ({ launcherPid, ...rest }) => launcherPid === undefined ? undefined : rest);
+}
+
+/** Note the session that only a replaced record named (`LaunchManifest.session`). */
+export function noteSession(project: string, launchId: string, session: string): void {
+  amendManifest(project, launchId, (manifest) => ({ ...manifest, session }));
 }
 
 /** Why a file in the place of a launch manifest cannot be used, in words that follow its path. */

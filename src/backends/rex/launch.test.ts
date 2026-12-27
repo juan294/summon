@@ -27,7 +27,7 @@ vi.mock("../../paths.js", async (importOriginal) => {
   return { ...actual, CONFIG_DIR: configDir, STATUS_DIR: join(configDir, "status") };
 });
 
-const { launchArtifactPaths, launchArtifactFiles, writeLaunchManifest, listLaunchManifests } = await import("../../launch-identity.js");
+const { launchArtifactPaths, launchArtifactFiles, readLaunchManifest, writeLaunchManifest, listLaunchManifests } = await import("../../launch-identity.js");
 const { readStatusRecord, withOwnedRecord, removeLaunchFileSet, statusTestHooks, launchLockFile, LAUNCH_LOCK_STALE_MS } = await import("../../status-record.js");
 const { withFileLock, STALE_LOCK_MS } = await import("../../file-lock.js");
 const { STATUS_DIR } = await import("../../paths.js");
@@ -3259,6 +3259,24 @@ describe("D6: the relaunch decision and a relaunch interrupted after it typed (p
       forgetEndedLaunch("chapa", ID2, replaced, () => cli);
       expect(existsSync(manifest)).toBe(kept);
       expect(existsSync(launchArtifactPaths("chapa", ID).pane("editor").file)).toBe(kept && reported === true);
+      // Recheck finding N1: only the replaced record named its session.
+      expect(readLaunchManifest("chapa", ID)?.session).toBe(kept && !reported ? SESSION : undefined);
+    });
+
+    it.each<[string, boolean, { session?: string; ls?: Answer }]>([
+      ["go when the session that its manifest names is gone", false, { session: SESSION }],
+      ["stay when that session is open", true, { session: SESSION, ls: listed }],
+      ["stay when only the first listing lacks that session", true, { session: SESSION, ls: (_argv, _input, nth) => nth === 1 ? gone() : listed() }],
+      ["stay when Rex does not answer", true, { session: SESSION, ls: () => fail("ls", "unreachable", "none") }],
+      ["stay when its manifest names no session", true, {}],
+      ["stay when its manifest names something else", true, { session: "chapa" }],
+    ])("%s, for a launch that never reported", (_name, kept, { session, ls = gone }) => {
+      writeLaunchManifest({ ...manifestFor(ID, { ...twoPanes, paneOrder: ["editor", "shell"] }), ...(session ? { session } : {}) });
+      const cli = fakeCli({ "ls": ls, "session-view": () => ok("session-view", viewJson([ROOT])) });
+      const notices = adoptOrphans("chapa", depsFor({ [SERVER]: cli }));
+      expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(kept);
+      if (!kept) expect(notices).toEqual([`removed the files of earlier launch ${ID} (its Rex session is gone)`]);
+      expect(readStatusRecord("chapa")).toBeNull();
     });
   });
 
