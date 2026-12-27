@@ -144,7 +144,7 @@ export const GhosttyWorkspace: WorkspaceBackend = {
     const target = resolveWorkspaceTerminal(project, pane, status);
     return target.kind === "target" ? titleTerminal(target.terminalId, scope, operation) : target;
   },
-  // No beforeReplacement: a Ghostty window is not tracked once another launch replaces its record.
+  // No stillRunningNotice: a Ghostty window is not tracked once another launch replaces its record.
   close(project, _record, sweptNote) {
     out(`[${project}] is a Ghostty workspace; nothing to close.${sweptNote}`);
   },

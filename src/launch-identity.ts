@@ -505,7 +505,7 @@ export interface LaunchManifest {
   notRestarted?: string[];
   /** The Summon process that works on this launch: while it lives (a suspended one too) the session can still be created. Gone once it gave up. */
   launcherPid?: number;
-  /** The session Rex confirmed, noted when its record was replaced before its root pane reported: a later read can then tell that it ended. */
+  /** The session that Rex answered with. With it a later read can tell that a workspace ended whose root pane never reported, also without its record. */
   session?: string;
 }
 
@@ -600,7 +600,7 @@ export function forgetLauncher(project: string, launchId: string): void {
   amendManifest(project, launchId, ({ launcherPid, ...rest }) => launcherPid === undefined ? undefined : rest);
 }
 
-/** Note the session that only a replaced record named (`LaunchManifest.session`). */
+/** Note the session of a launch (`LaunchManifest.session`). */
 export function noteSession(project: string, launchId: string, session: string): void {
   amendManifest(project, launchId, (manifest) => ({ ...manifest, session }));
 }

@@ -259,6 +259,9 @@ export async function createWorkspace(manifest: LaunchManifest, request: Session
     throw error;
   }
   const created = cli.call("session-create", ["api", "call", "session.create", "-"], { input: JSON.stringify(request), timeoutMs: 10_000, autostart: true, env: { [CREATE_MARK]: manifest.launchId } });
+  const answer = created.ok ? parseCreateAnswer(created.json) : undefined;
+  // Noted at once: a workspace can be closed before its root pane reports, and its record can be missing or replaced by then.
+  if (answer) noteSession(project, manifest.launchId, answer.sessionId);
   // BE-M1: no session exists (`none`, `rolled-back`), so the manifest would only report this launch forever and make the
   // next one refuse. Removed before a pending interrupt ends this process.
   const nothingMade = !created.ok && (created.outcome !== "unknown" || (created.kind === "rejected" && madeNoSession(cli, project, ids0)));
@@ -269,7 +272,6 @@ export async function createWorkspace(manifest: LaunchManifest, request: Session
   let paneBlocks: ReadonlyMap<string, string> | undefined;
   let unknownReason: string;
   if (created.ok) {
-    const answer = parseCreateAnswer(created.json);
     if (answer && answer.blockIds.length === manifest.paneOrder.length) {
       const blocks = new Map(manifest.paneOrder.map((name, i) => [name, answer.blockIds[i]!]));
       paneBlocks = blocks;
@@ -624,8 +626,8 @@ function launcherAlive(project: string): boolean {
  * read reported until the user removed it by hand. The caller has read the launch lock free and the root pane's file
  * absent. When the launch is also old (a root pane writes its file within seconds), no launcher lives, and Rex lists,
  * twice in a row, no session that may be this launch's, there is nothing to adopt or to close. A session may be its own
- * because the manifest names it, by the project's name, or, renamed since, by the time it was created; the launch is then reported as before. A
- * relaunch (`restarts`) has its own rules.
+ * because the manifest names it, under the project's name, or, renamed since, by the time it was created; the launch is
+ * then reported as before. A relaunch (`restarts`) has its own rules.
  */
 function neverCreated(project: string, manifest: LaunchManifest, recordedSession: string | undefined, listings: SessionListings, cliOf: () => RexCli): boolean {
   if (manifest.restarts !== undefined || !(manifestAgeMs(manifest) > LAUNCH_LOCK_STALE_MS) || launcherAlive(project) || livingLauncher(manifest) !== undefined) return false;
@@ -872,11 +874,10 @@ export function unusableLaunches(project: string): UnusableManifest[] {
 }
 
 /**
- * After a launch replaced the record of a workspace that had ended: its files go when only that record told so, because
- * its manifest cannot be used or its root pane never reported (it was closed before). No later review could tell that it
- * ended, and the next launch would refuse. A workspace that still has its session (`--new-window` beside it) keeps them,
- * and so does one that can still have a pane that its record does not know. Its manifest then names the session, so that
- * a later read removes the files when the session is gone (`planAdoption`).
+ * After a launch replaced the record of a workspace that had ended: its files go when its manifest cannot be used (only
+ * that record told that it ended, and the next launch would refuse) or its root pane never reported (it was closed
+ * before). A workspace that still has its session (`--new-window` beside it) keeps them,
+ * and so does one that can still have a pane that its record does not know.
  */
 export function forgetEndedLaunch(project: string, launchId: string, replaced: WorkspaceStatus, cliFor: AdoptDeps["cliFor"]): void {
   const id = replaced.launchId;
@@ -884,7 +885,7 @@ export function forgetEndedLaunch(project: string, launchId: string, replaced: W
   const rootName = readLaunchManifest(project, id)?.paneOrder[0];
   if (rootName !== undefined ? existsSync(launchArtifactPaths(project, id).pane(rootName).file) : !listUnusableManifests(project).some((unusable) => unusable.launchId === id)) return;
   const { state, reason } = recordedSessionState(cliFor(replaced.rex.server), { rex: replaced.rex, launchId: id }, project);
-  if (state !== "stopped" || hasUnverifiedLiveBlocks(replaced, reason)) return noteSession(project, id, replaced.rex.sessionId);
+  if (state !== "stopped" || hasUnverifiedLiveBlocks(replaced, reason)) return;
   const removal = removeOwnedLaunchFiles(project, { launchId }, { liveness: launchFilesOf(project, id), panes: [] });
   if (removal.outcome === "removed" && removal.failures[0]) note(`could not remove the files of ended launch ${id}: ${removal.failures[0]}`);
 }
@@ -1314,12 +1315,7 @@ interface AdoptionSteps {
 function applyAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan" }>, deps: AdoptDeps, options: AdoptOptions): AdoptionResult {
   return walkAdoption(project, plan, options, {
     remove: (files, expected, predecessorId) => removeOwnedLaunchFiles(project, expected, files, predecessorId),
-    publish: (record, expected) => {
-      const before: { record?: WorkspaceStatus | null } = {};
-      const { outcome } = withOwnedRecord(project, expected, (current) => { before.record = current; return record; });
-      if (outcome === "written" && record?.launchId && before.record) forgetEndedLaunch(project, record.launchId, before.record, deps.cliFor);
-      return outcome;
-    },
+    publish: (record, expected) => withOwnedRecord(project, expected, () => record).outcome,
     minimize: (decision) => {
       deps.progress?.(`Summoning ${project}… minimizing background panes`);
       return minimizePanes(deps.cliFor(decision.server), decision.sessionId, decision.minimize, { onlyTiled: true }).notices;

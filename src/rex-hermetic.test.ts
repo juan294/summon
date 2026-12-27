@@ -503,7 +503,7 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
   // `summon clean --orphans` reviews nothing beside an unreadable record or one of an older Summon, so the refusal itself has the command.
   it.each(["no record", "an unreadable record", "a record from an older Summon", "an unreachable server"])("the refusal of an unconfirmed launch ends with the command that ends it (%s)", (state) => {
     const { dir, run, launch, status } = repairFixture();
-    writeState({ ...readState(), interruptDuring: "session.create" });
+    writeState({ ...readState(), interruptDuring: "session.create", createMode: "lost" });
     expect(launch().signal).toBe("SIGINT");
     // The session of the lost launch is gone, and the server lists no session at all: nothing proves that it never existed.
     writeState({ sessions: [], clients: [CLIENT] });
@@ -848,6 +848,23 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     expect(second.status, second.stderr).toBe(0);
     report(status);
     writeState({ ...readState(), sessions: closed ? [LAUNCHER] : [LAUNCHER, first!] });
+    const next = launch();
+    expect(next.status, next.stderr).toBe(closed ? 0 : 2);
+    if (closed) expect(next.stdout).toContain("Workspace [repair] created in Rex");
+    else expect(next.stderr).toContain(`${first!.session_id} "repair"`);
+  });
+
+  // Recheck finding N4 of v2.3.13: no record ever named the session, because its write failed or Ctrl+C ended the launch.
+  it.each([
+    ["the write of its record failed", "closed", true], ["the write of its record failed", "open", false],
+    ["Ctrl+C ended the launch after Rex had made the session", "closed", true], ["Ctrl+C ended the launch after Rex had made the session", "open", false],
+  ])("a workspace whose panes never reported and that has no record (%s, %s)", { timeout: 60_000 }, (cause, _state, closed) => {
+    const { launch, status } = repairFixture();
+    writeState({ sessions: [LAUNCHER], clients: [CLIENT], ...(cause.startsWith("Ctrl+C") ? { interruptDuring: "session.create" } : {}) });
+    launch();
+    rmSync(join(status, "repair.json"), { force: true });
+    const [first] = readState().sessions.filter((s) => s.label === "repair");
+    writeState({ sessions: closed ? [LAUNCHER] : [LAUNCHER, first!], clients: [CLIENT] });
     const next = launch();
     expect(next.status, next.stderr).toBe(closed ? 0 : 2);
     if (closed) expect(next.stdout).toContain("Workspace [repair] created in Rex");

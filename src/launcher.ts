@@ -196,14 +196,14 @@ function launchRecord(fields: Pick<WorkspaceStatus, "project" | "directory" | "p
 }
 
 /**
- * A launch over a workspace of another backend replaces the record; a live workspace stays (plan §6), and its
+ * A launch over a live workspace of another backend replaces the record; that workspace stays (plan §6), and its
  * backend says so. The record backend is loaded only when such a record exists.
  */
-async function prepareOtherBackendReplacement(project: string, backend: BackendId): Promise<void> {
+async function noteOtherBackendStillRunning(project: string, backend: BackendId): Promise<void> {
   const record = readStatusRecord(project);
   if (!record || (record.backend ?? "ghostty") === backend) return;
   const { workspaceBackendFor } = await import("./backends/workspace.js");
-  const notice = workspaceBackendFor(record.backend).beforeReplacement?.(project, record);
+  const notice = workspaceBackendFor(record.backend).stillRunningNotice?.(project, record);
   if (notice) note(notice);
 }
 
@@ -294,7 +294,7 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
       backend.afterSuccess?.();
       return "switched";
     }
-    await prepareOtherBackendReplacement(projectName, backend.id);
+    await noteOtherBackendStillRunning(projectName, backend.id);
   }
 
   // If no editor is configured from any source and this isn't a tree layout

@@ -223,6 +223,7 @@ describe("createWorkspace", () => {
     });
     const outcome = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(cli));
     expect(order).toEqual(["ls:false", "create:true"]);
+    expect(readLaunchManifest("chapa", ID)).toEqual(manifestFor(ID, { session: SESSION }));
     expect(outcome.kind).toBe("created");
     if (outcome.kind !== "created") return;
     expect(outcome.clientId).toBe("client:app");
@@ -3265,8 +3266,6 @@ describe("D6: the relaunch decision and a relaunch interrupted after it typed (p
       forgetEndedLaunch("chapa", ID2, replaced, () => cli);
       expect(existsSync(manifest)).toBe(kept);
       expect(existsSync(launchArtifactPaths("chapa", ID).pane("editor").file)).toBe(kept && reported === true);
-      // Recheck finding N1: only the replaced record named its session.
-      expect(readLaunchManifest("chapa", ID)?.session).toBe(kept && !reported ? SESSION : undefined);
     });
 
     it.each<[string, boolean, { session?: string; ls?: Answer }]>([
