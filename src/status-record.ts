@@ -348,9 +348,12 @@ function recordObstacle(projectName: string, launchFiles: boolean): string | und
  */
 export const LAUNCH_LOCK_STALE_MS = 5 * 60_000;
 
-/** The stale bound of a lock directory under the config directory: a launch lock's own, else the shared STALE_LOCK_MS. */
+/** What the lock of the Ghostty launch script is named after: one for all projects. No project has this name. */
+export const GHOSTTY_LAUNCHES = ".ghostty";
+
+/** The stale bound of a lock directory under the config directory: a Rex launch lock's own, else the shared STALE_LOCK_MS. */
 export function lockStaleBound(directory: string): number | undefined {
-  return directory.endsWith(".launch.lock") ? LAUNCH_LOCK_STALE_MS : undefined;
+  return directory.endsWith(".launch.lock") && !directory.endsWith(`/${GHOSTTY_LAUNCHES}.launch.lock`) ? LAUNCH_LOCK_STALE_MS : undefined;
 }
 
 /** STATUS_DIR is there and is no directory: every record read and write needs it, so the message says what to do. */

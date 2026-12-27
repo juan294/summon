@@ -987,6 +987,14 @@ describe("generateAppleScript", () => {
       expect(lines.filter((line) => /selected tab|front window/.test(line))).toEqual([]);
     });
 
+    it("the tab comes forward before auto-resize measures the front window", () => {
+      const lines = generateAppleScript(planLayout({ launchTab: { panes: IDS, clean: false }, autoResize: true }), "/tmp").split("\n").map((line) => line.trim());
+      const measured = lines.findIndex((line) => line.includes("System Events"));
+      expect(measured).toBeGreaterThan(-1);
+      expect(lines.indexOf("focus paneRoot")).toBeGreaterThan(lines.indexOf(`set paneRoot to terminal id "${IDS[0]}"`));
+      expect(lines.indexOf("focus paneRoot")).toBeLessThan(measured);
+    });
+
     it("a tab with one pane is checked too, and nothing is closed", () => {
       const script = generateAppleScript(planLayout({ launchTab: { panes: IDS.slice(0, 1), clean: true } }), "/tmp");
       expect(script).toContain('error "summon-tab-changed"');

@@ -62,7 +62,6 @@ export interface CLIOverrides {
 export interface ResolvedConfig {
   opts: Partial<LayoutOptions>;
   projectOverrides: Map<string, string>;
-  machineConfig: Map<string, string>;
   starshipPreset?: string;
   onStart?: string;
   onStop?: string;
@@ -411,6 +410,7 @@ function layerConfigValues(
   const fullscreen = pick(cliOverrides.fullscreen, "fullscreen");
   const maximize = pick(cliOverrides.maximize, "maximize");
   const float = pick(cliOverrides.float, "float");
+  const clean = pick(cliOverrides.clean, "clean");
   if (newWindow !== undefined) result.newWindow = newWindow === "true";
   if (newTab !== undefined) result.newTab = newTab === "true";
   // sessions-tabs F2: a flag also overrides the opposite key, whichever layer set it.
@@ -419,6 +419,7 @@ function layerConfigValues(
   if (fullscreen !== undefined) result.fullscreen = fullscreen === "true";
   if (maximize !== undefined) result.maximize = maximize === "true";
   if (float !== undefined) result.float = float === "true";
+  if (clean !== undefined) result.clean = clean === "true";
 
   return result;
 }
@@ -470,7 +471,7 @@ export function resolveConfig(targetDir: string, cliOverrides: CLIOverrides, sum
   const backgroundWarnings = [...layoutWarnings];
   const mergedBackground = new Map([...(layoutBackground ?? []), ...extractPaneBackground(project, ".summon", backgroundWarnings)]);
 
-  return { opts, projectOverrides: project, machineConfig, starshipPreset, onStart, onStop, envVars, treeLayout: mergedTreeLayout, ...(mergedBackground.size > 0 ? { paneBackground: mergedBackground } : {}), ...(backgroundWarnings.length > 0 ? { paneBackgroundWarnings: backgroundWarnings } : {}) };
+  return { opts, projectOverrides: project, starshipPreset, onStart, onStop, envVars, treeLayout: mergedTreeLayout, ...(mergedBackground.size > 0 ? { paneBackground: mergedBackground } : {}), ...(backgroundWarnings.length > 0 ? { paneBackgroundWarnings: backgroundWarnings } : {}) };
 }
 
 /**

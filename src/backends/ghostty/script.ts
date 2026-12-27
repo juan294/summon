@@ -239,17 +239,9 @@ function emitLaunchTab({ add }: ScriptBuilder, rootPaneVar: string, { panes: rea
 
 /**
  * The dry run of --clean, which counts no panes: close all panes in the selected tab except the first. A real launch
- * uses emitLaunchTab.
- *
- * BE-L2 #496: The prelude is scoped to `selected tab of front window`, which is the tab
- * summon will reuse in default mode (no --new-window). When --new-window is set, summon
- * opens a fresh Ghostty window via Cmd+N — there are no stale panes to clean in a new
- * window, and running the prelude would incorrectly close panes in the PREVIOUS front
- * window (an unrelated session). The `newWindow` guard below prevents this.
+ * uses emitLaunchTab. A new window has no panes to close (BE-L2 #496).
  */
 function emitClosePrelude(sb: ScriptBuilder, cleanRestoredPanes: boolean, newWindow?: boolean): void {
-  // Skip when disabled or when --new-window is active (fresh window has no stale panes,
-  // and running would close panes in the previous unrelated front window — BE-L2 #496).
   if (!cleanRestoredPanes || newWindow) return;
   const { add, blank } = sb;
   add(1, "-- Clear restored panes from previous Ghostty session");

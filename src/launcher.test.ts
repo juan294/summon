@@ -121,6 +121,7 @@ vi.mock("./status-record.js", async (original) => ({
   isLiveState: ((await original()) as typeof import("./status-record.js")).isLiveState,
   // Read when the Rex backend module loads (its waiter timeout); the lock itself is replaced by mockLaunchLock.
   LAUNCH_LOCK_STALE_MS: 5 * 60_000,
+  GHOSTTY_LAUNCHES: ".ghostty",
 }));
 
 // Mock starship
@@ -836,11 +837,11 @@ describe("osascript error handling", () => {
     expect(message).toContain("summon doctor");
   });
 
-  it("shows accessibility-specific error when osascript reports error code -1719", async () => {
+  it("shows accessibility-specific error when osascript reports error code -25211", async () => {
     vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"]]));
     mockExecFileSync.mockImplementation((bin: string, args?: string[], opts?: Record<string, unknown>) => {
       if (bin === "osascript" && opts?.input) {
-        throw new Error("execution error: System Events got an error: (-1719)");
+        throw new Error("execution error: System Events got an error: (-25211)");
       }
       if (bin === "/usr/bin/which")
         return "/usr/bin/stub\n";
@@ -2928,9 +2929,8 @@ describe("decideLaunchTab", () => {
   it("passes the counted panes on and notifies when there is more than one and SUMMON_WORKSPACE is unset", () => {
     mockProbe(5);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-    const opts: Record<string, unknown> = { newWindow: false };
-    // clean must be explicitly enabled (BE-H1 #362)
-    decideLaunchTab(opts, { clean: "true" }, new Map(), new Map(), false);
+    const opts: Record<string, unknown> = { newWindow: false, clean: true };
+    decideLaunchTab(opts, {}, false);
     expect(opts["launchTab"]).toEqual({ panes: COUNTED_IDS, clean: true });
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Clearing 4 stale panes"));
     logSpy.mockRestore();
@@ -2939,26 +2939,29 @@ describe("decideLaunchTab", () => {
   it("uses singular 'pane' when stale count is 1", () => {
     mockProbe(2);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-    const opts: Record<string, unknown> = { newWindow: false };
-    // clean must be explicitly enabled (BE-H1 #362)
-    decideLaunchTab(opts, { clean: "true" }, new Map(), new Map(), false);
+    const opts: Record<string, unknown> = { newWindow: false, clean: true };
+    decideLaunchTab(opts, {}, false);
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Clearing 1 stale pane "));
     logSpy.mockRestore();
   });
 
-  it("no-op when SUMMON_WORKSPACE is set", () => {
-    process.env.SUMMON_WORKSPACE = "1";
+  it.each([
+    ["clean is off", {}, undefined],
+    ["the launch is made inside a workspace", { clean: true }, "1"],
+  ])("keeps the tab and closes none of its panes when %s", (_name, options, workspace) => {
+    if (workspace) process.env.SUMMON_WORKSPACE = workspace;
     mockProbe(5);
-    const opts: Record<string, unknown> = {};
-    decideLaunchTab(opts, {}, new Map(), new Map(), false);
-    expect(opts["cleanRestoredPanes"]).toBeUndefined();
-    expect(opts["launchTab"]).toBeUndefined();
-    expect(warnSpy).not.toHaveBeenCalled();
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const opts: Record<string, unknown> = { ...options };
+    decideLaunchTab(opts, {}, false);
+    expect(opts).toEqual({ ...options, launchTab: { panes: COUNTED_IDS, clean: false } });
+    expect(logSpy).not.toHaveBeenCalled();
+    logSpy.mockRestore();
   });
 
   it("skips the pane count even with configured cleanup for a new tab", () => {
-    const opts: Record<string, unknown> = { newTab: true };
-    decideLaunchTab(opts, {}, new Map([["clean", "true"]]), new Map(), false);
+    const opts: Record<string, unknown> = { newTab: true, clean: true };
+    decideLaunchTab(opts, {}, false);
     expect(opts["cleanRestoredPanes"]).toBeUndefined();
     expect(opts["launchTab"]).toBeUndefined();
     expect(mockExecFileSync.mock.calls.some(call => call[0] === "osascript")).toBe(false);
@@ -2967,7 +2970,7 @@ describe("decideLaunchTab", () => {
   it("no-op when newWindow=true", () => {
     mockProbe(5);
     const opts: Record<string, unknown> = { newWindow: true };
-    decideLaunchTab(opts, {}, new Map(), new Map(), false);
+    decideLaunchTab(opts, {}, false);
     expect(opts["cleanRestoredPanes"]).toBeUndefined();
     expect(opts["launchTab"]).toBeUndefined();
     expect(warnSpy).not.toHaveBeenCalled();
@@ -2975,7 +2978,7 @@ describe("decideLaunchTab", () => {
 
   it("no-op in dry-run mode without explicit --clean (probe not called)", () => {
     const opts: Record<string, unknown> = {};
-    decideLaunchTab(opts, {}, new Map(), new Map(), true);
+    decideLaunchTab(opts, {}, true);
     expect(opts["cleanRestoredPanes"]).toBeUndefined();
     expect(opts["launchTab"]).toBeUndefined();
     expect(warnSpy).not.toHaveBeenCalled();
@@ -2987,8 +2990,8 @@ describe("decideLaunchTab", () => {
   });
 
   it("sets cleanRestoredPanes=true in dry-run when --clean explicitly passed", () => {
-    const opts: Record<string, unknown> = {};
-    decideLaunchTab(opts, { clean: "true" }, new Map(), new Map(), true);
+    const opts: Record<string, unknown> = { clean: true };
+    decideLaunchTab(opts, { clean: "true" }, true);
     expect(opts["cleanRestoredPanes"]).toBe(true);
     // No probe called in dry-run
     const osascriptCalls = mockExecFileSync.mock.calls.filter(
@@ -3000,8 +3003,8 @@ describe("decideLaunchTab", () => {
   it("a tab with one pane is counted too, so the workspace stays in it, but nothing is announced", () => {
     mockProbe(1);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-    const opts: Record<string, unknown> = {};
-    decideLaunchTab(opts, { clean: "true" }, new Map(), new Map(), false);
+    const opts: Record<string, unknown> = { clean: true };
+    decideLaunchTab(opts, {}, false);
     expect(opts["launchTab"]).toEqual({ panes: [COUNTED_IDS[0]], clean: true });
     expect(logSpy).not.toHaveBeenCalled();
     logSpy.mockRestore();
@@ -3010,41 +3013,11 @@ describe("decideLaunchTab", () => {
   it("closes nothing and says so when the panes cannot be read (osascript errors)", () => {
     mockProbe(null);
     const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    const opts: Record<string, unknown> = {};
-    decideLaunchTab(opts, { clean: "true" }, new Map(), new Map(), false);
-    expect(opts).toEqual({});
+    const opts: Record<string, unknown> = { clean: true };
+    decideLaunchTab(opts, {}, false);
+    expect(opts).toEqual({ clean: true });
     expect(writeSpy.mock.calls.map((c) => String(c[0])).join("")).toBe("summon: note: the panes of the selected Ghostty tab could not be read, so clean closes none.\n");
     writeSpy.mockRestore();
-  });
-
-  it("no-op when CLI override clean=false", () => {
-    mockProbe(5);
-    const opts: Record<string, unknown> = {};
-    decideLaunchTab(opts, { clean: "false" }, new Map(), new Map(), false);
-    expect(opts["cleanRestoredPanes"]).toBeUndefined();
-    expect(opts["launchTab"]).toBeUndefined();
-    expect(warnSpy).not.toHaveBeenCalled();
-  });
-
-  it("respects project config clean=false when no CLI override", () => {
-    mockProbe(5);
-    const project = new Map([["clean", "false"]]);
-    const opts: Record<string, unknown> = {};
-    decideLaunchTab(opts, {}, project, new Map(), false);
-    expect(opts["cleanRestoredPanes"]).toBeUndefined();
-    expect(opts["launchTab"]).toBeUndefined();
-    expect(warnSpy).not.toHaveBeenCalled();
-  });
-
-  it("CLI clean=true overrides project clean=false", () => {
-    mockProbe(5);
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-    const project = new Map([["clean", "false"]]);
-    const opts: Record<string, unknown> = {};
-    decideLaunchTab(opts, { clean: "true" }, project, new Map(), false);
-    expect(opts["launchTab"]).toEqual({ panes: COUNTED_IDS, clean: true });
-    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Clearing"));
-    logSpy.mockRestore();
   });
 });
 

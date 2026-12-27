@@ -83,13 +83,13 @@ Clean is off by default. A layout can also set `clean`. When enabled, Summon cou
 
 A program in a closed pane, such as LazyGit or vim, receives SIGHUP. Save your work before launching with clean from a restored tab.
 
-## Launches with on-start
+## The tab that a launch uses
 
-An `on-start` command can run for minutes. A launch into the current tab that has one reads the selected tab before the command starts and builds the workspace there, on the first pane of that tab, also when you select another tab meanwhile. This is true inside a Summon workspace too. It closes nothing, and other panes that you open or close in that tab do not matter. When the first pane was closed meanwhile, the launch stops with exit 1 before it splits or types anything. When the tab cannot be read, the launch uses the tab that is selected after `on-start`, as a launch without `on-start` or clean does. A dry run does not read the tab.
+A launch into the current tab reads the selected tab when it starts and builds the workspace there, on the first pane of that tab. It stays there when you select another tab while it waits for a prompt, an `on-start` command, an install or another launch. This is true inside a Summon workspace too. Without clean it closes nothing, and other panes that you open or close in that tab do not matter. When the first pane was closed meanwhile, the launch stops with exit 1 before it splits or types anything. When the tab cannot be read, the launch uses the tab that is selected when it builds the workspace. A dry run does not read the tab.
 
 ## Several launches at once
 
-Summon runs one Ghostty launch script at a time. A second `summon` command that starts meanwhile prints `waiting for another summon launch in Ghostty to finish.` and continues when the first script has ended, so two launches never build in each other's tab. `summon doctor` names a launch lock that a stopped process left behind.
+Summon runs one Ghostty launch script at a time. A second `summon` command that starts meanwhile prints `waiting for another summon launch in Ghostty to finish.` and continues when the first script has ended. Each launch builds in the tab from which it was started, or in its own new tab or window. Two launches from the same tab still build in the same tab: add `--new-tab` to one of them. `summon doctor` names a launch lock that a stopped process left behind. A lock that cannot be used stops a launch with exit 2 before any prompt and before `on-start`.
 
 ## Optional detach binding
 

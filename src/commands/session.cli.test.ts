@@ -114,6 +114,18 @@ describe("a stopped session says what was launched and where it stopped (session
     expect(result.stderr.endsWith(untilBeta), result.stderr).toBe(true);
   });
 
+  it("names the projects before it that were skipped or whose tab did not open", async () => {
+    writeFileSync(join(root, "alpha", ".summon"), "panes=1\n"); // not trusted
+    sandbox.ghostty.seed({ ...oneWindow(fakeTab("tab", 1)), fail: { gamma: "boom" } });
+    const skipped = await sandbox.run(["session", "--all"]);
+    expect(skipped.stderr.endsWith("Session stopped at gamma [3/3].\nAlready launched: beta\nSkipped (untrusted): alpha\n"), skipped.stderr).toBe(true);
+
+    rmSync(join(root, "alpha", ".summon"));
+    sandbox.ghostty.seed({ ...oneWindow(fakeTab("tab", 1)), fail: { beta: "summon-newtab-failed (-2700)", gamma: "boom" } });
+    const failed = await sandbox.run(["session", "--all"]);
+    expect(failed.stderr.endsWith("Session stopped at gamma [3/3].\nAlready launched: alpha\nFailed (tab did not open): beta\n"), failed.stderr).toBe(true);
+  });
+
   it("the first project says that nothing was launched before it", async () => {
     sandbox.ghostty.seed({ ...oneWindow(fakeTab("tab", 1)), fail: { alpha: "boom" } });
     const result = await sandbox.run(["session", "--all"]);
@@ -201,6 +213,17 @@ describe("clean in a layout (sessions-tabs F12)", () => {
     expect(panes()).toBe(left);
   });
 
+  it.each([
+    ["the machine config", () => sandbox.config("clean=true"), true],
+    ["the layout in use", () => { layout("tidy", "clean=true"); sandbox.config("layout=tidy"); }, true],
+    ["the layout, with clean=false in the machine config", () => { layout("tidy", "clean=true"); sandbox.config("layout=tidy", "clean=false"); }, false],
+  ])("summon freeze saves clean from %s", async (_name, prepare, saved) => {
+    prepare();
+    const result = await sandbox.run(["freeze", "frozen"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(join(sandbox.summonDir, "layouts", "frozen"), "utf8").split("\n").includes("clean=true")).toBe(saved);
+  });
+
   it("clean=false in a layout leaves clean=true of the machine config in force", async () => {
     layout("untidy", "clean=false");
     sandbox.config("layout=untidy", "clean=true");
@@ -267,7 +290,7 @@ describe("readable session errors", () => {
     const result = await sandbox.run(["session", "--all"]);
     expect(result.status).toBe(1);
     expect(result.stderr.endsWith([
-      "summon: error: launching beta: beta is not a registered project any more. Register it again with summon add beta <path>, or leave it out of the session.",
+      "summon: error: launching beta: it is not a registered project any more. Register it again with summon add beta <path>, or leave it out of the session.",
       "Session stopped at beta [2/3].", "Already launched: alpha", "Not started: gamma", "",
     ].join("\n")), result.stderr).toBe(true);
   });

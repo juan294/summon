@@ -117,6 +117,10 @@ describe("native bridge", () => {
       panes: [],
     });
   });
+  it("an index that is not there (-1719) is no permission problem", () => {
+    exec.mockImplementation(() => { throw new Error("Can’t get tab 2 of window 1. Invalid index. (-1719)"); });
+    expect(readNativeInventory([id], app)).toMatchObject({ kind: "unavailable", code: "unavailable" });
+  });
   it.each([
     { error: new Error("bad") },
     { error: Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }) },

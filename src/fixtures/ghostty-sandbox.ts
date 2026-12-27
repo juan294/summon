@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeFakeOsascript } from "./fake-osascript.js";
@@ -19,8 +20,16 @@ export interface GhosttySandbox {
   onStart(change: string): string;
   /** An `on-start` line whose hook waits until two launches run it. */
   meet(): string;
-  /** `answers`: run on a terminal of `columns` (80) and answer each question in turn; without them stdin is empty and no terminal. */
-  run(args: string[], options?: { env?: Record<string, string>; answers?: string[]; columns?: number }): Promise<CliRun>;
+  /**
+   * Hold the launch lock as another launch does. The result is for `run`: when that launch says that it waits, `meanwhile`
+   * runs and the lock is released.
+   */
+  heldLock(meanwhile?: () => void): (output: string) => void;
+  /**
+   * `answers`: run on a terminal of `columns` (80) and answer each question in turn; without them stdin is empty and no terminal.
+   * `onOutput` gets all output so far, each time more arrives.
+   */
+  run(args: string[], options?: { env?: Record<string, string>; answers?: string[]; columns?: number; onOutput?: (output: string) => void }): Promise<CliRun>;
 }
 
 /**
@@ -78,6 +87,16 @@ export function ghosttySandbox(root: string, cli: string, projects: readonly str
       `fs.writeFileSync(${JSON.stringify(join(root, "arrived-"))} + process.pid, "");`,
       `while (fs.readdirSync(${JSON.stringify(root)}).filter((name) => name.startsWith("arrived-")).length < 2) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);`,
     ].join("\n")),
+    heldLock: (meanwhile) => {
+      const lock = join(summonDir, "status", ".ghostty.launch.lock");
+      mkdirSync(lock, { recursive: true });
+      writeFileSync(join(lock, `${process.pid}-${randomUUID()}.owner`), "");
+      return (output) => {
+        if (!output.includes("waiting for another summon launch in Ghostty") || !existsSync(lock)) return;
+        meanwhile?.();
+        rmSync(lock, { recursive: true });
+      };
+    },
     run: (args, options = {}) => new Promise((resolve) => {
       const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: home, SHELL: "/bin/zsh", TERM_PROGRAM: "ghostty", NO_COLOR: "1", TMPDIR: tmpdir(), ...ghostty.env, ...options.env };
       const command = [process.execPath, cli, ...args];
@@ -87,8 +106,8 @@ export function ghosttySandbox(root: string, cli: string, projects: readonly str
       const child = spawn(command[0]!, command.slice(1), { cwd: root, env, stdio: ["ignore", "pipe", "pipe"], timeout: 25_000 });
       let stdout = "";
       let stderr = "";
-      child.stdout.on("data", (chunk) => { stdout += String(chunk); });
-      child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+      child.stdout.on("data", (chunk) => { stdout += String(chunk); options.onOutput?.(stdout + stderr); });
+      child.stderr.on("data", (chunk) => { stderr += String(chunk); options.onOutput?.(stdout + stderr); });
       child.on("close", (status) => resolve({ status, stdout, stderr }));
     }),
   };

@@ -88,8 +88,6 @@ export type LaunchDecision = { kind: "proceed" } | { kind: "switched"; preview?:
 export interface LaunchOptionsInput {
   opts: Partial<LayoutOptions>;
   overrides: CLIOverrides;
-  projectConfig: Map<string, string>;
-  machineConfig: Map<string, string>;
   dryRun: boolean;
 }
 

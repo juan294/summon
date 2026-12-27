@@ -315,7 +315,7 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
     }
   }
 
-  const { opts, machineConfig, starshipPreset, onStart, onStop, envVars, treeLayout, paneBackground, paneBackgroundWarnings } = config;
+  const { opts, starshipPreset, onStart, onStop, envVars, treeLayout, paneBackground, paneBackgroundWarnings } = config;
   assertOnePlacement(opts); // before any prompt and on-start
   backend.checkLayout?.(() => planWorkspace(treeLayout, opts, targetDir).paneNames);
 
@@ -323,8 +323,8 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
     // UX-L3: declining is a user cancel: exit 130, without an error line or the debug hint.
     throw new PromptCancelled("Launch aborted by user (nested workspace).");
   }
-  // Ghostty: the tab to build in, when clean or on-start needs it read now (decideLaunchTab); Rex: one P8 notice per flag it cannot honor.
-  backend.applyLaunchOptions({ opts, overrides: cliOverrides ?? {}, projectConfig: config.projectOverrides, machineConfig, dryRun });
+  // Ghostty: the tab to build in, read before everything that can wait (decideLaunchTab); Rex: one P8 notice per flag it cannot honor.
+  backend.applyLaunchOptions({ opts, overrides: cliOverrides ?? {}, dryRun });
 
   let effectiveOnStart = onStart;
   let effectiveOnStop = onStop;

@@ -590,6 +590,12 @@ describe("doctor lock files (BE-L2, QA-L1)", () => {
     expect(existsSync(join(summonDir(), "trust.json.lock"))).toBe(true);
   });
 
+  it("the lock of the Ghostty launch script has the shared bound, not that of a Rex launch", async () => {
+    const hung = lock(join(summonDir(), "status/.ghostty.launch.lock"), [{ name: `${process.pid}-${uuid}.owner`, ageMs: 90_000 }]);
+    await expect(handleDoctorCommand(context())).rejects.toThrow("exit:2");
+    expect(output()).toContain(`Stale lock ${hung} (owner token is 90 s old)`);
+  });
+
   it("BE-L1: a live Rex launch lock older than STALE_LOCK_MS is not a finding; one past its own bound is", async () => {
     const slow = lock(join(summonDir(), "status/p.launch.lock"), [{ name: `${process.pid}-${uuid}.owner`, ageMs: 90_000 }]);
     await handleDoctorCommand(context());

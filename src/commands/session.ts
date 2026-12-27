@@ -162,6 +162,10 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
     for (const kind of Object.keys(prior) as LaunchOutcome[]) {
       if (results[kind].length) err(`${prior[kind]}: ${results[kind].join(", ")}`);
     }
+    for (const reason of Object.keys(SKIP_REASONS) as SkipReason[]) {
+      if (skipped[reason].length) err(`Skipped (${SKIP_REASONS[reason].summary}): ${skipped[reason].join(", ")}`);
+    }
+    if (failedTab.length) err(`Failed (tab did not open): ${failedTab.join(", ")}`);
     if (current + 1 < total) err(`Not started: ${projects.slice(current + 1).join(", ")}`);
   };
   process.once("exit", sayStopped);
@@ -176,7 +180,7 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
       delete overrides["new-window"];
     }
     try {
-      if (dir === undefined) throw new SummonError(`${proj} is not a registered project any more. Register it again with summon add ${proj} <path>, or leave it out of the session.`);
+      if (dir === undefined) throw new SummonError(`it is not a registered project any more. Register it again with summon add ${proj} <path>, or leave it out of the session.`);
       const outcome = await spinWhile(`[${i + 1}/${total}] Summoning ${proj}...`, () => previewed ? launch(dir, overrides, { previewed }) : launch(dir, overrides));
       const step = `[${i + 1}/${total}]`;
       console.log(`${step} ${labels[outcome]} ${proj}`);

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliBuild } from "../../fixtures/cli-builds.js";
@@ -107,6 +107,51 @@ describe("clean closes only the panes that Summon counted (sessions-tabs F1)", (
   });
 });
 
+describe("a launch into the current tab stays in the tab that was selected when it started", () => {
+  /** The user, or the launch it waits for, selects the second tab. */
+  const selectOther = () => {
+    const state = ghostty.read();
+    state.windows[0]!.selected = 1;
+    ghostty.seed(state);
+  };
+  const expectFirstTab = (project: string) => {
+    const [first, other] = ghostty.read().windows[0]!.tabs;
+    expect(typed(other!)).toEqual([]);
+    expect(ids(other!)).toEqual([fakeTerminalId(11)]);
+    expect(first!.terminals[0]!.typed.join("\n")).toContain(join(root, project));
+  };
+
+  it.each([
+    ["direct", ["beta"]],
+    ["with clean", ["beta", "--clean"]],
+    ["as the first of a session", ["session", "--all"]],
+  ])("while it waits for another launch, and it says that it waits (%s)", async (_name, args) => {
+    sandbox.config();
+    ghostty.seed(oneWindow(fakeTab("first", 1), fakeTab("other", 11)));
+    const result = await sandbox.run(args, { onOutput: sandbox.heldLock(selectOther) });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain("summon: note: waiting for another summon launch in Ghostty to finish.\n");
+    expectFirstTab(args[0] === "session" ? "alpha" : "beta");
+  });
+
+  it("while an install that it offered runs", async () => {
+    const files = [join(root, "ghostty.json"), join(root, "bin", "lazygit")].map((file) => JSON.stringify(file));
+    sandbox.executable("brew", `#!${process.execPath}
+const fs = require("node:fs");
+const state = JSON.parse(fs.readFileSync(${files[0]}, "utf8"));
+state.windows[0].selected = 1;
+fs.writeFileSync(${files[0]}, JSON.stringify(state));
+fs.writeFileSync(${files[1]}, "#!/bin/sh\\n", { mode: 0o755 });
+`);
+    sandbox.config("sidebar=lazygit");
+    ghostty.seed(oneWindow(fakeTab("first", 1), fakeTab("other", 11)));
+    const result = await sandbox.run(["alpha"], { answers: ["y"] });
+    expect(result.status, result.stdout).toBe(0);
+    expect(result.stdout).toContain("Running: brew install lazygit");
+    expectFirstTab("alpha");
+  });
+});
+
 describe("a launch without clean stays in the tab that was selected before on-start", () => {
   const counts = () => (ghostty.read().log ?? []).filter((script) => script.includes("SUMMON_TAB_V1")).length;
 
@@ -154,7 +199,7 @@ describe("a launch without clean stays in the tab that was selected before on-st
     expect(result.stderr).not.toContain("closes none");
   });
 
-  it("reads the tab once with on-start, and never for a launch without it or in a new tab or window", async () => {
+  it("reads the tab once, and never for a launch in a new tab or window", async () => {
     const hook = sandbox.onStart("");
     const calls = async (config: string[], ...flags: string[]) => {
       sandbox.config(...config);
@@ -162,7 +207,7 @@ describe("a launch without clean stays in the tab that was selected before on-st
       expect((await run("alpha", ...flags)).status).toBe(0);
       return [ghostty.read().log!.length, counts()];
     };
-    expect(await calls([])).toEqual([2, 0]); // the Accessibility check and the launch script
+    expect(await calls([])).toEqual([3, 1]); // the tab, the Accessibility check and the launch script
     expect(await calls([hook])).toEqual([3, 1]);
     expect(await calls([hook], "--new-tab")).toEqual([2, 0]);
     expect(await calls([hook], "--new-window")).toEqual([2, 0]);
@@ -191,6 +236,15 @@ describe("a failed Ghostty script is reported once, in readable words (sessions-
     expect(result.stderr.match(/boom/g)).toHaveLength(1);
   });
 
+  it("an index that is not there (-1719) is no permission problem, and the new tab is closed again", async () => {
+    sandbox.config();
+    ghostty.seed({ ...oneWindow(fakeTab("tab", 1)), fail: { alpha: "System Events got an error: Can’t get window 1 of process \"Ghostty\". Invalid index. (-1719)" } });
+    const result = await run("alpha", "--new-tab");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`Invalid index. (-1719). ${HELP}\n`);
+    expect(ghostty.read().windows[0]!.tabs.map((tab) => tab.id)).toEqual(["tab"]);
+  });
+
   it("a missing Accessibility permission is one line that says what to do", async () => {
     sandbox.config();
     ghostty.seed({ ...oneWindow(fakeTab("tab", 1)), fail: { access: "osascript is not allowed assistive access. (-1719)" } });
@@ -209,4 +263,56 @@ describe("a failed Ghostty script is reported once, in readable words (sessions-
     expect(direct.status).toBe(1);
     expect(direct.stderr).toBe("Summoning beta…\nsummon: error: Ghostty did not open a new tab after multiple attempts.\nRe-run with SUMMON_DEBUG=1 for full details.\n");
   });
+});
+
+describe("a launch lock that cannot be used is found before anything runs", () => {
+  const lock = () => join(sandbox.summonDir, "status", ".ghostty.launch.lock");
+  const ran = () => existsSync(join(root, "ran"));
+
+  it.each([
+    ["a file in its place", () => writeFileSync(lock(), ""), "is not a directory, so it cannot serve as a lock. Make sure no summon process is running, then remove it by hand."],
+    ["a foreign file in it", () => { mkdirSync(lock()); writeFileSync(join(lock(), "notes.txt"), ""); }, "notes.txt"],
+  ])("%s", async (_name, damage, reason) => {
+    sandbox.config(`on-start=/usr/bin/touch ${join(root, "ran")}`);
+    ghostty.seed(oneWindow(fakeTab("tab", 1)));
+    mkdirSync(join(sandbox.summonDir, "status"), { recursive: true });
+    damage();
+    for (const flags of [[], ["--dry-run"]]) {
+      const result = await run("alpha", ...flags);
+      expect(result.status).toBe(2);
+      expect(result.stdout + result.stderr).toContain(reason);
+      expect(result.stderr).not.toContain("waiting for another");
+    }
+    expect(ran()).toBe(false);
+    expect(typed(ghostty.read().windows[0]!.tabs[0]!)).toEqual([]);
+  });
+
+  it("the lock of a launch that was killed stops nothing", async () => {
+    sandbox.config(`on-start=/usr/bin/touch ${join(root, "ran")}`);
+    ghostty.seed(oneWindow(fakeTab("tab", 1)));
+    mkdirSync(lock(), { recursive: true });
+    writeFileSync(join(lock(), "99999999-00000000-0000-4000-8000-000000000000.owner"), "");
+    expect(await run("alpha")).toMatchObject({ status: 0 });
+    expect(ran()).toBe(true);
+    expect(existsSync(lock())).toBe(false);
+  });
+});
+
+it("a waiting launch of a session keeps its progress line apart from the other lines", async () => {
+  sandbox.config();
+  ghostty.seed(oneWindow(fakeTab("tab", 1)));
+  const release = sandbox.heldLock();
+  let due = 0;
+  // The spinner of the session draws every 80 ms: keep the lock for some frames.
+  const onOutput = (output: string) => {
+    if (due || !output.includes("waiting for another")) return;
+    due = Date.now();
+    setTimeout(() => release(output), 400);
+  };
+  const result = await sandbox.run(["session", "--all"], { answers: [], env: { NO_COLOR: "", FORCE_COLOR: "1" }, onOutput });
+  expect(result.status, result.stdout).toBe(0);
+  expect(result.stdout).toContain("[1/2] Summoning alpha...");
+  expect(result.stdout).toContain("Summoning alpha…");
+  // On screen, the label must follow a line end or an erased line, never the frame before it.
+  expect(result.stdout).not.toMatch(/\.\.\.(?:Summoning|summon:)/);
 });

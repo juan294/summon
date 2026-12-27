@@ -80,6 +80,20 @@ describe("config resolution", () => {
     expect(opts.editor).toBe("nano");
   });
 
+  // The layout comes last; it is tested with the built CLI (sessions-tabs F12).
+  it.each([
+    [undefined, undefined, undefined, undefined],
+    [undefined, undefined, "true", true],
+    [undefined, "false", "true", false],
+    ["true", "false", undefined, true],
+    ["false", "true", "true", false],
+  ])("clean: flag %s, .summon %s, machine config %s", (flag, project, machine, expected) => {
+    const file = (value: string | undefined) => new Map(value === undefined ? [] : [["clean", value]] as Array<[string, string]>);
+    vi.mocked(listConfig).mockReturnValue(file(machine));
+    mockReadKVFile.mockReturnValue(file(project));
+    expect(resolveConfigWithMockedSummon("/tmp/workspace", flag === undefined ? {} : { clean: flag }).opts.clean).toBe(expected);
+  });
+
   it("preset expansion with individual key overrides", () => {
     mockReadKVFile.mockReturnValue(
       new Map([

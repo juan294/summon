@@ -350,11 +350,12 @@ export const ACCESSIBILITY_ENABLE_HINT = "Find Ghostty in the list and enable it
 export const ACCESSIBILITY_REQUIRED_MSG = "Ghostty needs Accessibility permission to control panes via System Events.";
 
 /**
- * Check whether an osascript error is an Accessibility permission denial.
- * macOS error -1719 (errAEAccessNotAllowed) surfaces as "assistive access" in the message.
+ * Check whether an osascript error is an Accessibility permission denial: its English words, or kAXErrorAPIDisabled
+ * (-25211) in any language. An older macOS answers the same words with -1719, but that is also the code of an index that
+ * is not there ("Can't get window 1 of process Ghostty"), which no permission repairs.
  */
 export function isAccessibilityError(message: string): boolean {
-  return message.includes("assistive access") || message.includes("-1719");
+  return message.includes("assistive access") || message.includes("-25211");
 }
 
 /**

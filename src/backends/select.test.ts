@@ -28,7 +28,7 @@ describe("backend ports (AR-M1)", () => {
   it("maps a launch context to its terminal backend, with the traits the generic launch reads", async () => {
     expect(await createTerminalBackend({ ok: true, backend: "ghostty", placement: "outside", notices: [] })).toBe(GhosttyBackend);
     expect(GhosttyBackend).toMatchObject({ id: "ghostty", splitsCallerWindow: true, opensSessionTabs: true });
-    expect(GhosttyBackend.preflight).toBeUndefined();
+    expect(typeof GhosttyBackend.preflight).toBe("function");
     expect(GhosttyBackend.beforeLaunch).toBeUndefined();
     const rex = await createTerminalBackend(REX_CONTEXT);
     expect(rex).toMatchObject({ id: "rex", splitsCallerWindow: false, opensSessionTabs: false });

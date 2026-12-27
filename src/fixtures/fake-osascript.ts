@@ -114,6 +114,13 @@ for (const raw of script.split("\n")) {
     }
     else if ((match = /^set (\w+) to terminal 1 of selected tab of/.exec(line))) vars[match[1]] = selected(state).terminals[0].id;
     else if ((match = /^set (\w+) to terminal id "([^"]+)"$/.exec(line))) vars[match[1]] = match[2];
+    // Focusing a terminal brings its tab and window forward.
+    else if ((match = /^focus (\w+)$/.exec(line))) {
+      const tab = tabOf(state, vars[match[1]]);
+      if (!tab) return missing(vars[match[1]]);
+      state.front = state.windows.findIndex((w) => w.tabs.includes(tab));
+      state.windows[state.front].selected = state.windows[state.front].tabs.indexOf(tab);
+    }
     else if ((match = /^set (\w+) to split (\w+) direction /.exec(line))) { const tab = tabOf(state, vars[match[2]]); if (!tab) return missing(vars[match[2]]); vars[match[1]] = add(tab); }
     else if ((match = /^input text "(.*)" to (\w+)$/.exec(line))) { const tab = tabOf(state, vars[match[2]]); if (!tab) return missing(vars[match[2]]); tab.terminals.find((p) => p.id === vars[match[2]]).typed.push(match[1]); }
   });

@@ -7,17 +7,16 @@ import { traditionalInventory, treeInventory, parseNativeCapture, TAB_CHANGED, T
 import type { NativeMetadata, PaneDescriptor } from "./pane-inventory.js";
 import type { BackendLaunchContext, BackendLaunchResult, LaunchOptionsInput, TerminalBackend } from "../port.js";
 import type { LayoutOptions } from "../../layout.js";
-import { pickConfigValue } from "../../config-resolve.js";
 import type { CLIOverrides } from "../../config-resolve.js";
 import { commandExecutable } from "../../command-spec.js";
 import { COMMAND_FAILURE_REASONS, checkCommand } from "../../command-install.js";
 import { getErrorMessage, QUICK_PROCESS_LIMITS, SUMMON_WORKSPACE_ENV, unlessTerminalGone } from "../../utils.js";
 import { escapeAppleScript } from "../../shell-escape.js";
-import { isStaticLaunchSpinner, staticProgressLine, transientLine } from "../../ui/progress.js";
+import { besideProgress, isStaticLaunchSpinner, staticProgressLine, transientLine } from "../../ui/progress.js";
 import { note, warn } from "../../ui/output.js";
 import { SummonError, TabOpenError } from "../../errors.js";
-import { STALE_LOCK_MS, concernsLock, lockDenied, withFileLockAsync } from "../../file-lock.js";
-import { launchLockFile } from "../../status-record.js";
+import { STALE_LOCK_MS, concernsLock, lockDenied, lockObstacle, withFileLockAsync } from "../../file-lock.js";
+import { GHOSTTY_LAUNCHES, launchLockFile } from "../../status-record.js";
 import { ghosttyRootSetup, launchArtifactPaths, removeRootSetup, resolveLoginShell, writeRootSetup } from "../../launch-identity.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
 
@@ -48,7 +47,7 @@ function prepareLaunch(layout: PlannedLayout, ctx: BackendLaunchContext, starshi
 export async function withLaunchSpinner(label: string, fn: () => Promise<void>): Promise<void> {
   // FE-M5/UX-M6: keep stderr progress so pipelines are not polluted
   const stderrLabel = staticProgressLine(label, process.stderr);
-  if (stderrLabel) process.stderr.write(`${stderrLabel}\n`);
+  if (stderrLabel) besideProgress(() => process.stderr.write(`${stderrLabel}\n`));
   if (isStaticLaunchSpinner()) {
     // Static mode: one labelled line to stdout (matches session.ts spinner convention), cut to a terminal's width.
     const line = staticProgressLine(label);
@@ -210,16 +209,17 @@ function holdInterrupts(): { settle(): void } {
 
 /**
  * One launch script at a time, of any Summon process: two scripts that open tabs or build in the same tab at once would
- * read each other's tab as their own (sessions-tabs F1). `.ghostty` is no project name, so the lock never meets a project's.
+ * read each other's tab as their own (sessions-tabs F1). A launch that waits here has read its own tab before
+ * (`decideLaunchTab`), because the other script selects the tab it builds in.
  */
 async function oneAtATime<T>(action: () => Promise<T>): Promise<T> {
-  const file = launchLockFile(".ghostty");
+  const file = launchLockFile(GHOSTTY_LAUNCHES);
   try {
     return await withFileLockAsync(file, action, {
       // Longer than the stale bound of a lock whose owner hangs; a script ends within LAUNCH_SCRIPT_TIMEOUT_MS.
       timeoutMs: STALE_LOCK_MS + 30_000,
       timeoutMessage: "Timed out waiting for another summon launch in Ghostty to finish. Retry when it is done; summon doctor names a lock that stays.",
-      onWait: () => note("waiting for another summon launch in Ghostty to finish."),
+      onWait: () => besideProgress(() => note("waiting for another summon launch in Ghostty to finish.")),
     });
   } catch (error) {
     const lock = `${file}.lock`;
@@ -331,11 +331,10 @@ async function executeScript(script: string, inventory: PaneDescriptor[], target
 
       // Best-effort rollback of the window or tab this script opened (BE-S26 #322), so the user
       // is not left with a stale empty one. Only a container the script recorded is closed
-      // (BE-M2): a launch into the user's own window, or a failure before the open was verified,
-      // closes nothing. Skip rollback for accessibility errors — osascript couldn't run at all,
-      // so no window was created (BE-M3 #377).
+      // (BE-M2): a launch into the user's own window, or a failure before the open was verified
+      // (such as a denied keystroke), closes nothing.
       const denied = isAccessibilityError(message);
-      if (created && !denied) closeCreatedContainer(created);
+      if (created) closeCreatedContainer(created);
       const help = denied ? ACCESSIBILITY_HELP : "Check that Ghostty is running and has access in System Settings > Privacy & Security (Accessibility and Automation), or run summon doctor.";
       throw new Error(`Failed to execute workspace script: ${scriptError(message)}. ${help}`, { cause: caught });
     }
@@ -393,7 +392,9 @@ async function resolveCommands(layout: PlannedLayout, ctx: BackendLaunchContext)
   }
 }
 
-const COUNT_SCRIPT = `tell application "Ghostty"
+// A `tell` starts an application that does not run, which a launch from another terminal does only after its prompts.
+const COUNT_SCRIPT = `if application "Ghostty" is not running then return "SUMMON_TAB_V1"
+tell application "Ghostty"
   set liveIds to id of every terminal of selected tab of front window
   set summonCount to "SUMMON_TAB_V1"
   repeat with liveId in liveIds
@@ -406,8 +407,9 @@ end tell`;
  * The terminal IDs of the front window's selected tab, in order (the workspace is built on the first). Null when
  * Ghostty is not running, the script fails or any answer is not a terminal ID.
  *
- * PE-L2: a separate osascript call before the main workspace script. The launch can wait for a prompt or on-start
- * between the two, so the script gets these exact IDs and never reads the selected tab again (sessions-tabs F1).
+ * PE-L2: a separate osascript call before the main workspace script. The launch can wait for a prompt, on-start, an
+ * install or another launch between the two, so the script gets these exact IDs and never reads the selected tab again
+ * (sessions-tabs F1).
  */
 export function countSelectedTab(): string[] | null {
   try {
@@ -421,25 +423,16 @@ export function countSelectedTab(): string[] | null {
 }
 
 /**
- * Read the front window's selected tab now, before the prompts and on-start, when the launch must build in it whichever
- * tab is selected later:
- * - clean (--clean or clean=true, outside a summon workspace) closes every counted pane but the first. It does not check
- *   the tab's title. Panes that cannot be read are never closed.
- * - an on-start command can run for minutes while the user works on in another tab. Nothing is closed.
- * Any other launch uses the tab that is selected when its script runs, without this extra osascript call.
+ * Read the front window's selected tab now, before everything that can take time (prompts, on-start, an install, another
+ * launch): the launch builds in it whichever tab is selected later. With clean (outside a summon workspace) every counted
+ * pane but the first is closed, without a check of the tab's title; otherwise nothing is closed. When the tab cannot be
+ * read, nothing is closed either, and the launch uses the tab that is selected when its script runs.
  */
-export function decideLaunchTab(
-  opts: Partial<LayoutOptions>,
-  cliOverrides: CLIOverrides,
-  project: Map<string, string>,
-  machineConfig: Map<string, string>,
-  dryRun: boolean | undefined,
-): void {
+export function decideLaunchTab(opts: Partial<LayoutOptions>, cliOverrides: CLIOverrides, dryRun: boolean | undefined): void {
   if (opts.newWindow || opts.newTab) return;
 
-  const cleanRaw = pickConfigValue(cliOverrides.clean, "clean", project, machineConfig);
-  // Default to false — clean must be explicitly enabled via --clean or clean=true (BE-H1 #362), last of all in the layout.
-  const clean = !process.env[SUMMON_WORKSPACE_ENV] && (cleanRaw === undefined ? opts.clean === true : cleanRaw === "true");
+  // Clean is off by default (BE-H1 #362).
+  const clean = opts.clean === true && !process.env[SUMMON_WORKSPACE_ENV];
 
   // In dry-run mode, skip the count but honor an explicit --clean flag so the
   // generated AppleScript (printed to stdout) includes the close prelude.
@@ -447,7 +440,6 @@ export function decideLaunchTab(
     if (clean && cliOverrides.clean === "true") opts.cleanRestoredPanes = true;
     return;
   }
-  if (!clean && !pickConfigValue(cliOverrides["on-start"], "on-start", project, machineConfig)) return;
 
   const panes = countSelectedTab();
   if (panes === null) {
@@ -501,8 +493,13 @@ export const GhosttyBackend: TerminalBackend = {
   splitsCallerWindow: true,
   opensSessionTabs: true,
 
-  applyLaunchOptions({ opts, overrides, projectConfig, machineConfig, dryRun }: LaunchOptionsInput) {
-    decideLaunchTab(opts, overrides, projectConfig, machineConfig, dryRun);
+  preflight(_project, { dryRun }) {
+    const reason = lockObstacle(`${launchLockFile(GHOSTTY_LAUNCHES, { readOnly: true })}.lock`, { recover: !dryRun });
+    return reason === undefined ? undefined : { kind: "refused", reason };
+  },
+
+  applyLaunchOptions({ opts, overrides, dryRun }: LaunchOptionsInput) {
+    decideLaunchTab(opts, overrides, dryRun);
   },
 
   async launch(layout, ctx) {

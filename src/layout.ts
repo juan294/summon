@@ -41,7 +41,7 @@ export interface LayoutOptions {
   fullscreen: boolean;
   maximize: boolean;
   float: boolean;
-  /** The layout's own `clean` key; the flag, `.summon` and the machine config come first (Ghostty). */
+  /** Close the other panes of the tab first (Ghostty; `cleanRestoredPanes` is its dry run). */
   clean?: boolean;
   cleanRestoredPanes: boolean;
   launchTab?: LaunchTab;

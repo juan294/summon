@@ -544,12 +544,18 @@ describe("Ghostty failure rollback (BE-M2)", () => {
   it.each([
     ["no container was recorded (open not verified)", "execution error: boom [summon-rollback ] (-2700)"],
     ["the recorded id has unexpected characters", 'execution error: boom [summon-rollback window:a"b] (-2700)'],
-    ["the error is an accessibility denial", "execution error: System Events got an error: osascript is not allowed assistive access. [summon-rollback window:W-1] (-1719)"],
+    ["access was denied before the container opened", "execution error: System Events got an error: osascript is not allowed assistive access. (-25211)"],
     ["the error carries no mark (failure before the container opened)", "execution error: System Events got an error: boom (-2700)"],
   ])("skips the rollback when %s", async (_label, stderr) => {
     failLaunchWith(stderr);
     await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout({ newWindow: true }) }, ctx)).rejects.toThrow("Failed to execute workspace script");
     expect(rollbackCalls()).toEqual([]);
+  });
+
+  it("access that is denied after the window opened closes the window and still names the permission", async () => {
+    failLaunchWith("execution error: System Events got an error: osascript is not allowed assistive access. [summon-rollback window:W-1] (-25211)");
+    await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout({ newWindow: true }) }, ctx)).rejects.toThrow("Accessibility permission is required");
+    expect(rollbackCalls()).toHaveLength(1);
   });
 
   it("the tree launch path rolls back the same way", async () => {

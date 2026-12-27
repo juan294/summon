@@ -68,7 +68,7 @@ export function livePortsCheck(report: PortsReport): LivePortsCheck {
   return { counted: true, issues: 0, lines: [{ level: "PASS", text: `No running workspace holds a port another project claims (${read})` }] };
 }
 
-/** The locks Summon takes, per directory: config, projects and the trust database; a status record and a Rex launch. Another name is not Summon's. */
+/** The locks Summon takes, per directory: config, projects and the trust database; a status record, a Rex launch and the Ghostty launch script. Another name is not Summon's. */
 const LOCK_PLACES: ReadonlyArray<readonly [string, RegExp]> = [
   [CONFIG_DIR, /^(?:config|projects|trust\.json)\.lock$/],
   [STATUS_DIR, /.\.(?:json|launch)\.lock$/],
