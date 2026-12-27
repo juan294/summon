@@ -39,7 +39,7 @@ describe("classifyRexFailure", () => {
   });
 
   it("rex's own exit after SIGINT or SIGTERM (status 130 and `Error: interrupted`, measured on rex 1.0.1) is a signal", () => {
-    expect(classifyRexFailure("do-select", raw({ code: 130, stderr: "Error: interrupted\n" }))).toMatchObject({ kind: "signal", outcome: "unknown", reason: "Error: interrupted" });
+    expect(classifyRexFailure("do-select", raw({ code: 130, stderr: "Error: interrupted\n" }))).toMatchObject({ kind: "signal", outcome: "unknown", reason: "interrupted" });
     expect(classifyRexFailure("ls", raw({ code: 130 }))).toMatchObject({ kind: "signal", outcome: "none", reason: "rex exited with status 130" });
     // Another status above 128 is no known interruption.
     expect(classifyRexFailure("do-select", raw({ code: 131 }))).toMatchObject({ kind: "unknown", outcome: "unknown" });
@@ -86,9 +86,30 @@ describe("classifyRexFailure", () => {
     ]) expect(classifyRexFailure("session-create", raw({ code: 1, stderr: `${text}\n` })), text).toMatchObject({ outcome: "unknown" });
   });
 
-  it("exit 2 is invalid with outcome none", () => {
-    expect(classifyRexFailure("do-select", raw({ code: 2, stderr: "Error: unknown flag: --bogus\n\nUsage:\n  rex do\n" }))).toMatchObject({ kind: "invalid", outcome: "none" });
-    expect(classifyRexFailure("whoami", raw({ code: 2, stderr: "Error: unknown flag: --bogus\n" }))).toMatchObject({ kind: "invalid", outcome: "none" });
+  // Measured on rex 1.0.1 and 1.1.0-preview.4: every usage error is one `Error:` line, an empty line and the usage text.
+  it("exit 2 with a usage error is invalid with outcome none", () => {
+    const usage = "\n\nUsage:\n  rex api call <method> [json|-] [flags]\n\nFlags:\n  -h, --help   help for call\n";
+    for (const text of ["unknown flag: --bogus", "accepts between 1 and 2 arg(s), received 0", "JSON from stdin must not be empty", "invalid JSON in stdin: unexpected end of JSON input", 'invalid argument "x" for "--timeout" flag: time: invalid duration "x"']) {
+      const failure = classifyRexFailure("session-create", raw({ code: 2, stderr: `Error: ${text}${usage}` }));
+      expect(failure, text).toMatchObject({ kind: "invalid", outcome: "none", reason: text });
+      expect(failure.hint).toContain("rejected the command line");
+    }
+  });
+
+  // A Go program also ends with status 2 after a panic, SIGQUIT or SIGABRT: it can have sent its request before that.
+  it("exit 2 without a usage error proves nothing: unknown after a mutation, none after a read", () => {
+    for (const stderr of [
+      "SIGQUIT: quit\nPC=0x18a6d41fc m=0 sigcode=0\n\ngoroutine 0 gp=0x1053c2f60 m=0 mp=0x1053c3ae0 [idle]:\n",
+      "SIGABRT: abort\nPC=0x18a6d41fc m=0 sigcode=0\n",
+      "panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation]\n",
+      "fatal error: all goroutines are asleep - deadlock!\n",
+      "",
+    ]) {
+      const failure = classifyRexFailure("session-create", raw({ code: 2, stderr }));
+      expect(failure, stderr).toMatchObject({ kind: "unknown", outcome: "unknown" });
+      expect(failure.hint, stderr).toBeUndefined();
+      expect(classifyRexFailure("ls", raw({ code: 2, stderr })), stderr).toMatchObject({ kind: "unknown", outcome: "none" });
+    }
   });
 
   it("exit 3 is not-found, or ambiguous when stderr says so; Rex changes nothing on 3", () => {
@@ -115,8 +136,33 @@ describe("classifyRexFailure", () => {
     it("with the CLI's Error: line quoting a server code: rejected", () => {
       const failure = classifyRexFailure("session-create", raw({ code: 1, stderr: "Error: session.create: conflict: too many sessions\n" }));
       expect(failure).toMatchObject({ kind: "rejected", outcome: "rolled-back" });
-      expect(failure.reason).toBe("Error: session.create: conflict: too many sessions");
+      expect(failure.reason).toBe("session.create: conflict: too many sessions");
       expect(classifyRexFailure("kill", raw({ code: 1, stderr: "Error: session_not_found\n" }))).toMatchObject({ kind: "rejected", outcome: "none" });
+    });
+
+    // The code table of `rex api` (1.0.1 and 1.1.0-preview.4). Only the first four say that the request was refused as it stands.
+    it("with a server answer that does not prove that nothing was made: rejected, but unknown after a mutation", () => {
+      const noPty = 'Error: stream response "control-1" failed: initial_windows[0]: creating "com.superlogical.terminal.shell": creating terminal: open /dev/ptmx: no pty is free, which usually means the system has as many open as sysctl kern.tty.ptmx_max allows: device not configured (status=500 code=internal)\n';
+      expect(classifyRexFailure("session-create", raw({ code: 1, stderr: noPty }))).toMatchObject({ kind: "rejected", outcome: "unknown" });
+      for (const answer of ["status=500 code=internal", "status=413 code=too_large", "status=400 code=code_of_a_later_release"]) {
+        const stderr = `Error: stream response "control-1" failed: it did not work (${answer})\n`;
+        expect(classifyRexFailure("session-create", raw({ code: 1, stderr })), answer).toMatchObject({ kind: "rejected", outcome: "unknown" });
+        expect(classifyRexFailure("ls", raw({ code: 1, stderr })), answer).toMatchObject({ kind: "rejected", outcome: "none" });
+      }
+      expect(classifyRexFailure("session-create", raw({ code: 1, stdout: '{"error":{"code":"internal","message":"no pty is free"}}' }))).toMatchObject({ kind: "rejected", outcome: "unknown" });
+    });
+
+    it("reads the code of the server's answer, never a word of its message, also in a line that is cut for display", () => {
+      const inFolder = 'Error: stream response "control-1" failed: starting in "/work/conflict": connect: connection refused (status=500 code=internal)\n';
+      expect(classifyRexFailure("session-create", raw({ code: 1, stderr: inFolder }))).toMatchObject({ kind: "rejected", outcome: "unknown" });
+      const long = `Error: stream response "control-1" failed: ${"x".repeat(600)} (status=400 code=bad_request)\n`;
+      expect(classifyRexFailure("session-create", raw({ code: 1, stderr: long }))).toMatchObject({ kind: "rejected", outcome: "rolled-back" });
+    });
+
+    it("with the server's own timeout: timeout, for some of the work may have happened", () => {
+      const stderr = 'Error: stream response "control-1" failed: the request took too long (status=504 code=timeout)\n';
+      expect(classifyRexFailure("session-create", raw({ code: 1, stderr }))).toMatchObject({ kind: "timeout", outcome: "unknown" });
+      expect(classifyRexFailure("session-view", raw({ code: 1, stderr }))).toMatchObject({ kind: "timeout", outcome: "none" });
     });
 
     it("SE-L2: escapes control characters in a server error object and caps its length; plain text is unchanged", () => {
@@ -164,10 +210,22 @@ describe("classifyRexFailure", () => {
     expect(classifyRexFailure("session-view", raw({ code: 0, stdout: "not json", malformed: true }))).toMatchObject({ kind: "malformed", outcome: "none" });
   });
 
-  it("keeps the first stderr line verbatim as the reason, with control characters escaped and the rest dropped", () => {
+  it("keeps the first stderr line as the reason, with control characters escaped and the rest dropped", () => {
     const failure = classifyRexFailure("ls", raw({ code: 1, stderr: "Error: \x1b[31mred\x1b[0m\ttab\r\nUsage: rex ls\n" }));
-    expect(failure.reason).toBe("Error: \\u001b[31mred\\u001b[0m\\u0009tab");
+    expect(failure.reason).toBe("\\u001b[31mred\\u001b[0m\\u0009tab");
     expect(failure.reason).not.toContain("Usage");
+  });
+
+  // A reason stands inside Summon's own sentences: `summon: error: <reason>. <hint>`, `... (<reason>)`.
+  it("drops the CLI's prefix, its last period and its advice about a flag that Summon does not have", () => {
+    const reason = (code: number, stderr: string) => classifyRexFailure("session-create", raw({ code, stderr })).reason;
+    expect(reason(4, "Error: connecting to Rex server unix:///tmp/server.sock timed out after 10s; increase --timeout: context deadline exceeded\n"))
+      .toBe("connecting to Rex server unix:///tmp/server.sock timed out after 10s: context deadline exceeded");
+    expect(reason(4, "Error: no Rex server is running at /tmp/server.sock, and this is a sandbox, so it did not start one here.\n"))
+      .toBe("no Rex server is running at /tmp/server.sock, and this is a sandbox, so it did not start one here");
+    expect(reason(1, "Error: Rex.app is not accepting actions. Turn on Remote Control in its Settings under General.\n"))
+      .toBe("Rex.app is not accepting actions. Turn on Remote Control in its Settings under General");
+    expect(reason(1, "Error: \n")).toBe("rex exited with status 1");
   });
 
   it("falls back to a generic reason when stderr is empty", () => {

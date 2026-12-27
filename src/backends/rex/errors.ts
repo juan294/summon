@@ -9,14 +9,27 @@ import { truncate } from "../../ui/width.js";
  * Inputs are the op, the process result and narrow text patterns; the fallback is an
  * explicit `unknown`. A mutating op whose failure the server did not explain has outcome
  * `unknown` (the request may have completed); exit 1 from `session-create` is `rolled-back`
- * only when the response carries a server error object or the CLI's `Error:` line quotes a
- * server error code.
+ * only when the server's answer has a code that refuses the request. An answer with another code is
+ * `rejected` with outcome `unknown`: the server ended the request, and its sessions tell what is left.
  */
 
 const MAX_REASON_LENGTH = 512;
 
-/** Server error codes the CLI quotes on its `Error:` line. */
-const SERVER_ERROR_LINE_RE = /^Error: .*\b(bad_request|not_found|conflict|session_not_found)\b/;
+/**
+ * A server's answer to a failed request ends the CLI's line with its status and code (measured on rex 1.0.1 and
+ * 1.1.0-preview.4, whose `rex api` help has the table of the codes and says that later releases may add some).
+ */
+const SERVER_ANSWER_RE = /\(status=(\d{3}) code=([a-z_]+)\)$/m;
+/** The codes that refuse the request as it stands: nothing was done. Any other one (`internal`, `too_large`) can follow a part of the work. */
+const REFUSAL_CODES = ["bad_request", "not_found", "conflict", "session_not_found"];
+/** The same codes on an `Error:` line of another form. */
+const REFUSAL_LINE_RE = new RegExp(`^Error: .*\\b(${REFUSAL_CODES.join("|")})\\b`);
+/**
+ * How the CLI ends when it rejects its own command line or input, before it asks the server (status 2, measured on rex
+ * 1.0.1 and 1.1.0-preview.4). A Go program that crashes, or gets SIGQUIT or SIGABRT, has status 2 too, and can have
+ * sent its request before that.
+ */
+const USAGE_ERROR_RE = /^Error: [^]*?\n\nUsage:\n {2}rex /;
 const AMBIGUOUS_RE = /matches more than one|ambiguous/;
 const TIMED_OUT_RE = /timed out/;
 const UNREACHABLE_RE = /connect|unreachable|server\.sock/;
@@ -40,8 +53,15 @@ const HINTS: Partial<Record<RexFailureKind, string>> = {
   invalid: "The Rex CLI rejected the command line; run summon doctor to check the installed Rex version.",
 };
 
+/** What the server answered to a request that failed. */
+interface ServerError {
+  reason: string;
+  code: string;
+  status?: string;
+}
+
 /** `"code: message"` (or `"code"`) from a server error object `{ error: { code, message? } }`. */
-function parseServerError(text: string): string | undefined {
+function parseServerError(text: string): ServerError | undefined {
   const trimmed = text.trim();
   if (!trimmed.startsWith("{")) return;
   let value: unknown;
@@ -56,12 +76,15 @@ function parseServerError(text: string): string | undefined {
   const { code, message } = error as Record<string, unknown>;
   if (typeof code !== "string") return;
   // SE-L2: server text is displayed; escape it and cap it like the stderr line.
-  return displayReason(typeof message === "string" ? `${code}: ${message}` : code);
+  return { code, reason: displayReason(typeof message === "string" ? `${code}: ${message}` : code) };
 }
 
-/** First stderr line, control characters escaped, capped; empty when there is none. */
-function firstStderrLine(stderr: string): string {
-  return displayReason(stderr.split(/\r?\n/, 1)[0] ?? "");
+/**
+ * The CLI's line as it stands inside Summon's own sentences: without its `Error:` prefix, its last period and its advice
+ * about `--timeout`, a flag of `rex` that Summon does not have. Empty when there is none.
+ */
+function reasonOf(stderrLine: string): string {
+  return displayReason(stderrLine.replace(/^Error: */, "").replace("; increase --timeout", "").replace(/[.\s]+$/, ""));
 }
 
 /** Text from rex shown to the user: control characters escaped, capped at MAX_REASON_LENGTH. */
@@ -79,9 +102,15 @@ function genericReason(raw: RexRawResult): string {
   return "rex failed";
 }
 
-/** The server's rejection as display text: the error object, or the CLI's `Error:` line quoting a code. */
-function serverErrorOf(raw: RexRawResult, stderrLine: string): string | undefined {
-  return parseServerError(raw.stdout) ?? parseServerError(raw.stderr) ?? (SERVER_ERROR_LINE_RE.test(stderrLine) ? stderrLine : undefined);
+/** The server's answer: the error object, or the CLI's `Error:` line with a code. */
+function serverErrorOf(raw: RexRawResult, stderrLine: string): ServerError | undefined {
+  const object = parseServerError(raw.stdout) ?? parseServerError(raw.stderr);
+  if (object) return object;
+  // The code at the end decides, never a word of the message (a folder can be named `conflict`).
+  const [, status, code] = SERVER_ANSWER_RE.exec(raw.stderr) ?? [];
+  if (status !== undefined && code !== undefined) return { reason: reasonOf(stderrLine), code, status };
+  const quoted = REFUSAL_LINE_RE.exec(stderrLine)?.[1];
+  return quoted === undefined ? undefined : { reason: reasonOf(stderrLine), code: quoted };
 }
 
 /**
@@ -96,11 +125,11 @@ export function ranOutOfTime(failure: RexFailure): boolean {
 export function classifyRexFailure(op: RexOp, raw: RexRawResult): RexFailure {
   const mutating = isMutatingOp(op);
   const unknownIfMutating: RexOutcome = mutating ? "unknown" : "none";
-  const stderrLine = firstStderrLine(raw.stderr);
+  const stderrLine = raw.stderr.split(/\r?\n/, 1)[0] ?? "";
   const unreachableOutcome: RexOutcome = PRE_SEND_RE.test(stderrLine) ? "none" : unknownIfMutating;
   let kind: RexFailureKind;
   let outcome: RexOutcome;
-  let reason = stderrLine || genericReason(raw);
+  let reason = reasonOf(stderrLine) || genericReason(raw);
 
   if (raw.enoent) {
     kind = "missing-binary";
@@ -122,7 +151,7 @@ export function classifyRexFailure(op: RexOp, raw: RexRawResult): RexFailure {
   } else if (raw.code === 4) {
     kind = "unreachable";
     outcome = unreachableOutcome;
-  } else if (raw.code === 2) {
+  } else if (raw.code === 2 && USAGE_ERROR_RE.test(raw.stderr)) {
     kind = "invalid";
     outcome = "none";
   } else if (raw.code === 3) {
@@ -130,10 +159,14 @@ export function classifyRexFailure(op: RexOp, raw: RexRawResult): RexFailure {
     outcome = "none";
   } else if (raw.code === 1) {
     const serverError = serverErrorOf(raw, stderrLine);
-    if (serverError) {
+    if (serverError && (serverError.code === "timeout" || serverError.status === "504")) {
+      kind = "timeout";
+      outcome = unknownIfMutating;
+    } else if (serverError) {
       kind = "rejected";
-      outcome = rexOpTraits(op).rollsBackOnReject ? "rolled-back" : "none";
-      reason = serverError;
+      const refused = rexOpTraits(op).rollsBackOnReject ? "rolled-back" : "none";
+      outcome = REFUSAL_CODES.includes(serverError.code) ? refused : unknownIfMutating;
+      reason = serverError.reason;
     } else if (TIMED_OUT_RE.test(stderrLine)) {
       kind = "timeout";
       outcome = unknownIfMutating;

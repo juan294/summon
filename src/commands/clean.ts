@@ -3,7 +3,7 @@ import { fail, note, out } from "../ui/output.js";
 import { projectArgOrExit } from "../validation.js";
 import { launchOwnership, namesakeConflict, ownDirectory, readRecordFile, readStatusRecord, recordOf, recordUnreadable, unreadableRecordMessage } from "../status-record.js";
 import type { LaunchOwnership, WorkspaceStatus } from "../status-record.js";
-import { listLaunchManifests } from "../launch-identity.js";
+import { launchesHidden, listLaunchManifests } from "../launch-identity.js";
 import { escapeControlChars } from "../ui/sanitize.js";
 import { printProjectSuggestions } from "../cli/resolve-target.js";
 import { allWorkspaceBackends, workspaceBackendFor } from "../backends/workspace.js";
@@ -79,6 +79,11 @@ async function cleanOrphans(project: string): Promise<void> {
   if (file.kind === "unreadable") {
     note(`${project} ${recordUnreadable(project, file.directory)}, then review its launches`);
     return;
+  }
+  const hidden = launchesHidden(project);
+  if (hidden) {
+    fail(hidden);
+    process.exit(2);
   }
   const current = recordOf(file);
   // Whose launches this command handles is decided here, before it adopts or removes anything.

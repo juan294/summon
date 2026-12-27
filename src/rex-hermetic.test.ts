@@ -45,7 +45,8 @@ const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
 // Atomic (write, then rename): the test and other fakes read this file while it is replaced, and a plain write truncates it first.
 const save = () => { const tmp = stateFile + "." + process.pid + ".tmp"; fs.writeFileSync(tmp, JSON.stringify(state, null, 2)); fs.renameSync(tmp, stateFile); };
 const print = (value) => process.stdout.write(JSON.stringify(value) + "\n");
-const id = (kind) => kind + ":" + randomUUID();
+// Rex session ids are UUIDv7: the first 48 bits are the time.
+const id = (kind) => kind + ":" + (kind === "session" ? Date.now().toString(16).padStart(12, "0").replace(/^(.{8})(.{4})$/, "$1-$2") + "-7" + randomUUID().slice(15) : randomUUID());
 const find = (sessionId) => state.sessions.find((s) => s.session_id === sessionId);
 const notFound = () => { process.stderr.write("Error: session_not_found: no such session\n"); process.exit(3); };
 const block = (b) => ({ block_id: b, host_id: "host-fake" });
@@ -71,7 +72,10 @@ if (state.interruptDuring === operation) {
   process.once("exit", () => process.kill(process.ppid, "SIGINT"));
 }
 if (cmd === "whoami") print({ host_id: "host-fake", session_id: process.env.REX_SESSION, endpoint: "fake" });
-else if (cmd === "ls") print({ sessions: state.sessions.map((s) => ({ session_id: s.session_id, label: s.label })) });
+else if (cmd === "ls") {
+  if (state.lsError) { process.stderr.write("Error: boom\n"); process.exit(1); }
+  print({ sessions: state.sessions.map((s) => ({ session_id: s.session_id, label: s.label })) });
+}
 else if (cmd === "api" && sub === "describe") {
   if (state.noLayerState && method === "session.set_layer_state") { process.stderr.write("Error: API method \"" + method + "\" not found. Run rex api list\n"); process.exit(3); }
   if (state.noPorts && method === "com.superlogical.terminal.ports") { process.stderr.write("Error: API method \"" + method + "\" not found. Run rex api list\n"); process.exit(3); }
@@ -108,7 +112,14 @@ else if (cmd === "focus") print({});
 else if (cmd === "api" && method === "session.create") {
   // BE-L1: the test holds session.create (at most 8 s) until it removes the gate file, then the fake reads the state again.
   if (state.createGate) { const deadline = Date.now() + 8000; while (fs.existsSync(state.createGate) && Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); Object.assign(state, JSON.parse(fs.readFileSync(stateFile, "utf8"))); }
+  // The connection texts of Rex 1.0.1: the request was never sent.
+  if (state.createMode === "no-server") { process.stderr.write("Error: no Rex server is running at /tmp/fake.sock, and this is a sandbox, so it did not start one here.\n"); process.exit(4); }
+  if (state.createMode === "connect-timeout") { process.stderr.write("Error: connecting to Rex server unix:///tmp/fake.sock timed out after 10s; increase --timeout: context deadline exceeded\n"); process.exit(4); }
   if (state.createMode === "rejected") { process.stderr.write("Error: stream response \"control-1\" failed: bad layout (status=400 code=bad_request)\n"); process.exit(1); }
+  // The text of a Mac without a free pty, measured on Rex 1.0.1: the server closes what it made, then answers.
+  const internal = () => { process.stderr.write("Error: stream response \"control-1\" failed: initial_windows[0]: creating terminal: open /dev/ptmx: no pty is free: device not configured (status=500 code=internal)\n"); process.exit(1); };
+  if (state.createMode === "internal-unlisted") { state.lsError = true; save(); }
+  if (state.createMode === "internal" || state.createMode === "internal-unlisted") internal();
   const request = JSON.parse(input);
   const first = request.initial_windows[0];
   const s = { session_id: id("session"), label: request.label, windows: [{ window_id: id("window"), label: first.window_label, blocks: leaves(first.layout).map(() => id("block")) }] };
@@ -116,6 +127,9 @@ else if (cmd === "api" && method === "session.create") {
   save();
   // A lost answer: the session exists on the server, the CLI reports a timeout.
   if (state.createMode === "lost") { process.stderr.write("Error: request timed out\n"); process.exit(1); }
+  if (state.createMode === "internal-made") internal();
+  // The Go runtime of the CLI after SIGQUIT: status 2, as for a usage error.
+  if (state.createMode === "crash") { process.stderr.write("SIGQUIT: quit\nPC=0x18a6d41fc m=0 sigcode=0\n\ngoroutine 0 gp=0x1053c2f60 m=0 mp=0x1053c3ae0 [idle]:\n"); process.exit(2); }
   print({ session_id: s.session_id, initial_windows: [{ window_id: s.windows[0].window_id, block_ids: s.windows[0].blocks, revision: 1 }] });
 }
 else if (cmd === "do" && sub === "session.select") print({});
@@ -130,6 +144,8 @@ else if (cmd === "block" && sub === "call" && rest[rest.length - 1] === "ports")
   if (state.portsDelayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, state.portsDelayMs);
   print((state.ports || {})[target] || { status: "ok", ports: [], processes: [] });
 }
+else if (cmd === "block" && sub === "call" && rest[rest.length - 1] === "title") print({ title: "zsh" });
+else if (cmd === "block" && sub === "call" && rest[rest.length - 1] === "program_status") print({ records: [] });
 // D6: typing into a pane (com.superlogical.terminal.write) is recorded; a listed block fails.
 else if (cmd === "block" && sub === "call" && rest[rest.length - 2] === "write") {
   const target = rest[rest.indexOf("-b") + 1];
@@ -179,8 +195,9 @@ interface ProcessInfo {
 interface FakeFloating { layer_id: string; block: string; bounds: number[]; state?: "minimized" }
 interface FakeSession { session_id: string; label: string; windows: Array<{ window_id: string; label: string; blocks: string[]; floating?: FakeFloating[] }> }
 interface FakeState {
-  sessions: FakeSession[]; clients: unknown[]; createMode?: "lost" | "rejected"; foreground?: "agent"; createGate?: string;
+  sessions: FakeSession[]; clients: unknown[]; createMode?: "lost" | "rejected" | "crash" | "internal" | "internal-made" | "internal-unlisted" | "no-server" | "connect-timeout"; foreground?: "agent"; createGate?: string;
   interruptDuring?: string;
+  /** Every `rex ls` fails. */ lsError?: boolean;
   /** A Rex build without session.set_layer_state (preview.24). */ noLayerState?: boolean;
   /** `block call ports` answers by block id (live ports, plan 2026-11-19-rex-live-ports). */ ports?: Record<string, unknown>;
   /** A server older than API 16: no ports method. */ noPorts?: boolean;
@@ -402,7 +419,7 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     writeState({ ...readState(), createMode: "lost" });
     const lost = summon("beta");
     expect(lost.status).not.toBe(0);
-    expect(lost.stderr).toContain("Rex did not confirm the workspace (Error: request timed out; no pane file confirmed the session within 8 s)");
+    expect(lost.stderr).toContain("Rex did not confirm the workspace (request timed out; no pane file confirmed the session within 8 s)");
     expect(existsSync(join(statusDir, "beta.json"))).toBe(false);
     const session = readState().sessions.find((s) => s.label === "beta")!;
     expect(session).toBeDefined();
@@ -433,12 +450,13 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     const sandbox = join(fixture, "home");
     mkdirSync(dir);
     mkdirSync(sandbox);
-    const run = (...args: string[]) => spawnSync(process.execPath, [cliBuild("production"), ...args], {
-      cwd: dir, env: { ...env(), HOME: sandbox, SUMMON_WORKSPACE: "1" }, encoding: "utf8", input: "", timeout: 15_000,
+    const runIn = (extra: NodeJS.ProcessEnv, ...args: string[]) => spawnSync(process.execPath, [cliBuild("production"), ...args], {
+      cwd: dir, env: { ...env(), HOME: sandbox, SUMMON_WORKSPACE: "1", ...extra }, encoding: "utf8", input: "", timeout: 15_000,
     });
+    const run = (...args: string[]) => runIn({}, ...args);
     expect(run("add", "repair", dir).status).toBe(0);
     const launch = (...flags: string[]) => run(dir, "--layout", "minimal", "--editor", "sleep 300", ...flags);
-    return { dir, sandbox, run, launch, status: join(sandbox, ".config", "summon", "status") };
+    return { dir, sandbox, run, runIn, launch, status: join(sandbox, ".config", "summon", "status") };
   }
 
   it("previews a first Rex launch without creating the status directory", () => {
@@ -520,6 +538,240 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     writeState({ ...readState(), interruptDuring: undefined, createMode: undefined });
     const retried = launch();
     expect(retried.status, retried.stderr).toBe(0);
+  });
+
+  // Launch-retry charter F1 (v2.3.13): status 2 read as a rejected command line, so the retry made a second session.
+  it("a rex that crashes after its create is an unknown outcome: the retry never makes a second session", { timeout: 60_000 }, () => {
+    const { launch, status } = repairFixture();
+    writeState({ sessions: [LAUNCHER], clients: [CLIENT], createMode: "crash" });
+    const crashed = launch();
+    expect(crashed.status, crashed.stderr).toBe(1);
+    expect.soft(crashed.stderr).toContain("Rex did not confirm the workspace (SIGQUIT: quit; no pane file confirmed the session within 8 s)");
+    expect.soft(crashed.stderr).not.toContain("rejected the command line");
+    writeState({ ...readState(), createMode: undefined } as FakeState);
+    const retried = launch();
+    expect.soft(readState().sessions.filter((s) => s.label === "repair")).toHaveLength(1);
+    expect(retried.status, retried.stderr).toBe(2);
+    expect(readdirSync(join(status, "repair.launches")).filter((name) => name.endsWith(".json"))).toHaveLength(1);
+  });
+
+  // Sessions-tabs charter F14 (v2.3.13): a server error of a Mac without a free pty blocked the project until an `rm`.
+  it("a create that Rex answers with its own error leaves nothing when Rex lists no session for it, and the next launch starts", () => {
+    const { launch, status } = repairFixture();
+    writeState({ sessions: [LAUNCHER], clients: [CLIENT], createMode: "internal" });
+    const startedAt = Date.now();
+    const refused = launch();
+    expect.soft(Date.now() - startedAt).toBeLessThan(7000);
+    expect(refused.status, refused.stderr).toBe(1);
+    expect(refused.stderr).toContain("no pty is free: device not configured (status=500 code=internal)");
+    expect.soft(refused.stderr).not.toContain("did not confirm");
+    expect.soft(readdirSync(join(status, "repair.launches"))).toEqual([]);
+    writeState({ ...readState(), createMode: undefined } as FakeState);
+    const retried = launch();
+    expect(retried.status, retried.stderr).toBe(0);
+    expect(readState().sessions.filter((s) => s.label === "repair")).toHaveLength(1);
+  });
+
+  it.each(["internal-made", "internal-unlisted"] as const)("a create that Rex answers with its own error stays unverified when its session is listed or the list cannot be read (%s)", { timeout: 60_000 }, (createMode) => {
+    const { launch, status } = repairFixture();
+    writeState({ sessions: [LAUNCHER], clients: [CLIENT], createMode });
+    const unknown = launch();
+    expect(unknown.status, unknown.stderr).not.toBe(0);
+    expect(unknown.stderr).toContain("Rex did not confirm the workspace (");
+    expect(readdirSync(join(status, "repair.launches")).filter((name) => name.endsWith(".json"))).toHaveLength(1);
+    writeState({ ...readState(), createMode: undefined, lsError: undefined } as unknown as FakeState);
+    const retried = launch();
+    expect(retried.status, retried.stderr).toBe(2);
+    expect(readState().sessions.filter((s) => s.label === "repair")).toHaveLength(createMode === "internal-made" ? 1 : 0);
+  });
+
+  // Launch-retry charter F6 and F7 (v2.3.13).
+  it.each([
+    ["no-server", "no Rex server is running at /tmp/fake.sock, and this is a sandbox, so it did not start one here"],
+    ["connect-timeout", "connecting to Rex server unix:///tmp/fake.sock timed out after 10s: context deadline exceeded"],
+  ] as const)("a create that never reached Rex is told in one sentence without the CLI's prefix or flags (%s)", (createMode, reason) => {
+    const { launch, status } = repairFixture();
+    writeState({ sessions: [LAUNCHER], clients: [CLIENT], createMode });
+    const failed = launch();
+    expect(failed.status, failed.stderr).toBe(1);
+    expect(failed.stderr.split("\n")[0]).toBe(`summon: error: ${reason}. Open the Rex app and retry, or run summon doctor.`);
+    expect(readdirSync(join(status, "repair.launches"))).toEqual([]);
+  });
+
+  /** A launch whose create answer was lost: its session exists, and its manifest is all that names it. */
+  function lostLaunch() {
+    const fixture = repairFixture();
+    writeState({ sessions: [LAUNCHER], clients: [CLIENT], createMode: "lost" });
+    expect(fixture.launch().stderr).toContain("Rex did not confirm the workspace (");
+    writeState({ ...readState(), createMode: undefined } as FakeState);
+    const launches = join(fixture.status, "repair.launches");
+    const manifest = join(launches, readdirSync(launches).find((name) => name.endsWith(".json"))!);
+    const session = readState().sessions.find((s) => s.label === "repair")!;
+    return { ...fixture, launches, manifest, session, sessions: () => readState().sessions.filter((s) => s.session_id !== LAUNCHER.session_id) };
+  }
+
+  const RM_AT_END = /(rm -f '.+')\n$/;
+
+  // Launch-retry charter F2 (v2.3.13): such a file was ignored without a word, and the retry made a second session.
+  it.each([
+    ["half a file", (file: string) => writeFileSync(file, readFileSync(file, "utf8").slice(0, 200)), "is not valid JSON"],
+    ["an empty file", (file: string) => writeFileSync(file, ""), "is not valid JSON"],
+    ["mode 000", (file: string) => chmodSync(file, 0o000), "cannot be read (EACCES)"],
+    ["a newer version", (file: string) => writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")) as object, version: 2, more: 1 })), "has version 2, which this Summon does not know"],
+    ["a damaged field", (file: string) => writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")) as object, paneOrder: "editor" })), "is not a launch file that Summon can use"],
+  ] as const)("a launch file that Summon cannot use is an unverified launch, not an absent one (%s)", { timeout: 60_000 }, (_case, damage, problem) => {
+    const { run, runIn, launch, manifest, session, sessions } = lostLaunch();
+    // Renamed since, and older than the damage: neither the label nor the file's last change points to it.
+    const state = readState();
+    state.sessions.find((s) => s.session_id === session.session_id)!.label = "my work";
+    writeState(state);
+    damage(manifest);
+    const preview = launch("--dry-run");
+    expect.soft(preview.status, preview.stdout).toBe(2);
+    expect.soft(preview.stdout).toContain(`${manifest} ${problem}`);
+    const refused = launch();
+    expect.soft(refused.status, refused.stderr).toBe(2);
+    expect.soft(sessions()).toHaveLength(1);
+    expect(refused.stderr).toContain(`${manifest} ${problem}`);
+    expect(refused.stderr).toContain(`${session.session_id} "my work"`);
+    const reviewed = run("clean", "repair", "--orphans");
+    expect(reviewed.status, reviewed.stderr).toBe(0);
+    expect(reviewed.stdout).toContain(`${manifest} ${problem}`);
+    // The server is the one a launch in this terminal uses, whether or not its pane is known.
+    const before = rexCalls().length;
+    expect.soft(runIn({ REX_BLOCK: undefined, REX_SESSION: undefined }, "clean", "repair", "--orphans").stdout).toBe(reviewed.stdout);
+    const asked = rexCalls().slice(before).map((argv) => argv[argv.indexOf("-S") + 1]);
+    expect.soft([...new Set(asked)]).toEqual([SERVER]);
+    const command = RM_AT_END.exec(refused.stderr)?.[1];
+    expect(command, refused.stderr).toBeDefined();
+    expect(RM_AT_END.exec(reviewed.stdout)?.[1]).toBe(command);
+    expect(spawnSync("/bin/sh", ["-c", command!]).status).toBe(0);
+    const retried = launch();
+    expect(retried.status, retried.stderr).toBe(0);
+  });
+
+  it("a launches directory that cannot be listed hides its launches: no second session, and no review that finds none", { timeout: 60_000 }, () => {
+    const { run, launch, launches, sessions } = lostLaunch();
+    chmodSync(launches, 0o300);
+    try {
+      const refused = launch();
+      expect.soft(refused.status, refused.stderr).toBe(2);
+      expect.soft(refused.stderr).toContain(`the launch files of [repair] in ${launches} cannot be used (EACCES)`);
+      expect.soft(sessions()).toHaveLength(1);
+      const reviewed = run("clean", "repair", "--orphans");
+      expect.soft(reviewed.status, reviewed.stdout).toBe(2);
+      expect.soft(reviewed.stderr).toBe(`summon: error: the launch files of [repair] in ${launches} cannot be listed (EACCES). Fix its permissions, then retry.\n`);
+    } finally {
+      chmodSync(launches, 0o700);
+    }
+  });
+
+  it("an unusable launch file blocks neither the workspace it belongs to nor, when it is no launch file, anything", { timeout: 60_000 }, () => {
+    const { run, launch, status } = repairFixture();
+    writeState({ sessions: [LAUNCHER], clients: [CLIENT] });
+    expect(launch().status).toBe(0);
+    const launches = join(status, "repair.launches");
+    const { launchId } = JSON.parse(readFileSync(join(status, "repair.json"), "utf8")) as { launchId: string };
+    const own = join(launches, `${launchId}.json`);
+    const valid = readFileSync(own, "utf8");
+    writeFileSync(own, "{");
+    const shown = launch();
+    expect(shown.status, shown.stderr).toBe(0);
+    expect(shown.stderr).toContain("already running in Rex");
+    writeFileSync(join(launches, "notes.json"), "{");
+    writeFileSync(join(launches, "11111111-1111-4111-8111-111111111111.json"), '{ "title": "notes" }');
+    writeFileSync(join(launches, "22222222-2222-4222-8222-222222222222.json"), "[]");
+    writeFileSync(join(launches, "33333333-3333-4333-8333-333333333333.json"), valid);
+    writeFileSync(join(launches, "44444444-4444-4444-8444-444444444444.json"), valid.replace('"project": "repair"', '"project": "another"'));
+    mkdirSync(join(launches, "55555555-5555-4555-8555-555555555555.json"));
+    // The workspace ended; its own file stays unusable.
+    writeState({ sessions: [LAUNCHER], clients: [CLIENT] });
+    const preview = launch("--dry-run");
+    expect(preview.status, preview.stdout).toBe(0);
+    const again = launch();
+    expect(again.status, again.stderr).toBe(0);
+    expect(run("clean", "repair", "--orphans").stdout).not.toContain("rm -f");
+  });
+
+  // Launch-retry charter F5 (v2.3.13): the renamed session was not named, and the `rm` removed its only trace.
+  it("names a renamed session that can belong to the lost launch before the command that removes its files", { timeout: 60_000 }, () => {
+    const { dir, run, launch, session, launches } = lostLaunch();
+    // Another project's workspace, made right after the lost launch, belongs to its own record.
+    const other = join(dir, "..", "other");
+    mkdirSync(other);
+    expect(run(other, "--layout", "minimal", "--editor", "sleep 300").status).toBe(0);
+    const recorded = readState().sessions.find((s) => s.label === "other")!.session_id;
+    const state = readState();
+    state.sessions.find((s) => s.session_id === session.session_id)!.label = "my work";
+    writeState(state);
+    for (const [args, output] of [[[], "stderr"], [["--dry-run"], "stdout"]] as const) {
+      const refused = launch(...args);
+      expect(refused.status, refused.stderr).toBe(2);
+      expect.soft(refused[output]).toContain(`${session.session_id} "my work"`);
+      expect(refused[output]).not.toContain(recorded);
+      expect(refused[output]).not.toContain(LAUNCHER.session_id);
+      expect(refused[output].trimEnd()).toMatch(/rm -f '.+'$/);
+    }
+    const reviewed = run("clean", "repair", "--orphans");
+    expect.soft(reviewed.stdout).toContain(`${session.session_id} "my work"`);
+    expect.soft(reviewed.stdout).toContain("If one of them is, close it first. Remove the files of this launch with:\n  rm -f '");
+    expect(reviewed.stdout).toMatch(RM_AT_END);
+    // Rex cannot list its sessions: nothing can be named, so no command is given.
+    writeState({ ...readState(), lsError: true });
+    const unlisted = launch();
+    expect(unlisted.status, unlisted.stderr).toBe(2);
+    expect.soft(unlisted.stderr).not.toContain("rm -f");
+    expect.soft(run("clean", "repair", "--orphans").stdout).not.toContain("rm -f");
+    expect(readdirSync(launches).filter((name) => name.endsWith(".json"))).toHaveLength(1);
+  });
+
+  // Launch-retry charter F4 (v2.3.13): the command was printed while the suspended launch could still create its session.
+  it("gives no command that removes the files of a launch whose launcher is suspended, and makes one session", { timeout: 60_000 }, async () => {
+    const { dir, sandbox, run, launch, status } = repairFixture();
+    const gate = join(dir, "..", "gate");
+    writeFileSync(gate, "");
+    writeState({ sessions: [LAUNCHER], clients: [CLIENT], createGate: gate });
+    const launcher = spawn(process.execPath, [cliBuild("production"), dir, "--layout", "minimal", "--editor", "sleep 300"], { cwd: dir, env: { ...env(), HOME: sandbox, SUMMON_WORKSPACE: "1" }, stdio: "ignore" });
+    const ended = new Promise((resolve) => launcher.on("close", resolve));
+    const lock = join(status, "repair.launch.lock");
+    try {
+      expect(await settle(() => opsOf(rexCalls()).includes("api call session.create"))).toBe(true);
+      process.kill(launcher.pid!, "SIGSTOP");
+      // Suspended for longer than the launch lock lasts.
+      const [token] = readdirSync(lock);
+      const renewed = Date.now() / 1000 - 6 * 60;
+      utimesSync(join(lock, token!), renewed, renewed);
+      for (const output of [launch("--dry-run").stdout, launch().stderr, launch().stderr, run("clean", "repair", "--orphans").stdout]) {
+        expect.soft(output).toContain(`(PID ${launcher.pid})`);
+        expect.soft(output).not.toContain("rm -f");
+      }
+    } finally {
+      rmSync(gate);
+      process.kill(launcher.pid!, "SIGCONT");
+    }
+    await ended;
+    const session = readState().sessions.find((s) => s.label === "repair")!;
+    const launches = join(status, "repair.launches");
+    const manifest = JSON.parse(readFileSync(join(launches, readdirSync(launches).find((name) => name.endsWith(".json"))!), "utf8")) as { launchId: string; paneOrder: string[] };
+    manifest.paneOrder.forEach((pane, i) => writeFileSync(join(launches, `${manifest.launchId}.pane.${pane}`), `${session.session_id}\n${session.windows[0]!.blocks[i]}\n`));
+    bootstrapped(launches, manifest.launchId);
+    const retried = launch();
+    expect(retried.status, retried.stderr).toBe(0);
+    expect(retried.stderr).toContain("already running in Rex");
+    expect(readState().sessions.filter((s) => s.label === "repair")).toHaveLength(1);
+  });
+
+  // Launch-retry charter F3 (v2.3.13): `open` and `switch` sent the user to a doctor that knows nothing about it.
+  it.each(["open", "switch"])("%s gives the way out of an unverified launch", { timeout: 60_000 }, (command) => {
+    const { run } = lostLaunch();
+    for (const args of [[command, "repair"], [command, "repair", "--dry-run"]]) {
+      const refused = run(...args);
+      const text = refused.stderr + refused.stdout;
+      expect(refused.status, text).toBe(2);
+      expect(text).toContain("unverified launch");
+      expect.soft(text).toContain("summon clean repair --orphans");
+      expect.soft(text).not.toContain("Open the Rex app and retry");
+    }
   });
 
   function earlierLaunchFixture(recordState: "unreadable" | "missing") {
@@ -1436,6 +1688,20 @@ describe("live ports through the built CLI and a fake rex (plan 2026-11-19-rex-l
     expect(inspected.stdout).toContain("live ports: pane editor does not support live ports");
     expect(inspected.stdout).not.toContain("this Rex server has no live ports");
     expect(inspected.stdout).toContain("    ports: 3000 127.0.0.1 (node), 52206 127.0.0.1 (claude)");
+  });
+
+  // Reads-ports charter F4 (v2.3.13): a retry reads the same, because Rex answered.
+  it("inspect advises a retry for a read that failed, not for processes that Rex says it cannot see", () => {
+    writeState({ ...readState(), ports: { [rootBlock]: { ...PORTS_REPLY, status: "partial" } } });
+    const partial = cli("inspect", "theta");
+    expect(partial.status, partial.stderr).toBe(0);
+    expect(partial.stdout).toContain("live ports: some processes could not be read; a port may be missing");
+    expect.soft(partial.stdout).not.toContain("retry");
+    const json = JSON.parse(cli("inspect", "theta", "--json").stdout) as { reason?: string; portsStatus?: string };
+    expect(json.portsStatus).toBe("partial");
+    expect.soft(json.reason).toBeUndefined();
+    writeState({ ...readState(), ports: { [rootBlock]: { status: "ok", ports: "none" } } });
+    expect(cli("inspect", "theta").stdout).toContain("retry with summon inspect theta");
   });
 
   it("a server that does not answer in time: the command ends at its deadline with a note and exit 0", { timeout: 30_000 }, () => {

@@ -280,8 +280,9 @@ anything added to the session between the check and the close is closed with it.
 
 Options:
   --orphans  Review launches other than the current one: adopt or remove what the server
-             confirms, close empty sessions, print the exact command for anything left (never
-             deletes an unreadable or unconfirmed launch file).`,
+             confirms, close empty sessions, name what is left with the exact command that
+             ends it, unless its launcher is still alive (never deletes an unreadable or
+             unconfirmed launch file).`,
 
   focus: `Usage: summon focus <project> [pane]
 

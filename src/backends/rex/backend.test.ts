@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { createRexBackend, unknownOutcomeMessage, unreachableMessage } from "./backend.js";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import * as records from "../../status-record.js";
 import * as launchModule from "./launch.js";
 import * as launcherTab from "./launcher-tab.js";
 import { STATUS_DIR } from "../../paths.js";
+import * as launchIdentity from "../../launch-identity.js";
 import { launchArtifactPaths, writeLaunchManifest } from "../../launch-identity.js";
 import { writingRoutine } from "../../ui/output.js";
 import { recoverStaleLock, withFileLockAsync } from "../../file-lock.js";
@@ -756,6 +757,117 @@ describe("createRexBackend", () => {
       else await expect(run).resolves.toEqual({ kind: "proceed" });
       expect(finished).toBe(!taken);
       expect(existsSync(lockDir())).toBe(false);
+    });
+
+    // Review of 2026-12-27: suspended between its manifest and its create, a launch sent nothing but left a manifest that made the next ones refuse.
+    it("a launch that loses its lock after its manifest sends no create and leaves nothing; meanwhile no other launch gets an rm", async () => {
+      const base = server({});
+      const { backend: other } = backendWith(base);
+      const sent: string[] = [];
+      const cli: RexCli = { ...base, call(op, argv, opts) { sent.push(op); return base.call(op, argv, opts); } };
+      const backend = createRexBackend(CONTEXT, { cliFor: () => cli, probeWhoami: () => ({ answers: true, hostId: "host-1" }), keptSession: () => undefined });
+      const paths = launchArtifactPaths("chapa", ID);
+      // The launcher is this process, which its own launches never take for another one: a child stands in for it.
+      const launcher = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+      let meanwhile: ReturnType<NonNullable<typeof other.beforeLaunch>> | undefined;
+      const write = launchIdentity.writeLaunchManifest;
+      vi.spyOn(launchIdentity, "writeLaunchManifest").mockImplementation((manifest) => {
+        write({ ...manifest, launcherPid: launcher.pid! });
+        // Suspended here for longer than the stale bound: another launch recovers the lock and decides.
+        const [token] = readdirSync(lockDir());
+        const renewed = Date.now() / 1000 - 2 * records.LAUNCH_LOCK_STALE_MS / 1000;
+        utimesSync(join(lockDir(), token!), renewed, renewed);
+        expect(recoverStaleLock(lockDir(), records.LAUNCH_LOCK_STALE_MS)).toMatchObject({ removed: true });
+        meanwhile = other.beforeLaunch!("chapa", TARGET);
+      });
+      try {
+        const plan = planLayout({ editor: "vim", ...getPreset("minimal") });
+        await expect(backend.exclusiveLaunch!("chapa", TARGET, async () => {
+          await backend.launch({ kind: "traditional", plan }, ctx({ projectName: "chapa", targetDir: TARGET }));
+        }, ID)).rejects.toThrow("expired during the operation");
+      } finally {
+        launcher.kill("SIGKILL");
+      }
+      expect(sent).not.toContain("session-create");
+      expect(meanwhile).toMatchObject({ kind: "refused", reason: expect.stringContaining(`(PID ${launcher.pid})`) });
+      expect((meanwhile as { reason: string }).reason).not.toContain("rm -f");
+      expect(existsSync(paths.manifest)).toBe(false);
+      vi.mocked(launchIdentity.writeLaunchManifest).mockRestore();
+      expect(other.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "proceed" });
+    });
+
+    it("a launch that failed takes its launcher out of its manifest, so a monitor that lives on does not keep the project blocked", async () => {
+      const launcher = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+      try {
+        const { backend } = backendWith(server({}));
+        earlier({ launcherPid: launcher.pid!, startedAt: new Date().toISOString() });
+        const refusal = () => (backend.beforeLaunch!("chapa", TARGET) as { reason: string }).reason;
+        expect(refusal()).toContain(`(PID ${launcher.pid})`);
+        // After a reboot the PID can name a process that started later than the launch.
+        earlier({ launcherPid: launcher.pid! });
+        expect(refusal()).toContain("remove its files and retry: rm -f ");
+        rmSync(launchArtifactPaths("chapa", ID2).manifest);
+        await expect(backend.exclusiveLaunch!("chapa", TARGET, async () => {
+          earlier({ launcherPid: launcher.pid!, startedAt: new Date().toISOString() });
+          throw new Error("Rex did not confirm the workspace");
+        }, ID2)).rejects.toThrow("did not confirm");
+        expect(refusal()).toContain("remove its files and retry: rm -f ");
+      } finally {
+        launcher.kill("SIGKILL");
+      }
+    });
+
+    it("a launch without its launcher's PID (2.3.12) goes by the holder of the launch lock", () => {
+      earlier();
+      const { backend } = backendWith(server({}));
+      const launcher = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+      try {
+        mkdirSync(lockDir(), { recursive: true });
+        const token = join(lockDir(), `${launcher.pid}-${randomUUID()}.owner`);
+        writeFileSync(token, "");
+        const refusalAfter = (minutes: number): string => {
+          const renewed = Date.now() / 1000 - minutes * 60;
+          utimesSync(token, renewed, renewed);
+          const refused = backend.beforeLaunch!("chapa", TARGET, { dryRun: true }) as { kind: string; reason: string };
+          expect(refused.kind).toBe("refused");
+          return refused.reason;
+        };
+        // A clock that was set back: the token is past its bound, and its holder is older than it.
+        expect(refusalAfter(-60)).toContain(`(PID ${launcher.pid})`);
+        expect(refusalAfter(-60)).not.toContain("rm -f");
+        // This holder started after the lock was last renewed: another process has the PID now, and must not be ended.
+        expect(refusalAfter(60)).not.toContain("kill -9");
+        expect(refusalAfter(60)).toContain("remove its files and retry: rm -f ");
+      } finally {
+        launcher.kill("SIGKILL");
+      }
+    });
+
+    it("a launch whose root pane reported its session has nothing left to create, although its launcher lives on", () => {
+      const launcher = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+      try {
+        const { backend } = backendWith(server({ [SESSION]: blockId(2) }));
+        const paths = earlier({ launcherPid: launcher.pid!, startedAt: new Date().toISOString() });
+        writeFileSync(paths.pane("editor").file, `\n${blockId(1)}\n`); // a block that is closed
+        const refused = backend.beforeLaunch!("chapa", TARGET) as { kind: string; reason: string };
+        expect(refused.kind).toBe("refused");
+        expect(refused.reason).not.toContain("kill -9");
+        expect(refused.reason).toContain("remove its files and retry: rm -f ");
+      } finally {
+        launcher.kill("SIGKILL");
+      }
+    });
+
+    it("gives the command for a server that does not answer only when the launch can do without that server", () => {
+      const down = { ok: false, op: "ls", kind: "unreachable", outcome: "none", reason: "no Rex server is running", raw: { code: 4, signal: null, timedOut: false, enoent: false, stdout: "", stderr: "" } } as const;
+      const base = server({});
+      const { backend } = backendWith({ ...base, call: (op, argv, opts) => op === "ls" ? down : base.call(op, argv, opts) });
+      const refusal = () => (backend.beforeLaunch!("chapa", TARGET) as { reason: string }).reason;
+      earlier();
+      expect(refusal()).toContain("could not be listed (no Rex server is running). Open the Rex app, then retry.");
+      expect(refusal()).not.toContain("rm -f");
+      earlier({ server: "tcp://gone.example:7070" });
+      expect(refusal()).toMatch(/The sessions on .* could not be listed .*remove its files and retry: rm -f '/);
     });
 
     // Known issue S4 of v2.3.8: three sleeps during one Rex call. The launch wrote the Mac's total sleep into its token,

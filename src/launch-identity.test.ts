@@ -29,6 +29,7 @@ const {
   registerSelfInvocation,
   parseLaunchManifest,
   writeLaunchManifest,
+  livingLauncher,
   readLaunchManifest,
   listLaunchManifests,
   ghosttyRootSetup,
@@ -309,6 +310,22 @@ describe("launch manifests", () => {
     // The first pane (it holds the cleanup trap and keeps the window visible) is never minimized, so a manifest cannot ask for it.
     expect(parseLaunchManifest({ ...manifest(), minimize: ["editor", "sidebar"] })).toEqual({ ...manifest(), minimize: ["sidebar"] });
     expect(parseLaunchManifest({ ...manifest(), minimize: ["editor"] })).toEqual(manifest());
+  });
+
+  it("parseLaunchManifest keeps the launcher's PID and drops one that no process can have, never the manifest", () => {
+    expect(parseLaunchManifest({ ...manifest(), launcherPid: 4711 })).toEqual({ ...manifest(), launcherPid: 4711 });
+    // 0 and negative PIDs address process groups, and 1 is launchd: a message must never advise to end one of them.
+    for (const launcherPid of [1, 0, -4711, 4.5, "4711", null]) expect(parseLaunchManifest({ ...manifest(), launcherPid })).toEqual(manifest());
+  });
+
+  it("livingLauncher goes by the process and its start time", () => {
+    const launch = (launcherPid?: number) => ({ startedAt: "2026-10-29T10:00:00.000Z", ...(launcherPid === undefined ? {} : { launcherPid }) });
+    expect(livingLauncher(launch())).toBeUndefined();
+    expect(livingLauncher(launch(process.pid), () => undefined)).toBeUndefined();
+    expect(livingLauncher(launch(process.ppid), () => "Thu Oct 29 09:59:59 2026")).toBe(process.ppid);
+    expect(livingLauncher(launch(process.ppid), () => "Thu Oct 29 10:00:01 2026")).toBeUndefined();
+    expect(livingLauncher(launch(process.ppid), () => undefined)).toBe(process.ppid);
+    expect(livingLauncher(launch(99_999_999), () => undefined)).toBeUndefined();
   });
 
   it("minimize round-trips through write and read", () => {

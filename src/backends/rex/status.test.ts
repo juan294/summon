@@ -275,7 +275,7 @@ describe("focusRex", async () => {
   });
 
   it("reports the listing error when the focused pane cannot be shown", () => {
-    const cli = fakeCli({ focus: () => ({ ok: true, op: "focus", stdout: "" }), "client-ls": () => failure("client-ls", "failed", "Error: boom") });
+    const cli = fakeCli({ focus: () => ({ ok: true, op: "focus", stdout: "" }), "client-ls": () => failure("client-ls", "failed", "boom") });
     expect(focusRex(cli, IDENTITY, PANES, "chapa", live(["editor"]))).toEqual({ kind: "failed", code: "unavailable", reason: "the Rex app clients cannot be listed (boom); run summon doctor" });
   });
 
@@ -289,7 +289,7 @@ describe("focusRex", async () => {
     const noApp = fakeCli({ focus: () => ({ ok: true, op: "focus", stdout: "" }), "client-ls": () => ({ ok: true, op: "client-ls", stdout: "", json: { clients: [] } }) });
     expect(focusRex(noApp, IDENTITY, PANES, "chapa", live(["editor"]))).toEqual({ kind: "failed", code: "unavailable", reason: "no Rex app is connected; open Rex and pick [chapa]" });
     expect(noApp.calls.map((call) => call.op)).toEqual(["client-ls"]);
-    const listingFails = fakeCli({ focus: () => ({ ok: true, op: "focus", stdout: "" }), "client-ls": () => failure("client-ls", "failed", "Error: boom") });
+    const listingFails = fakeCli({ focus: () => ({ ok: true, op: "focus", stdout: "" }), "client-ls": () => failure("client-ls", "failed", "boom") });
     expect(focusRex(listingFails, IDENTITY, PANES, "chapa", live(["editor"]))).toMatchObject({ kind: "failed", code: "unavailable" });
     expect(listingFails.calls.map((call) => call.op)).toEqual(["client-ls"]);
   });

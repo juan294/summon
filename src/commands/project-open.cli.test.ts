@@ -344,13 +344,13 @@ describe("summon open --dry-run lists the rows summon open lists (review D2, D4)
     }
   });
 
-  it("keeps the Rex advice for a refused Rex unverified launch", () => {
+  it("names the review for a refused Rex unverified launch", () => {
     const run = runOpen(["--dry-run"], "1", ({ root, status }) => {
       mkdirSync(join(root, "lost"));
       manifest(status, "lost", "00000000-0000-4000-8000-0000000000b1", join(root, "lost"), "rex", new Date().toISOString());
     });
     expect(run.status, run.stderr).toBe(2);
-    expect(run.stdout).toContain("-- summon dry-run: a real run refuses: [lost] could not be verified: unverified launch. Open the Rex app and retry, or run summon doctor.");
+    expect(run.stdout).toContain("-- summon dry-run: a real run refuses: [lost] could not be verified: unverified launch. Wait for startup and retry. If it stays, run summon clean lost --orphans to see what is left of it.");
   });
 
   // BE-L1 follow-up: an unregistered project whose only trace is an unreadable record is a row of the real picker; the

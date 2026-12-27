@@ -677,7 +677,7 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
       expect(focusWorkspace("demo").kind).toBe("focused");
-      expect(errSpy.mock.calls.map((c) => String(c[0]))).toEqual(["summon: note: Several Rex apps are connected; using Mac (client:old), not client:new (Error: Rex.app is not accepting actions.)\n"]);
+      expect(errSpy.mock.calls.map((c) => String(c[0]))).toEqual(["summon: note: Several Rex apps are connected; using Mac (client:old), not client:new (Rex.app is not accepting actions)\n"]);
     } finally { errSpy.mockRestore(); }
   });
 
@@ -699,7 +699,7 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     try {
       expect(focusWorkspace("demo").kind).toBe("focused");
       expect(selected).toEqual(["client:mine", "client:other"]);
-      expect(errSpy.mock.calls.map((c) => String(c[0]))).toEqual(["summon: note: Several Rex apps are connected; using Mac (client:other), not client:mine (Error: Rex.app is not accepting actions.)\n"]);
+      expect(errSpy.mock.calls.map((c) => String(c[0]))).toEqual(["summon: note: Several Rex apps are connected; using Mac (client:other), not client:mine (Rex.app is not accepting actions)\n"]);
       // The attached app takes it: no other app is asked and nothing is noted.
       selected.length = 0;
       errSpy.mockClear();

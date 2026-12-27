@@ -492,6 +492,7 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
     backend: "rex",
     server: identity.server,
     startedAt: new Date().toISOString(),
+    launcherPid: process.pid,
     restarts: identity.sessionId,
     ...(neverTyped.length > 0 ? { notRestarted: neverTyped } : {}),
   };

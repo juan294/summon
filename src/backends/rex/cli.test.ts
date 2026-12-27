@@ -179,12 +179,12 @@ describe("runRex", () => {
   it("a non-zero exit carries the status and both streams into the classifier", () => {
     const { exec } = fakeExec(() => { throw failure({ status: 3, stderr: 'Error: session target "x" not found\n', stdout: "" }); });
     const result = runRex("focus", ["focus", "x"], opts, exec);
-    expect(result).toMatchObject({ ok: false, kind: "not-found", outcome: "none", reason: 'Error: session target "x" not found', raw: { code: 3, signal: null } });
+    expect(result).toMatchObject({ ok: false, kind: "not-found", outcome: "none", reason: 'session target "x" not found', raw: { code: 3, signal: null } });
   });
 
   it("stream buffers are decoded when the error carries Buffers", () => {
     const { exec } = fakeExec(() => { throw failure({ status: 1, stderr: Buffer.from("Error: boom\n"), stdout: Buffer.from("") }); });
-    expect(runRex("ls", ["ls"], opts, exec)).toMatchObject({ ok: false, kind: "failed", reason: "Error: boom" });
+    expect(runRex("ls", ["ls"], opts, exec)).toMatchObject({ ok: false, kind: "failed", reason: "boom" });
   });
 
   it("rejects a timeout below one second so the Rex --timeout flag is never 0s", () => {
@@ -293,7 +293,7 @@ describe("createRexCli / probeWhoami (Phase 3)", () => {
   it("probeWhoami does not answer on failure or when the host id is missing", async () => {
     const { probeWhoami } = await import("./cli.js");
     const failing = vi.fn(() => { throw Object.assign(new Error("exit 4"), { status: 4, stderr: "Error: dial unix: connect: no such file\n" }); });
-    expect(probeWhoami("/mock/rex", "unix:///x", failing)).toEqual({ answers: false, reason: "Error: dial unix: connect: no such file" });
+    expect(probeWhoami("/mock/rex", "unix:///x", failing)).toEqual({ answers: false, reason: "dial unix: connect: no such file" });
     const noHost = vi.fn(() => JSON.stringify({ endpoint: "unix:///x" }));
     expect(probeWhoami("/mock/rex", "unix:///x", noHost)).toEqual({ answers: false, reason: "rex whoami returned no host id" });
   });

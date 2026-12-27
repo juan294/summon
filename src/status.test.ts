@@ -1541,8 +1541,8 @@ describe("readAllStatuses discovery of unverified launches (plan P13 §6)", () =
     mkdirSync(TEST_STATUS_DIR, { recursive: true });
     writeLaunchManifest(manifest("orphan", GEN_A));
     expect(readProjectStatus("orphan", RECONCILE)).toMatchObject({ project: "orphan", launchId: GEN_A, state: "unknown", uptime: null, reason: "unverified launch" });
-    // W3-S D: the cause is set when the row is built; a Rex launch is settled in Rex.
-    expect(readProjectStatus("orphan", RECONCILE)).toHaveProperty("cause", "rex");
+    // W3-S D: the cause is set when the row is built; the review of the launch settles it (launch-retry charter F3 of v2.3.13).
+    expect(readProjectStatus("orphan", RECONCILE)).toHaveProperty("cause", "unverified-launch");
     expect(readProjectStatus("nothing", RECONCILE)).toBeNull();
   });
 

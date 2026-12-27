@@ -164,14 +164,16 @@ export function recordUnreadable(project: string, directory?: string, registered
 
 /**
  * What can settle an `unknown` workspace (BE-L1): Rex (its server or app), a launch that replaces an unreadable record
- * (the reason names that launch), or neither.
+ * (the reason names that launch), the review of a launch that never confirmed its session, or none of them.
  */
-export type UnknownCause = "rex" | "record-unreadable" | "other";
+export type UnknownCause = "rex" | "record-unreadable" | "unverified-launch" | "other";
 
 /** The one wording every consumer prints for an `unknown` workspace (plan P10); the advice fits the cause. */
 export function unverifiedMessage(project: string, reason: string | undefined, cause: UnknownCause): string {
   const what = `[${project}] could not be verified: ${reason ?? "no liveness information"}.`;
   if (cause === "record-unreadable") return what;
+  // The review names the sessions that can be its own and gives the command that ends it, as the launch's own refusal does.
+  if (cause === "unverified-launch") return `${what} Wait for startup and retry. If it stays, run summon clean ${project} --orphans to see what is left of it.`;
   return cause === "rex" ? `${what} Open the Rex app and retry, or run summon doctor.` : `${what} Run summon doctor.`;
 }
 
@@ -327,7 +329,8 @@ function recordObstacle(projectName: string, launchFiles: boolean): string | und
   const launches = confinedPath(STATUS_DIR, `${projectName}.launches`, "status");
   try {
     assertDirectoryPlace(launches, `the launch files of [${projectName}]`);
-    if (launchFiles && existsSync(launches)) accessSync(launches, constants.W_OK | constants.X_OK);
+    // A directory that cannot be listed hides the launches in it: a second session could follow.
+    if (launchFiles && existsSync(launches)) accessSync(launches, constants.R_OK | constants.W_OK | constants.X_OK);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === undefined) return getErrorMessage(error);

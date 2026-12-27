@@ -123,7 +123,7 @@ function manifestRows(manifests: readonly LaunchManifest[], reasonOf: (manifest:
       launchId: manifest.launchId,
     };
     // The backend is the last key, as before; each branch is one member of the row union.
-    return unknownRow(manifest.backend === "rex" ? { ...row, backend: "rex" } : { ...row, backend: "ghostty" }, reasonOf(manifest), i === 0 ? notices : []);
+    return unknownRow(manifest.backend === "rex" ? { ...row, backend: "rex" } : { ...row, backend: "ghostty" }, reasonOf(manifest), i === 0 ? notices : [], "unverified-launch");
   });
 }
 

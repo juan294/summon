@@ -211,7 +211,7 @@ describe("readLivePorts", () => {
 
   it("a probe or block list that fails is unavailable with Rex's reason", async () => {
     const probe = runner({ describe: () => failure("api-describe", 4, "Error: could not connect to server") });
-    expect(await readLivePorts(TARGET, createLiveBudget(), probe.run)).toEqual({ status: "unavailable", ports: [], reason: "Error: could not connect to server" });
+    expect(await readLivePorts(TARGET, createLiveBudget(), probe.run)).toEqual({ status: "unavailable", ports: [], reason: "could not connect to server" });
     const { run } = runner({ blocks: { nope: true } });
     expect(await readLivePorts(TARGET, createLiveBudget(), run)).toEqual({ status: "unavailable", ports: [], reason: "unreadable block list" });
   });
@@ -220,7 +220,7 @@ describe("readLivePorts", () => {
     const { run } = runner({ ports: (id) => (id === "block:e" ? failure("block-call", 1, "Error: boom") : ok("block-call", SERVER_PORTS)) });
     const result = await readLivePorts(TARGET, createLiveBudget(), run);
     expect(result.status).toBe("partial");
-    expect(result.reason).toBe("pane editor did not answer (Error: boom)");
+    expect(result.reason).toBe("pane editor did not answer (boom)");
     expect(result.ports.map((p) => p.port)).toEqual([3000, 5173]);
   });
 
@@ -261,7 +261,7 @@ describe("readLivePorts", () => {
 
   it("a block list that fails is unavailable with Rex's reason", async () => {
     const run: RexAsyncRunner = async (op, argv, opts) => (op === "block-ls" ? failure(op, 4, "Error: could not connect to server") : runner({}).run(op, argv, opts));
-    expect(await readLivePorts(TARGET, createLiveBudget(), run)).toEqual({ status: "unavailable", ports: [], reason: "Error: could not connect to server" });
+    expect(await readLivePorts(TARGET, createLiveBudget(), run)).toEqual({ status: "unavailable", ports: [], reason: "could not connect to server" });
   });
 
   it("merges a pane's partial reason into the result", async () => {

@@ -312,6 +312,19 @@ describe("createWorkspace", () => {
     expect(outcome.notices).toEqual(["Rex shows [chapa] in the current window; --new-window opens a new session, not a new window"]);
   });
 
+  // Sessions-tabs charter F14 (v2.3.13): one listing is never the proof that nothing was made.
+  it("a create that Rex answered with its own error is unknown when only the second listing shows its session", async () => {
+    let listed = 0;
+    const made = { session_id: SESSION, label: "chapa" };
+    const cli = fakeCli({
+      "ls": () => ok("ls", { sessions: ++listed > 2 ? [made] : [] }), // before the create, then twice after it
+      "session-create": () => fail("session-create", "rejected", "unknown", "internal error"),
+    });
+    const outcome = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(cli));
+    expect(outcome.kind).toBe("unknown");
+    expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
+  });
+
   it("a rejected create is failed with the server's reason and creates nothing further", async () => {
     const cli = fakeCli({
       "ls": () => ok("ls", { sessions: [] }),
@@ -553,7 +566,7 @@ describe("createWorkspace", () => {
       const cli = fakeCli({
         "ls": () => ok("ls", { sessions: [] }),
         "session-create": created,
-        "client-ls": () => fail("client-ls", "failed", "none", "Error: boom"),
+        "client-ls": () => fail("client-ls", "failed", "none", "boom"),
       });
       const result = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(cli, { app: { discover: () => "/Applications/Rex Beta.app", open } }));
       expect(result).toMatchObject({
@@ -570,7 +583,7 @@ describe("createWorkspace", () => {
       const cli = fakeCli({
         "ls": () => ok("ls", { sessions: [] }),
         "session-create": created,
-        "client-ls": (_argv, _input, nth) => nth === 1 ? ok("client-ls", { clients: [] }) : fail("client-ls", "failed", "none", "Error: boom"),
+        "client-ls": (_argv, _input, nth) => nth === 1 ? ok("client-ls", { clients: [] }) : fail("client-ls", "failed", "none", "boom"),
       });
       const result = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(cli, { app: { discover: () => "/Applications/Rex Beta.app", open } }));
       expect(open).toHaveBeenCalledWith("/Applications/Rex Beta.app");
@@ -1915,7 +1928,7 @@ describe("maybeSwitchToExisting (plan P2) and showWorkspace", () => {
     const cli = fakeCli({
       ls: lsPresent,
       "session-view": () => ok("session-view", viewJson([blockId(1)])),
-      "client-ls": () => fail("client-ls", "failed", "none", "Error: boom"),
+      "client-ls": () => fail("client-ls", "failed", "none", "boom"),
     });
     const deps = { targetDir: "/Users/me/code/chapa", cliFor: () => cli };
     const reason = "the Rex app clients cannot be listed (boom); run summon doctor";

@@ -393,6 +393,8 @@ export interface RexInspectResult {
   programUnavailable?: true;
   /** Set when the live ports are not complete: some missing, or no such read on this server. */
   portsStatus?: Exclude<LivePortsStatus, "ok" | "unavailable">;
+  /** A ports read failed or was not made: another one can tell more. Not set when Rex answered and says itself that it cannot see everything. */
+  portsUnread?: true;
   portsReason?: string;
 }
 
@@ -554,13 +556,14 @@ function panePorts(result: RexResult | undefined, pane: string, replies: PaneRep
 }
 
 /** The live-ports note of `inspect`: unsupported when the server lacks the method, else the shared summary (AR-M1), in inspect's two JSON values, plus the panes not asked. */
-function portsNote(serverLacksPorts: boolean, replies: readonly PaneReply[], timeout: ReadTimeout | undefined): Pick<RexInspectResult, "portsStatus" | "portsReason"> {
+function portsNote(serverLacksPorts: boolean, replies: readonly PaneReply[], timeout: ReadTimeout | undefined): Pick<RexInspectResult, "portsStatus" | "portsReason" | "portsUnread"> {
   if (serverLacksPorts) return { portsStatus: "unsupported", portsReason: PORTS_UNSUPPORTED };
   const outcome = summarizePortReplies(replies);
   if (outcome.status === "unsupported") return { portsStatus: "unsupported", portsReason: outcome.reason ?? PORTS_UNSUPPORTED };
   const detail = timeout && outcome.reason === PORTS_TIMED_OUT ? `pane ${timeout.pane} timed out` : outcome.reason;
   const reason = [detail, notAsked(timeout)].filter((part): part is string => Boolean(part)).join("; ");
-  return reason ? { portsStatus: "partial", portsReason: reason } : {};
+  const unread = timeout !== undefined || replies.some((reply) => "failed" in reply);
+  return reason ? { portsStatus: "partial", portsReason: reason, ...(unread ? { portsUnread: true } : {}) } : {};
 }
 
 /**
