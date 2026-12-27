@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, rmSync, writeFileSync, existsSync, readFileSync, utimesSync, readdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -31,7 +31,7 @@ const { launchArtifactPaths, launchArtifactFiles, writeLaunchManifest, listLaunc
 const { readStatusRecord, withOwnedRecord, removeLaunchFileSet, statusTestHooks, launchLockFile, LAUNCH_LOCK_STALE_MS } = await import("../../status-record.js");
 const { withFileLock, STALE_LOCK_MS } = await import("../../file-lock.js");
 const { STATUS_DIR } = await import("../../paths.js");
-const { createWorkspace, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, awaitInterruptedLaunch, awaitDiedLauncher, awaitOrphanedCreate, orphanedCreate, planAdoption, adoptionPreview, previewAdoptionForLaunch, realRunReports, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
+const { createWorkspace, forgetEndedLaunch, unusableLaunches, unverifiedAdvice, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, awaitInterruptedLaunch, awaitDiedLauncher, awaitOrphanedCreate, orphanedCreate, planAdoption, adoptionPreview, previewAdoptionForLaunch, realRunReports, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
 const { selectInApp } = await import("./app.js");
 const { sessionListings, sessionState } = await import("./status.js");
 const { writingRoutine } = await import("../../ui/output.js");
@@ -323,6 +323,16 @@ describe("createWorkspace", () => {
     const outcome = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(cli));
     expect(outcome.kind).toBe("unknown");
     expect(existsSync(launchArtifactPaths("chapa", ID).manifest)).toBe(true);
+  });
+
+  it("a session of the project's name that was there before is not taken for the one of a create that Rex refused", async () => {
+    const cli = fakeCli({
+      "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] }),
+      "session-create": () => fail("session-create", "rejected", "unknown", "internal error"),
+    });
+    const outcome = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(cli, { newWindow: true }));
+    expect(outcome).toMatchObject({ kind: "failed", reason: "internal error" });
+    expect(listLaunchManifests("chapa")).toEqual([]);
   });
 
   it("a rejected create is failed with the server's reason and creates nothing further", async () => {
@@ -2365,6 +2375,20 @@ describe("PE-L1: one session listing per server per launch", () => {
       expect(read(named("other"))).toMatchObject({ kept: true, notices: [expect.stringContaining("never confirmed its session")] });
     });
 
+    it("is kept while the launcher that its manifest names lives, also without a launch lock", () => {
+      const launcher = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+      const now = Date.now();
+      vi.spyOn(Date, "now").mockReturnValue(now + 3_600_000);
+      try {
+        const launch = { startedAt: new Date(now + 1000).toISOString() };
+        expect(read(named("other"), { ...launch, launcherPid: launcher.pid! }).kept).toBe(true);
+        expect(read(named("other"), launch).kept).toBe(false);
+      } finally {
+        vi.mocked(Date.now).mockRestore();
+        launcher.kill("SIGKILL");
+      }
+    });
+
     it("is kept when only the first listing lacks a session of its name", () => {
       writeLaunchManifest(manifestFor());
       let asked = 0;
@@ -3184,6 +3208,58 @@ describe("D6: the relaunch decision and a relaunch interrupted after it typed (p
     expect(existsSync(previous.paneSetup("sidebar")) || existsSync(previous.pane("editor").file)).toBe(false);
     expect(readStatusRecord("chapa")).not.toHaveProperty("pendingPredecessor");
     expect(adoptOrphans("chapa", adoption)).toEqual([]);
+  });
+
+  it("an unusable manifest of the launch that a restart replaced does not count as an unverified launch", () => {
+    writeLaunchManifest(manifestFor(ID));
+    writeFileSync(launchArtifactPaths("chapa", ID).manifest, "{");
+    const record = restoredRecord(ID2);
+    const store = (fields: object) => writeFileSync(join(STATUS_DIR, "chapa.json"), JSON.stringify({ ...record, ...fields }));
+    store({});
+    expect(unusableLaunches("chapa").map((launch) => launch.launchId)).toEqual([ID]);
+    store({ pendingPredecessor: { project: "chapa", launchId: ID, paneOrder: ["editor", "shell"] } });
+    expect(unusableLaunches("chapa")).toEqual([]);
+  });
+
+  it("the clock of a server on another machine excludes no session from the ones that can belong to a launch", () => {
+    // Made an hour before the launch, by the server's clock.
+    const hex = (Date.parse(manifestFor().startedAt) - 3_600_000).toString(16).padStart(12, "0");
+    const renamed = `session:${hex.slice(0, 8)}-${hex.slice(8)}-7000-8000-000000000001`;
+    const advice = (server: string) => unverifiedAdvice("chapa", manifestFor(ID, { server }), fakeCli({ ls: () => ok("ls", { sessions: [{ session_id: renamed, label: "renamed" }] }) }, server), true, "retry").text;
+    expect(advice("tcp://studio.example:7070")).toContain(`${renamed} "renamed"`);
+    expect(advice(SERVER)).toBe("");
+  });
+
+  // Review finding R1 of v2.3.13.
+  describe("the files of a workspace that ended, after another launch replaced its record", () => {
+    const gone = () => ok("ls", { sessions: [] });
+    const listed = () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] });
+    const twoPanes = { panes: ["editor", "shell"] };
+    const onePaneKnown = { rex: { ...restoredRecord().rex, blocks: restoredRecord().rex.blocks.slice(0, 1) } };
+    const NOT_OURS = blockId(9);
+
+    it.each<[string, boolean, { damaged?: boolean; reported?: boolean; record?: Partial<RexWorkspaceStatus>; ls?: Answer; blocks?: string[] }]>([
+      ["go when no pane had reported", false, {}],
+      ["go when its manifest cannot be used", false, { damaged: true, reported: true }],
+      ["go when the record does not know every pane, because the whole session is gone", false, { record: onePaneKnown }],
+      ["go when the session has only blocks of others", false, { ls: listed, blocks: [NOT_OURS] }],
+      ["stay when one of the other blocks can be the pane that the record does not know", true, { record: onePaneKnown, ls: listed, blocks: [NOT_OURS] }],
+      ["stay when the session is open", true, { ls: listed, blocks: [ROOT, SHELL_BLOCK] }],
+      ["stay when only the first listing lacks the session", true, { ls: (_argv, _input, nth) => nth === 1 ? gone() : listed(), blocks: [ROOT, SHELL_BLOCK] }],
+      ["stay when Rex does not answer", true, { ls: () => fail("ls", "unreachable", "none") }],
+      ["stay for the ordinary cleanup when its root pane reported", true, { reported: true }],
+    ])("%s", (_name, kept, { damaged, reported, record, ls = gone, blocks = [] }) => {
+      const replaced = { ...restoredRecord(ID, twoPanes), ...record };
+      writeFileSync(join(STATUS_DIR, "chapa.json"), JSON.stringify(restoredRecord(ID2)));
+      writeLaunchManifest(manifestFor(ID, { ...twoPanes, paneOrder: ["editor", "shell"] }));
+      if (reported) writePane(ID, "editor", SESSION, ROOT);
+      const { manifest } = launchArtifactPaths("chapa", ID);
+      if (damaged) writeFileSync(manifest, "{");
+      const cli = fakeCli({ "ls": ls, "session-view": () => ok("session-view", viewJson(blocks)) });
+      forgetEndedLaunch("chapa", ID2, replaced, () => cli);
+      expect(existsSync(manifest)).toBe(kept);
+      expect(existsSync(launchArtifactPaths("chapa", ID).pane("editor").file)).toBe(kept && reported === true);
+    });
   });
 
   it("retains the adoption cleanup witness under the new spelling of a case-only registration", ({ skip }) => {

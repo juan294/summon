@@ -817,6 +817,16 @@ describe("createRexBackend", () => {
       }
     });
 
+    it("a launch file that became unusable while this launch waited for the lock stops the create", async () => {
+      const { backend } = backendWith(server({ [SESSION]: blockId(1) }));
+      expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "proceed" });
+      const { manifest } = earlier();
+      writeFileSync(manifest, "{");
+      const create = vi.fn(async () => {});
+      expect(await backend.exclusiveLaunch!("chapa", TARGET, create, ID)).toMatchObject({ kind: "refused", reason: expect.stringContaining(`${manifest} is not valid JSON`) });
+      expect(create).not.toHaveBeenCalled();
+    });
+
     it("a launch without its launcher's PID (2.3.12) goes by the holder of the launch lock", () => {
       earlier();
       const { backend } = backendWith(server({}));
@@ -833,7 +843,8 @@ describe("createRexBackend", () => {
           return refused.reason;
         };
         // A clock that was set back: the token is past its bound, and its holder is older than it.
-        expect(refusalAfter(-60)).toContain(`(PID ${launcher.pid})`);
+        // The holder can be another launch of the project.
+        expect(refusalAfter(-60)).toContain(`A Summon process that launches [chapa] (PID ${launcher.pid}) still runs or is suspended. It can be the one that started this launch`);
         expect(refusalAfter(-60)).not.toContain("rm -f");
         // This holder started after the lock was last renewed: another process has the PID now, and must not be ended.
         expect(refusalAfter(60)).not.toContain("kill -9");

@@ -637,6 +637,10 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     const reviewed = run("clean", "repair", "--orphans");
     expect(reviewed.status, reviewed.stderr).toBe(0);
     expect(reviewed.stdout).toContain(`${manifest} ${problem}`);
+    // Review finding R4: what makes the file usable again comes with it, as in the refusal.
+    const fix = /(?:Make it readable|Use the Summon that wrote it)(?= and retry\.)/.exec(refused.stderr)?.[0];
+    expect(fix !== undefined).toBe(problem.includes("EACCES") || problem.includes("version 2"));
+    if (fix) expect.soft(reviewed.stdout).toContain(`${problem}; left in place as evidence. ${fix}`);
     // The server is the one a launch in this terminal uses, whether or not its pane is known.
     const before = rexCalls().length;
     expect.soft(runIn({ REX_BLOCK: undefined, REX_SESSION: undefined }, "clean", "repair", "--orphans").stdout).toBe(reviewed.stdout);
@@ -703,18 +707,24 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     const recorded = readState().sessions.find((s) => s.label === "other")!.session_id;
     const state = readState();
     state.sessions.find((s) => s.session_id === session.session_id)!.label = "my work";
+    // So does one that only a pane file of another launch names: its record is lost.
+    const third = `${recorded.slice(0, -1)}${recorded.endsWith("f") ? "e" : "f"}`;
+    state.sessions.push({ ...session, session_id: third, label: "third" });
     writeState(state);
+    mkdirSync(join(launches, "..", "third.launches"));
+    writeFileSync(join(launches, "..", "third.launches", "11111111-1111-4111-8111-111111111111.pane.editor"), `${third}\n${session.windows[0]!.blocks[0]}\n`);
     for (const [args, output] of [[[], "stderr"], [["--dry-run"], "stdout"]] as const) {
       const refused = launch(...args);
       expect(refused.status, refused.stderr).toBe(2);
       expect.soft(refused[output]).toContain(`${session.session_id} "my work"`);
       expect(refused[output]).not.toContain(recorded);
+      expect(refused[output]).not.toContain(third);
       expect(refused[output]).not.toContain(LAUNCHER.session_id);
-      expect(refused[output].trimEnd()).toMatch(/rm -f '.+'$/);
+      expect(refused[output].trimEnd()).toMatch(/retry: rm -f '.+'$/);
     }
     const reviewed = run("clean", "repair", "--orphans");
     expect.soft(reviewed.stdout).toContain(`${session.session_id} "my work"`);
-    expect.soft(reviewed.stdout).toContain("If one of them is, close it first. Remove the files of this launch with:\n  rm -f '");
+    expect.soft(reviewed.stdout).toContain("If one of them is, close it first with rex kill <session>. Remove the files of this launch with:\n  rm -f '");
     expect(reviewed.stdout).toMatch(RM_AT_END);
     // Rex cannot list its sessions: nothing can be named, so no command is given.
     writeState({ ...readState(), lsError: true });
@@ -771,6 +781,113 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
       expect(text).toContain("unverified launch");
       expect.soft(text).toContain("summon clean repair --orphans");
       expect.soft(text).not.toContain("Open the Rex app and retry");
+    }
+  });
+
+  /** The panes of the recorded workspace report, as their shells do after their startup files. */
+  function report(status: string) {
+    const launches = join(status, "repair.launches");
+    const { launchId } = JSON.parse(readFileSync(join(status, "repair.json"), "utf8")) as { launchId: string };
+    const { paneOrder } = JSON.parse(readFileSync(join(launches, `${launchId}.json`), "utf8")) as { paneOrder: string[] };
+    const session = readState().sessions.filter((s) => s.label === "repair").at(-1)!;
+    paneOrder.forEach((pane, i) => writeFileSync(join(launches, `${launchId}.pane.${pane}`), `${session.session_id}\n${session.windows[0]!.blocks[i]}\n`));
+    bootstrapped(launches, launchId);
+  }
+  const noWorkspace = () => writeState({ ...readState(), sessions: [LAUNCHER] });
+
+  // Review finding R1 of v2.3.13: 2.3.12 starts here with a note.
+  it.each([
+    ["one pane", ["--layout", "minimal"], []],
+    ["three panes", ["--layout", "pair"], []],
+    ["replaced with --new-window", ["--layout", "minimal"], ["--new-window"]],
+  ] as const)("a workspace closed before its panes reported does not block the launch after the next one (%s)", { timeout: 60_000 }, (_case, layout, flags) => {
+    const { dir, run, status } = repairFixture();
+    noWorkspace();
+    const launch = (...more: string[]) => run(dir, ...layout, "--editor", "sleep 300", "--sidebar", "sleep 300", ...more);
+    const first = launch();
+    expect(first.stdout, first.stderr).toContain("Workspace [repair] created in Rex");
+    noWorkspace();
+    const second = launch(...flags);
+    expect(second.stdout, second.stderr).toContain("Workspace [repair] created in Rex");
+    report(status);
+    noWorkspace();
+    expect(launch("--dry-run").status).toBe(0);
+    const third = launch();
+    expect(third.status, third.stderr).toBe(0);
+    expect(third.stdout).toContain("Workspace [repair] created in Rex");
+    expect(run("clean", "repair", "--orphans").stdout).not.toContain("rm -f");
+  });
+
+  it("--new-window keeps the files of an earlier workspace that is open and has not reported yet", { timeout: 60_000 }, () => {
+    const { launch, status } = repairFixture();
+    noWorkspace();
+    expect(launch().status).toBe(0);
+    const { launchId } = JSON.parse(readFileSync(join(status, "repair.json"), "utf8")) as { launchId: string };
+    const second = launch("--new-window");
+    expect(second.status, second.stderr).toBe(0);
+    expect(existsSync(join(status, "repair.launches", `${launchId}.json`))).toBe(true);
+  });
+
+  // Review finding R2 of v2.3.13: after this `rm` nothing told the next launch to wait, and Rex got a second session.
+  it("gives no command while the rex process of a killed launcher can still create the session", { timeout: 60_000 }, async () => {
+    const { dir, sandbox, run, status } = repairFixture();
+    const gate = join(dir, "..", "gate");
+    writeFileSync(gate, "");
+    writeState({ sessions: [LAUNCHER], clients: [CLIENT], createGate: gate });
+    const launcher = spawn(process.execPath, [cliBuild("production"), dir, "--layout", "minimal", "--editor", "sleep 300"], { cwd: dir, env: { ...env(), HOME: sandbox, SUMMON_WORKSPACE: "1" }, stdio: "ignore" });
+    const ended = new Promise((resolve) => launcher.on("close", resolve));
+    try {
+      expect(await settle(() => opsOf(rexCalls()).includes("api call session.create"))).toBe(true);
+      const create = readFileSync(logFile, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { argv: string[]; caller: number }).find(({ argv }) => argv.includes("session.create"))!;
+      expect(create.caller).toBe(launcher.pid);
+      process.kill(launcher.pid!, "SIGKILL");
+      await ended;
+      const reviewed = run("clean", "repair", "--orphans").stdout;
+      expect(reviewed).toContain("The rex process that it started (PID ");
+      expect(reviewed).toContain("run summon clean repair --orphans again");
+      expect(reviewed).not.toContain("rm -f");
+    } finally {
+      rmSync(gate, { force: true });
+    }
+    expect(await settle(() => readState().sessions.some((s) => s.label === "repair"))).toBe(true);
+    expect(await settle(() => run("clean", "repair", "--orphans").stdout.includes("rm -f"))).toBe(true);
+    expect(readdirSync(join(status, "repair.launches")).filter((name) => name.endsWith(".json"))).toHaveLength(1);
+  });
+
+  // Review finding R3 of v2.3.13.
+  it.each(["focus", "inspect", "title"])("%s points to the review for a launch file that cannot be used, and for a directory that hides one", { timeout: 60_000 }, (command) => {
+    const { run, manifest, launches } = lostLaunch();
+    writeFileSync(manifest, "");
+    const refused = run(command, "repair");
+    expect(refused.status, refused.stdout).toBe(2);
+    expect(refused.stderr).toContain("summon clean repair --orphans");
+    expect(refused.stderr).not.toContain("never launched");
+    // Status does not list it.
+    expect(refused.stderr).not.toContain("summon status");
+    chmodSync(launches, 0o300);
+    try {
+      const hidden = run(command, "repair");
+      expect(hidden.status, hidden.stdout).toBe(2);
+      expect(hidden.stderr).toContain(`the launch files of [repair] in ${launches} cannot be listed (EACCES)`);
+      expect(hidden.stderr).not.toContain("never launched");
+    } finally {
+      chmodSync(launches, 0o700);
+    }
+  });
+
+  // Review finding R5 of v2.3.13: a file that was written again is new, and its session was not named.
+  it("names the session that the pane files of a damaged launch name", { timeout: 60_000 }, () => {
+    const { run, launch, launches, manifest, session } = lostLaunch();
+    const old = "session:01a00000-0000-7000-8000-000000000001";
+    const state = readState();
+    Object.assign(state.sessions.find((s) => s.session_id === session.session_id)!, { session_id: old, label: "other" });
+    writeState(state);
+    const { launchId, paneOrder } = JSON.parse(readFileSync(manifest, "utf8")) as { launchId: string; paneOrder: string[] };
+    writeFileSync(join(launches, `${launchId}.pane.${paneOrder[0]}`), `${old}\n${session.windows[0]!.blocks[0]}\n`);
+    writeFileSync(manifest, readFileSync(manifest, "utf8").slice(0, 80));
+    for (const text of [launch("--dry-run").stdout, launch().stderr, run("clean", "repair", "--orphans").stdout]) {
+      expect.soft(text).toContain(`${old} "other"`);
+      expect.soft(text).toContain("close it first with rex kill <session>");
     }
   });
 

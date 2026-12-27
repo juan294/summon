@@ -241,6 +241,8 @@ describe("D6 relaunch: the panes it types into and records", () => {
       const preview = relaunchPreview(decision.target, layout);
       const result = await relaunchRestored(cli, decision.target, layout, ["editor", "side"]);
       // Its manifest names them before the first line, for a launch that adopts it after an interrupt (N7 of the v2.3.11 recheck).
+      // And its launcher, so that nothing takes the restart for abandoned while this process lives.
+      expect(readLaunchManifest("chapa", layout.launchId)).toMatchObject({ launcherPid: process.pid });
       expect(readLaunchManifest("chapa", layout.launchId)?.notRestarted ?? []).toEqual(result.notRestarted);
       return { preview: preview.notes, notices: result.notices, notRestarted: result.notRestarted };
     };

@@ -8,17 +8,21 @@ import { resolveRecordStatus, type ReadOptions, type ResolvedStatus } from "./st
 import { workspaceBackendFor } from "./backends/workspace.js";
 import type { FocusPreview, FocusResult, NativeFailure } from "./backends/port.js";
 import { PROJECT_NAME_RE } from "./validation.js";
-import { listLaunchManifests } from "./launch-identity.js";
+import { launchesHidden, listLaunchManifests, listUnusableManifests } from "./launch-identity.js";
 import { readRecordFile, unreadableRecordMessage } from "./status-record.js";
 import type { WorkspaceStatus } from "./status-record.js";
 
 /**
  * AR-M2: what `focus`, `inspect` and `title` say when nothing is recorded at all, before any backend is chosen (a
  * record without a `backend` field is a legacy Ghostty record and still goes to Ghostty). A launch manifest without a
- * record is a launch whose answer was lost: it was launched, only not verified, and `summon status` lists it.
+ * record is a launch whose answer was lost: it was launched, only not verified, and `summon status` lists it. Status does
+ * not list one whose manifest cannot be used.
  */
 export function noRecordMessage(project: string): string {
+  const hidden = launchesHidden(project);
+  if (hidden) return hidden;
   if (listLaunchManifests(project).length > 0) return `[${project}] has no workspace record; an earlier launch is unverified. summon status lists it; summon clean ${project} --orphans reviews it.`;
+  if (listUnusableManifests(project).length > 0) return `[${project}] has no workspace record; an earlier launch has a launch file that Summon cannot use. summon clean ${project} --orphans reviews it.`;
   return `[${project}] was never launched: Summon has no workspace record for it.`;
 }
 

@@ -151,10 +151,11 @@ function leftInPlace(project: string, launch: UnverifiedLaunch, line: string, bi
   const own = detected.ok && detected.backend === "rex" ? detected.server : defaultRexServer();
   const server = "problem" in launch ? own : launch.server;
   const { text, command } = unverifiedAdvice(project, launch, server === undefined ? undefined : createRexCli(binary, server), server === own, `run summon clean ${project} --orphans again`);
-  const said = `${line}; left in place as evidence.`;
-  if (!text) return command ? withRecoveryCommand(said, command) : said;
-  // After sessions were named, "it" would not say what the command removes.
-  return `${said} ${text}${command ? ` Remove the files of this launch with:\n  ${command}` : ""}`;
+  const fix = "problem" in launch && launch.fix ? ` ${launch.fix} and retry.` : "";
+  const said = `${line}; left in place as evidence.${fix}`;
+  if (command && !text && !fix) return withRecoveryCommand(said, command);
+  // After sessions or a fix were named, "it" would not say what the command removes.
+  return `${said}${text && ` ${text}`}${command ? ` ${fix ? "Otherwise, remove" : "Remove"} the files of this launch with:\n  ${command}` : ""}`;
 }
 
 /** `--orphans`: what to say and do about one launch other than `record`, the project's current one (one `ls` per server). */

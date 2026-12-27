@@ -21,7 +21,7 @@ import type { RexCli } from "./cli.js";
 import type { PollOptions } from "./app.js";
 import { discoverRexApp, openRexApp } from "./app.js";
 import { buildSessionCreateRequest } from "./layout.js";
-import { adoptDeps, adoptOrphansForLaunch, awaitDiedLauncher, awaitInterruptedLaunch, awaitOrphanedCreate, createWorkspace, findsRunning, forgetUnusableLaunch, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace, showWorkspace, unusableLaunches, unverifiedLaunchRefusal } from "./launch.js";
+import { adoptDeps, adoptOrphansForLaunch, awaitDiedLauncher, awaitInterruptedLaunch, awaitOrphanedCreate, createWorkspace, findsRunning, forgetEndedLaunch, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace, showWorkspace, unusableLaunches, unverifiedLaunchRefusal } from "./launch.js";
 import { endPreviousLaunch, predecessorFiles, relaunchPreview, relaunchRestored, restartObstacle, rootRestarts, unconfirmedRestarts } from "./relaunch.js";
 import type { RelaunchTarget } from "./relaunch.js";
 import type { CreateContext, LaunchOutcome, SwitchDecision, SwitchDeps, UnverifiedLaunch } from "./launch.js";
@@ -494,14 +494,14 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
           if (decision.kind !== "proceed") return decision;
         }
         const restarted = relaunch;
-        const replaced = newWindow || restarted ? null : readStatusRecord(project);
+        const replaced = restarted ? null : readStatusRecord(project);
         try {
           await create(refreshLaunchLock);
         } catch (error) {
           if (launchId) forgetLauncher(project, launchId);
           throw error;
         }
-        if (replaced && launchId) forgetUnusableLaunch(project, launchId, replaced);
+        if (replaced && launchId) forgetEndedLaunch(project, launchId, replaced, serverCli);
         if (restarted && launchId) {
           const cleanup = endPreviousLaunch(project, launchId, restarted.record);
           for (const id of cleanup.removed) note(removedRestartNotice(id), { routine: true });
