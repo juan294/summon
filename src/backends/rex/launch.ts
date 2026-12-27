@@ -1000,29 +1000,32 @@ export function unverifiedAdvice(project: string, launch: UnverifiedLaunch, cli:
   const own = "problem" in launch ? undefined : listed.sessions.find(({ sessionId }) => sessionId === launch.session);
   if (own && !ownedSessions(launch.launchId).has(own.sessionId)) {
     const kill = rexKill(cli.server, own.sessionId);
-    const how = unreadablePane(project, launch) === undefined ? `Wait until its panes have started, or close it with ${kill}` : `Close it with ${kill}`;
+    const how = unusablePane(project, launch) === undefined ? `Wait until its panes have started, or close it with ${kill}` : `Close it with ${kill}`;
     return { text: `Its session in Rex is ${sessionName(own)}. ${how}, then ${again}.` };
   }
   const sessions = possibleSessions(project, launch, listed.sessions, cli.server);
   return { text: sessions.length > 0 ? `Sessions in Rex that can be its workspace: ${sessions.join(", ")}. If one of them is, close it first with ${rexKill(cli.server, "<session>")}.` : "", command };
 }
 
-/** A pane file that names no block: the launch is never confirmed, however long its panes run. */
-function unreadablePane(project: string, launch: UnverifiedLaunch): string | undefined {
+/** A pane file that names no block, or another session than the launch: nothing confirms the launch, however long its panes run. */
+function unusablePane(project: string, launch: UnverifiedLaunch): string | undefined {
   if ("problem" in launch) return undefined;
   const paths = launchArtifactPaths(project, launch.launchId);
-  return launch.paneOrder.map((name) => paths.pane(name).file).find((file) => readPaneFile(file) === "malformed");
+  return launch.paneOrder.map((name) => paths.pane(name).file).find((file) => {
+    const pane = readPaneFile(file);
+    return typeof pane === "string" ? pane === "malformed" : launch.session !== undefined && pane.sessionId !== launch.session;
+  });
 }
 
 /** What a launch says when an earlier one may have a session that nothing confirms; the command, when there is one, comes last. */
 export function unverifiedLaunchRefusal(project: string, launch: UnverifiedLaunch, server: string, cliFor: AdoptDeps["cliFor"]): string {
   const at = "problem" in launch ? server : launch.server;
   const advice = unverifiedAdvice(project, launch, at === undefined ? undefined : cliFor(at), at === server, "retry");
-  const unread = unreadablePane(project, launch);
+  const unusable = unusablePane(project, launch);
   return [
     "problem" in launch
       ? `Earlier Rex launch ${launch.launchId} of [${project}] cannot be verified: ${escapeControlChars(launch.file)} ${launch.problem}.${launch.fix ? ` ${launch.fix} and retry.` : ""}`
-      : `Earlier Rex launch ${launch.launchId} of [${project}] is unconfirmed on ${escapeControlChars(at ?? "an unknown Rex server")}. ${unread === undefined ? "Wait for startup, run summon status --once and retry after confirmation." : `Summon cannot read its pane file ${escapeControlChars(unread)}.`}`,
+      : `Earlier Rex launch ${launch.launchId} of [${project}] is unconfirmed on ${escapeControlChars(at ?? "an unknown Rex server")}. ${unusable === undefined ? "Wait for startup, run summon status --once and retry after confirmation." : `Summon cannot use its pane file ${escapeControlChars(unusable)}.`}`,
     `Only use summon ${project} --new-window if you accept a possible duplicate.`,
     ...(advice.text ? [advice.text] : []),
     ...(advice.command ? [`If Rex shows no session for it, remove its files and retry: ${advice.command}`] : []),

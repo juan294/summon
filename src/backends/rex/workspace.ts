@@ -176,7 +176,7 @@ function reviewOrphan(project: string, manifest: LaunchManifest, record: Workspa
   const mapping = typeof root === "string" ? undefined : readPaneMapping(manifest, root, lookup);
   if (typeof root === "string" || mapping === undefined || mapping.malformed.length > 0) {
     const reason = root === "absent" ? "never confirmed its session"
-      : root === "block-gone" ? "its root block closed before its session was recorded" : "has an unreadable pane file";
+      : root === "block-gone" ? "its root block closed before its session was recorded" : `has an unreadable pane file (${mapping?.malformed.join(", ") ?? rootName ?? "root"})`;
     return leftInPlace(project, manifest, `${where}: ${reason}`, binary);
   }
   if (!manifest.server || !cli) return `${where}: manifest names no server; left in place.`;

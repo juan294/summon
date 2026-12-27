@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, readFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { cliBuild } from "./fixtures/cli-builds.js";
 
@@ -29,7 +29,8 @@ const home = realpathSync(mkdtempSync(join(tmpdir(), "summon-trust-file-")));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 // paths.ts reads the home directory when it loads: stub HOME before importing trust.ts.
 vi.stubEnv("HOME", home);
-const { hashSummonFile, isTrusted, assertTrusted, clearTrustCache, readSummonFile, trustProject, withTrustPrompt, assertTrustedContent, handleTrustCommand } = await import("./trust.js");
+const { hashSummonFile, isTrusted, assertTrusted, clearTrustCache, readSummonFile, trustProject, withTrustPrompt, assertTrustedContent, handleTrustCommand, UntrustedSummonError } = await import("./trust.js");
+const { SummonError } = await import("./errors.js");
 
 const MIB = 1_048_576;
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -223,19 +224,30 @@ describe("SE-L1: reading .summon (in process)", () => {
     expect(() => assertTrusted(none)).not.toThrow();
   });
 
-  // W3-S review: assertTrusted's single read stays behind the existence check. A `.summon` the check cannot see (a
-  // symlink loop, ELOOP; a directory without search permission, EACCES) is no project config, as before, never the
-  // "Cannot verify trust" error whose `summon trust` hint answers "No .summon file found".
-  it("passes a .summon it cannot see: a symlink loop, or a project directory without search permission", () => {
-    const loop = project((file) => symlinkSync(file, file));
-    expect(() => assertTrusted(loop)).not.toThrow();
-    const closed = project((file) => writeFileSync(file, "editor = vim\n"));
+  it("passes a .summon without a file behind it: a link to itself, a link to nothing", () => {
+    for (const target of [".summon", "gone"]) expect(() => assertTrusted(project((file) => symlinkSync(target, file)))).not.toThrow();
+  });
+
+  // Third recheck of v2.3.13 (reads-ports N3): the launch went on without the project settings and said nothing.
+  it.each([
+    ["its project directory", (dir: string) => { writeFileSync(join(dir, ".summon"), "editor = vim\n"); return dir; }],
+    ["the directory that its link leads to", (dir: string) => {
+      const shared = join(dir, "shared");
+      mkdirSync(shared);
+      writeFileSync(join(shared, "file"), "editor = vim\n");
+      symlinkSync(join(shared, "file"), join(dir, ".summon"));
+      return shared;
+    }],
+  ])("refuses a .summon behind a closed directory: %s", (_name, make) => {
+    const dir = project();
+    const closed = make(dir);
     chmodSync(closed, 0o600);
     try {
-      expect(() => assertTrusted(closed)).not.toThrow();
+      expect(() => assertTrusted(dir)).toThrow(new SummonError(`${join(dir, ".summon")} cannot be read (EACCES: permission denied). Restore access to it, then retry.`));
     } finally {
       chmodSync(closed, 0o700);
     }
+    expect(() => assertTrusted(dir)).toThrow(UntrustedSummonError);
   });
 });
 
@@ -289,11 +301,20 @@ describe("SE-L1: a hostile .summon cannot hang the CLI (child processes)", () =>
   });
 
   // Second recheck of v2.3.13: the launch advised `summon trust`, which then failed with the raw EACCES.
-  it("a .summon without read access gives a launch and a grant the same advice, without the debug hint", () => {
-    const dir = project((file) => { writeFileSync(file, "editor = vim\n"); chmodSync(file, 0o000); });
-    for (const args of [[dir, "--dry-run"], ["trust", dir]]) {
-      const result = run(args);
-      expect([result.status, result.stderr]).toEqual([1, `summon: error: ${join(dir, ".summon")} cannot be read (EACCES: permission denied). Restore access to it, then retry.\n`]);
+  it.each<[string, (file: string) => string]>([
+    ["without read access", (file) => file],
+    ["in a directory without search access", (file) => dirname(file)],
+  ])("a .summon %s gives a launch and a grant the same advice, without the debug hint", (_name, closed) => {
+    const dir = project((file) => writeFileSync(file, "editor = vim\n"));
+    const target = closed(join(dir, ".summon"));
+    chmodSync(target, target === dir ? 0o600 : 0o000);
+    try {
+      for (const args of [[dir, "--dry-run"], ["trust", dir]]) {
+        const result = run(args);
+        expect([result.status, result.stderr]).toEqual([1, `summon: error: ${join(dir, ".summon")} cannot be read (EACCES: permission denied). Restore access to it, then retry.\n`]);
+      }
+    } finally {
+      chmodSync(target, 0o700);
     }
   });
 

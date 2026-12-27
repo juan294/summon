@@ -483,6 +483,16 @@ describe("summon clean <project> (plan P17)", () => {
 });
 
 describe("summon clean --orphans <project>", () => {
+  it("names the pane whose file cannot be read when it is not the root", async () => {
+    writeStatus(record());
+    writeLaunchManifest(manifest(GEN3, { panes: ["editor", "shell"], paneOrder: ["editor", "shell"], blockLabels: { editor: "editor", shell: "shell" } }));
+    writePane(GEN3, SESSION2);
+    writeFileSync(paths(GEN3).pane("shell").file, "half");
+    server({ [SESSION]: [BLOCK] });
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stdout()).toContain("has an unreadable pane file (shell); left in place as evidence.");
+  });
+
   it("prints the rm command for an unconfirmed or unreadable launch and never deletes it", async () => {
     writeStatus(record());
     const startedAt = new Date().toISOString(); // recent: its root pane may still write its file
@@ -492,7 +502,7 @@ describe("summon clean --orphans <project>", () => {
     server({ [SESSION]: [BLOCK] });
     await handleCleanCommand(context(["chapa"], { orphans: true }));
     expect(stdout()).toContain(`launch ${GEN2} of [chapa] (started ${startedAt}, server ${SERVER}): never confirmed its session; left in place as evidence.`);
-    expect(stdout()).toContain(`launch ${GEN3} of [chapa] (started 2026-10-29T08:30:00.000Z, server ${SERVER}): has an unreadable pane file; left in place as evidence.`);
+    expect(stdout()).toContain(`launch ${GEN3} of [chapa] (started 2026-10-29T08:30:00.000Z, server ${SERVER}): has an unreadable pane file (editor); left in place as evidence.`);
     expect(stdout()).toContain(`Remove it with:\n  rm -f '${paths(GEN2).manifest}'`);
     expect(existsSync(paths(GEN2).manifest)).toBe(true);
     expect(existsSync(paths(GEN3).pane("editor").file)).toBe(true);
