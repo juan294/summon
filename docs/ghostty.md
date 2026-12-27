@@ -79,9 +79,13 @@ summon set clean true        # every launch
 summon <project> --no-clean  # skip it once when enabled in config
 ```
 
-Clean is off by default. A layout can also set `clean`. When enabled, Summon counts the panes in the front window's selected tab, prints `Clearing <n> stale panes from previous session...`, builds the workspace in that tab and closes every counted pane except the first. It closes only the panes that it counted, by their terminal IDs, also when you select another tab before the workspace is built. When the counted tab was closed or its panes changed since, the launch stops with exit 1 before it closes or types anything. When the panes cannot be read, Summon says so and closes none. Clean does nothing inside a running Summon workspace (`SUMMON_WORKSPACE` is set), when opening a new tab or window, or when the tab has one pane. Later projects in a session open in separate tabs and leave the first tab intact. A dry run skips the pane count and shows a close step only for an explicit `--clean`, with a note that a real launch closes the counted panes by their IDs. Rex ignores clean.
+Clean is off by default. A layout can also set `clean`. When enabled, Summon counts the panes in the front window's selected tab, prints `Clearing <n> stale panes from previous session...`, builds the workspace in that tab and closes every counted pane except the first. It closes only the panes that it counted, by their terminal IDs, also when you select another tab before the workspace is built. When that tab was closed or its panes changed since, the launch stops with exit 1 before it closes or types anything. When the panes cannot be read, Summon says so and closes none. Clean does nothing inside a running Summon workspace (`SUMMON_WORKSPACE` is set), when opening a new tab or window, or when the tab has one pane. Later projects in a session open in separate tabs and leave the first tab intact. A dry run skips the pane count and shows a close step only for an explicit `--clean`, with a note that a real launch closes the counted panes by their IDs. Rex ignores clean.
 
 A program in a closed pane, such as LazyGit or vim, receives SIGHUP. Save your work before launching with clean from a restored tab.
+
+## Launches with on-start
+
+An `on-start` command can run for minutes. A launch into the current tab that has one reads the selected tab before the command starts and builds the workspace there, on the first pane of that tab, also when you select another tab meanwhile. This is true inside a Summon workspace too. It closes nothing, and other panes that you open or close in that tab do not matter. When the first pane was closed meanwhile, the launch stops with exit 1 before it splits or types anything. When the tab cannot be read, the launch uses the tab that is selected after `on-start`, as a launch without `on-start` or clean does. A dry run does not read the tab.
 
 ## Several launches at once
 

@@ -77,7 +77,7 @@ src/
     workspace.ts        workspaceBackendFor, allWorkspaceBackends: the record-side backend for a stored backend field
     ghostty/
       read.ts           The Ghostty half of a status read: per-launch sidecar liveness (P12); no native scripting
-      backend.ts        GhosttyBackend adapter: AppleScript launch, executeScript, spinner, rollback, countSelectedTab, decideCleanRestoredPanes, one launch script at a time, dry-run body
+      backend.ts        GhosttyBackend adapter: AppleScript launch, executeScript, spinner, rollback, countSelectedTab, decideLaunchTab, one launch script at a time, dry-run body
       workspace.ts      GhosttyWorkspace record port: focus, inspect, title through the native identity, sweepDeadGhosttyLaunches
       script.ts         AppleScript generator (pure function — builds script string)
       native.ts         Native Ghostty scripting: inventory, focus and title scripts and their runners (exact terminal ids)

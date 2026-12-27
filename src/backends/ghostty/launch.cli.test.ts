@@ -107,6 +107,68 @@ describe("clean closes only the panes that Summon counted (sessions-tabs F1)", (
   });
 });
 
+describe("a launch without clean stays in the tab that was selected before on-start", () => {
+  const counts = () => (ghostty.read().log ?? []).filter((script) => script.includes("SUMMON_TAB_V1")).length;
+
+  it.each([
+    ["", []],
+    [" inside a workspace, where clean does nothing", ["clean=true"]],
+  ])("the user selects another tab meanwhile%s", async (where, config) => {
+    sandbox.config(...config, sandbox.onStart("state.windows[0].selected = 1;"));
+    ghostty.seed(oneWindow(fakeTab("first", 1, 2, 3), fakeTab("other", 11, 12)));
+    expect(await sandbox.run(["alpha"], { env: where ? { SUMMON_WORKSPACE: "1" } : {} })).toMatchObject({ status: 0 });
+    const [first, other] = ghostty.read().windows[0]!.tabs;
+    expect(typed(other!)).toEqual([]);
+    expect(ids(other!)).toEqual([fakeTerminalId(11), fakeTerminalId(12)]);
+    expect(first!.terminals[0]!.typed.join("\n")).toContain(join(root, "alpha"));
+    expect(ids(first!).slice(0, 3)).toEqual([1, 2, 3].map(fakeTerminalId)); // clean is off: nothing is closed
+  });
+
+  it("the user splits or closes other panes of the tab meanwhile, which is no reason to stop", async () => {
+    sandbox.config(sandbox.onStart("state.windows[0].tabs[0].terminals.splice(1, 1, { id: 'AAAAAAAA-0000-4000-8000-000000000099', typed: [] });"));
+    ghostty.seed(oneWindow(fakeTab("first", 1, 2)));
+    expect(await run("alpha")).toMatchObject({ status: 0 });
+    const [first] = ghostty.read().windows[0]!.tabs;
+    expect(ids(first!).slice(0, 2)).toEqual([1, 99].map(fakeTerminalId));
+    expect(first!.terminals[0]!.typed.join("\n")).toContain(join(root, "alpha"));
+    expect(first!.terminals[1]!.typed).toEqual([]);
+  });
+
+  it("stops before it types or splits anything when the first pane closes meanwhile", async () => {
+    sandbox.config(sandbox.onStart("state.windows[0].tabs[0].terminals.shift();"));
+    ghostty.seed(oneWindow(fakeTab("first", 1, 2), fakeTab("other", 11)));
+    const result = await run("alpha");
+    expect(result.status).toBe(1);
+    expect(ghostty.read().windows[0]!.tabs.map(ids)).toEqual([[fakeTerminalId(2)], [fakeTerminalId(11)]]);
+    expect(ghostty.read().windows[0]!.tabs.flatMap(typed)).toEqual([]);
+    expect(result.stderr).toContain("Nothing was closed or typed.");
+    expect(result.stderr.match(/summon: error:/g)).toHaveLength(1);
+  });
+
+  it("uses the selected tab as before when the tab cannot be read", async () => {
+    sandbox.config(sandbox.onStart("state.windows[0].selected = 1;"));
+    ghostty.seed({ ...oneWindow(fakeTab("first", 1), fakeTab("other", 11)), fail: { probe: "no" } });
+    const result = await run("alpha");
+    expect(result.status).toBe(0);
+    expect(typed(ghostty.read().windows[0]!.tabs[1]!).join("\n")).toContain(join(root, "alpha"));
+    expect(result.stderr).not.toContain("closes none");
+  });
+
+  it("reads the tab once with on-start, and never for a launch without it or in a new tab or window", async () => {
+    const hook = sandbox.onStart("");
+    const calls = async (config: string[], ...flags: string[]) => {
+      sandbox.config(...config);
+      ghostty.seed(oneWindow(fakeTab("first", 1)));
+      expect((await run("alpha", ...flags)).status).toBe(0);
+      return [ghostty.read().log!.length, counts()];
+    };
+    expect(await calls([])).toEqual([2, 0]); // the Accessibility check and the launch script
+    expect(await calls([hook])).toEqual([3, 1]);
+    expect(await calls([hook], "--new-tab")).toEqual([2, 0]);
+    expect(await calls([hook], "--new-window")).toEqual([2, 0]);
+  });
+});
+
 describe("a failed Ghostty script is reported once, in readable words (sessions-tabs F10)", () => {
   const HELP = "Check that Ghostty is running and has access in System Settings > Privacy & Security (Accessibility and Automation), or run summon doctor.";
 

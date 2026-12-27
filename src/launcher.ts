@@ -170,7 +170,7 @@ export function layoutOptsToTreePlanOpts(opts: Partial<LayoutOptions>): TreePlan
     maximize: opts.maximize,
     float: opts.float,
     cleanRestoredPanes: opts.cleanRestoredPanes,
-    countedPanes: opts.countedPanes,
+    launchTab: opts.launchTab,
   } satisfies TreePlanOptions;
 }
 /** The planned layout of either kind and its pane names, as recorded. */
@@ -323,7 +323,7 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
     // UX-L3: declining is a user cancel: exit 130, without an error line or the debug hint.
     throw new PromptCancelled("Launch aborted by user (nested workspace).");
   }
-  // Ghostty: the restored-pane probe (decideCleanRestoredPanes); Rex: one P8 notice per flag it cannot honor.
+  // Ghostty: the tab to build in, when clean or on-start needs it read now (decideLaunchTab); Rex: one P8 notice per flag it cannot honor.
   backend.applyLaunchOptions({ opts, overrides: cliOverrides ?? {}, projectConfig: config.projectOverrides, machineConfig, dryRun });
 
   let effectiveOnStart = onStart;

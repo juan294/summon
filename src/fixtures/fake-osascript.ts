@@ -86,7 +86,7 @@ if (project === undefined) {
 }
 
 const vars = {};
-let counted = [], created = "";
+let counted = [], exact = true, created = "";
 const fail = (message) => die(created ? message + " [summon-rollback " + created + "]" : message);
 for (const raw of script.split("\n")) {
   const line = raw.trim();
@@ -99,7 +99,11 @@ for (const raw of script.split("\n")) {
     const close = (id) => { const tab = tabOf(state, id); if (!tab) return missing(id); tab.terminals = tab.terminals.filter((p) => p.id !== id); };
     if (line === "close last terminal of targetTab") { const tab = selected(state); while (tab.terminals.length > 1) tab.terminals.pop(); }
     else if ((match = /^set summonPanes to \{(.*)\}$/.exec(line))) counted = match[1].split(", ").map((id) => id.slice(1, -1));
-    else if (line.endsWith('error "summon-tab-changed"')) { if (!tabs(state).some((t) => t.terminals.map((p) => p.id).join() === counted.join())) return "summon-tab-changed (-2700)"; }
+    else if ((match = /^if liveIds (is equal to|contains) summonPanes then /.exec(line))) exact = match[1] !== "contains";
+    else if (line.endsWith('error "summon-tab-changed"')) {
+      const live = tabs(state).map((t) => t.terminals.map((p) => p.id));
+      if (!live.some((all) => exact ? all.join() === counted.join() : counted.every((id) => all.includes(id)))) return "summon-tab-changed (-2700)";
+    }
     else if ((match = /^close terminal id "([^"]+)"$/.exec(line))) return close(match[1]);
     else if (/^keystroke "[nt]"/.test(line)) {
       const n = state.next = (state.next ?? 0) + 1;

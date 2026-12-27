@@ -221,7 +221,7 @@ vi.mock("./backends/ghostty/script.js", () => ({
 // Import after mocks are set up
 const mockedFs = await import("node:fs");
 const { launch, prepareLaunch, resolveProjectName, layoutOptsToTreePlanOpts } = await import("./launcher.js");
-const { countSelectedTab, decideCleanRestoredPanes } = await import("./backends/ghostty/backend.js");
+const { countSelectedTab, decideLaunchTab } = await import("./backends/ghostty/backend.js");
 const { readTrustedSummonFile, resolveConfig } = await import("./config-resolve.js");
 const { closeCreatedContainer, withLaunchSpinner, GhosttyBackend, ghosttyCommandEntries } = await import("./backends/ghostty/backend.js");
 const { isStaticLaunchSpinner } = await import("./ui/progress.js");
@@ -2901,7 +2901,7 @@ describe("countSelectedTab", () => {
   });
 });
 
-describe("decideCleanRestoredPanes", () => {
+describe("decideLaunchTab", () => {
   let warnSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
@@ -2928,8 +2928,8 @@ describe("decideCleanRestoredPanes", () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     const opts: Record<string, unknown> = { newWindow: false };
     // clean must be explicitly enabled (BE-H1 #362)
-    decideCleanRestoredPanes(opts, { clean: "true" }, new Map(), new Map(), false);
-    expect(opts["countedPanes"]).toEqual(COUNTED_IDS);
+    decideLaunchTab(opts, { clean: "true" }, new Map(), new Map(), false);
+    expect(opts["launchTab"]).toEqual({ panes: COUNTED_IDS, clean: true });
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Clearing 4 stale panes"));
     logSpy.mockRestore();
   });
@@ -2939,7 +2939,7 @@ describe("decideCleanRestoredPanes", () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     const opts: Record<string, unknown> = { newWindow: false };
     // clean must be explicitly enabled (BE-H1 #362)
-    decideCleanRestoredPanes(opts, { clean: "true" }, new Map(), new Map(), false);
+    decideLaunchTab(opts, { clean: "true" }, new Map(), new Map(), false);
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Clearing 1 stale pane "));
     logSpy.mockRestore();
   });
@@ -2948,34 +2948,34 @@ describe("decideCleanRestoredPanes", () => {
     process.env.SUMMON_WORKSPACE = "1";
     mockProbe(5);
     const opts: Record<string, unknown> = {};
-    decideCleanRestoredPanes(opts, {}, new Map(), new Map(), false);
+    decideLaunchTab(opts, {}, new Map(), new Map(), false);
     expect(opts["cleanRestoredPanes"]).toBeUndefined();
-    expect(opts["countedPanes"]).toBeUndefined();
+    expect(opts["launchTab"]).toBeUndefined();
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it("skips the pane count even with configured cleanup for a new tab", () => {
     const opts: Record<string, unknown> = { newTab: true };
-    decideCleanRestoredPanes(opts, {}, new Map([["clean", "true"]]), new Map(), false);
+    decideLaunchTab(opts, {}, new Map([["clean", "true"]]), new Map(), false);
     expect(opts["cleanRestoredPanes"]).toBeUndefined();
-    expect(opts["countedPanes"]).toBeUndefined();
+    expect(opts["launchTab"]).toBeUndefined();
     expect(mockExecFileSync.mock.calls.some(call => call[0] === "osascript")).toBe(false);
   });
 
   it("no-op when newWindow=true", () => {
     mockProbe(5);
     const opts: Record<string, unknown> = { newWindow: true };
-    decideCleanRestoredPanes(opts, {}, new Map(), new Map(), false);
+    decideLaunchTab(opts, {}, new Map(), new Map(), false);
     expect(opts["cleanRestoredPanes"]).toBeUndefined();
-    expect(opts["countedPanes"]).toBeUndefined();
+    expect(opts["launchTab"]).toBeUndefined();
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it("no-op in dry-run mode without explicit --clean (probe not called)", () => {
     const opts: Record<string, unknown> = {};
-    decideCleanRestoredPanes(opts, {}, new Map(), new Map(), true);
+    decideLaunchTab(opts, {}, new Map(), new Map(), true);
     expect(opts["cleanRestoredPanes"]).toBeUndefined();
-    expect(opts["countedPanes"]).toBeUndefined();
+    expect(opts["launchTab"]).toBeUndefined();
     expect(warnSpy).not.toHaveBeenCalled();
     // execFileSync should not have been called for osascript
     const osascriptCalls = mockExecFileSync.mock.calls.filter(
@@ -2986,7 +2986,7 @@ describe("decideCleanRestoredPanes", () => {
 
   it("sets cleanRestoredPanes=true in dry-run when --clean explicitly passed", () => {
     const opts: Record<string, unknown> = {};
-    decideCleanRestoredPanes(opts, { clean: "true" }, new Map(), new Map(), true);
+    decideLaunchTab(opts, { clean: "true" }, new Map(), new Map(), true);
     expect(opts["cleanRestoredPanes"]).toBe(true);
     // No probe called in dry-run
     const osascriptCalls = mockExecFileSync.mock.calls.filter(
@@ -2999,8 +2999,8 @@ describe("decideCleanRestoredPanes", () => {
     mockProbe(1);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     const opts: Record<string, unknown> = {};
-    decideCleanRestoredPanes(opts, { clean: "true" }, new Map(), new Map(), false);
-    expect(opts["countedPanes"]).toEqual([COUNTED_IDS[0]]);
+    decideLaunchTab(opts, { clean: "true" }, new Map(), new Map(), false);
+    expect(opts["launchTab"]).toEqual({ panes: [COUNTED_IDS[0]], clean: true });
     expect(logSpy).not.toHaveBeenCalled();
     logSpy.mockRestore();
   });
@@ -3009,7 +3009,7 @@ describe("decideCleanRestoredPanes", () => {
     mockProbe(null);
     const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const opts: Record<string, unknown> = {};
-    decideCleanRestoredPanes(opts, { clean: "true" }, new Map(), new Map(), false);
+    decideLaunchTab(opts, { clean: "true" }, new Map(), new Map(), false);
     expect(opts).toEqual({});
     expect(writeSpy.mock.calls.map((c) => String(c[0])).join("")).toBe("summon: note: the panes of the selected Ghostty tab could not be read, so clean closes none.\n");
     writeSpy.mockRestore();
@@ -3018,9 +3018,9 @@ describe("decideCleanRestoredPanes", () => {
   it("no-op when CLI override clean=false", () => {
     mockProbe(5);
     const opts: Record<string, unknown> = {};
-    decideCleanRestoredPanes(opts, { clean: "false" }, new Map(), new Map(), false);
+    decideLaunchTab(opts, { clean: "false" }, new Map(), new Map(), false);
     expect(opts["cleanRestoredPanes"]).toBeUndefined();
-    expect(opts["countedPanes"]).toBeUndefined();
+    expect(opts["launchTab"]).toBeUndefined();
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
@@ -3028,9 +3028,9 @@ describe("decideCleanRestoredPanes", () => {
     mockProbe(5);
     const project = new Map([["clean", "false"]]);
     const opts: Record<string, unknown> = {};
-    decideCleanRestoredPanes(opts, {}, project, new Map(), false);
+    decideLaunchTab(opts, {}, project, new Map(), false);
     expect(opts["cleanRestoredPanes"]).toBeUndefined();
-    expect(opts["countedPanes"]).toBeUndefined();
+    expect(opts["launchTab"]).toBeUndefined();
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
@@ -3039,8 +3039,8 @@ describe("decideCleanRestoredPanes", () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     const project = new Map([["clean", "false"]]);
     const opts: Record<string, unknown> = {};
-    decideCleanRestoredPanes(opts, { clean: "true" }, project, new Map(), false);
-    expect(opts["countedPanes"]).toEqual(COUNTED_IDS);
+    decideLaunchTab(opts, { clean: "true" }, project, new Map(), false);
+    expect(opts["launchTab"]).toEqual({ panes: COUNTED_IDS, clean: true });
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Clearing"));
     logSpy.mockRestore();
   });
@@ -3576,7 +3576,7 @@ describe("AR-L1 #318: layoutOptsToTreePlanOpts adapter unit tests", () => {
       maximize: false,
       float: true,
       cleanRestoredPanes: true,
-      countedPanes: COUNTED_IDS,
+      launchTab: { panes: COUNTED_IDS, clean: true },
     };
     const result = layoutOptsToTreePlanOpts(opts);
     expect(result).toEqual(opts);
@@ -3645,11 +3645,11 @@ describe("#604 / #437 / #450 (#563): pipeline unification — adapter uses expor
     expect(Object.keys(result).sort()).toEqual([
       "autoResize",
       "cleanRestoredPanes",
-      "countedPanes",
       "editorSize",
       "float",
       "fontSize",
       "fullscreen",
+      "launchTab",
       "maximize",
       "newTab",
       "newWindow",

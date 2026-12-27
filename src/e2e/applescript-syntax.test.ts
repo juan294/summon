@@ -80,12 +80,13 @@ function decideE2E(mode: Mode, dictionaryAvailable: boolean): "run" | "skip" | "
 }
 
 type NativeCapabilities = ReturnType<typeof probeGhosttyNative>;
-type SyntaxVariant = "launch-traditional" | "launch-tree" | "launch-counted" | "native-inventory" | "native-focus" | "title-read" | "title-set" | "title-reset";
+type SyntaxVariant = "launch-traditional" | "launch-tree" | "launch-counted" | "launch-on-start" | "native-inventory" | "native-focus" | "title-read" | "title-set" | "title-reset";
 
 const syntaxRequirements: Record<SyntaxVariant, (keyof NativeCapabilities)[]> = {
   "launch-traditional": [],
   "launch-tree": [],
   "launch-counted": ["nativeIdentity"],
+  "launch-on-start": ["nativeIdentity"],
   "native-inventory": ["nativeIdentity", "foreground"],
   "native-focus": ["nativeIdentity"],
   "title-read": ["nativeIdentity", "titleOverride"],
@@ -149,7 +150,8 @@ describe("AppleScript syntax E2E", () => {
     const scripts: Record<SyntaxVariant, () => string> = {
       "launch-traditional": () => generateAppleScript(planLayout({ editorPanes: 4, shell: "true" }), "/tmp"),
       "launch-tree": () => generateTreeAppleScript(buildTreePlan(parseTreeDSL("a-b | a_b / A_b")), "/tmp"),
-      "launch-counted": () => generateAppleScript(planLayout({ countedPanes: [id, "00000000-0000-4000-8000-000000000002"] }), "/tmp"),
+      "launch-counted": () => generateAppleScript(planLayout({ launchTab: { panes: [id, "00000000-0000-4000-8000-000000000002"], clean: true } }), "/tmp"),
+      "launch-on-start": () => generateAppleScript(planLayout({ launchTab: { panes: [id], clean: false } }), "/tmp"),
       "native-inventory": () => generateInventoryScript([id]),
       "native-focus": () => generateNativeFocusScript(id),
       "title-read": () => generateTitleScript(id, "tab", { kind: "read" }),
@@ -213,14 +215,14 @@ describe("AppleScript syntax capability selection", () => {
 
   it("keeps both launch generators and UUID focus on the 1.3 dictionary", () => {
     const selection = selectSyntaxVariants({ nativeIdentity: supported, foreground: unsupported, titleOverride: unsupported }, "required");
-    expect(selection.compile).toEqual(["launch-traditional", "launch-tree", "launch-counted", "native-focus"]);
+    expect(selection.compile).toEqual(["launch-traditional", "launch-tree", "launch-counted", "launch-on-start", "native-focus"]);
     expect(selection.omitted.map(({ name }) => name)).toEqual(["native-inventory", "title-read", "title-set", "title-reset"]);
     expect(selection.omitted.every(({ reason }) => reason.includes("unsupported") && reason.includes("Requires Ghostty 1.4"))).toBe(true);
   });
 
   it("compiles every variant on the 1.4 dictionary", () => {
     expect(selectSyntaxVariants({ nativeIdentity: supported, foreground: supported, titleOverride: supported }, "required")).toEqual({
-      compile: ["launch-traditional", "launch-tree", "launch-counted", "native-inventory", "native-focus", "title-read", "title-set", "title-reset"], omitted: [],
+      compile: ["launch-traditional", "launch-tree", "launch-counted", "launch-on-start", "native-inventory", "native-focus", "title-read", "title-set", "title-reset"], omitted: [],
     });
   });
 
@@ -231,7 +233,7 @@ describe("AppleScript syntax capability selection", () => {
   it("records unavailable advisory variants and keeps launch checks", () => {
     const selection = selectSyntaxVariants({ nativeIdentity: unavailable, foreground: supported, titleOverride: supported }, "opportunistic");
     expect(selection.compile).toEqual(["launch-traditional", "launch-tree"]);
-    expect(selection.omitted).toHaveLength(6);
+    expect(selection.omitted).toHaveLength(7);
     expect(selection.omitted.every(({ reason }) => reason.includes("unavailable"))).toBe(true);
   });
 });

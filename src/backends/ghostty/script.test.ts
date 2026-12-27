@@ -967,11 +967,11 @@ describe("generateAppleScript", () => {
     });
   });
 
-  describe("countedPanes (sessions-tabs F1)", () => {
+  describe("launchTab (sessions-tabs F1)", () => {
     const IDS = [1, 2, 3].map((n) => `AAAAAAAA-0000-4000-8000-00000000000${n}`);
-    const tree = buildTreePlan({ type: "pane", name: "main", command: "vim" }, { countedPanes: IDS });
+    const tree = buildTreePlan({ type: "pane", name: "main", command: "vim" }, { launchTab: { panes: IDS, clean: true } });
     it.each([
-      ["traditional", "paneRoot", () => generateAppleScript(planLayout({ countedPanes: IDS, autoResize: false }), "/tmp")],
+      ["traditional", "paneRoot", () => generateAppleScript(planLayout({ launchTab: { panes: IDS, clean: true }, autoResize: false }), "/tmp")],
       ["tree", "pane_main", () => generateTreeAppleScript(tree, "/tmp")],
     ])("a %s launch checks the counted tab first, closes only its other panes and never reads the selection", (_name, root, generate) => {
       const lines = generate().split("\n").map((line) => line.trim());
@@ -988,13 +988,21 @@ describe("generateAppleScript", () => {
     });
 
     it("a tab with one pane is checked too, and nothing is closed", () => {
-      const script = generateAppleScript(planLayout({ countedPanes: IDS.slice(0, 1) }), "/tmp");
+      const script = generateAppleScript(planLayout({ launchTab: { panes: IDS.slice(0, 1), clean: true } }), "/tmp");
       expect(script).toContain('error "summon-tab-changed"');
       expect(script).not.toMatch(/^\s*close /m);
     });
 
+    it("without clean, only the first pane must still be there, and nothing is closed", () => {
+      const lines = generateAppleScript(planLayout({ launchTab: { panes: IDS, clean: false }, autoResize: false }), "/tmp").split("\n").map((line) => line.trim());
+      expect(lines).toContain(`set summonPanes to {"${IDS[0]}"}`);
+      expect(lines).toContain("if liveIds contains summonPanes then set summonTabFound to true");
+      expect(lines).toContain(`set paneRoot to terminal id "${IDS[0]}"`);
+      expect(lines.filter((line) => /^close |selected tab|front window/.test(line))).toEqual([]);
+    });
+
     it.each([{ newTab: true }, { newWindow: true }])("%o opens its own place and leaves the counted panes alone", (placement) => {
-      const script = generateAppleScript(planLayout({ countedPanes: IDS, ...placement }), "/tmp");
+      const script = generateAppleScript(planLayout({ launchTab: { panes: IDS, clean: true }, ...placement }), "/tmp");
       expect(script).not.toContain(IDS[0]);
       expect(script).not.toMatch(/^\s*close /m);
     });

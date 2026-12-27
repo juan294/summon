@@ -819,7 +819,7 @@ summon set shell "python -m http.server"
 
 ## Pre-Launch Hooks
 
-The `on-start` option runs a command in the target directory before the workspace opens. If it fails, Summon prints `summon: warning: on-start command failed; continuing workspace launch` and opens the workspace anyway.
+The `on-start` option runs a command in the target directory before the workspace opens. If it fails, Summon prints `summon: warning: on-start command failed; continuing workspace launch` and opens the workspace anyway. Under Ghostty, a launch into the current tab builds in the tab that was selected before the command started, so you can work in another tab while it runs (see [docs/ghostty.md](ghostty.md#launches-with-on-start)).
 
 ```bash
 # Install deps before launching

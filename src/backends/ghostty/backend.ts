@@ -318,7 +318,7 @@ async function executeScript(script: string, inventory: PaneDescriptor[], target
 
       const { message, created } = parseRollbackMark(getErrorMessage(caught));
       if (message.includes(TAB_CHANGED)) {
-        throw new SummonError("The Ghostty tab that Summon counted for clean was closed or its panes changed before the workspace could be built. Nothing was closed or typed. Select the tab to use and run summon again, or use --new-tab.");
+        throw new SummonError("The Ghostty tab that was selected when the launch started was closed, or its panes changed, before the workspace could be built. Nothing was closed or typed. Select the tab to use and run summon again, or use --new-tab.");
       }
       // A verified keystroke failure means NO new tab/window was created — the existing
       // front window is intact, so DO NOT run the rollback that would close it.
@@ -403,7 +403,7 @@ const COUNT_SCRIPT = `tell application "Ghostty"
 end tell`;
 
 /**
- * The terminal IDs of the front window's selected tab, in order (the first pane is the one `clean` keeps). Null when
+ * The terminal IDs of the front window's selected tab, in order (the workspace is built on the first). Null when
  * Ghostty is not running, the script fails or any answer is not a terminal ID.
  *
  * PE-L2: a separate osascript call before the main workspace script. The launch can wait for a prompt or on-start
@@ -421,40 +421,42 @@ export function countSelectedTab(): string[] | null {
 }
 
 /**
- * With clean enabled (--clean or clean=true), outside a summon workspace and in the existing tab: count the panes of the
- * front window's selected tab. The launch then builds in that tab and closes every counted pane but the first. It does
- * not check the tab's title. Panes that cannot be read are never closed.
+ * Read the front window's selected tab now, before the prompts and on-start, when the launch must build in it whichever
+ * tab is selected later:
+ * - clean (--clean or clean=true, outside a summon workspace) closes every counted pane but the first. It does not check
+ *   the tab's title. Panes that cannot be read are never closed.
+ * - an on-start command can run for minutes while the user works on in another tab. Nothing is closed.
+ * Any other launch uses the tab that is selected when its script runs, without this extra osascript call.
  */
-export function decideCleanRestoredPanes(
+export function decideLaunchTab(
   opts: Partial<LayoutOptions>,
   cliOverrides: CLIOverrides,
   project: Map<string, string>,
   machineConfig: Map<string, string>,
   dryRun: boolean | undefined,
 ): void {
-  if (process.env[SUMMON_WORKSPACE_ENV]) return;
   if (opts.newWindow || opts.newTab) return;
 
   const cleanRaw = pickConfigValue(cliOverrides.clean, "clean", project, machineConfig);
   // Default to false — clean must be explicitly enabled via --clean or clean=true (BE-H1 #362), last of all in the layout.
-  const cleanEnabled = cleanRaw === undefined ? opts.clean === true : cleanRaw === "true";
-  if (!cleanEnabled) return;
+  const clean = !process.env[SUMMON_WORKSPACE_ENV] && (cleanRaw === undefined ? opts.clean === true : cleanRaw === "true");
 
   // In dry-run mode, skip the count but honor an explicit --clean flag so the
   // generated AppleScript (printed to stdout) includes the close prelude.
   if (dryRun) {
-    if (cliOverrides.clean === "true") opts.cleanRestoredPanes = true;
+    if (clean && cliOverrides.clean === "true") opts.cleanRestoredPanes = true;
     return;
   }
+  if (!clean && !pickConfigValue(cliOverrides["on-start"], "on-start", project, machineConfig)) return;
 
-  const counted = countSelectedTab();
-  if (counted === null) {
-    note("the panes of the selected Ghostty tab could not be read, so clean closes none.");
+  const panes = countSelectedTab();
+  if (panes === null) {
+    if (clean) note("the panes of the selected Ghostty tab could not be read, so clean closes none.");
     return;
   }
-  opts.countedPanes = counted;
-  const stale = counted.length - 1;
-  if (stale === 0) return;
+  opts.launchTab = { panes, clean };
+  const stale = panes.length - 1;
+  if (!clean || stale === 0) return;
   console.log(`Clearing ${stale} stale ${stale === 1 ? "pane" : "panes"} from previous session...`);
 }
 
@@ -500,7 +502,7 @@ export const GhosttyBackend: TerminalBackend = {
   opensSessionTabs: true,
 
   applyLaunchOptions({ opts, overrides, projectConfig, machineConfig, dryRun }: LaunchOptionsInput) {
-    decideCleanRestoredPanes(opts, overrides, projectConfig, machineConfig, dryRun);
+    decideLaunchTab(opts, overrides, projectConfig, machineConfig, dryRun);
   },
 
   async launch(layout, ctx) {

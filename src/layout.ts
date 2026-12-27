@@ -20,6 +20,13 @@ export const EDITOR_SIZE_MAX = 99;
 /** Default editor width percentage. */
 export const EDITOR_SIZE_DEFAULT = 75;
 
+/**
+ * Ghostty: the tab that a real launch read before the prompts and on-start, as its terminal IDs in order. The workspace is
+ * built on the first one, whichever tab is selected by then. `clean`: the tab must still hold exactly these panes, and
+ * the others are closed; without it nothing is closed.
+ */
+export interface LaunchTab { panes: readonly string[]; clean: boolean }
+
 export interface LayoutOptions {
   editor: string;
   editorPanes: number;
@@ -37,8 +44,7 @@ export interface LayoutOptions {
   /** The layout's own `clean` key; the flag, `.summon` and the machine config come first (Ghostty). */
   clean?: boolean;
   cleanRestoredPanes: boolean;
-  /** Ghostty: the terminal IDs of the tab a real launch counted for `clean`, in order. The workspace is built there on the first; the others are closed. */
-  countedPanes?: readonly string[];
+  launchTab?: LaunchTab;
 }
 
 const DEFAULT_OPTIONS: LayoutOptions = {
@@ -76,7 +82,7 @@ export interface LayoutPlan {
   maximize: boolean;
   float: boolean;
   cleanRestoredPanes: boolean;
-  countedPanes?: readonly string[];
+  launchTab?: LaunchTab;
 }
 
 function parseShell(value: string): { hasShell: boolean; shellCommand: string | null } {
@@ -133,7 +139,7 @@ export function planLayout(partial?: Partial<LayoutOptions>): LayoutPlan {
     maximize: opts.maximize,
     float: opts.float,
     cleanRestoredPanes: opts.cleanRestoredPanes,
-    ...(opts.countedPanes ? { countedPanes: opts.countedPanes } : {}),
+    ...(opts.launchTab ? { launchTab: opts.launchTab } : {}),
   };
   assertOnePlacement(result);
   return result;

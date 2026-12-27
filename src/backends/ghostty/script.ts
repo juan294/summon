@@ -1,5 +1,5 @@
 import { basename, resolve } from "node:path";
-import type { LayoutPlan } from "../../layout.js";
+import type { LaunchTab, LayoutPlan } from "../../layout.js";
 import type { TreeLayoutPlan, LayoutNode } from "../../tree.js";
 import { firstLeaf, walkLeaves } from "../../tree.js";
 import { GHOSTTY_APP_NAME } from "../../utils.js";
@@ -214,20 +214,20 @@ function emitNativeCapture(sb: ScriptBuilder, inventory: PaneDescriptor[]): void
 }
 
 /**
- * Build in the tab that was counted before the launch, whichever tab is selected now, and close only the counted panes.
- * The tab is known by its terminal UUIDs: a tab whose panes are no longer exactly those (closed, split by the user, or
- * already used by another launch) stops the script here. The early focus brings the tab forward, so the resize below
- * measures its window.
+ * Build in the tab that was read before the launch, whichever tab is selected now. The tab is known by its terminal
+ * UUIDs. With `clean` only the counted panes are closed, and a tab whose panes are no longer exactly those (closed, split
+ * by the user, or already used by another launch) stops the script here. Without it only the first pane must still be
+ * there. The early focus brings the tab forward, so the resize below measures its window.
  */
-function emitCountedTab({ add }: ScriptBuilder, rootPaneVar: string, countedPanes: readonly string[]): void {
-  const panes = countedPanes.map((id) => `"${escapeAppleScript(id)}"`);
-  add(1, "-- Use the tab that was counted before the launch and close only its counted panes");
+function emitLaunchTab({ add }: ScriptBuilder, rootPaneVar: string, { panes: read, clean }: LaunchTab): void {
+  const panes = (clean ? read : read.slice(0, 1)).map((id) => `"${escapeAppleScript(id)}"`);
+  add(1, `-- Use the tab that was read before the launch and close ${clean ? "only its counted panes" : "nothing"}`);
   add(1, `set summonPanes to {${panes.join(", ")}}`);
   add(1, "set summonTabFound to false");
   add(1, "repeat with w in windows");
   add(2, "repeat with t in tabs of w");
   add(3, "set liveIds to id of every terminal of t");
-  add(3, "if liveIds is equal to summonPanes then set summonTabFound to true");
+  add(3, `if liveIds ${clean ? "is equal to" : "contains"} summonPanes then set summonTabFound to true`);
   add(2, "end repeat");
   add(1, "end repeat");
   add(1, `if not summonTabFound then error "${TAB_CHANGED}"`);
@@ -239,7 +239,7 @@ function emitCountedTab({ add }: ScriptBuilder, rootPaneVar: string, countedPane
 
 /**
  * The dry run of --clean, which counts no panes: close all panes in the selected tab except the first. A real launch
- * uses emitCountedTab.
+ * uses emitLaunchTab.
  *
  * BE-L2 #496: The prelude is scoped to `selected tab of front window`, which is the tab
  * summon will reuse in default mode (no --new-window). When --new-window is set, summon
@@ -371,10 +371,10 @@ function emitNewTab(sb: ScriptBuilder): void {
   emitRollbackMark(sb, "tab", "summonTabsBefore", "selected tab of summonWin");
 }
 
-/** Emit where the workspace goes and its root pane: the counted tab, a new tab, a new window or the front window's selected tab. */
-function emitRootPane(sb: ScriptBuilder, rootPaneVar: string, plan: Pick<LayoutPlan, "newTab" | "newWindow" | "cleanRestoredPanes" | "countedPanes">): void {
-  if (plan.countedPanes?.length && !plan.newTab && !plan.newWindow) {
-    emitCountedTab(sb, rootPaneVar, plan.countedPanes);
+/** Emit where the workspace goes and its root pane: the tab read before the launch, a new tab, a new window or the front window's selected tab. */
+function emitRootPane(sb: ScriptBuilder, rootPaneVar: string, plan: Pick<LayoutPlan, "newTab" | "newWindow" | "cleanRestoredPanes" | "launchTab">): void {
+  if (plan.launchTab && !plan.newTab && !plan.newWindow) {
+    emitLaunchTab(sb, rootPaneVar, plan.launchTab);
     return;
   }
   emitClosePrelude(sb, plan.cleanRestoredPanes, plan.newWindow);

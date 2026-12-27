@@ -3,7 +3,7 @@
 import { realpathSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { assertOnePlacement, EDITOR_SIZE_DEFAULT } from "./layout.js";
-import type { LayoutPlan } from "./layout.js";
+import type { LaunchTab, LayoutPlan } from "./layout.js";
 import { warn } from "./ui/output.js";
 
 // ---------- Types ----------
@@ -73,7 +73,7 @@ export interface TreeLayoutPlan {
   maximize: boolean;
   float: boolean;
   cleanRestoredPanes: boolean;
-  countedPanes?: readonly string[];
+  launchTab?: LaunchTab;
 }
 
 // ---------- Parser internals ----------
@@ -416,7 +416,7 @@ export interface TreePlanOptions {
   maximize?: boolean;
   float?: boolean;
   cleanRestoredPanes?: boolean;
-  countedPanes?: readonly string[];
+  launchTab?: LaunchTab;
 }
 
 /** Build a TreeLayoutPlan from a resolved tree and optional settings. */
@@ -442,7 +442,7 @@ export function buildTreePlan(
     maximize: opts?.maximize ?? false,
     float: opts?.float ?? false,
     cleanRestoredPanes: opts?.cleanRestoredPanes ?? false,
-    ...(opts?.countedPanes ? { countedPanes: opts.countedPanes } : {}),
+    ...(opts?.launchTab ? { launchTab: opts.launchTab } : {}),
   };
 }
 
