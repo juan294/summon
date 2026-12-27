@@ -168,8 +168,14 @@ export function hashSummonFile(dir: string): string | null {
     return content === null ? null : hashContent(content);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ELOOP") return null; // a link to itself: no file, as `assertTrusted` sees it
-    throw error;
+    throw withoutAccess(dir, error) ?? error;
   }
+}
+
+/** A `.summon` without read access: a grant cannot help, so a launch and `summon trust` both say what does. */
+function withoutAccess(dir: string, error: unknown): SummonError | undefined {
+  const { code, message } = error as NodeJS.ErrnoException;
+  return code === "EACCES" || code === "EPERM" ? new SummonError(escapeControlChars(`${join(dir, ".summon")} cannot be read (${message.split(", ")[0]}). Restore access to it, then retry.`)) : undefined;
 }
 
 /**
@@ -300,7 +306,7 @@ export function assertTrusted(targetDir: string, opts?: { skip?: boolean }): voi
     content = readSummonFile(targetDir);
   } catch (err) {
     if (err instanceof SummonFileRefusedError) throw err; // SE-L1: a FIFO, device or oversized file, said as such
-    throw new Error(
+    throw withoutAccess(targetDir, err) ?? new Error(
       `Cannot verify trust for this project; run 'summon trust ${normalizeDir(targetDir)}' to re-establish`,
       { cause: err },
     );

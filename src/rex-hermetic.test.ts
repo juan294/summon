@@ -880,6 +880,41 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     }
   });
 
+  // Second recheck of v2.3.13 (launch-retry N3): only the launch file of the other workspace names its session.
+  it("a lost answer, when another workspace is known only by its launch file: the refusal does not name that session", { timeout: 60_000 }, () => {
+    const { dir, run, launch } = repairFixture();
+    writeState({ sessions: [LAUNCHER], clients: [CLIENT], createMode: "lost" });
+    expect(launch().status).not.toBe(0);
+    const other = join(dir, "..", "other");
+    mkdirSync(other);
+    expect(run("add", "other", other).status).toBe(0);
+    writeState({ ...readState(), createMode: undefined, interruptDuring: "session.create" });
+    run(other, "--layout", "minimal", "--editor", "sleep 300");
+    writeState({ ...readState(), interruptDuring: undefined });
+    const sessionOf = (label: string) => readState().sessions.find((s) => s.label === label)!.session_id;
+    for (const said of [launch(), run("clean", "repair", "--orphans")].map((result) => result.stdout + result.stderr)) {
+      expect(said).toContain(sessionOf("repair"));
+      expect(said).not.toContain(sessionOf("other"));
+    }
+  });
+
+  // Second recheck of v2.3.13 (launch-retry N4): the panes run already, so waiting never helps.
+  it("does not advise to wait for the panes when a pane file cannot be read", { timeout: 60_000 }, () => {
+    const { launch, status } = repairFixture();
+    writeState({ sessions: [LAUNCHER], clients: [CLIENT], interruptDuring: "session.create" });
+    launch();
+    writeState({ ...readState(), interruptDuring: undefined });
+    const files = join(status, "repair.launches");
+    const id = readdirSync(files).find((name) => name.endsWith(".json"))!.slice(0, -5);
+    const own = readState().sessions.find((s) => s.label === "repair")!.session_id;
+    writeFileSync(join(files, `${id}.pane.sidebar`), "damaged\n");
+    const next = launch();
+    expect(next.status).toBe(2);
+    expect(next.stderr).toContain(`Its session in Rex is ${own} "repair". Close it with rex kill ${own}, then retry.\n`);
+    expect(next.stderr).toContain(`Summon cannot read its pane file ${join(files, `${id}.pane.sidebar`)}. `);
+    expect(next.stderr).not.toContain("Wait");
+  });
+
   // Review of that repair: the advice must reach the launch's own server, and never end another workspace.
   it.each(["is on another server", "belongs to another workspace"])("a workspace whose panes never reported, when the session that its launch file names %s", { timeout: 60_000 }, (_case) => {
     const { run, launch, status } = repairFixture();

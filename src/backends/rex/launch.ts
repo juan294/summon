@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
-import { launchArtifactFiles, launchArtifactPaths, launchFileList, launchFilesOf, listLaunchManifests, listUnusableManifests, livingLauncher, noteSession, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
+import { launchArtifactFiles, launchArtifactPaths, launchFileList, launchFilesOf, launchIdsOf, listLaunchManifests, listUnusableManifests, livingLauncher, noteSession, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
 import type { LaunchArtifactPaths, LaunchFileSet, LaunchManifest, UnusableManifest } from "../../launch-identity.js";
 import { STATUS_DIR } from "../../paths.js";
 import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, launchRestored, ownDirectory, pendingSetupFiles, readBatchRecord, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
@@ -911,7 +911,7 @@ function possibleLauncher(project: string, launch: UnverifiedLaunch): { pid: num
   }
 }
 
-/** The sessions that a status record, or a pane file of another launch, names: each belongs to a workspace that Summon knows. */
+/** The sessions that a status record, or a file of another launch, names: each belongs to a workspace that Summon knows. */
 function ownedSessions(launchId: string): Set<string> {
   const owned = new Set<string>();
   for (const entry of readdirSync(STATUS_DIR)) {
@@ -925,6 +925,10 @@ function ownedSessions(launchId: string): Set<string> {
       if (!name.includes(".pane.") || name.endsWith(".tmp") || name.startsWith(launchId)) continue;
       const pane = readPaneFile(join(STATUS_DIR, entry, name));
       if (typeof pane !== "string") owned.add(pane.sessionId);
+    }
+    for (const other of launchIdsOf(names, ".json")) {
+      const session = other === launchId ? undefined : readLaunchManifest(entry.slice(0, -".launches".length), other)?.session;
+      if (session !== undefined) owned.add(session);
     }
   }
   return owned;
@@ -994,19 +998,31 @@ export function unverifiedAdvice(project: string, launch: UnverifiedLaunch, cli:
     return needed ? { text: `${text} Open the Rex app, then ${again}.` } : { text, command };
   }
   const own = "problem" in launch ? undefined : listed.sessions.find(({ sessionId }) => sessionId === launch.session);
-  if (own && !ownedSessions(launch.launchId).has(own.sessionId)) return { text: `Its session in Rex is ${sessionName(own)}. Wait until its panes have started, or close it with ${rexKill(cli.server, own.sessionId)}, then ${again}.` };
+  if (own && !ownedSessions(launch.launchId).has(own.sessionId)) {
+    const kill = rexKill(cli.server, own.sessionId);
+    const how = unreadablePane(project, launch) === undefined ? `Wait until its panes have started, or close it with ${kill}` : `Close it with ${kill}`;
+    return { text: `Its session in Rex is ${sessionName(own)}. ${how}, then ${again}.` };
+  }
   const sessions = possibleSessions(project, launch, listed.sessions, cli.server);
   return { text: sessions.length > 0 ? `Sessions in Rex that can be its workspace: ${sessions.join(", ")}. If one of them is, close it first with ${rexKill(cli.server, "<session>")}.` : "", command };
+}
+
+/** A pane file that names no block: the launch is never confirmed, however long its panes run. */
+function unreadablePane(project: string, launch: UnverifiedLaunch): string | undefined {
+  if ("problem" in launch) return undefined;
+  const paths = launchArtifactPaths(project, launch.launchId);
+  return launch.paneOrder.map((name) => paths.pane(name).file).find((file) => readPaneFile(file) === "malformed");
 }
 
 /** What a launch says when an earlier one may have a session that nothing confirms; the command, when there is one, comes last. */
 export function unverifiedLaunchRefusal(project: string, launch: UnverifiedLaunch, server: string, cliFor: AdoptDeps["cliFor"]): string {
   const at = "problem" in launch ? server : launch.server;
   const advice = unverifiedAdvice(project, launch, at === undefined ? undefined : cliFor(at), at === server, "retry");
+  const unread = unreadablePane(project, launch);
   return [
     "problem" in launch
       ? `Earlier Rex launch ${launch.launchId} of [${project}] cannot be verified: ${escapeControlChars(launch.file)} ${launch.problem}.${launch.fix ? ` ${launch.fix} and retry.` : ""}`
-      : `Earlier Rex launch ${launch.launchId} of [${project}] is unconfirmed on ${escapeControlChars(at ?? "an unknown Rex server")}. Wait for startup, run summon status --once and retry after confirmation.`,
+      : `Earlier Rex launch ${launch.launchId} of [${project}] is unconfirmed on ${escapeControlChars(at ?? "an unknown Rex server")}. ${unread === undefined ? "Wait for startup, run summon status --once and retry after confirmation." : `Summon cannot read its pane file ${escapeControlChars(unread)}.`}`,
     `Only use summon ${project} --new-window if you accept a possible duplicate.`,
     ...(advice.text ? [advice.text] : []),
     ...(advice.command ? [`If Rex shows no session for it, remove its files and retry: ${advice.command}`] : []),

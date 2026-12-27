@@ -62,10 +62,14 @@ function fixedPort(raw: string | undefined): number | undefined {
   return port >= 1 && port <= 65535 ? port : undefined;
 }
 
+/** A name in the listing without a file behind it: a broken link, or one that leads to itself. */
+const LINK_TARGET_MISSING = "file or link target is missing";
+
 /** Why a project file was not read, in the refusal's own words (display-safe). */
 function sourceReadReason(error: unknown): string {
   if (error instanceof SummonFileRefusedError) return error.reason;
   const code = (error as NodeJS.ErrnoException).code;
+  if (code === "ELOOP") return LINK_TARGET_MISSING;
   return code === "EACCES" || code === "EPERM" ? "permission denied" : escapeControlChars(getErrorMessage(error));
 }
 
@@ -134,7 +138,7 @@ async function projectClaims(projectName: string, projectDir: string, state: Wor
         const config = readKVFromString(content);
         for (const key of PORT_ENV_KEYS) add(fixedPort(config.get(`env.${key}`)), "config");
       }
-    } else if (entries?.has(".summon")) throw new Error("file or link target is missing");
+    } else if (entries?.has(".summon")) throw new Error(LINK_TARGET_MISSING);
   } catch (error) {
     const reason = sourceReadReason(error);
     omit(".summon", reason);
@@ -149,7 +153,7 @@ async function projectClaims(projectName: string, projectDir: string, state: Wor
         if (typeof script !== "string" || !isDevServerScript(script)) continue;
         for (const match of script.matchAll(PORT_FLAG_RE)) add(fixedPort(match[1]), "package.json");
       }
-    } else if (entries?.has("package.json")) omit("package.json", "file or link target is missing");
+    } else if (entries?.has("package.json")) omit("package.json", LINK_TARGET_MISSING);
   } catch (error) {
     omit("package.json", error instanceof SyntaxError ? "invalid JSON" : sourceReadReason(error));
   }

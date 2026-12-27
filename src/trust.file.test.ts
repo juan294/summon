@@ -288,6 +288,27 @@ describe("SE-L1: a hostile .summon cannot hang the CLI (child processes)", () =>
     }
   });
 
+  // Second recheck of v2.3.13: the launch advised `summon trust`, which then failed with the raw EACCES.
+  it("a .summon without read access gives a launch and a grant the same advice, without the debug hint", () => {
+    const dir = project((file) => { writeFileSync(file, "editor = vim\n"); chmodSync(file, 0o000); });
+    for (const args of [[dir, "--dry-run"], ["trust", dir]]) {
+      const result = run(args);
+      expect([result.status, result.stderr]).toEqual([1, `summon: error: ${join(dir, ".summon")} cannot be read (EACCES: permission denied). Restore access to it, then retry.\n`]);
+    }
+  });
+
+  // Recheck finding N2 of v2.3.13 (reads-ports): the notes held the raw ELOOP.
+  it.each([".summon", "package.json"])("summon ports says that the target is missing when %s is a link to itself", (name) => {
+    const dir = project();
+    symlinkSync(name, join(dir, name));
+    const config = join(home, ".config", "summon");
+    mkdirSync(config, { recursive: true });
+    writeFileSync(join(config, "projects"), `loop=${dir}\n`);
+    const result = run(["ports", "--json"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect((JSON.parse(result.stdout) as { claimNotes: unknown }).claimNotes).toEqual([{ project: "loop", source: name, reason: "file or link target is missing" }]);
+  });
+
   it("summon ports skips a package FIFO and keeps other sources", () => {
     const bad = project();
     fifo(join(bad, "package.json"));

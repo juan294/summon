@@ -2897,12 +2897,17 @@ describe("countSelectedTab", () => {
   it.each([
     ["osascript throws", new Error("Ghostty not running")],
     ["the answer has no frame", "garbage\n"],
-    ["the tab has no terminal", countAnswer([])],
     ["one answer is not a terminal ID", countAnswer([COUNTED_IDS[0]!, "missing value"])],
     ["an ID is there twice", countAnswer([COUNTED_IDS[0]!, COUNTED_IDS[0]!])],
   ])("returns null when %s", (_name, text) => {
     answer(text);
     expect(countSelectedTab({ start: false })).toBeNull();
+  });
+
+  it("tells a Ghostty that does not run from one that gives no terminal", () => {
+    answer(countAnswer([]));
+    expect(countSelectedTab({ start: false })).toBeUndefined();
+    expect(countSelectedTab({ start: true })).toBeNull();
   });
 });
 

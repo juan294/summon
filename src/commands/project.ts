@@ -10,6 +10,7 @@ import { promptUser, exitWithUsageHint, PromptCancelled, CANCELLED_EXIT_CODE } f
 import { fail, warn, forecastChange, noteChange } from "../ui/output.js";
 import { unverifiedMessage } from "../status-record.js";
 import { parseMenuNumber, projectArgOrExit } from "../validation.js";
+import type { LaunchPlace } from "../backends/port.js";
 import type { ProjectRow } from "../monitor.js";
 import { validateProjectNameOrExit } from "../validation.js";
 // PE-H1 (#473): Re-export from new leaf module for backward compatibility with callers.
@@ -119,7 +120,7 @@ async function watchSwitch(project: string): Promise<() => void> {
  * A launch offers to trust a new or changed `.summon` on a terminal, as a direct launch does (UX-M4).
  * UX-M1: a dry run reports the same focus, launch or refusal decision using read-only checks.
  */
-async function openRow(row: ProjectRow, overrides: CommandContext["overrides"], place?: string[]): Promise<void> {
+async function openRow(row: ProjectRow, overrides: CommandContext["overrides"], place?: LaunchPlace): Promise<void> {
   const { isRunningState } = await import("../monitor.js");
   const dryRun = overrides.dryRun === true;
   const name = escapeControlChars(row.name);
@@ -158,7 +159,7 @@ function refuse(message: string, dryRun: boolean): never {
   process.exit(2);
 }
 
-async function launchProject(directory: string, overrides: CommandContext["overrides"], projectName: string, place?: string[]): Promise<void> {
+async function launchProject(directory: string, overrides: CommandContext["overrides"], projectName: string, place?: LaunchPlace): Promise<void> {
   // AR-M2: only a launch loads the launcher; `list`, `add`, `remove` and a focus do not.
   const { prepareLaunch } = await import("../launcher.js");
   await withTrustPrompt(prepareLaunch(directory, overrides, { projectName, place }));

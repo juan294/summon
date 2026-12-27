@@ -5,6 +5,7 @@
 // single-token --version/-v invocations. The --help path skips config/trust/utils
 // entirely. Only subcommand/launch paths load the full graph.
 import type { CommandHandler } from "./commands/types.js";
+import type { LaunchPlace } from "./backends/port.js";
 import type { CLIOverrides } from "./config-resolve.js";
 import type { ParsedValues } from "./cli/parse.js";
 
@@ -271,7 +272,7 @@ async function main(): Promise<void> {
  * A direct launch: an untrusted `.summon` (SummonError) is a branded error and exit 1, without the debug hint (UX-M2).
  * On a terminal the user is first offered to trust the file and launch (UX-M4); declining exits 130.
  */
-async function launchOrExit(targetDir: string, overrides: CLIOverrides, place?: string[]): Promise<void> {
+async function launchOrExit(targetDir: string, overrides: CLIOverrides, place?: LaunchPlace): Promise<void> {
   // PE-M1 (#474): launch and trust load only when a launch happens, not at startup.
   const { prepareLaunch } = await import("./launcher.js");
   const { SummonError, withTrustPrompt } = await import("./trust.js");

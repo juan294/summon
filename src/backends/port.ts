@@ -84,13 +84,16 @@ export interface PreflightRefusal extends LaunchRefusal { unlessRunning?: true; 
  */
 export type LaunchDecision = { kind: "proceed" } | { kind: "switched"; preview?: string[] } | { kind: "unshown"; preview?: string[] } | LaunchRefusal;
 
+/** The panes of the tab to build in; null when they cannot be read, undefined while there is no tab or nothing was read. */
+export type LaunchPlace = string[] | null | undefined;
+
 /** The launch options a backend may adjust or comment on, after the nested-workspace check. */
 export interface LaunchOptionsInput {
   opts: Partial<LayoutOptions>;
   overrides: CLIOverrides;
   dryRun: boolean;
   /** What `launchPlace` read before the launch asked its first question. */
-  place?: string[];
+  place?: LaunchPlace;
 }
 
 /** What a backend's dry run prints: the body after the headers, and notes for stderr. */
@@ -124,9 +127,9 @@ export interface TerminalBackend {
   announcesOnStop?: true;
   /**
    * Real launches only, just before the first question (trust, wizard, nested workspace): the panes of the tab to build
-   * in. The user can select another tab while the question waits. Null when they cannot be read (yet).
+   * in. The user can select another tab while the question waits.
    */
-  launchPlace?(): string[] | null;
+  launchPlace?(): LaunchPlace;
   /** After the nested-workspace check: adjust or comment on the launch options. */
   applyLaunchOptions(input: LaunchOptionsInput): void;
   /**

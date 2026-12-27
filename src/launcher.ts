@@ -12,7 +12,7 @@ import { ON_STOP_NOTICE, newLaunchId } from "./launch-identity.js";
 import { resolveBackendForLaunch } from "./backend.js";
 import type { LaunchContext } from "./backend.js";
 import type { BackendId } from "./backend-detect.js";
-import type { BackendLaunchResult, LaunchDecision, TerminalBackend } from "./backends/port.js";
+import type { BackendLaunchResult, LaunchDecision, LaunchPlace, TerminalBackend } from "./backends/port.js";
 import { createTerminalBackend } from "./backends/select.js";
 import { markAttention } from "./ui/attention.js";
 import { resolveTreeCommands as resolveTreeCmds, buildTreePlan, collectLeaves, findPaneByName } from "./tree.js";
@@ -235,7 +235,7 @@ export type LaunchOutcome = "launched" | "restarted" | "switched" | "unshown" | 
  * `previewed`: the projects a session's dry run previewed as launches, where its real run switches to a project that is
  * already open (Rex); a repeat is then previewed as that switch.
  */
-interface LaunchOptions { projectName?: string; skippable?: boolean; previewed?: Set<string>; place?: string[] | undefined }
+interface LaunchOptions { projectName?: string; skippable?: boolean; previewed?: Set<string>; place?: LaunchPlace }
 
 /** Launch once. Named sessions use this entry point and skip projects that require trust. */
 export async function launch(targetDir: string, cliOverrides?: CLIOverrides, options: LaunchOptions = {}): Promise<LaunchOutcome> {
@@ -254,12 +254,12 @@ export function prepareLaunch(targetDir: string, cliOverrides?: CLIOverrides, op
 }
 
 /** Where the launch builds, kept from one attempt to the next: the trust question comes between two of them (`withTrustPrompt`). */
-interface HeldPlace { place: string[] | undefined }
+interface HeldPlace { place: LaunchPlace }
 
 /** The place for a caller that asks its own questions before `prepareLaunch` (the first-run setup, the project picker); it goes into the launch as `place`. */
-export async function selectedLaunchPlace(): Promise<string[] | undefined> {
+export async function selectedLaunchPlace(): Promise<LaunchPlace> {
   const context = resolveBackendForLaunch();
-  return context.ok ? (await createTerminalBackend(context)).launchPlace?.() ?? undefined : undefined;
+  return context.ok ? (await createTerminalBackend(context)).launchPlace?.() : undefined;
 }
 
 async function launchWorkspace(targetDir: string, projectName: string, launchContext: LaunchContext, cliOverrides: CLIOverrides | undefined, { skippable, previewed }: LaunchOptions, held: HeldPlace): Promise<LaunchOutcome> {
@@ -276,7 +276,7 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
   if (obstacle !== undefined && ((refusal && !refusal.unlessRunning) || !backend.findsRunning?.(projectName, targetDir))) blocked(obstacle);
 
   const beforeQuestion = (): void => {
-    if (!dryRun) held.place ??= backend.launchPlace?.() ?? undefined;
+    if (!dryRun && held.place === undefined) held.place = backend.launchPlace?.();
   };
   const readProjectFile = (): string | undefined => {
     try {
@@ -350,7 +350,7 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
     throw new PromptCancelled("Launch aborted by user (nested workspace).");
   }
   // Ghostty: the tab to build in, read now unless a question came first (decideLaunchTab); Rex: one P8 notice per flag it cannot honor.
-  backend.applyLaunchOptions({ opts, overrides: cliOverrides ?? {}, dryRun, ...(held.place ? { place: held.place } : {}) });
+  backend.applyLaunchOptions({ opts, overrides: cliOverrides ?? {}, dryRun, ...(held.place === undefined ? {} : { place: held.place }) });
 
   let effectiveOnStart = onStart;
   let effectiveOnStop = onStop;

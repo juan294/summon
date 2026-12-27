@@ -92,6 +92,34 @@ describe("clean closes only the panes that Summon counted (sessions-tabs F1)", (
     expect(ghostty.read().log!.filter((script) => script.includes("SUMMON_TAB_V1"))).toHaveLength(1);
   });
 
+  // Second recheck of v2.3.13 (sessions-tabs M1): a failed read was repeated after the question, in the other tab.
+  it.each<[string, Partial<ReturnType<typeof ghostty.read>>, number[]]>([
+    ["cannot be read, so nothing is closed", { ...oneWindow(fakeTab("first", 1, 2, 3), fakeTab("other", 11, 12, 13)), fail: { probe: "timeout" } }, [11, 12, 13]],
+    ["does not exist, because Ghostty does not run, so the restored panes are closed", { front: 0, windows: [], restores: oneWindow(fakeTab("other", 11, 12, 13)).windows }, [11]],
+  ])("with clean, when the tab at the question %s", async (_case, before, kept) => {
+    sandbox.config("clean=true");
+    writeFileSync(join(root, "alpha", ".summon"), "editor=editor\n");
+    ghostty.seed({ front: 0, windows: [], ...before });
+    const result = await sandbox.run(["alpha"], { answers: ["y"], whileAsked: () => {
+      const { fail: _fail, ...state } = ghostty.read();
+      if (state.windows[0]) state.windows[0].selected = 1;
+      ghostty.seed(state);
+    } });
+    expect(result.status, result.stdout).toBe(0);
+    const other = ghostty.read().windows[0]!.tabs.find((tab) => tab.id === "other")!;
+    expect(ids(other).filter((id) => [11, 12, 13].map(fakeTerminalId).includes(id))).toEqual(kept.map(fakeTerminalId));
+    expect(result.stdout.includes("so clean closes none")).toBe(kept.length === 3);
+  });
+
+  it("does not repeat a failed read at the next question", async () => {
+    sandbox.config();
+    writeFileSync(join(root, "alpha", ".summon"), "editor=editor\n");
+    ghostty.seed({ ...oneWindow(fakeTab("first", 1)), fail: { probe: "timeout" } });
+    const result = await sandbox.run(["alpha"], { env: { SUMMON_WORKSPACE: "1" }, answers: ["y", "y"] });
+    expect(result.status, result.stdout).toBe(0);
+    expect(ghostty.read().log!.filter((script) => script.includes("SUMMON_TAB_V1"))).toHaveLength(1);
+  });
+
   it.each<[string, string[], number]>([["open", ["open"], 1], ["open, without a launch", ["open", "--dry-run"], 0]])("builds in the first tab when another one is selected during the question of summon %s", async (_case, args, counts) => {
     sandbox.config("clean=true");
     ghostty.seed(oneWindow(fakeTab("first", 1, 2, 3), fakeTab("other", 11, 12, 13)));

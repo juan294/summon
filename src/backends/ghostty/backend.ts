@@ -405,17 +405,18 @@ ${COUNT_SCRIPT}`;
 
 /**
  * The terminal IDs of the front window's selected tab, in order (the workspace is built on the first). Null when
- * the script fails, any answer is not a terminal ID, or Ghostty is not running. The `tell` starts it then; without
- * `start` that waits for the launch script, which runs after every prompt.
+ * the script fails or any answer is not a terminal ID. Undefined when Ghostty does not run: the `tell` starts it, and
+ * without `start` that waits for the launch script, which runs after every prompt.
  *
  * PE-L2: a separate osascript call before the main workspace script. The launch can wait for a prompt, on-start, an
  * install or another launch between the two, so the script gets these exact IDs and never reads the selected tab again
  * (sessions-tabs F1).
  */
-export function countSelectedTab({ start }: { start: boolean }): string[] | null {
+export function countSelectedTab({ start }: { start: boolean }): string[] | null | undefined {
   try {
     const out = execFileSync("osascript", ["-e", start ? COUNT_SCRIPT : COUNT_RUNNING_SCRIPT], { encoding: "utf-8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] });
     const [frame, ...ids] = out.trimEnd().split(/\r?\n/);
+    if (!start && frame === "SUMMON_TAB_V1" && ids.length === 0) return undefined;
     if (frame !== "SUMMON_TAB_V1" || ids.length === 0 || new Set(ids).size !== ids.length) return null;
     return ids.every((id) => TERMINAL_ID_RE.test(id)) ? ids : null;
   } catch {
@@ -430,7 +431,7 @@ export function countSelectedTab({ start }: { start: boolean }): string[] | null
  * Ghostty that does not run, because the panes that it restores are the ones to close. When the tab cannot be read,
  * nothing is closed either, and the launch uses the tab that is selected when its script runs.
  */
-export function decideLaunchTab(opts: Partial<LayoutOptions>, cliOverrides: CLIOverrides, dryRun: boolean | undefined, place?: string[]): void {
+export function decideLaunchTab(opts: Partial<LayoutOptions>, cliOverrides: CLIOverrides, dryRun: boolean | undefined, place?: string[] | null): void {
   if (opts.newWindow || opts.newTab) return;
 
   // Clean is off by default (BE-H1 #362).
@@ -443,8 +444,9 @@ export function decideLaunchTab(opts: Partial<LayoutOptions>, cliOverrides: CLIO
     return;
   }
 
-  const panes = place ?? countSelectedTab({ start: clean });
-  if (panes === null) {
+  // A read that failed before the question is not repeated: another tab can be selected now, and clean would close its panes.
+  const panes = place === undefined ? countSelectedTab({ start: clean }) : place;
+  if (!panes) {
     if (clean) note("the panes of the selected Ghostty tab could not be read, so clean closes none.");
     return;
   }
