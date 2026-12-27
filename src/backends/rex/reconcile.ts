@@ -17,6 +17,7 @@ import type { StoredSnapshot } from "../../snapshot.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
 import { RecordWriteError, readStatusRecord, removeLaunchFileSet, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import type { WorkspaceStatus } from "../../status-record.js";
+import type { ReadOptions } from "../../status.js";
 import { createRexCli, resolveBlockSession } from "./cli.js";
 import { SESSION_GONE, listingsAfterTimeout } from "./status.js";
 import type { RexSessionState, SessionListings } from "./status.js";
@@ -29,7 +30,7 @@ import { adoptDeps, adoptEarlierLaunches, refreshPaneMapping } from "./launch.js
 export type ReconcileStep = { kind: "current"; record: WorkspaceStatus } | { kind: "superseded"; record: WorkspaceStatus };
 
 /** Told of each change the read made (`ReadOptions.onChange`). */
-type OnChange = (text: string, options?: { routine?: boolean }) => void;
+type OnChange = NonNullable<ReadOptions["onChange"]>;
 
 /** Late adoption (P13) for a project, at most once per read (`adopted` is the read's set, `listings` its listings). */
 export function adoptOnce(projectName: string, binary: string, adopted: Set<string>, listings: SessionListings, onChange?: OnChange): string[] {
@@ -95,7 +96,11 @@ export function reconcileStoppedLaunch(projectName: string, record: WorkspaceSta
   const deadline = budget.ended ? budget.deadline : undefined;
   const notice = endRexLaunch(projectName, record, { confirmedGone, deadline, onFailure: () => { failed = true; }, onDeadline: () => { waits = true; } });
   if (waits) {
-    notices.push(`${ENDED_OUTSIDE}; its snapshot waits for the next status read, because Git was slow in this one. Run summon status --once before you launch it again.`);
+    // `inspect` reads this project alone; `status` can need another round for each project before it.
+    const command = PROJECT_NAME_RE.test(projectName) ? `summon inspect ${projectName}` : "summon status --once";
+    const waiting = `${ENDED_OUTSIDE}; its snapshot waits for the next status read, because Git was slow in this one. Run ${command} before you launch it again.`;
+    notices.push(waiting);
+    onChange?.(`${projectName}: ${waiting}`, { waits: projectName });
     return { kind: "current", record };
   }
   if (notice) {

@@ -392,9 +392,7 @@ async function resolveCommands(layout: PlannedLayout, ctx: BackendLaunchContext)
   }
 }
 
-// A `tell` starts an application that does not run, which a launch from another terminal does only after its prompts.
-const COUNT_SCRIPT = `if application "Ghostty" is not running then return "SUMMON_TAB_V1"
-tell application "Ghostty"
+const COUNT_SCRIPT = `tell application "Ghostty"
   set liveIds to id of every terminal of selected tab of front window
   set summonCount to "SUMMON_TAB_V1"
   repeat with liveId in liveIds
@@ -402,18 +400,21 @@ tell application "Ghostty"
   end repeat
   return summonCount
 end tell`;
+const COUNT_RUNNING_SCRIPT = `if application "Ghostty" is not running then return "SUMMON_TAB_V1"
+${COUNT_SCRIPT}`;
 
 /**
  * The terminal IDs of the front window's selected tab, in order (the workspace is built on the first). Null when
- * Ghostty is not running, the script fails or any answer is not a terminal ID.
+ * the script fails, any answer is not a terminal ID, or Ghostty is not running. The `tell` starts it then; without
+ * `start` that waits for the launch script, which runs after every prompt.
  *
  * PE-L2: a separate osascript call before the main workspace script. The launch can wait for a prompt, on-start, an
  * install or another launch between the two, so the script gets these exact IDs and never reads the selected tab again
  * (sessions-tabs F1).
  */
-export function countSelectedTab(): string[] | null {
+export function countSelectedTab({ start }: { start: boolean }): string[] | null {
   try {
-    const out = execFileSync("osascript", ["-e", COUNT_SCRIPT], { encoding: "utf-8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] });
+    const out = execFileSync("osascript", ["-e", start ? COUNT_SCRIPT : COUNT_RUNNING_SCRIPT], { encoding: "utf-8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] });
     const [frame, ...ids] = out.trimEnd().split(/\r?\n/);
     if (frame !== "SUMMON_TAB_V1" || ids.length === 0 || new Set(ids).size !== ids.length) return null;
     return ids.every((id) => TERMINAL_ID_RE.test(id)) ? ids : null;
@@ -425,8 +426,9 @@ export function countSelectedTab(): string[] | null {
 /**
  * Read the front window's selected tab now, before everything that can take time (prompts, on-start, an install, another
  * launch): the launch builds in it whichever tab is selected later. With clean (outside a summon workspace) every counted
- * pane but the first is closed, without a check of the tab's title; otherwise nothing is closed. When the tab cannot be
- * read, nothing is closed either, and the launch uses the tab that is selected when its script runs.
+ * pane but the first is closed, without a check of the tab's title; otherwise nothing is closed. Clean also starts a
+ * Ghostty that does not run, because the panes that it restores are the ones to close. When the tab cannot be read,
+ * nothing is closed either, and the launch uses the tab that is selected when its script runs.
  */
 export function decideLaunchTab(opts: Partial<LayoutOptions>, cliOverrides: CLIOverrides, dryRun: boolean | undefined): void {
   if (opts.newWindow || opts.newTab) return;
@@ -441,7 +443,7 @@ export function decideLaunchTab(opts: Partial<LayoutOptions>, cliOverrides: CLIO
     return;
   }
 
-  const panes = countSelectedTab();
+  const panes = countSelectedTab({ start: clean });
   if (panes === null) {
     if (clean) note("the panes of the selected Ghostty tab could not be read, so clean closes none.");
     return;
@@ -495,7 +497,7 @@ export const GhosttyBackend: TerminalBackend = {
 
   preflight(_project, { dryRun }) {
     const reason = lockObstacle(`${launchLockFile(GHOSTTY_LAUNCHES, { readOnly: true })}.lock`, { recover: !dryRun });
-    return reason === undefined ? undefined : { kind: "refused", reason };
+    return reason === undefined ? undefined : { kind: "refused", reason, everyProject: true };
   },
 
   applyLaunchOptions({ opts, overrides, dryRun }: LaunchOptionsInput) {

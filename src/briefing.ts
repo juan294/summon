@@ -9,7 +9,7 @@ import { escapeControlChars } from "./ui/sanitize.js";
 import { getDisplayWidth } from "./ui/width.js";
 import { sym } from "./ui/symbols.js";
 import { stateColor, styledDot } from "./ui/state-style.js";
-import { dirtyPaths, gitFailure, gitOutput, hasWorkingTree, runPool, IO_CONCURRENCY } from "./utils.js";
+import { WORKING_TREE_QUERY, dirtyPaths, gitFailure, gitOutput, hasWorkingTree, runPool, IO_CONCURRENCY } from "./utils.js";
 
 // --- Types ---
 
@@ -98,8 +98,8 @@ async function gitStatus(directory: string, deadline?: number): Promise<Pick<Git
   }
   try {
     // A bare repository has no working tree, so nothing in it can be dirty.
-    const [bare, ...gitDir] = (await gitOutput(directory, ["rev-parse", "--is-bare-repository", "--absolute-git-dir"], { deadline })).split("\n");
-    return { dirty: bare === "true" && !hasWorkingTree(gitDir.join("\n")) ? [] : null };
+    const [bare, ...tree] = (await gitOutput(directory, ["rev-parse", "--is-bare-repository", ...WORKING_TREE_QUERY], { deadline })).split("\n");
+    return { dirty: bare === "true" && !hasWorkingTree(tree.join("\n")) ? [] : null };
   } catch {
     return { dirty: null };
   }

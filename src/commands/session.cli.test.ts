@@ -126,6 +126,21 @@ describe("a stopped session says what was launched and where it stopped (session
     expect(failed.stderr.endsWith("Session stopped at gamma [3/3].\nAlready launched: alpha\nFailed (tab did not open): beta\n"), failed.stderr).toBe(true);
   });
 
+  // Review finding R10 of v2.3.13: all launches in Ghostty share this lock, so the next project cannot start either.
+  it("a launch lock that cannot be used stops the session, it does not skip every project", async () => {
+    sandbox.ghostty.seed(oneWindow(fakeTab("tab", 1)));
+    mkdirSync(join(sandbox.summonDir, "status"), { recursive: true });
+    writeFileSync(join(sandbox.summonDir, "status", ".ghostty.launch.lock"), "");
+    for (const flags of [[], ["--dry-run"]]) {
+      const result = await sandbox.run(["session", "--all", ...flags]);
+      expect(result.status).toBe(2);
+      expect((result.stdout + result.stderr).match(/\.ghostty\.launch\.lock is not a directory/g)).toHaveLength(1);
+      expect(result.stderr.endsWith("Session stopped at alpha [1/3].\nNot started: beta, gamma\n"), result.stderr).toBe(true);
+      expect(result.stdout + result.stderr).not.toContain("Skipped");
+    }
+    expect(sandbox.ghostty.read().log ?? []).toEqual([]);
+  });
+
   it("the first project says that nothing was launched before it", async () => {
     sandbox.ghostty.seed({ ...oneWindow(fakeTab("tab", 1)), fail: { alpha: "boom" } });
     const result = await sandbox.run(["session", "--all"]);

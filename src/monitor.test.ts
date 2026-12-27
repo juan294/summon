@@ -499,6 +499,16 @@ describe("renderScreen", () => {
     }
   });
 
+  // Review finding G4 of v2.3.13: the row shows the start of the name, so the line shows its end.
+  it.each([57, 64])("tells two names of %d characters apart that do not fit in 60 columns", (length) => {
+    const rows = ["1", "2"].map((last) => makeRow({ name: `start-${"x".repeat(length - 11)}-end${last}` }));
+    for (const [index, row] of rows.entries()) {
+      const line = visibleText(renderScreen(rows, index, 60, 10).split("\n").at(-2)!);
+      expect(line).toContain(`\u2026${row.name.slice(-55)} `);
+      expect(getDisplayWidth(line)).toBe(60);
+    }
+  });
+
   it("keeps a plain line above the keys when the selected name is shown in full", () => {
     const rows = [makeRow({ name: "short" }), makeRow({ name: "platform-services-notification-gateway-eu-west-1" })];
     expect(visibleText(renderScreen(rows, 0, 80, 10).split("\n").at(-2)!)).toBe("\u2500".repeat(80));

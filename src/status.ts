@@ -63,8 +63,9 @@ export interface ReadOptions {
   /**
    * Told of each change the read made (a launch adopted, ended or removed), for a command that prints no row notices;
    * a read that writes nothing tells what a reconciling one would change. `routine`: nothing the user must read (D1).
+   * `waits`: the project that this read left for the next one, for lack of Git time.
    */
-  onChange?: (text: string, options?: { routine?: boolean }) => void;
+  onChange?: (text: string, options?: { routine?: boolean; waits?: string }) => void;
 }
 
 /** One read: its options, each backend's per-read state, and dispatch of every record to its own backend. */

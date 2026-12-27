@@ -175,7 +175,7 @@ const PREVIEW_READ = { reconcile: false, onChange: forecastChange } as const;
 
 /** What the read of a real run changed; anything but housekeeping keeps the launcher tab, whose watch starts later (D1). */
 const REAL_READ = {
-  onChange: (text: string, options?: { routine?: boolean }): void => {
+  onChange: (text: string, options?: { routine?: boolean; waits?: string }): void => {
     noteChange(text, options);
     if (!options?.routine) markEarlierAttention();
   },
@@ -196,7 +196,12 @@ export async function handleOpenCommand({ args, overrides }: CommandContext): Pr
 
   const { loadProjectRows, printedRows, isRunningState } = await import("../monitor.js");
 
-  const rows = dryRun ? loadProjectRows({ ...PREVIEW_READ, batch: "preview" }) : loadProjectRows({ ...REAL_READ, batch: true });
+  const waiting = new Set<string>();
+  const onChange: typeof REAL_READ.onChange = (text, options) => {
+    if (options?.waits === undefined) REAL_READ.onChange(text, options);
+    else waiting.add(options.waits);
+  };
+  const rows = dryRun ? loadProjectRows({ ...PREVIEW_READ, batch: "preview" }) : loadProjectRows({ onChange, batch: true });
   if (rows.length === 0) noProjects();
 
   const activeCount = rows.filter((row) => isRunningState(row.state)).length;
@@ -217,7 +222,7 @@ export async function handleOpenCommand({ args, overrides }: CommandContext): Pr
   console.log(`(↑↓/jk in 'summon status' for interactive mode)`);
 
   const row = rows[await pickProjectIndex(rows.length)]!;
-  if (!dryRun && row.state === "stopped" && row.recordedStatus && !row.recordedStatus.endedAt) {
+  if (waiting.has(row.name)) {
     // The list shares one Git time among the workspaces it ends (`EndBudget`). This one has its own before a launch replaces its record.
     const { readProjectStatus } = await import("../status.js");
     readProjectStatus(row.name, REAL_READ);

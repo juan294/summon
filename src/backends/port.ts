@@ -75,8 +75,8 @@ export type BackendLaunchResult =
 
 export interface LaunchRefusal { kind: "refused"; reason: string }
 
-/** `unlessRunning`: it stops only a launch; a workspace found running is still shown. */
-export interface PreflightRefusal extends LaunchRefusal { unlessRunning?: true }
+/** `unlessRunning`: it stops only a launch; a workspace found running is still shown. `everyProject`: no other project can be launched either. */
+export interface PreflightRefusal extends LaunchRefusal { unlessRunning?: true; everyProject?: true }
 
 /**
  * What a backend decides before a launch creates anything: go on, show the running workspace instead (P2), or refuse (exit 2).

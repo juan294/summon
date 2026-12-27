@@ -8,6 +8,8 @@ export interface FakeGhostty {
   /** Index of the front window and, per window, of its selected tab. */
   front: number;
   windows: Array<{ id: string; selected: number; tabs: FakeTab[] }>;
+  /** Ghostty does not run: the windows that it restores when a script starts it with a `tell`. */
+  restores?: FakeGhostty["windows"];
   /** What fails, and the text it fails with: a project's launch script, `probe` (the count) or `access` (the Accessibility check). */
   fail?: Record<string, string>;
   next?: number;
@@ -68,6 +70,11 @@ if (args[0] === "-e" && !script.includes('"Ghostty"')) {
   if (denied) die(denied);
   console.log("true");
   process.exit(0);
+}
+// A script starts an application with a tell, and not with a question whether it runs.
+if (load().restores) {
+  if (/ is not running then return "SUMMON_TAB_V1"/.test(script)) { console.log("SUMMON_TAB_V1"); process.exit(0); }
+  step((state) => { state.windows = state.restores; delete state.restores; });
 }
 if (project === undefined) {
   if (failure) die(failure);

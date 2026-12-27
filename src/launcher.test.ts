@@ -2889,7 +2889,7 @@ describe("countSelectedTab", () => {
 
   it("returns the terminal IDs of the selected tab in order", () => {
     answer(countAnswer(COUNTED_IDS));
-    expect(countSelectedTab()).toEqual(COUNTED_IDS);
+    expect(countSelectedTab({ start: false })).toEqual(COUNTED_IDS);
   });
 
   it.each([
@@ -2900,7 +2900,7 @@ describe("countSelectedTab", () => {
     ["an ID is there twice", countAnswer([COUNTED_IDS[0]!, COUNTED_IDS[0]!])],
   ])("returns null when %s", (_name, text) => {
     answer(text);
-    expect(countSelectedTab()).toBeNull();
+    expect(countSelectedTab({ start: false })).toBeNull();
   });
 });
 

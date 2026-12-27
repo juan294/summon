@@ -257,7 +257,8 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
   const refusal = backend.preflight?.(projectName, { dryRun });
   const obstacle = unsaved ?? refusal?.reason;
   const blocked = (reason: string): never => {
-    if (skippable) throw new ProjectBlockedError(escapeControlChars(reason));
+    // A session goes on with its next project only when that one can start.
+    if (skippable && !refusal?.everyProject) throw new ProjectBlockedError(escapeControlChars(reason));
     return refuseLaunch(escapeControlChars(reason), dryRun);
   };
   if (obstacle !== undefined && ((refusal && !refusal.unlessRunning) || !backend.findsRunning?.(projectName, targetDir))) blocked(obstacle);

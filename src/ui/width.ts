@@ -102,3 +102,17 @@ export function truncate(str: string, maxLen: number): string {
   }
   return str.slice(0, cutAt) + "…";
 }
+
+/** `truncate` from the other side: keeps the end of a string that does not fit. */
+export function truncateStart(str: string, maxLen: number): string {
+  if (maxLen <= 0) return "";
+  if (getDisplayWidth(str) <= maxLen) return str;
+  let width = 1; // the ellipsis
+  let cutAt = str.length;
+  for (const { segment, index } of [...graphemes(str)].reverse()) {
+    width += graphemeWidth(segment);
+    if (width > maxLen) break;
+    cutAt = index;
+  }
+  return "…" + str.slice(cutAt);
+}

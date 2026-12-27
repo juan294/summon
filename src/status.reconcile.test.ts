@@ -559,18 +559,18 @@ describe("one read spends one bounded Git time on ended workspaces (charter snap
       const ended = names.map((name) => readStatusRecord(name)!.endedAt !== undefined);
       return { ms: performance.now() - start, ended, notices: names.map((name) => rows.find((r) => r.project === name)!.notices?.join(" ")), changes };
     };
-    const waits = "workspace ended outside Summon; its snapshot waits for the next status read, because Git was slow in this one. Run summon status --once before you launch it again.";
+    const waits = (name: string) => `workspace ended outside Summon; its snapshot waits for the next status read, because Git was slow in this one. Run summon inspect ${name} before you launch it again.`;
 
     const first = read();
     expect(first.ms).toBeLessThan(8000);
     expect(first.ended).toEqual([true, false, false, false]);
-    expect(first.notices).toEqual([expect.stringContaining("snapshot saved"), waits, waits, waits]);
-    expect(first.changes).toHaveLength(1);
+    expect(first.notices).toEqual([expect.stringContaining("snapshot saved"), ...names.slice(1).map(waits)]);
+    expect(first.changes).toEqual([expect.stringContaining("a-fast: workspace ended outside Summon; snapshot saved"), ...names.slice(1).map((name) => `${name}: ${waits(name)}`)]);
 
     const second = read();
     expect(second.ms).toBeLessThan(8000);
     expect(second.ended).toEqual([true, true, false, false]);
-    expect(second.notices).toEqual([undefined, expect.stringContaining("Snapshot not saved. Could not read the Git branch"), waits, waits]);
+    expect(second.notices).toEqual([undefined, expect.stringContaining("Snapshot not saved. Could not read the Git branch"), ...names.slice(2).map(waits)]);
 
     rmSync(gitHook);
     const third = read();

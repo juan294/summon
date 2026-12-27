@@ -83,7 +83,7 @@ describe("a directory without a working tree", () => {
     expect(briefing(worktree)).toContain("1 modified file (uncommitted)");
   });
 
-  it.each(["repository", "linked worktree"])("a working tree that a wrong setting calls bare is no clean one: %s", (kind) => {
+  it.each(["repository", "subdirectory", "linked worktree", "submodule", "separate Git directory"])("a working tree that a wrong setting calls bare is no clean one: %s", (kind) => {
     const { base, repo, git, run, stored, briefing, commits } = sandbox();
     commits();
     let directory = repo;
@@ -91,12 +91,18 @@ describe("a directory without a working tree", () => {
       directory = join(base, "linked");
       git(["-C", repo, "worktree", "add", "-q", directory]);
       git(["-C", repo, "config", "extensions.worktreeConfig", "true"]);
-    }
+    } else if (kind === "submodule" || kind === "separate Git directory") {
+      directory = join(base, "above", "sub");
+      const above = join(base, "above");
+      git(["init", "-q", above]);
+      if (kind === "submodule") git(["-C", above, "-c", "protocol.file.allow=always", "submodule", "add", "-q", repo, "sub"]);
+      else git(["clone", "-q", "--separate-git-dir", join(base, "store"), repo, directory]);
+    } else if (kind === "subdirectory") mkdirSync(directory = join(repo, "part"));
     writeFileSync(join(directory, "changed.txt"), "");
     expect(run("snapshot", "save", "p", "--dir", directory).status).toBe(0);
     const good = stored();
-    expect(good.git.dirty).toEqual(["changed.txt"]);
-    git(["-C", repo, "config", "core.bare", "true"]);
+    expect(good.git.dirty).toEqual([kind === "subdirectory" ? "part/" : "changed.txt"]);
+    git(["-C", kind === "linked worktree" ? repo : directory, "config", "core.bare", "true"]);
     expect(git(["-C", directory, "rev-parse", "--is-bare-repository"])).toBe("true");
     expect(run("snapshot", "save", "p", "--dir", directory)).toEqual({ status: 1, out: expect.stringContaining("Could not read Git status") });
     expect(stored()).toEqual(good);
@@ -342,15 +348,15 @@ it("asks Git for messages in one language, because they decide what a failure me
   expect(new Set(readFileSync(join(base, "languages"), "utf8").trim().split("\n"))).toEqual(new Set(["C"]));
 });
 
-it("a workspace whose end had no Git time in the list is ended before open launches it again", { timeout: 30_000 }, () => {
+/** Two registered projects, each with an ended Rex workspace that no read has ended yet. `slowGit`: Git takes the five seconds of one read for the first. */
+function twoEnded({ slowGit }: { slowGit: boolean }) {
   const { base, bin, config, git, env, stored } = sandbox();
   const names = ["a", "b"];
   writeFakeRex(join(bin, "rex"), `const a = process.argv.slice(2);
 if (a.includes("ls")) console.log(JSON.stringify({ sessions: [] }));
 else process.exit(1);
 `);
-  // Git takes the five seconds of one read for the first project.
-  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$2 $3" in ${join(base, "a")}\\ rev-parse|${join(base, "a")}\\ status) sleep 2.6;; esac\nexec /usr/bin/git "$@"\n`, { mode: 0o755 });
+  if (slowGit) writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$2 $3" in ${join(base, "a")}\\ rev-parse|${join(base, "a")}\\ status) sleep 2.6;; esac\nexec /usr/bin/git "$@"\n`, { mode: 0o755 });
   writeFileSync(join(bin, "osascript"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   mkdirSync(join(config, "status"), { recursive: true });
   writeFileSync(join(config, "projects"), names.map((name) => `${name}=${join(base, name)}\n`).join(""));
@@ -367,11 +373,39 @@ else process.exit(1);
       rex: { server: `unix://${base}/s.sock`, hostId: "host-1", sessionId: id("session", 1), windowId: id("window", 2), rootBlockId: id("block", 3), blocks: [{ name: "editor", blockId: id("block", 3), label: "editor" }] },
     }));
   }
-  const run = spawnSync(process.execPath, [cli, "open"], { cwd: base, encoding: "utf8", input: "2\n", timeout: 25_000, env: { ...env, REX_BIN_DIR: bin } });
-  expect(run.stdout).toMatch(/^ {2}2 .* b +stopped/m);
-  expect(run.stderr).toContain("This project has a .summon file.");
-  expect((JSON.parse(readFileSync(record("a"), "utf8")) as { endedAt?: string }).endedAt).toBeDefined();
-  expect((JSON.parse(readFileSync(record("b"), "utf8")) as { endedAt?: string }).endedAt).toBeDefined();
-  expect(run.stderr).toContain(`summon: note: b: workspace ended outside Summon; snapshot saved ${stored("b").timestamp}\n`);
+  const run = (input: string, ...args: string[]) => spawnSync(process.execPath, [cli, ...args], { cwd: base, encoding: "utf8", input, timeout: 25_000, env: { ...env, REX_BIN_DIR: bin } });
+  const ended = (name: string) => (JSON.parse(readFileSync(record(name), "utf8")) as { endedAt?: string }).endedAt !== undefined;
+  return { config, stored, run, ended };
+}
+
+it("a workspace whose end had no Git time in the list is ended before open launches it again", { timeout: 30_000 }, () => {
+  const { stored, run, ended } = twoEnded({ slowGit: true });
+  const opened = run("2\n", "open");
+  expect(opened.stdout).toMatch(/^ {2}2 .* b +stopped/m);
+  expect(opened.stderr).toContain("This project has a .summon file.");
+  expect(ended("a")).toBe(true);
+  expect(ended("b")).toBe(true);
+  expect(opened.stderr).toContain(`summon: note: b: workspace ended outside Summon; snapshot saved ${stored("b").timestamp}\n`);
+  expect(opened.stderr).not.toContain("waits for");
   expect(stored("b").git.dirty).toEqual([".summon"]);
+});
+
+// Review finding G2 of v2.3.13: the launch that follows replaces the record, and then no snapshot can be made.
+it.each(["briefing", "ports"])("%s names the workspace whose snapshot waits, with the command that saves it", { timeout: 30_000 }, (command) => {
+  const { stored, run, ended } = twoEnded({ slowGit: true });
+  expect(run("", command).stderr).toContain("summon: note: b: workspace ended outside Summon; its snapshot waits for the next status read, because Git was slow in this one. Run summon inspect b before you launch it again.\n");
+  expect(ended("b")).toBe(false);
+  run("", "inspect", "b");
+  expect(ended("b")).toBe(true);
+  expect(stored("b").git.dirty).toEqual([".summon"]);
+});
+
+// Review finding G7 of v2.3.13.
+it("open tries a snapshot that cannot be written once for each workspace", () => {
+  const { config, run, ended } = twoEnded({ slowGit: false });
+  mkdirSync(join(config, "snapshots"), { mode: 0o500 });
+  const opened = run("2\n", "open");
+  expect(opened.stderr).toContain("This project has a .summon file.");
+  expect(opened.stderr.match(/note: b: workspace ended outside Summon; snapshot failed: EACCES/g)).toHaveLength(1);
+  expect(ended("b")).toBe(false);
 });

@@ -31,7 +31,7 @@ This patch prevents duplicate Rex sessions after a failed launch and keeps Ghost
 - `summon snapshot save` without `--layout` keeps the layout name of the workspace or of the last snapshot. `summon snapshot clear` exits 1 when it cannot remove a snapshot.
 - A warning about a damaged status record is printed once in each command, not once for each time that the record is read.
 - `summon ports` and `summon doctor` report incomplete checks when a source cannot be read. `summon ports --json` includes `claimNotes` for missing claims. `summon trust` refuses a change that would make its file too large to read, gives one instruction for each problem and prints the hash that it stored.
-- The project picker, the dashboard and `summon ports` tell apart projects whose names differ only at the end. When a row of the dashboard cuts a name, the line above the keys shows the full name of the selected project.
+- The project picker, the dashboard and `summon ports` tell apart projects whose names differ only at the end. When a row of the dashboard cuts a name, the line above the keys names the selected project in full, or by its end when the terminal is too narrow.
 
 ### Changed
 
@@ -39,7 +39,7 @@ This patch prevents duplicate Rex sessions after a failed launch and keeps Ghost
 - `summon open` and `summon switch` without a project name share a Rex status request across eligible workspaces. In a local test with 16 active workspaces on one server, the picker used one Rex process instead of 33. Selecting a project still checks its identity again.
 - `summon ports` reads the trust file at most once per scan.
 - After reading workspace status, `summon briefing` gives Git five seconds across all projects. It marks missing details as unavailable. Run it again when Git responds. It fits a 40-column terminal.
-- When several Rex workspaces ended, a status read no longer waits up to five seconds for each. The next read continues with the rest.
+- When several Rex workspaces ended, a status read no longer waits up to five seconds for each. The next read continues with the rest. A notice names each workspace that waits and the command to run before you launch it again.
 
 ### Known issues
 

@@ -497,13 +497,17 @@ export function gitFailure(error: unknown): GitFailure {
   return branch === undefined ? { kind: "other" } : { kind: "no-commits", branch };
 }
 
+/** The options of `git rev-parse` whose answer `hasWorkingTree` reads. */
+export const WORKING_TREE_QUERY = ["--is-inside-git-dir", "--absolute-git-dir"] as const;
+
 /**
- * Whether a repository that Git calls bare has a working tree all the same. A wrong `core.bare` setting gives the answer
- * of a bare repository, and then the changed files are not known. `gitDir` is what `--absolute-git-dir` prints. A bare
- * repository for dotfiles also has an index, but its directory is neither `.git` nor that of a linked worktree.
+ * Whether a directory whose repository Git calls bare has a working tree all the same. A wrong `core.bare` setting gives
+ * the answer of a bare repository, and then the changed files are not known. A bare repository for dotfiles also has an
+ * index, but the directory is then the repository itself.
  */
-export function hasWorkingTree(gitDir: string): boolean {
-  return existsSync(join(gitDir, "index")) && (basename(gitDir) === ".git" || existsSync(join(gitDir, "commondir")));
+export function hasWorkingTree(answer: string): boolean {
+  const [inside, ...gitDir] = answer.split("\n");
+  return inside === "false" && existsSync(join(gitDir.join("\n"), "index"));
 }
 
 export async function gitOutput(dir: string, args: string[], options: GitReadOptions = {}): Promise<string> {

@@ -152,6 +152,30 @@ fs.writeFileSync(${files[1]}, "#!/bin/sh\\n", { mode: 0o755 });
   });
 });
 
+describe("Ghostty does not run when the launch starts (review finding R9 of v2.3.13)", () => {
+  const launch = async (...config: string[]) => {
+    sandbox.config(...config, sandbox.onStart("state.log = [...(state.log ?? []), state.restores ? 'off' : 'on'];"));
+    ghostty.seed({ front: 0, windows: [], restores: oneWindow(fakeTab("restored", 1, 2, 3)).windows });
+    const result = await sandbox.run(["alpha"], { env: { TERM_PROGRAM: "Apple_Terminal" } });
+    expect(result.status, result.stderr).toBe(0);
+    const { log, windows } = ghostty.read();
+    const [restored] = windows[0]!.tabs;
+    expect(restored!.terminals[0]!.typed.join("\n")).toContain(join(root, "alpha"));
+    return { result, atOnStart: log!.find((line) => line === "on" || line === "off"), left: [1, 2, 3].map(fakeTerminalId).filter((id) => ids(restored!).includes(id)) };
+  };
+
+  it("with clean the panes that it restores are closed", async () => {
+    const { result, left } = await launch("clean=true");
+    expect(result.stdout).toContain("Clearing 2 stale panes");
+    expect(result.stderr).not.toContain("closes none");
+    expect(left).toEqual([fakeTerminalId(1)]);
+  });
+
+  it("without clean it starts after on-start, and its panes stay", async () => {
+    expect(await launch()).toMatchObject({ atOnStart: "off", left: [1, 2, 3].map(fakeTerminalId) });
+  });
+});
+
 describe("a launch without clean stays in the tab that was selected before on-start", () => {
   const counts = () => (ghostty.read().log ?? []).filter((script) => script.includes("SUMMON_TAB_V1")).length;
 

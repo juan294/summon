@@ -9,7 +9,7 @@ import type { ProgramState } from "./backends/rex/status.js";
 import type { ReadOptions, ResolvedStatus } from "./status.js";
 import { listProjects } from "./config.js";
 import { bold, dim, green, red, yellow, cyan, invert } from "./ui/ansi.js";
-import { getDisplayWidth, truncate } from "./ui/width.js";
+import { getDisplayWidth, truncate, truncateStart } from "./ui/width.js";
 import { escapeControlChars } from "./ui/sanitize.js";
 import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled, debugLog, isDebug, isInteractiveTerminal, unlessTerminalGone, CANCELLED_EXIT_CODE } from "./utils.js";
 import { createMonitorInputDecoder, type MonitorInput } from "./monitor-input.js";
@@ -250,10 +250,10 @@ export function renderScreen(rows: ProjectRow[], selectedIndex: number, width: n
     renderedRows = visibleRows.map((row, i) =>
       renderRow(row, width, scrollStart + i === selectedIndex, { nameWidth }),
     );
-    // A cut row can equal another one, so the line above the keys names the selected project in full.
+    // A cut row can equal another one, so the line above the keys names the selected project in full, or by its end.
     const selected = escapeControlChars(rows[selectedIndex]?.name ?? "");
     if (getDisplayWidth(selected) > nameWidth) {
-      const name = truncate(selected, width - 4);
+      const name = truncateStart(selected, width - 4);
       lowerSeparator = `${dim("\u2500")} ${name} ${dim("\u2500".repeat(width - 3 - getDisplayWidth(name)))}`;
     }
   }
