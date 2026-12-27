@@ -333,24 +333,21 @@ describe("workspace commands with real status fixtures", () => {
   // W3-S C: focus, inspect and title read the record file once, so a record from a newer Summon warns once, not twice.
   it("with a record from a newer Summon, focus, inspect and title warn once and give the unreadable reason", async () => {
     mkdirSync(STATUS_DIR, { recursive: true });
-    const file = join(STATUS_DIR, "future.json");
-    writeFileSync(file, JSON.stringify({ ...base, project: "future", directory: "/tmp/future", version: 2 }));
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const out = vi.spyOn(console, "log").mockImplementation(() => {});
     const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
       throw new Error(`exit:${code}`);
     }) as never);
     try {
-      for (const run of [
-        () => handleFocusCommand(context(["future"])),
-        () => handleInspectCommand(context(["future"])),
-        () => handleTitleCommand(context(["future"])),
-      ]) {
+      // A project each: a warning is printed once in a process, and each command is a process of its own.
+      for (const [project, run] of [["focused", handleFocusCommand], ["inspected", handleInspectCommand], ["titled", handleTitleCommand]] as const) {
+        const file = join(STATUS_DIR, `${project}.json`);
+        writeFileSync(file, JSON.stringify({ ...base, project, directory: "/tmp/future", version: 2 }));
         stderr.mockClear();
-        await expect(run()).rejects.toThrow("exit:2");
+        await expect(run(context([project]))).rejects.toThrow("exit:2");
         expect(stderr.mock.calls.map((c) => String(c[0])).join("")).toBe(
           `summon: warning: ${file} was written by a newer summon; upgrade to read it\n` +
-          "summon: error: [future] could not be verified: record unreadable; run summon '/tmp/future' to replace it.\n",
+          `summon: error: [${project}] could not be verified: record unreadable; run summon '/tmp/future' to replace it.\n`,
         );
       }
     } finally {

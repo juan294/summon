@@ -405,7 +405,7 @@ export function readBatchRecord(projectName: string, pass: "prepare" | "resolve"
   let warned = false;
   const file = loadRecord(projectName, line => {
     warned = true;
-    if (pass === "resolve") process.stderr.write(line);
+    if (pass === "resolve") warnOnce(line);
   });
   return { file, warned };
 }
@@ -802,7 +802,15 @@ export function parseWorkspaceStatus(raw: unknown, file = "status record"): Work
   return parseRecord(raw, file);
 }
 
-function parseRecord(raw: unknown, file: string, diagnostic: (line: string) => void = line => process.stderr.write(line)): WorkspaceStatus | null {
+/** One command reads the same record several times; what is wrong with it is printed once. */
+const printedWarnings = new Set<string>();
+function warnOnce(line: string): void {
+  if (printedWarnings.has(line)) return;
+  printedWarnings.add(line);
+  process.stderr.write(line);
+}
+
+function parseRecord(raw: unknown, file: string, diagnostic: (line: string) => void = warnOnce): WorkspaceStatus | null {
   if (typeof raw !== "object" || raw === null) return null;
 
   const d = raw as Record<string, unknown>;

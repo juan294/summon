@@ -151,6 +151,8 @@ it("a project that Rex refuses stops the session with exit 2 and names the proje
   expect(result.status, result.stderr).toBe(2);
   expect(result.stdout).toContain("-- summon dry-run: a real run refuses: ");
   expect(result.stderr.endsWith("Session stopped at beta [2/3].\nAlready previewed: alpha\nNot started: gamma\n"), result.stderr).toBe(true);
+  // Each step of a launch reads the record; its damage is said once.
+  expect(result.stderr.match(/invalid Rex identity discarded/g)).toHaveLength(1);
 });
 
 describe("a Rex preview of a project that the session already previewed (sessions-tabs F13)", () => {

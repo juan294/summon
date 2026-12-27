@@ -62,7 +62,7 @@ vi.mock("./snapshot.js", async (original) => ({
 }));
 
 const { compareStatuses, readMaySpawn, statusesMaySpawn, readStatus, readAllStatuses, readProjectStatus, getGitBranch, resetRexBinaryMemo } = await import("./status.js");
-const { writeStatus, publishStatus, parseWorkspaceStatus, readStatusRecord, withOwnedRecord, statusTestHooks, removeLaunchFileSet, launchLiveness, launchRestored, RESTART_GRACE_MS } = await import("./status-record.js");
+const { writeStatus, publishStatus, parseWorkspaceStatus, readBatchRecord, readStatusRecord, withOwnedRecord, statusTestHooks, removeLaunchFileSet, launchLiveness, launchRestored, RESTART_GRACE_MS } = await import("./status-record.js");
 const { NO_LIVE_PANES } = await import("./backends/rex/status.js");
 const { launchArtifactFiles, processStartedAt } = await import("./launch-identity.js");
 const { writeLaunchManifest } = await import("./launch-identity.js");
@@ -1162,6 +1162,25 @@ describe("optional identity fields (plan P16)", () => {
         `summon: warning: ${file}: invalid launch id discarded; liveness falls back to the legacy markers.\n`,
         `summon: warning: ${file}: unknown backend "zsh" discarded; treating the workspace as Ghostty.\n`,
       ]);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("prints one warning once in a run, however often the record is read, and a new problem when it appears", () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      mkdirSync(TEST_STATUS_DIR, { recursive: true });
+      const file = join(TEST_STATUS_DIR, "repeated.json");
+      const lines = () => stderr.mock.calls.map(([text]) => String(text).replace(`summon: warning: ${file}: `, ""));
+      writeFileSync(file, JSON.stringify({ ...makeStatus({ project: "repeated" }), backend: "zsh" }));
+      for (let i = 0; i < 3; i++) expect(readStatusRecord("repeated")?.project).toBe("repeated");
+      expect(readBatchRecord("repeated", "resolve").warned).toBe(true);
+      const backend = 'unknown backend "zsh" discarded; treating the workspace as Ghostty.\n';
+      expect(lines()).toEqual([backend]);
+      writeFileSync(file, JSON.stringify({ ...makeStatus({ project: "repeated" }), launchId: "NOT-A-UUID" }));
+      readStatusRecord("repeated");
+      expect(lines()).toEqual([backend, "invalid launch id discarded; liveness falls back to the legacy markers.\n"]);
     } finally {
       stderr.mockRestore();
     }

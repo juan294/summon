@@ -36,7 +36,7 @@ export function brokenLink(path: string): string {
 }
 
 /** A symbolic link to a directory where Summon keeps a file. */
-export function linkToDirectory(path: string): string {
+function linkToDirectory(path: string): string {
   return `${path} is a symbolic link to a directory (${realpathSync(path)}), not to a file. Replace the link, then retry.`;
 }
 

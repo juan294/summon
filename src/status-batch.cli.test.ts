@@ -1009,7 +1009,7 @@ it("preserves ordinary warnings if a newly invalid field parses to the same reco
   seed("beta");
   const changed = readChild("warning");
   const ordinary = readChild();
-  expect(ordinary.stderr.match(/invalid native identity/g)).toHaveLength(2);
+  expect(ordinary.stderr.match(/invalid native identity/g)).toHaveLength(1);
   expect(changed.stderr).toBe(ordinary.stderr);
   expect(changed.ops).toEqual(["do", "ls", "api", "block"]);
 });
