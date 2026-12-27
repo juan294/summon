@@ -16,7 +16,7 @@ import { requireRexBinary, rexBinaryPath, rexCommandGate } from "./read.js";
 import type { RexCommandGate } from "./read.js";
 import { isLiveState, readStatusRecord, unverifiedMessage } from "../../status-record.js";
 import type { WorkspaceStatus } from "../../status-record.js";
-import { launchArtifactPaths, listLaunchManifests } from "../../launch-identity.js";
+import { launchArtifactPaths, listLaunchManifests, noteSession } from "../../launch-identity.js";
 import type { LaunchManifest } from "../../launch-identity.js";
 import type { ResolvedStatus } from "../../status.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
@@ -253,9 +253,13 @@ export const RexWorkspace: WorkspaceBackend = {
     return titleRex(gate.cli, gate.identity, status.panes, project, scope, operation, pane);
   },
 
-  /** A Ghostty launch over a live Rex session of the same project replaces the record; the session stays (plan §6). */
-  stillRunningNotice(project, record) {
+  /**
+   * A Ghostty launch over a Rex workspace of the same project replaces the record; a live session stays (plan §6). The
+   * launch file then names the session, because no later read could tell that a workspace closed before its panes started ended.
+   */
+  beforeReplacement(project, record) {
     if (!record.rex) return undefined;
+    if (record.launchId !== undefined) noteSession(project, record.launchId, record.rex.sessionId);
     const binary = rexBinaryPath();
     if (!binary) return undefined;
     const state = recordedSessionState(createRexCli(binary, record.rex.server), { rex: record.rex, launchId: record.launchId }, project);

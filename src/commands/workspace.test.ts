@@ -16,11 +16,11 @@ const fixture = vi.hoisted(() => ({
   failStatusWrite: false,
 }));
 vi.mock("node:os", async (original) => ({
-  ...(await original<typeof import("node:os")>()),
+  ...((await original()) as typeof import("node:os")),
   homedir: () => fixture.home,
 }));
 vi.mock("node:fs", async (original) => {
-  const actual = await original<typeof import("node:fs")>();
+  const actual = (await original()) as typeof import("node:fs");
   return {
     ...actual,
     renameSync: (
@@ -55,12 +55,12 @@ vi.mock("node:child_process", async (original) => {
 // once and resolves that record, so the spy records the project and any read options).
 const readStatusSpy = vi.hoisted(() => ({ calls: [] as unknown[][] }));
 vi.mock("../status.js", async (original) => {
-  const actual = await original<typeof import("../status.js")>();
+  const actual = (await original()) as typeof import("../status.js");
   return { ...actual, resolveRecordStatus: (...args: Parameters<typeof actual.resolveRecordStatus>) => { readStatusSpy.calls.push([args[0], ...args.slice(2)]); return actual.resolveRecordStatus(...args); } };
 });
 // The Rex binary is pinned; every rex call goes through fixture.exec like osascript does.
 vi.mock("../backends/rex/cli.js", async (original) => ({
-  ...(await original<typeof import("../backends/rex/cli.js")>()),
+  ...((await original()) as typeof import("../backends/rex/cli.js")),
   discoverRex: () => ({ path: "/mock/rex", searched: ["PATH"] }),
 }));
 fixture.home = mkdtempSync(join(tmpdir(), "summon-workspace-test-"));

@@ -624,14 +624,14 @@ function launcherAlive(project: string): boolean {
  * read reported until the user removed it by hand. The caller has read the launch lock free and the root pane's file
  * absent. When the launch is also old (a root pane writes its file within seconds), no launcher lives, and Rex lists,
  * twice in a row, no session that may be this launch's, there is nothing to adopt or to close. A session may be its own
- * under the project's name, or, renamed since, by the time it was created; the launch is then reported as before. A
+ * because the manifest names it, by the project's name, or, renamed since, by the time it was created; the launch is then reported as before. A
  * relaunch (`restarts`) has its own rules.
  */
 function neverCreated(project: string, manifest: LaunchManifest, recordedSession: string | undefined, listings: SessionListings, cliOf: () => RexCli): boolean {
   if (manifest.restarts !== undefined || !(manifestAgeMs(manifest) > LAUNCH_LOCK_STALE_MS) || launcherAlive(project) || livingLauncher(manifest) !== undefined) return false;
   const startedAt = Date.parse(manifest.startedAt);
   const mayBeItsOwn = (s: { sessionId: string; label: string }): boolean =>
-    s.sessionId !== recordedSession && (s.label === manifest.project || Math.abs(sessionCreatedAt(s.sessionId) - startedAt) < CREATED_WITHIN_MS);
+    s.sessionId === manifest.session || s.sessionId !== recordedSession && (s.label === manifest.project || Math.abs(sessionCreatedAt(s.sessionId) - startedAt) < CREATED_WITHIN_MS);
   // An empty listing proves nothing here: a server that is up with no session at all may still be restoring them.
   const noneOfIts = (listed: SessionListing): boolean => listed.ok && listed.sessions.length > 0 && !listed.sessions.some(mayBeItsOwn);
   const cli = cliOf();

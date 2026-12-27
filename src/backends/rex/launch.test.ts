@@ -2337,7 +2337,7 @@ describe("PE-L1: one session listing per server per launch", () => {
     const named = (...labels: string[]) => ({ sessions: labels.map((label, i) => ({ session_id: `session:0000dddd-0000-0000-0000-00000000000${i}`, label })) });
     const read = (listing: unknown, overrides: Partial<LaunchManifest> = {}) => {
       writeLaunchManifest(manifestFor(ID, overrides));
-      const cli = fakeCli({ ls: () => ok("ls", listing) });
+      const cli = fakeCli({ ls: () => ok("ls", listing), "session-view": () => ok("session-view", viewJson([blockId(1)])) });
       return { notices: adoptOrphans("chapa", depsFor({ [SERVER]: cli })), kept: existsSync(launchArtifactPaths("chapa", ID).manifest), cli };
     };
 
@@ -2364,6 +2364,12 @@ describe("PE-L1: one session listing per server per launch", () => {
       const listing = (ms: number) => ({ sessions: [{ session_id: v7(ms), label: "renamed" }] });
       expect(read(listing(startedAt.getTime() + 900), { startedAt: startedAt.toISOString() }).kept).toBe(true);
       expect(read(listing(startedAt.getTime() + 1_800_000), { startedAt: startedAt.toISOString() }).kept).toBe(false);
+    });
+
+    // Recheck finding N2 of v2.3.13: renamed, and created far from the launch time (another clock, a suspended launcher).
+    it.each([["is kept while the session that its manifest names is open", true], ["is removed when another session is open", false]])("%s, whatever its name and time", (_name, kept) => {
+      const [open] = named("renamed").sessions;
+      expect(read(named("renamed"), { session: kept ? open!.session_id : SESSION }).kept).toBe(kept);
     });
 
     it("is kept while its launcher lives, also when the launch lock has expired (Ctrl+Z)", () => {

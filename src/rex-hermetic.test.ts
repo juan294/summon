@@ -4,6 +4,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fakeTab, writeFakeOsascript } from "./fixtures/fake-osascript.js";
+import { oneWindow } from "./fixtures/ghostty-sandbox.js";
 import { writeFakeRex } from "./fixtures/fake-rex.js";
 import { cliBuild } from "./fixtures/cli-builds.js";
 import { createRexCli, whoamiOf } from "./backends/rex/cli.js";
@@ -846,6 +848,26 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     expect(second.status, second.stderr).toBe(0);
     report(status);
     writeState({ ...readState(), sessions: closed ? [LAUNCHER] : [LAUNCHER, first!] });
+    const next = launch();
+    expect(next.status, next.stderr).toBe(closed ? 0 : 2);
+    if (closed) expect(next.stdout).toContain("Workspace [repair] created in Rex");
+    else expect(next.stderr).toContain(`${first!.session_id} "repair"`);
+  });
+
+  // Recheck finding N3 of v2.3.13, route C: a launch in Ghostty replaced the record of the first workspace.
+  it.each([["closed", true], ["open", false]])("a workspace whose panes never reported, a launch in Ghostty, then one in Rex (%s)", { timeout: 60_000 }, (_case, closed) => {
+    const { dir, sandbox, launch, runIn } = repairFixture();
+    noWorkspace();
+    expect(launch().status).toBe(0);
+    const [first] = readState().sessions.filter((s) => s.label === "repair");
+    if (closed) noWorkspace();
+    mkdirSync(join(sandbox, "Applications", "Ghostty.app"), { recursive: true });
+    const bin = join(sandbox, "bin");
+    const ghostty = writeFakeOsascript(bin, join(sandbox, "ghostty.json"));
+    ghostty.seed(oneWindow(fakeTab("t1", 1)));
+    const between = runIn({ ...ghostty.env, TERM_PROGRAM: "ghostty", PATH: `${bin}:/usr/bin:/bin` }, dir, "--layout", "minimal", "--editor", "sleep 300", "--sidebar", "sleep 300");
+    expect(between.status, between.stderr).toBe(0);
+    expect(ghostty.read().log?.length).toBeGreaterThan(0);
     const next = launch();
     expect(next.status, next.stderr).toBe(closed ? 0 : 2);
     if (closed) expect(next.stdout).toContain("Workspace [repair] created in Rex");

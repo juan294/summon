@@ -226,8 +226,8 @@ export interface WorkspaceBackend {
   inspect(project: string, status: ResolvedStatus, json: boolean): void;
   /** `summon title`: read, set or reset a tab or pane title; the command handles no record first. */
   title(project: string, status: ResolvedStatus, scope: TitleScope, operation: TitleOperation, pane?: string): TitleResult;
-  /** A launch on another backend replaces this record: the line to print when this workspace keeps running (plan §6). */
-  stillRunningNotice?(project: string, record: WorkspaceStatus): string | undefined;
+  /** A launch on another backend will replace this record: keep what only the record knows, and return the line to print when this workspace keeps running (plan §6). */
+  beforeReplacement?(project: string, record: WorkspaceStatus): string | undefined;
   /** Live ports of a running (`active` or `partial`) workspace; a backend without a native source has none (Ghostty). */
   livePorts?(project: string, status: ResolvedStatus, budget: LiveBudget): Promise<LivePortsResult>;
   /** `summon clean <project>` (P17): close the recorded workspace when it is empty; `sweptNote` reports the stale launch files already removed. */
