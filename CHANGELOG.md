@@ -7,13 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.3.13] - 2026-12-26
+## [2.3.13] - 2026-12-27
 
 This patch speeds up session previews and the Rex project picker. It also protects your last saved snapshot when Git is unavailable.
 
 ### Fixed
 
-- If Rex creates a workspace but loses the reply, an ordinary retry now looks for the original session. If Summon cannot verify the result, it stops and tells you how to check before you launch again. Two simultaneous launches can still both run `on-start`.
+- If Rex creates a workspace but loses the reply, an ordinary retry now looks for the original session. If Summon cannot verify the result, it stops and tells you how to check before you launch again. The message ends with the command that clears the attempt. Run it only when Rex shows no session for that launch. Two simultaneous launches can still both run `on-start`.
+- A Rex launch that ends before Rex receives the request leaves nothing behind, so the next launch starts normally. This covers Ctrl+C before Summon asks for the session, a server that does not answer the connection and a `rex` that cannot start.
 - `summon inspect` keeps the details it has already read when a Rex pane times out. It skips only that kind of read on later panes and tells you how to retry. An unreadable port list no longer looks empty.
 - In Ghostty, `--new-tab` leaves the original tab's panes alone even with `--clean`. The first project in a session now honors `--new-tab` too.
 - Saved sessions accept registered project names such as `api.v2` and `2demo`. If a project is skipped or a tab fails to open, the summary names the affected projects. These partial runs still exit 0.

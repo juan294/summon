@@ -118,7 +118,7 @@ export function runRex(op: RexOp, argv: readonly string[], opts: RunRexOptions, 
       stdio: [hasInput ? "pipe" : "ignore", "pipe", "pipe"],
     }));
   } catch (caught) {
-    const error = caught as NodeJS.ErrnoException & { status?: number | null; signal?: string | null; stdout?: unknown; stderr?: unknown };
+    const error = caught as NodeJS.ErrnoException & { pid?: number; status?: number | null; signal?: string | null; stdout?: unknown; stderr?: unknown };
     return classifyRexFailure(op, rawResult({
       code: typeof error.status === "number" ? error.status : null,
       signal: error.signal ?? null,
@@ -127,6 +127,8 @@ export function runRex(op: RexOp, argv: readonly string[], opts: RunRexOptions, 
       stdout: text(error.stdout),
       stderr: text(error.stderr),
       ...(error.code === "ENOBUFS" ? { malformed: true } : {}),
+      // Node reports PID 0 for a process that never started; a timeout or a full buffer has the PID of the one that ran.
+      ...(error.pid === 0 && error.code !== undefined ? { startError: error.code } : {}),
     }));
   }
   return completed(op, stdout, expectJson);

@@ -209,7 +209,10 @@ describe("createWorkspace", () => {
   it("writes the manifest before session.create, maps block_ids through paneOrder and selects in the newest app", async () => {
     const order: string[] = [];
     const cli = fakeCli({
-      "ls": () => ok("ls", { sessions: [] }),
+      "ls": () => {
+        order.push(`ls:${existsSync(launchArtifactPaths("chapa", ID).manifest)}`);
+        return ok("ls", { sessions: [] });
+      },
       "session-create": (_argv, input) => {
         order.push(`create:${existsSync(launchArtifactPaths("chapa", ID).manifest)}`);
         expect(JSON.parse(input!)).toEqual(fullBuild().request);
@@ -219,7 +222,7 @@ describe("createWorkspace", () => {
       "do-select": () => ok("do-select", {}),
     });
     const outcome = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(cli));
-    expect(order).toEqual(["create:true"]);
+    expect(order).toEqual(["ls:false", "create:true"]);
     expect(outcome.kind).toBe("created");
     if (outcome.kind !== "created") return;
     expect(outcome.clientId).toBe("client:app");

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
-import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
+import { launchArtifactFiles, launchArtifactPaths, launchFileList, listLaunchManifests, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
 import type { LaunchArtifactPaths, LaunchFileSet, LaunchManifest } from "../../launch-identity.js";
 import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, launchRestored, ownDirectory, pendingSetupFiles, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import { deliverPendingSignals, inspectLock } from "../../file-lock.js";
@@ -220,20 +220,24 @@ export async function createWorkspace(manifest: LaunchManifest, request: Session
   const project = manifest.project;
   const notices: string[] = [];
 
-  // 0. Manifest before any mutation (P13): only this launch knows its id.
-  writeLaunchManifest(manifest);
   const paths = launchArtifactPaths(project, manifest.launchId);
   const rootName = manifest.paneOrder[0];
   if (rootName === undefined) throw new Error("Rex launch: the manifest has no panes");
 
-  // 1. BEFORE: sessions that exist now; failure tolerated.
+  // 0. BEFORE: sessions that exist now; failure tolerated.
   const before = listSessions(cli);
   const ids0 = before.ok ? new Set(before.sessions.map((s) => s.sessionId)) : null;
 
   // Both CLI calls block Node. Honor an interrupt from the listing before creating
   // anything, and one from creation before changing or showing the new session.
   await deliverPendingSignals();
+  // 1. Manifest before any mutation (P13): only this launch knows its id. Not earlier: a manifest without a sent create
+  // makes each later launch refuse until it is cleared.
+  writeLaunchManifest(manifest);
   const created = cli.call("session-create", ["api", "call", "session.create", "-"], { input: JSON.stringify(request), timeoutMs: 10_000, autostart: true, env: { [CREATE_MARK]: manifest.launchId } });
+  // BE-M1: no session exists (`none`, `rolled-back`), so the manifest would only report this launch forever and make the
+  // next one refuse. Removed before a pending interrupt ends this process.
+  const leftover = !created.ok && created.outcome !== "unknown" ? removeFailedLaunch(manifest) : undefined;
   await deliverPendingSignals();
   let ids: CreatedIds | undefined;
   /** Block id per pane name, from the create answer or else the panes' own files and the fresh layout's block order (for the background panes). */
@@ -250,8 +254,6 @@ export async function createWorkspace(manifest: LaunchManifest, request: Session
       ? `session.create answered with ${answer.blockIds.length} blocks for ${manifest.paneOrder.length} panes`
       : "session.create answered with an unexpected shape";
   } else if (created.outcome !== "unknown") {
-    // BE-M1: no session exists (`none`, `rolled-back`), so the manifest would only report this launch forever.
-    const leftover = removeFailedLaunch(manifest);
     if (leftover) notices.push(leftover);
     return { kind: "failed", reason: created.reason, failure: created, notices };
   } else {
@@ -832,6 +834,12 @@ export function withRecoveryCommand(text: string, command: string): string {
   return `${text} Remove it with:\n  ${command}`;
 }
 
+/** The command that removes the files left of one launch (its manifest included). */
+export function removeLaunchCommand(project: string, manifest: LaunchManifest): string {
+  const present = launchFileList(launchArtifactFiles(project, manifest.launchId, manifest.paneOrder)).filter((file) => existsSync(file));
+  return `rm -f ${present.map((file) => shellQuote(file)).join(" ")}`;
+}
+
 function strandedLine(removal: LaunchRemoval): string | undefined {
   const stranded = strandedTokenNotice(removal);
   return stranded && withRecoveryCommand(`${stranded.sentence}.`, stranded.command);
@@ -1085,6 +1093,8 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     if (previous && !previousManifest) record.pendingPredecessor = previous;
     if (notRestarted.length > 0) record.pendingSetups = notRestarted;
     const owner = lock();
+    // Its session is proven: a launch that is not comes first when a refusal names one.
+    if (pending?.delete(manifest)) pending.add(manifest);
     decisions.push({ kind: "adopt", manifest, record, ...(previous ? { previous } : {}), sessionId: root.sessionId, server: manifest.server, minimize, unconfirmed, ...(notRestarted.length > 0 ? { notRestarted } : {}), ...(owner.kind !== "free" ? { hold: owner } : {}) });
   }
 

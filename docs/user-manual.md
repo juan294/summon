@@ -441,7 +441,7 @@ If a workspace ended while Git was unavailable, Summon cannot reconstruct the mi
 
 ### `summon clean <project> [--orphans]`
 
-If a create reply was lost, wait for the panes to start and run `summon status --once`. Check the original Rex session before requesting another one. Cleanup cannot prove that a command never ran. A record without valid Rex identity cannot be cleaned.
+If a create reply was lost, wait for the panes to start and run `summon status --once`. Check the original Rex session before requesting another one. If Rex shows no session for that launch, run the `rm` command at the end of the refusal, and the next launch works again. Cleanup cannot prove that a command never ran. A record without valid Rex identity cannot be cleaned.
 
 Close a project's empty Rex session and remove the files of its launch. `summon status` recommends it with the reason `empty Rex session remains; run summon clean <project>`.
 

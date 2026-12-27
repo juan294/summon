@@ -71,6 +71,21 @@ describe("classifyRexFailure", () => {
     }
   });
 
+  // Measured on rex 1.0.1 with a private server behind a proxy that cut the connection before and after the request.
+  it("a create that failed while rex was still connecting was never sent; one whose connection ended later is unknown", () => {
+    const connecting = "Error: connecting to Rex server unix:///tmp/server.sock";
+    for (const text of [
+      `${connecting} timed out after 10s; increase --timeout: context deadline exceeded`,
+      `${connecting}: connecting to API control: failed to WebSocket dial: failed to send handshake request: Get "http://rex/api/control": EOF`,
+      `${connecting}: reading API control welcome: reading control message: failed to get reader: failed to read frame header: EOF`,
+      "Error: no Rex server is running at /tmp/server.sock, and autostart is disabled",
+    ]) expect(classifyRexFailure("session-create", raw({ code: 4, stderr: `${text}\n` })), text).toMatchObject({ kind: "unreachable", outcome: "none" });
+    for (const text of [
+      "Error: session.create request timed out after 3s; increase --timeout: context deadline exceeded",
+      "Error: reading API control: reading control message: failed to get reader: failed to read frame header: EOF",
+    ]) expect(classifyRexFailure("session-create", raw({ code: 1, stderr: `${text}\n` })), text).toMatchObject({ outcome: "unknown" });
+  });
+
   it("exit 2 is invalid with outcome none", () => {
     expect(classifyRexFailure("do-select", raw({ code: 2, stderr: "Error: unknown flag: --bogus\n\nUsage:\n  rex do\n" }))).toMatchObject({ kind: "invalid", outcome: "none" });
     expect(classifyRexFailure("whoami", raw({ code: 2, stderr: "Error: unknown flag: --bogus\n" }))).toMatchObject({ kind: "invalid", outcome: "none" });

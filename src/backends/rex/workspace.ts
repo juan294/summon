@@ -9,14 +9,14 @@ import { createRexCli, resolveBlockSession } from "./cli.js";
 import { SESSION_GONE, checkRestored, focusRex, inspectRex, recordedSessionState, sessionListings, stateFromView, titleRex, viewBlockIds, viewSession } from "./status.js";
 import type { SessionListings, SessionView } from "./status.js";
 import type { RexIdentity } from "./types.js";
-import { adoptDeps, adoptOrphans, earlierSessionFate, launchLockOnce, leftForLock, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, withRecoveryCommand } from "./launch.js";
+import { adoptDeps, adoptOrphans, earlierSessionFate, launchLockOnce, leftForLock, readPaneFile, readPaneMapping, removeLaunchCommand, removeOrphanLaunch, strandedTokenNotice, withRecoveryCommand } from "./launch.js";
 import type { LaunchLockHold } from "./launch.js";
 import { endRexLaunch } from "./reconcile.js";
 import { requireRexBinary, rexBinaryPath, rexCommandGate } from "./read.js";
 import type { RexCommandGate } from "./read.js";
 import { isLiveState, readStatusRecord, unverifiedMessage } from "../../status-record.js";
 import type { WorkspaceStatus } from "../../status-record.js";
-import { launchArtifactFiles, launchArtifactPaths, launchFileList, listLaunchManifests } from "../../launch-identity.js";
+import { launchArtifactPaths, listLaunchManifests } from "../../launch-identity.js";
 import type { LaunchManifest } from "../../launch-identity.js";
 import type { ResolvedStatus } from "../../status.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
@@ -160,10 +160,7 @@ function reviewOrphan(project: string, manifest: LaunchManifest, record: Workspa
   // (the rule of `planAdoption`, charter finding apps-names F1 of v2.3.7).
   if (root === "absent" && !existsSync(paths.manifest)) return `${where}: another command removed it during the review; nothing left to do.`;
   const mapping = typeof root === "string" ? undefined : readPaneMapping(manifest, root, lookup);
-  const leftInPlace = (reason: string): string => {
-    const present = launchFileList(launchArtifactFiles(project, id, manifest.paneOrder)).filter((file) => existsSync(file));
-    return withRecoveryCommand(`${where}: ${reason}; left in place as evidence.`, `rm -f ${present.map((file) => shellQuote(file)).join(" ")}`);
-  };
+  const leftInPlace = (reason: string): string => withRecoveryCommand(`${where}: ${reason}; left in place as evidence.`, removeLaunchCommand(project, manifest));
   if (typeof root === "string" || mapping === undefined || mapping.malformed.length > 0) {
     const reason = root === "absent" ? "never confirmed its session"
       : root === "block-gone" ? "its root block closed before its session was recorded" : "has an unreadable pane file";

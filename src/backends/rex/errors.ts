@@ -21,10 +21,12 @@ const AMBIGUOUS_RE = /matches more than one|ambiguous/;
 const TIMED_OUT_RE = /timed out/;
 const UNREACHABLE_RE = /connect|unreachable|server\.sock/;
 /**
- * BE-L4: failures that prove the request never reached the server (refused connection, missing socket).
- * Only these leave a mutation with outcome `none`; a dropped or reset connection may follow a completed request.
+ * BE-L4: failures that prove the request never reached the server (refused connection, no server, or an end while rex
+ * was still connecting). Only these leave a mutation with outcome `none`; a dropped or reset connection may follow
+ * a completed request. Measured on rex 1.0.1: `connecting to Rex server` (exit 4) covers the dial, the handshake and the
+ * welcome, and rex never connects again once the request is sent (it then exits 1 with another text).
  */
-const PRE_SEND_RE = /refused|no such file or directory/i;
+const PRE_SEND_RE = /refused|no such file or directory|^Error: (?:connecting to|no) Rex server /i;
 /**
  * The status rex exits with when SIGINT or SIGTERM reaches it while it waits for the server (`Error: interrupted`,
  * measured on rex 1.0.1). Ctrl+C signals the whole foreground process group, so this is how a child ended by the
@@ -69,6 +71,7 @@ function displayReason(text: string): string {
 
 function genericReason(raw: RexRawResult): string {
   if (raw.enoent) return "rex binary not found";
+  if (raw.startError) return `rex could not be started (${raw.startError})`;
   if (raw.timedOut) return "rex did not answer in time";
   if (raw.malformed) return "rex returned a response Summon could not parse";
   if (raw.signal) return `rex was killed by ${raw.signal}`;
@@ -103,6 +106,9 @@ export function classifyRexFailure(op: RexOp, raw: RexRawResult): RexFailure {
     kind = "missing-binary";
     outcome = "none";
     reason = genericReason(raw);
+  } else if (raw.startError) {
+    kind = "failed";
+    outcome = "none";
   } else if (raw.malformed) {
     kind = "malformed";
     outcome = unknownIfMutating;

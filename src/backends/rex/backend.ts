@@ -21,7 +21,7 @@ import type { RexCli } from "./cli.js";
 import type { PollOptions } from "./app.js";
 import { discoverRexApp, openRexApp } from "./app.js";
 import { buildSessionCreateRequest } from "./layout.js";
-import { adoptDeps, adoptOrphansForLaunch, awaitDiedLauncher, awaitInterruptedLaunch, awaitOrphanedCreate, createWorkspace, findsRunning, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace, showWorkspace } from "./launch.js";
+import { adoptDeps, adoptOrphansForLaunch, awaitDiedLauncher, awaitInterruptedLaunch, awaitOrphanedCreate, createWorkspace, findsRunning, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, removeLaunchCommand, showRecordedWorkspace, showWorkspace } from "./launch.js";
 import { endPreviousLaunch, predecessorFiles, relaunchPreview, relaunchRestored, restartObstacle, rootRestarts, unconfirmedRestarts } from "./relaunch.js";
 import type { RelaunchTarget } from "./relaunch.js";
 import type { CreateContext, LaunchOutcome, SwitchDecision, SwitchDeps } from "./launch.js";
@@ -79,15 +79,19 @@ function lockRefusal(hold: ReturnType<typeof launchLockHold>): LaunchRefusal | u
 }
 
 /**
+ * The launch lock as a real run takes it over, by its plain age (`withFileLockAsync`): the readers' rule for a lock that
+ * expired while the Mac slept does not apply, so the kernel is never asked here.
+ */
+const plainLockHold = (project: string) => launchLockHold(project, () => undefined, () => undefined);
+
+/**
  * N1, N2: the launch lock as a decision to launch finds it, before the prompts and on-start. An unreadable lock refuses
  * both a real run and a dry run (the late check in `rexLaunchLock` stays: a prompt can wait minutes). A lock another
  * launch holds is the real run's to wait on; a dry run cannot settle that race, so it says what the real run does.
  */
 function lockDecision(project: string, decision: LaunchDecision, dryRun: boolean): LaunchDecision {
   if (decision.kind !== "proceed") return decision;
-  // The forecast of a real run, which takes the lock over by its plain age (`withFileLockAsync`): the readers' rule
-  // for a lock that expired while the Mac slept does not apply, so the kernel is never asked here.
-  const hold = launchLockHold(project, () => undefined, () => undefined);
+  const hold = plainLockHold(project);
   if (hold.kind === "unreadable") return lockRefusal(hold) ?? decision;
   if (hold.kind === "held" && dryRun) note(`a real run waits for the launch of ${project} in progress, then checks whether it can safely launch`);
   return decision;
@@ -280,7 +284,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     try {
       const decision = maybeSwitchToExisting(project, newWindow, { ...options, cliFor: serverCli, callerSession: deps.callerSession, onShellWait: () => sayShellWait(project, line, options.dryRun === true) });
       if (decision.kind === "proceed" && pending && !newWindow) {
-        return { kind: "refused", reason: `Earlier Rex launch ${pending.launchId} of [${project}] is unconfirmed on ${escapeControlChars(pending.server ?? "an unknown Rex server")}. Wait for startup, run summon status --once and retry after confirmation. Only use summon ${project} --new-window if you accept a possible duplicate.` };
+        return { kind: "refused", reason: `Earlier Rex launch ${pending.launchId} of [${project}] is unconfirmed on ${escapeControlChars(pending.server ?? "an unknown Rex server")}. Wait for startup, run summon status --once and retry after confirmation. Only use summon ${project} --new-window if you accept a possible duplicate. If Rex shows no session for it, remove its files and retry: ${removeLaunchCommand(project, pending)}` };
       }
       return settle(decision);
     } finally {
@@ -427,12 +431,16 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
         };
         if (!newWindow) awaitOrphanedCreate(project, serverCli, waits, null);
         if (waitedFor.length === 0) awaitInterruptedLaunch(project, { cliFor: serverCli }, waits, null);
+        // As in the real run, a launch that another launcher's lock may still cover is not judged here.
+        const free = plainLockHold(project).kind === "free";
         const listings = sessionListings();
         const adoption = previewAdoptionForLaunch(project, adoptDeps(context.rexBinary, listings), targetDir);
         if (adoption.refusal) return { kind: "refused", reason: adoption.refusal };
         // What the read finds about a launch that the real run waits for is not what that run will find.
         for (const text of adoption.notices) if (!waitedFor.some((id) => text.includes(id))) realRunReports(text);
-        return lockDecision(project, decideExisting(project, { targetDir, listings, dryRun: true, record: adoption.record }, adoption.pendingCreate), true);
+        // Nor is one that the real run first waits for: its create can still be running, and the refusal's command would remove the only trace of it.
+        const pending = free && waitedFor.length === 0 ? adoption.pendingCreate : undefined;
+        return lockDecision(project, decideExisting(project, { targetDir, listings, dryRun: true, record: adoption.record }, pending), true);
       }
       startLauncherTabWatch(context);
       const waitLine = transientLine();

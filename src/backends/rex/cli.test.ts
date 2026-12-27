@@ -157,6 +157,15 @@ describe("runRex", () => {
     expect(runRex("ls", ["ls"], opts, exec)).toMatchObject({ ok: false, kind: "missing-binary", outcome: "none", raw: { enoent: true, code: null } });
   });
 
+  it("a rex that the system refuses to start sent nothing: outcome none, with the code in the reason", () => {
+    // The real process boundary: a file without execute permission.
+    const result = runRex("session-create", ["api", "call", "session.create", "-"], { ...opts, binary: "/etc/hosts", input: "{}" });
+    expect(result).toMatchObject({ ok: false, kind: "failed", outcome: "none", reason: "rex could not be started (EACCES)" });
+    // A process that did start and was killed keeps its own failure.
+    const { exec } = fakeExec(() => { throw failure({ code: "ETIMEDOUT", signal: "SIGKILL", pid: 4242 }); });
+    expect(runRex("session-create", ["api", "call", "session.create", "-"], { ...opts, input: "{}" }, exec)).toMatchObject({ kind: "timeout", outcome: "unknown" });
+  });
+
   it("an exceeded output buffer is a malformed failure", () => {
     const { exec } = fakeExec(() => { throw failure({ code: "ENOBUFS", signal: "SIGKILL", stdout: "x".repeat(10) }); });
     expect(runRex("session-view", ["api", "call", "session.view"], opts, exec)).toMatchObject({ ok: false, kind: "malformed", raw: { malformed: true } });

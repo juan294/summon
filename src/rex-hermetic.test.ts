@@ -108,6 +108,7 @@ else if (cmd === "focus") print({});
 else if (cmd === "api" && method === "session.create") {
   // BE-L1: the test holds session.create (at most 8 s) until it removes the gate file, then the fake reads the state again.
   if (state.createGate) { const deadline = Date.now() + 8000; while (fs.existsSync(state.createGate) && Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); Object.assign(state, JSON.parse(fs.readFileSync(stateFile, "utf8"))); }
+  if (state.createMode === "rejected") { process.stderr.write("Error: stream response \"control-1\" failed: bad layout (status=400 code=bad_request)\n"); process.exit(1); }
   const request = JSON.parse(input);
   const first = request.initial_windows[0];
   const s = { session_id: id("session"), label: request.label, windows: [{ window_id: id("window"), label: first.window_label, blocks: leaves(first.layout).map(() => id("block")) }] };
@@ -178,7 +179,7 @@ interface ProcessInfo {
 interface FakeFloating { layer_id: string; block: string; bounds: number[]; state?: "minimized" }
 interface FakeSession { session_id: string; label: string; windows: Array<{ window_id: string; label: string; blocks: string[]; floating?: FakeFloating[] }> }
 interface FakeState {
-  sessions: FakeSession[]; clients: unknown[]; createMode?: "lost"; foreground?: "agent"; createGate?: string;
+  sessions: FakeSession[]; clients: unknown[]; createMode?: "lost" | "rejected"; foreground?: "agent"; createGate?: string;
   interruptDuring?: string;
   /** A Rex build without session.set_layer_state (preview.24). */ noLayerState?: boolean;
   /** `block call ports` answers by block id (live ports, plan 2026-11-19-rex-live-ports). */ ports?: Record<string, unknown>;
@@ -466,8 +467,59 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     expect(existsSync(lock)).toBe(false);
     const calls = opsOf(rexCalls());
     expect(calls.at(-1)).toBe(lastRequest);
-    expect(readdirSync(join(status, "repair.launches")).filter(name => name.endsWith(".json"))).toHaveLength(1);
+    // Before `session.create` is sent there is nothing to recover: a manifest would make every retry refuse.
+    const launches = join(status, "repair.launches");
+    const manifests = existsSync(launches) ? readdirSync(launches).filter(name => name.endsWith(".json")) : [];
+    expect(manifests).toHaveLength(operation === "ls" ? 0 : 1);
     expect(existsSync(join(status, "repair.json"))).toBe(false);
+    if (operation !== "ls") return;
+    writeState({ ...readState(), interruptDuring: undefined });
+    const retried = run(dir, "--layout", "bgtree", "--editor", "sleep 300");
+    expect(retried.status, retried.stderr).toBe(0);
+    expect(retried.stderr).not.toContain("earlier launch");
+    expect(opsOf(rexCalls()).filter(op => op === "api call session.create")).toHaveLength(1);
+  });
+
+  // `summon clean --orphans` reviews nothing beside an unreadable record or one of an older Summon, so the refusal itself has the command.
+  it.each(["no record", "an unreadable record", "a record from an older Summon", "an unreachable server"])("the refusal of an unconfirmed launch ends with the command that ends it (%s)", (state) => {
+    const { dir, run, launch, status } = repairFixture();
+    writeState({ ...readState(), interruptDuring: "session.create" });
+    expect(launch().signal).toBe("SIGINT");
+    // The session of the lost launch is gone, and the server lists no session at all: nothing proves that it never existed.
+    writeState({ sessions: [], clients: [CLIENT] });
+    const record = join(status, "repair.json");
+    if (state === "an unreadable record") writeFileSync(record, "{");
+    if (state === "a record from an older Summon") writeFileSync(record, JSON.stringify({ version: 1, project: "repair", directory: dir, layout: "minimal", panes: ["editor"], startedAt: "2026-01-01T00:00:00Z" }));
+    if (state === "an unreachable server") {
+      const launches = join(status, "repair.launches");
+      const file = join(launches, readdirSync(launches).find(name => name.endsWith(".json"))!);
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")) as object, server: `unix://${join(root, "gone.sock")}` }));
+    }
+    writeFileSync(logFile, "");
+    const refused = launch();
+    expect(refused.status, refused.stderr).toBe(2);
+    const command = /If Rex shows no session for it, remove its files and retry: (rm -f '.+')\n$/.exec(refused.stderr)?.[1];
+    expect(command, refused.stderr).toBeDefined();
+    expect(command).toContain(join(status, "repair.launches"));
+    const preview = launch("--dry-run");
+    expect(preview.status).toBe(2);
+    expect(preview.stdout.trimEnd().endsWith(command!)).toBe(true);
+    expect(opsOf(rexCalls())).not.toContain("api call session.create");
+    expect(spawnSync("/bin/sh", ["-c", command!]).status).toBe(0);
+    const retried = run(dir, "--layout", "minimal", "--editor", "sleep 300");
+    expect(retried.status, retried.stderr).toBe(0);
+    expect(opsOf(rexCalls()).filter(op => op === "api call session.create")).toHaveLength(1);
+  });
+
+  it("an interrupt during a create that Rex rejects leaves nothing behind, so the retry launches", () => {
+    const { launch, status } = repairFixture();
+    writeState({ ...readState(), interruptDuring: "session.create", createMode: "rejected" });
+    const interrupted = launch();
+    expect(interrupted.signal, interrupted.stderr).toBe("SIGINT");
+    expect(readdirSync(join(status, "repair.launches"))).toEqual([]);
+    writeState({ ...readState(), interruptDuring: undefined, createMode: undefined });
+    const retried = launch();
+    expect(retried.status, retried.stderr).toBe(0);
   });
 
   function earlierLaunchFixture(recordState: "unreadable" | "missing") {
