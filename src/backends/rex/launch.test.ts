@@ -542,6 +542,8 @@ describe("createWorkspace", () => {
       const outcome = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(cli));
       expect(outcome.kind).toBe("created");
       expect(cli.calls.map((c) => c.op)).toContain("session-view");
+      // The answer named the session all the same.
+      expect(readLaunchManifest("chapa", ID)?.session).toBe(SESSION);
     });
   });
 
