@@ -103,7 +103,8 @@ const mockMarkAttention = vi.fn();
 vi.mock("./backends/rex/launcher-tab.js", () => ({ closeLauncherTabAfterRexLaunch: (...args: unknown[]) => mockCloseLauncherTab(...args), startLauncherTabWatch: (...args: unknown[]) => mockStartLauncherTabWatch(...args) }));
 // The D1 attention flag moved to ui/attention.ts (AR-M1); the on-start hook and the installer still mark it.
 vi.mock("./ui/attention.js", () => ({ markAttention: () => mockMarkAttention() }));
-vi.mock("./backends/rex/cli.js", () => ({
+vi.mock("./backends/rex/cli.js", async (original) => ({
+  rexKill: ((await original()) as typeof import("./backends/rex/cli.js")).rexKill,
   createRexCli: vi.fn((binary: string, server: string) => ({ binary, server, call: vi.fn() })),
   discoverRex: vi.fn(() => ({ path: "/usr/local/bin/rex", searched: ["PATH"] })),
 }));
@@ -4568,7 +4569,7 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
     mockReadStatusRecord.mockReturnValue({ project: "workspace", backend: "rex", rex: REX_IDENTITY });
     mockSessionState.mockReturnValue({ state: "partial", reason: "root pane closed", liveBlocks: ["editor-2"] });
     await launch("/tmp/workspace");
-    expect(stderrText).toContain("summon: note: Rex session [workspace] session:0000aaaa-0000-0000-0000-000000000001 is still running; rex kill session:0000aaaa-0000-0000-0000-000000000001 closes it");
+    expect(stderrText).toContain(`summon: note: Rex session [workspace] session:0000aaaa-0000-0000-0000-000000000001 is still running; rex -S '${REX_IDENTITY.server}' kill session:0000aaaa-0000-0000-0000-000000000001 closes it`);
     expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
     expect(statusModule.publishStatus).toHaveBeenCalledWith(expect.objectContaining({ backend: "ghostty" }));
     mockSessionState.mockReturnValue({ state: "stopped", liveBlocks: [] });
@@ -4582,7 +4583,7 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
     mockReadStatusRecord.mockReturnValue({ project: "workspace", backend: "rex", rex: REX_IDENTITY });
     mockSessionState.mockReturnValue({ state: "restored", reason: "restored by Rex after a server restart; run summon workspace to restart its commands", liveBlocks: ["editor"] });
     await launch("/tmp/workspace");
-    expect(stderrText).toContain("summon: note: Rex session [workspace] session:0000aaaa-0000-0000-0000-000000000001 is still open (restored by Rex after a server restart); rex kill session:0000aaaa-0000-0000-0000-000000000001 closes it");
+    expect(stderrText).toContain(`summon: note: Rex session [workspace] session:0000aaaa-0000-0000-0000-000000000001 is still open (restored by Rex after a server restart); rex -S '${REX_IDENTITY.server}' kill session:0000aaaa-0000-0000-0000-000000000001 closes it`);
   });
 });
 
@@ -4613,7 +4614,7 @@ describe("AR-M1: launches dispatch through the backend port", () => {
     try {
       await expect(launch("/tmp/workspace", { "on-start": "echo hi", clean: "true" })).resolves.toBe("launched");
       const stderr = errSpy.mock.calls.map((c) => String(c[0])).join("");
-      expect(stderr).toContain("summon: note: Rex session [workspace] session:0123 is still running; rex kill session:0123 closes it");
+      expect(stderr).toContain(`summon: note: Rex session [workspace] session:0123 is still running; rex -S '${REX_IDENTITY.server}' kill session:0123 closes it`);
     } finally {
       Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
       Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });

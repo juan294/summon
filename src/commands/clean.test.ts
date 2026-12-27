@@ -322,7 +322,7 @@ describe("summon clean <project> (plan P17)", () => {
     writeSidecars(GEN);
     server({ [SESSION]: [BLOCK, "block:0000aaaa-0000-0000-0000-000000000099"] });
     await expect(handleCleanCommand(context(["chapa"]))).rejects.toThrow("exit:2");
-    expect(stderr()).toContain("[chapa] still has live panes (editor; 1 unrecorded block); not cleaned.");
+    expect(stderr()).toContain(`[chapa] still has live panes (editor; 1 unrecorded block); not cleaned. Close them or run rex -S '${SERVER}' kill ${SESSION} yourself.`);
     expect(rex.calls.some((c) => c.op === "kill")).toBe(false);
     expect(existsSync(paths().pid)).toBe(true);
     expect(readStatusRecord("chapa")!.endedAt).toBeUndefined();

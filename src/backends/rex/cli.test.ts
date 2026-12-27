@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { discoverRex, rexCandidatePaths, defaultRexServer, createRexCli, resolveBlockSession, runRex, runRexAsync, execRexAsync, REX_PROCESS_GRACE_MS } from "./cli.js";
+import { discoverRex, rexCandidatePaths, rexKill, defaultRexServer, createRexCli, resolveBlockSession, runRex, runRexAsync, execRexAsync, REX_PROCESS_GRACE_MS } from "./cli.js";
 import type { RexExec, RexExecAsync } from "./cli.js";
 
 let root: string;
@@ -71,6 +71,19 @@ describe("discoverRex", () => {
     const binDir = join(root, "rex-bin");
     fakeBinary(join(binDir, "rex"));
     expect(discoverRex({ REX_BIN_DIR: binDir }).path).toBe(join(binDir, "rex"));
+  });
+});
+
+describe("rexKill", () => {
+  it.each([
+    ["the default server", undefined, defaultRexServer(), "rex kill session:1"],
+    ["another server than the default", undefined, "unix:///tmp/it's.sock", String.raw`rex -S 'unix:///tmp/it'\''s.sock' kill session:1`],
+    ["a server whose address has a control character", undefined, "unix:///tmp/\x1b[2J.sock", "rex -S 'unix:///tmp/\\u001b[2J.sock' kill session:1"],
+    ["the server of this terminal", "unix:///tmp/a.sock", "unix:///tmp/a.sock", "rex kill session:1"],
+    ["the default server, from a terminal of another one", "unix:///tmp/a.sock", defaultRexServer(), `rex -S '${defaultRexServer()}' kill session:1`],
+  ])("for a session on %s", (_case, own, server, command) => {
+    vi.stubEnv("REX_SERVER", own);
+    try { expect(rexKill(server, "session:1")).toBe(command); } finally { vi.unstubAllEnvs(); }
   });
 });
 

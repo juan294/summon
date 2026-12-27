@@ -15,7 +15,7 @@ import { shellQuote } from "../../shell-escape.js";
 import { getErrorMessage, readRegularFile } from "../../utils.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
 import { truncate } from "../../ui/width.js";
-import { createRexCli, resolveBlockSession, whoamiOf } from "./cli.js";
+import { createRexCli, resolveBlockSession, rexKill, whoamiOf } from "./cli.js";
 import type { RexCli } from "./cli.js";
 import { appUnavailable, multipleAppsNotice, pickAppClient, pollUntil, realClock, showInApp, waitForAppClient } from "./app.js";
 import type { PollOptions } from "./app.js";
@@ -993,11 +993,10 @@ export function unverifiedAdvice(project: string, launch: UnverifiedLaunch, cli:
     const text = `The sessions on ${escapeControlChars(cli.server)} could not be listed (${listed.reason}).`;
     return needed ? { text: `${text} Open the Rex app, then ${again}.` } : { text, command };
   }
-  const kill = needed ? "rex kill" : `rex -S ${shellQuote(cli.server)} kill`;
   const own = "problem" in launch ? undefined : listed.sessions.find(({ sessionId }) => sessionId === launch.session);
-  if (own && !ownedSessions(launch.launchId).has(own.sessionId)) return { text: `Its session in Rex is ${sessionName(own)}. Wait until its panes have started, or close it with ${kill} ${own.sessionId}, then ${again}.` };
+  if (own && !ownedSessions(launch.launchId).has(own.sessionId)) return { text: `Its session in Rex is ${sessionName(own)}. Wait until its panes have started, or close it with ${rexKill(cli.server, own.sessionId)}, then ${again}.` };
   const sessions = possibleSessions(project, launch, listed.sessions, cli.server);
-  return { text: sessions.length > 0 ? `Sessions in Rex that can be its workspace: ${sessions.join(", ")}. If one of them is, close it first with ${kill} <session>.` : "", command };
+  return { text: sessions.length > 0 ? `Sessions in Rex that can be its workspace: ${sessions.join(", ")}. If one of them is, close it first with ${rexKill(cli.server, "<session>")}.` : "", command };
 }
 
 /** What a launch says when an earlier one may have a session that nothing confirms; the command, when there is one, comes last. */
@@ -1026,8 +1025,8 @@ function hostIdOf(view: SessionView, cli: RexCli): string | undefined {
   return who.answers ? who.hostId : undefined;
 }
 
-function extraSessionNotice(project: string, sessionId: string, launchId: string): string {
-  return `extra Rex session [${project}] ${sessionId} from earlier launch ${launchId}; rex kill ${sessionId} closes it`;
+function extraSessionNotice(project: string, sessionId: string, { launchId, server }: { launchId: string; server?: string | undefined }): string {
+  return `extra Rex session [${project}] ${sessionId} from earlier launch ${launchId}; ${server === undefined ? `rex kill ${sessionId}` : rexKill(server, sessionId)} closes it`;
 }
 
 /**
@@ -1228,11 +1227,11 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
       // workspace being started: say nothing; the next read decides. An unreadable lock is named, as elsewhere (R2 K5).
       const owner = lock();
       if (owner.kind === "unreadable") report(`earlier launch ${id} of ${ownerName}: ${leftForLock(project, owner)}`);
-      else if (owner.kind === "free" && !publishedSinceRead()) report(extraSessionNotice(ownerName, root.sessionId, id));
+      else if (owner.kind === "free" && !publishedSinceRead()) report(extraSessionNotice(ownerName, root.sessionId, manifest));
       continue;
     }
     const window = windowFor(fate.view, project, root.blockId);
-    if (!window) { report(`earlier launch ${id} of ${ownerName} left an empty Rex session ${root.sessionId}; rex kill ${root.sessionId} closes it`); continue; }
+    if (!window) { report(`earlier launch ${id} of ${ownerName} left an empty Rex session ${root.sessionId}; ${rexKill(manifest.server, root.sessionId)} closes it`); continue; }
     const hostId = hostIdOf(fate.view, cli);
     if (!hostId) { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: no host id; nothing adopted or removed`); continue; }
     // An interrupted relaunch: the record it replaces names the block of each pane that did not restart, and without
@@ -1388,7 +1387,7 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
       // Charter F1: while a launch may own the session (the lock was not free), no `rex kill` advice.
       if (!reportLeftovers) continue;
       if (decision.hold?.kind === "unreadable") notices.push({ text: `earlier launch ${decision.manifest.launchId} of ${decision.record.project}: ${leftForLock(project, decision.hold)}` });
-      else if (!decision.hold) notices.push({ text: extraSessionNotice(decision.record.project, decision.sessionId, decision.manifest.launchId) });
+      else if (!decision.hold) notices.push({ text: extraSessionNotice(decision.record.project, decision.sessionId, decision.manifest) });
       continue;
     }
     if (steps.publish(decision.record, expected) === "superseded") { notices.push(superseded()); return { notices }; }
@@ -1590,7 +1589,7 @@ export function keptSession(project: string, cliFor: (server: string) => RexCli,
   if (!isLiveState(recordedSessionState(cli, record, project, listings && listingAfterRead(listings, cli, record.rex.sessionId)).state)) return;
   const id = record.rex.sessionId;
   const keeps = record.launchId ? [record.launchId, ...(readLaunchManifest(project, record.launchId)?.keeps ?? [])] : [];
-  return { notice: `the earlier [${project}] session ${id} stays open; summon ${project} now switches to this one, and rex kill ${id} closes the earlier one`, keeps };
+  return { notice: `the earlier [${project}] session ${id} stays open; summon ${project} now switches to this one, and ${rexKill(cli.server, id)} closes the earlier one`, keeps };
 }
 
 /** Show a project's recorded Rex workspace (used by `summon session` to return to the first project). */

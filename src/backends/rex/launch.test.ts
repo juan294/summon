@@ -880,7 +880,7 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
         "session-view": (_argv, input) => (JSON.parse(input!).session_id === SESSION ? liveView([blockId(1)]) : recordedView()),
       });
       expect(adoptOrphans("chapa", depsFor({ [SERVER]: both }, { lastSleep }))).toEqual([]);
-      expect(adoptOrphans("chapa", depsFor({ [SERVER]: both }))).toEqual([`extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex kill ${SESSION} closes it`]);
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: both }))).toEqual([`extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex -S '${SERVER}' kill ${SESSION} closes it`]);
 
       // The same lock without the sleep: the session that is not listed counts as gone.
       rmSync(join(STATUS_DIR, "chapa.json"));
@@ -1277,6 +1277,13 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     });
   });
 
+  it("names the server in the command for an empty session of an earlier launch", () => {
+    writeLaunchManifest(manifestFor());
+    writePane(ID, "editor", SESSION, blockId(1));
+    const cli = fakeCli({ "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] }), "session-view": () => ok("session-view", { ...viewJson([]), windows: [] }) });
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([`earlier launch ${ID} of chapa left an empty Rex session ${SESSION}; rex -S '${SERVER}' kill ${SESSION} closes it`]);
+  });
+
   it("reports an extra live session while another record is live, and adopts only the first of two adoptable orphans", async () => {
     withOwnedRecord("chapa", "replace", () => recordFor(ID2));
     writeLaunchManifest(manifestFor());
@@ -1285,13 +1292,13 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
       "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }, { session_id: "session:0000cccc-0000-0000-0000-000000000001", label: "chapa" }] }),
       "session-view": (_argv, input) => (JSON.parse(input!).session_id === SESSION ? liveView([blockId(1)]) : ok("session-view", { ...viewJson([blockId(9)]), session_id: "session:0000cccc-0000-0000-0000-000000000001", windows: [{ window_id: "window:0000cccc-0000-0000-0000-000000000002", label: "[chapa]", layers: [{ layer_id: "l", kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks: [{ block_id: blockId(9) }] }] }] })),
     });
-    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([`extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex kill ${SESSION} closes it`]);
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([`extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex -S '${SERVER}' kill ${SESSION} closes it`]);
     // The launch path (F12): an extra the record's launch never announced (a lost answer, a launch in between) is still said.
-    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }), { forLaunch: true })).toEqual([`extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex kill ${SESSION} closes it`]);
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }), { forLaunch: true })).toEqual([`extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex -S '${SERVER}' kill ${SESSION} closes it`]);
     // The record's --new-window launch announced it (`keeps`): the launch path is quiet, status (the default) still says it.
     writeLaunchManifest(manifestFor(ID2, { keeps: [ID] }));
     expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }), { forLaunch: true })).toEqual([]);
-    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([`extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex kill ${SESSION} closes it`]);
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([`extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex -S '${SERVER}' kill ${SESSION} closes it`]);
     expect(readStatusRecord("chapa")!.launchId).toBe(ID2);
 
     // Two adoptable orphans, no live record: the oldest is adopted, the newer is reported as extra.
@@ -1307,7 +1314,7 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     const notices = adoptOrphans("chapa", depsFor({ [SERVER]: cli2 }), { forLaunch: true });
     expect(notices).toEqual([
       `adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`,
-      `extra Rex session [chapa] ${session2} from earlier launch ${ID2}; rex kill ${session2} closes it`,
+      `extra Rex session [chapa] ${session2} from earlier launch ${ID2}; rex -S '${SERVER}' kill ${session2} closes it`,
     ]);
     expect(readStatusRecord("chapa")!.launchId).toBe(ID);
   });
@@ -1320,7 +1327,7 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
       "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }, { session_id: OTHER, label: "chapa" }] }),
       "session-view": () => liveView([blockId(1)]),
     });
-    const extra = `extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex kill ${SESSION} closes it`;
+    const extra = `extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex -S '${SERVER}' kill ${SESSION} closes it`;
     afterEach(() => { atLockRead.run = undefined; });
 
     it("says nothing about it while the launch lock is held, and names it once the lock is free", () => {
@@ -1427,8 +1434,8 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
         ls: () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }, { session_id: RECORDED, label: "CHAPA" }] }),
         "session-view": (_argv, input) => (JSON.parse(input!).session_id === SESSION ? liveView([blockId(1)]) : recordedView("[CHAPA]")),
       });
-      expect(adoptOrphans("CHAPA", depsFor({ [SERVER]: cli }))).toEqual([`extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex kill ${SESSION} closes it`]);
-      expect(adoptOrphans("CHAPA", depsFor({ [SERVER]: cli }), { forLaunch: true })).toEqual([`extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex kill ${SESSION} closes it`]);
+      expect(adoptOrphans("CHAPA", depsFor({ [SERVER]: cli }))).toEqual([`extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex -S '${SERVER}' kill ${SESSION} closes it`]);
+      expect(adoptOrphans("CHAPA", depsFor({ [SERVER]: cli }), { forLaunch: true })).toEqual([`extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex -S '${SERVER}' kill ${SESSION} closes it`]);
     });
 
     it("a launch that never confirmed its session, and the second of two live launches", ({ skip }) => {
@@ -1447,7 +1454,7 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
       });
       expect(adoptOrphans("CHAPA", depsFor({ [SERVER]: cli }))).toEqual([
         `adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`,
-        `extra Rex session [chapa] ${session2} from earlier launch ${ID2}; rex kill ${session2} closes it`,
+        `extra Rex session [chapa] ${session2} from earlier launch ${ID2}; rex -S '${SERVER}' kill ${session2} closes it`,
       ]);
     });
 
@@ -1713,7 +1720,7 @@ describe("adoptOrphans: background panes (plan D9, S6)", () => {
     const notices = adoptOrphans("chapa", depsFor({ [SERVER]: cli }));
     expect(notices).toEqual([
       `adopted earlier launch ${ID} of chapa (Rex session ${SESSION})`,
-      `extra Rex session [chapa] ${session2} from earlier launch ${ID2}; rex kill ${session2} closes it`,
+      `extra Rex session [chapa] ${session2} from earlier launch ${ID2}; rex -S '${SERVER}' kill ${session2} closes it`,
     ]);
     const floated = cli.calls.filter((c) => c.op === "block-float").map((c) => JSON.parse(c.input!).session_id);
     expect(floated).toEqual([SESSION]);
@@ -1898,7 +1905,7 @@ describe("maybeSwitchToExisting (plan P2) and showWorkspace", () => {
     withOwnedRecord("chapa", "replace", liveRecord);
     const servers: string[] = [];
     const on = (c: RexCli) => (server: string) => { servers.push(server); return c; };
-    const notice = `the earlier [chapa] session ${SESSION} stays open; summon chapa now switches to this one, and rex kill ${SESSION} closes the earlier one`;
+    const notice = `the earlier [chapa] session ${SESSION} stays open; summon chapa now switches to this one, and rex -S '${SERVER}' kill ${SESSION} closes the earlier one`;
     const live = fakeCli({ "ls": lsPresent, "session-view": () => ok("session-view", viewJson([blockId(1)])) });
     expect(keptSession("chapa", on(live))).toEqual({ notice, keeps: [ID] });
     expect(servers).toEqual([SERVER]);

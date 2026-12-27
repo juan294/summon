@@ -2,8 +2,9 @@ import { existsSync } from "node:fs";
 import { execFile, execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { shellQuote } from "../../shell-escape.js";
 import { resolveCommand } from "../../utils.js";
-import { isDisplaySafe } from "../../ui/sanitize.js";
+import { escapeControlChars, isDisplaySafe } from "../../ui/sanitize.js";
 import type { RexDiscovery } from "../../backend-detect.js";
 import { classifyRexFailure } from "./errors.js";
 import { asRecord, isKindId, rexOpTraits } from "./types.js";
@@ -15,6 +16,12 @@ export const BUNDLE_NAMES = ["Rex Beta.app", "Rex.app"] as const;
 /** Rex's default local API socket (`unix://` + percent-encoded path), as the app reports it. */
 export function defaultRexServer(home: string = homedir()): string {
   return `unix://${encodeURI(join(home, "Library", "Application Support", "rex", "server.sock"))}`;
+}
+
+/** The command that closes a session, for a message: `rex` in this terminal uses REX_SERVER or the default server, so another one needs `-S`. */
+export function rexKill(server: string, session: string): string {
+  const own = process.env["REX_SERVER"] || defaultRexServer();
+  return `rex ${server === own ? "" : `-S ${shellQuote(escapeControlChars(server))} `}kill ${session}`;
 }
 
 /** Candidate `rex` binaries after PATH, in search order. */
