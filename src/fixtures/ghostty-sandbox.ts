@@ -113,7 +113,7 @@ export function ghosttySandbox(root: string, cli: string, projects: readonly str
       if (options.whileAsked) writeFileSync(hold, "");
       const seen = (output: string): void => {
         options.onOutput?.(output);
-        if (!options.whileAsked || !/\[y\/N|\(default: \d+\): /.test(output) || !existsSync(hold)) return;
+        if (!options.whileAsked || !/\[y\/N|to cancel\)|\(default: \d+\): /.test(output) || !existsSync(hold)) return;
         options.whileAsked();
         rmSync(hold);
       };

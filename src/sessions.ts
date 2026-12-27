@@ -106,7 +106,8 @@ function sessionObstacle(path: string, use: string, code: string, message: strin
   if (reachable && path !== SESSIONS_DIR && lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return { reason: directoryInTheWay(path) };
   const directory = existsSync(SESSIONS_DIR) ? SESSIONS_DIR : dirname(SESSIONS_DIR);
   // macOS answers EPERM, not EACCES, for a locked file (the Finder's "Locked", the flag uchg), whatever the permissions say.
-  const fix = code === "EPERM" && use !== "read" && path !== SESSIONS_DIR && existsSync(path) ? ` If it is locked, unlock it with chflags nouchg ${shellQuote(path)}, then retry.`
+  const both = path !== SESSIONS_DIR && existsSync(path);
+  const fix = code === "EPERM" && use !== "read" ? ` If ${both ? "the file or its directory" : "the directory"} is locked, unlock ${both ? "both" : "it"} with chflags nouchg ${[directory, ...(both ? [path] : [])].map((target) => shellQuote(target)).join(" ")}, then retry.`
     : code === "EACCES" || code === "EPERM" ? ` Fix the permissions of ${reachable && use === "read" ? path : directory}, then retry.` : "";
   return { reason: `${path === SESSIONS_DIR ? "The sessions directory" : "Session file"} ${path} cannot be ${use} (${message.split(", ")[0]}).`, fix };
 }

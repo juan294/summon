@@ -50,6 +50,7 @@ vi.mock("../workspace-focus.js", async (original) => ({
 }));
 vi.mock("../launcher.js", () => ({
   prepareLaunch: (...args: unknown[]) => () => mockLaunch(...args),
+  selectedLaunchPlace: async () => undefined,
 }));
 
 // PromptCancelled must be exported from the utils mock because project.ts uses instanceof.

@@ -256,7 +256,7 @@ export function prepareLaunch(targetDir: string, cliOverrides?: CLIOverrides, op
 /** Where the launch builds, kept from one attempt to the next: the trust question comes between two of them (`withTrustPrompt`). */
 interface HeldPlace { place: string[] | undefined }
 
-/** The place for a caller that asks its own questions before `prepareLaunch` (the first-run setup); it goes into the launch as `place`. */
+/** The place for a caller that asks its own questions before `prepareLaunch` (the first-run setup, the project picker); it goes into the launch as `place`. */
 export async function selectedLaunchPlace(): Promise<string[] | undefined> {
   const context = resolveBackendForLaunch();
   return context.ok ? (await createTerminalBackend(context)).launchPlace?.() ?? undefined : undefined;

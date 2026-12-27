@@ -377,13 +377,23 @@ describe("readable session errors", () => {
       session("work", "alpha");
       execFileSync("/usr/bin/chflags", ["uchg", file()]);
       try {
-        const denied = (use: string) => `summon: error: Session file ${file()} cannot be ${use} (EPERM: operation not permitted). If it is locked, unlock it with chflags nouchg '${file()}', then retry.\n`;
+        const denied = (use: string) => `summon: error: Session file ${file()} cannot be ${use} (EPERM: operation not permitted). If the file or its directory is locked, unlock both with chflags nouchg '${sessions()}' '${file()}', then retry.\n`;
         expect(await outcome("add")).toEqual([1, denied("saved")]);
         expect(await outcome("remove")).toEqual([1, denied("removed")]);
       } finally {
         execFileSync("/usr/bin/chflags", ["nouchg", file()]);
       }
       expect(readFileSync(file(), "utf8")).toBe("alpha\n");
+    });
+
+    it("a locked directory", async () => {
+      execFileSync("/usr/bin/chflags", ["uchg", sessions()]);
+      try {
+        expect(await outcome("add")).toEqual([1, `summon: error: Session file ${file()} cannot be saved (EPERM: operation not permitted). If the directory is locked, unlock it with chflags nouchg '${sessions()}', then retry.\n`]);
+      } finally {
+        execFileSync("/usr/bin/chflags", ["nouchg", sessions()]);
+      }
+      expect(await outcome("add")).toEqual([0, ""]);
     });
 
     it("a replaced file that could not be read needs no repair any more", async () => {

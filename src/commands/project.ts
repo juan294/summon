@@ -119,7 +119,7 @@ async function watchSwitch(project: string): Promise<() => void> {
  * A launch offers to trust a new or changed `.summon` on a terminal, as a direct launch does (UX-M4).
  * UX-M1: a dry run reports the same focus, launch or refusal decision using read-only checks.
  */
-async function openRow(row: ProjectRow, overrides: CommandContext["overrides"]): Promise<void> {
+async function openRow(row: ProjectRow, overrides: CommandContext["overrides"], place?: string[]): Promise<void> {
   const { isRunningState } = await import("../monitor.js");
   const dryRun = overrides.dryRun === true;
   const name = escapeControlChars(row.name);
@@ -145,7 +145,7 @@ async function openRow(row: ProjectRow, overrides: CommandContext["overrides"]):
     return;
   }
   // UX-M1: an unregistered recorded row launches under its recorded name (a registered directory keeps its own).
-  await launchProject(row.directory, overrides, row.name);
+  await launchProject(row.directory, overrides, row.name, place);
 }
 
 /** The prefix of what a dry run of `summon open` says instead of focusing or refusing. */
@@ -158,10 +158,10 @@ function refuse(message: string, dryRun: boolean): never {
   process.exit(2);
 }
 
-async function launchProject(directory: string, overrides: CommandContext["overrides"], projectName: string): Promise<void> {
+async function launchProject(directory: string, overrides: CommandContext["overrides"], projectName: string, place?: string[]): Promise<void> {
   // AR-M2: only a launch loads the launcher; `list`, `add`, `remove` and a focus do not.
   const { prepareLaunch } = await import("../launcher.js");
-  await withTrustPrompt(prepareLaunch(directory, overrides, { projectName }));
+  await withTrustPrompt(prepareLaunch(directory, overrides, { projectName, place }));
 }
 
 /**
@@ -222,6 +222,7 @@ export async function handleOpenCommand({ args, overrides }: CommandContext): Pr
   if (rows.some(row => row.programUnavailable)) console.log(PROGRAM_UNAVAILABLE_HINT);
   console.log(`(↑↓/jk in 'summon status' for interactive mode)`);
 
+  const place = dryRun ? undefined : await (await import("../launcher.js")).selectedLaunchPlace();
   const row = rows[await pickProjectIndex(rows.length)]!;
   const chosenWaits = waiting.delete(row.name);
   // What was said about another project must not go with the launcher tab.
@@ -231,7 +232,7 @@ export async function handleOpenCommand({ args, overrides }: CommandContext): Pr
     const { readProjectStatus } = await import("../status.js");
     readProjectStatus(row.name, REAL_READ);
   }
-  await openRow(row, overrides);
+  await openRow(row, overrides, place);
 }
 
 function noProjects(): never {

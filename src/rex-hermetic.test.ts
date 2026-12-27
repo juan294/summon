@@ -880,6 +880,30 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     }
   });
 
+  // Review of that repair: the advice must reach the launch's own server, and never end another workspace.
+  it.each(["is on another server", "belongs to another workspace"])("a workspace whose panes never reported, when the session that its launch file names %s", { timeout: 60_000 }, (_case) => {
+    const { run, launch, status } = repairFixture();
+    noWorkspace();
+    expect(launch().status).toBe(0);
+    const [first] = readState().sessions.filter((s) => s.label === "repair");
+    const record = join(status, "repair.json");
+    if (_case === "is on another server") {
+      const [file] = readdirSync(join(status, "repair.launches")).filter((name) => /^[0-9a-f-]+\.json$/.test(name));
+      const manifest = join(status, "repair.launches", file!);
+      writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, "utf8")) as object, server: "unix:///tmp/other place.sock" }));
+    } else {
+      writeFileSync(join(status, "other.json"), JSON.stringify({ ...JSON.parse(readFileSync(record, "utf8")) as object, project: "other" }));
+    }
+    rmSync(record);
+    const review = run("clean", "repair", "--orphans");
+    const said = review.stdout + review.stderr;
+    if (_case === "is on another server") expect(said).toContain(`close it with rex -S 'unix:///tmp/other place.sock' kill ${first!.session_id}, then`);
+    else {
+      expect(said).not.toContain(first!.session_id);
+      expect(said).toContain("rm -f");
+    }
+  });
+
   // Recheck finding N3 of v2.3.13, route C: a launch in Ghostty replaced the record of the first workspace.
   it.each([["closed", true], ["open", false]])("a workspace whose panes never reported, a launch in Ghostty, then one in Rex (%s)", { timeout: 60_000 }, (_case, closed) => {
     const { dir, sandbox, launch, runIn } = repairFixture();

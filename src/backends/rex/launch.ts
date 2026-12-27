@@ -993,10 +993,11 @@ export function unverifiedAdvice(project: string, launch: UnverifiedLaunch, cli:
     const text = `The sessions on ${escapeControlChars(cli.server)} could not be listed (${listed.reason}).`;
     return needed ? { text: `${text} Open the Rex app, then ${again}.` } : { text, command };
   }
+  const kill = needed ? "rex kill" : `rex -S ${shellQuote(cli.server)} kill`;
   const own = "problem" in launch ? undefined : listed.sessions.find(({ sessionId }) => sessionId === launch.session);
-  if (own) return { text: `Its session in Rex is ${sessionName(own)}. Wait until its panes have started, or close it with rex kill ${own.sessionId}, then ${again}.` };
+  if (own && !ownedSessions(launch.launchId).has(own.sessionId)) return { text: `Its session in Rex is ${sessionName(own)}. Wait until its panes have started, or close it with ${kill} ${own.sessionId}, then ${again}.` };
   const sessions = possibleSessions(project, launch, listed.sessions, cli.server);
-  return { text: sessions.length > 0 ? `Sessions in Rex that can be its workspace: ${sessions.join(", ")}. If one of them is, close it first with rex kill <session>.` : "", command };
+  return { text: sessions.length > 0 ? `Sessions in Rex that can be its workspace: ${sessions.join(", ")}. If one of them is, close it first with ${kill} <session>.` : "", command };
 }
 
 /** What a launch says when an earlier one may have a session that nothing confirms; the command, when there is one, comes last. */

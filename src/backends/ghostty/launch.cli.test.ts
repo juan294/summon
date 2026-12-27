@@ -92,6 +92,21 @@ describe("clean closes only the panes that Summon counted (sessions-tabs F1)", (
     expect(ghostty.read().log!.filter((script) => script.includes("SUMMON_TAB_V1"))).toHaveLength(1);
   });
 
+  it.each<[string, string[], number]>([["open", ["open"], 1], ["open, without a launch", ["open", "--dry-run"], 0]])("builds in the first tab when another one is selected during the question of summon %s", async (_case, args, counts) => {
+    sandbox.config("clean=true");
+    ghostty.seed(oneWindow(fakeTab("first", 1, 2, 3), fakeTab("other", 11, 12, 13)));
+    const result = await sandbox.run(args, { answers: ["1"], whileAsked: () => {
+      const state = ghostty.read();
+      state.windows[0]!.selected = 1;
+      ghostty.seed(state);
+    } });
+    expect(result.status, result.stdout).toBe(0);
+    const [first, other] = ghostty.read().windows[0]!.tabs;
+    expect(ids(other!)).toEqual([11, 12, 13].map(fakeTerminalId));
+    expect(typed(first!).length > 0).toBe(counts > 0);
+    expect((ghostty.read().log ?? []).filter((script) => script.includes("SUMMON_TAB_V1"))).toHaveLength(counts);
+  });
+
   it("builds in the first tab when another one is selected during the first-run setup", async () => {
     rmSync(join(sandbox.summonDir, "config"), { force: true });
     rmSync(join(sandbox.summonDir, "projects"));
