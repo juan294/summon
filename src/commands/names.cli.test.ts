@@ -62,3 +62,28 @@ it.each([80, 40])("summon ports prints both names in full at %d columns", async 
   expect(rows.map((row) => NAMES.find((name) => row.includes(`${name} `))).sort()).toEqual([...NAMES].sort());
   expect(text.filter((line) => line.includes("used by"))).toEqual([expect.stringMatching(/ (company-frontend-web|company-frontend-admin), (?!\1)(company-frontend-web|company-frontend-admin)$/)]);
 });
+
+describe("names longer than a table expects", () => {
+  const LONG = ["platform-services-notification-gateway-eu-west-1", "platform-services-notification-gateway-eu-west-2"];
+  let long: GhosttySandbox;
+  beforeEach(() => {
+    long = ghosttySandbox(join(tempRoot, `long-${caseIndex++}`), cliBuild("unsplit"), LONG);
+    long.config();
+    for (const project of LONG) writeFileSync(join(long.root, project, "package.json"), JSON.stringify({ scripts: { dev: "vite --port 3000" } }));
+  });
+
+  it("summon ports keeps the conflict marker on every row", async () => {
+    const { stdout } = await long.run(["ports"]);
+    const rows = stdout.split("\n").filter((line) => line.startsWith("  3000 "));
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row).toMatch(/ ← conflict$/);
+  });
+
+  it.each([80, 40])("the title of the picker fits %d columns", async (columns) => {
+    const { stdout } = await long.run(["open", "--dry-run"], { answers: ["0"], columns });
+    const text = stdout.replaceAll("\r\n", "\n").split("\n");
+    const title = text.findIndex((line) => line.includes("select a project"));
+    expect(text.slice(title, title + 3).join(" ")).toContain("0 active / 2 total");
+    expect(text.slice(title, title + 3).filter((line) => line.length > columns)).toEqual([]);
+  });
+});

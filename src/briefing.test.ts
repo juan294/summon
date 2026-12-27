@@ -682,6 +682,11 @@ describe("formatBriefingSummary", () => {
     expect(output).toContain("5 overnight commits");
   });
 
+  it("counts one project and one commit in the singular", () => {
+    const output = formatBriefingSummary(makeSummary({ totalProjects: 1, activeCount: 1, totalOvernightCommits: 1 }));
+    expect(output.split("\n")).toContain("  1 project \u00B7 1 active \u00B7 1 overnight commit");
+  });
+
   it("shows recommendation when present", () => {
     const summary = makeSummary({ recommendation: "myapp (agent commits to review)" });
     const output = formatBriefingSummary(summary);

@@ -206,9 +206,6 @@ export async function handlePortsCommand({ values }: Pick<CommandContext, "value
   const termWidth = Math.min(process.stdout.columns || 80, 120);
   // The project column fits its names, so names that differ only in their last characters stay apart (reads-ports F1).
   const projectWidth = Math.max(16, ...rows.map((row) => row.project.length));
-  // Fixed columns: "  " + port(6) + " " + project + " " + source(18) + " " + dot(1) + " " + state
-  const fixedWidth = 2 + 6 + 1 + projectWidth + 1 + 18 + 1 + 1 + 1 + 6;
-  const conflictWidth = Math.max(0, termWidth - fixedWidth);
   const withDetail = rows.some((row) => row.detail !== "");
 
   // The DETAIL column appears only when a live port is shown, so a static-only table keeps its layout.
@@ -222,9 +219,8 @@ export async function handlePortsCommand({ values }: Pick<CommandContext, "value
     const stateStr = stateColor(row.state)(row.state);
     // Under STATE: the dot, a space, the state (8 wide at most) and at least 1 space; pad from the plain state, since colors lengthen stateStr.
     const detail = withDetail ? `${" ".repeat(9 - row.state.length)}${row.detail}` : "";
-    const conflict = row.conflict
-      ? truncateLine(yellow(" ← conflict"), conflictWidth)
-      : "";
+    // Never cut: on a row that is too long the marker says more than the wrap costs.
+    const conflict = row.conflict ? yellow(" ← conflict") : "";
     console.log(`  ${portStr} ${projectStr} ${sourceStr} ${dot} ${stateStr}${detail}${conflict}`);
   }
 

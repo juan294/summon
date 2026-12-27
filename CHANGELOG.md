@@ -26,11 +26,11 @@ This patch prevents duplicate Rex sessions after a failed launch and keeps Ghost
 - A layout can set `clean`, as the manual says, and `summon freeze` saves it. A project that opens in a new tab no longer asks the nested-workspace question.
 - Saved sessions accept registered project names such as `api.v2` and `2demo`. If a project is skipped or a tab fails to open, the summary names the affected projects. These partial runs still exit 0. A session that stops says where it stopped, what was launched, skipped or failed, and what was not started.
 - `summon session` refuses words that it does not use, so `summon session work --all` no longer launches every project. `summon session add` says when it replaces a session and shows the old list.
-- Git snapshots preserve filenames, including leading spaces. A failed or oversized save leaves the previous snapshot intact. A delayed exit from a closed workspace can no longer overwrite a newer snapshot. Snapshots do not depend on your Git display settings, and file names that are not valid UTF-8 stay distinct.
+- Git snapshots preserve filenames, including leading spaces. A failed or oversized save leaves the previous snapshot intact. A delayed exit from a closed workspace can no longer overwrite a newer snapshot. Snapshots do not depend on your Git settings for color, decoration, signatures, quoting and log encoding, and file names that are not valid UTF-8 stay distinct.
 - If Git is unavailable when a Rex workspace ends, cleanup can finish without a new snapshot. Summon cannot reconstruct the missed state. The notice gives the time of the last snapshot. Once Git responds, run `summon snapshot save <project> --dir <directory>` to save the current state. `summon open`, `summon inspect`, `summon focus` and `summon title` now print this notice too.
 - `summon snapshot save` without `--layout` keeps the layout name of the workspace or of the last snapshot. `summon snapshot clear` exits 1 when it cannot remove a snapshot.
 - `summon ports` and `summon doctor` report incomplete checks when a source cannot be read. `summon ports --json` includes `claimNotes` for missing claims. `summon trust` refuses a change that would make its file too large to read, gives one instruction for each problem and prints the hash that it stored.
-- The project picker, the dashboard and `summon ports` tell apart projects whose names differ only at the end.
+- The project picker, the dashboard and `summon ports` tell apart projects whose names differ only at the end. When a row of the dashboard cuts a name, the line above the keys shows the full name of the selected project.
 
 ### Changed
 

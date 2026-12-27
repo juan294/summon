@@ -240,6 +240,7 @@ export function renderScreen(rows: ProjectRow[], selectedIndex: number, width: n
 
   const visibleRows = rows.slice(scrollStart, scrollStart + availableRows);
   let renderedRows: string[];
+  let lowerSeparator = separator;
   if (rows.length === 0) {
     renderedRows = [
       "  No projects registered. Run `summon add <name> <path>` or `summon setup` to get started.",
@@ -249,6 +250,12 @@ export function renderScreen(rows: ProjectRow[], selectedIndex: number, width: n
     renderedRows = visibleRows.map((row, i) =>
       renderRow(row, width, scrollStart + i === selectedIndex, { nameWidth }),
     );
+    // A cut row can equal another one, so the line above the keys names the selected project in full.
+    const selected = escapeControlChars(rows[selectedIndex]?.name ?? "");
+    if (getDisplayWidth(selected) > nameWidth) {
+      const name = truncate(selected, width - 4);
+      lowerSeparator = `${dim("\u2500")} ${name} ${dim("\u2500".repeat(width - 3 - getDisplayWidth(name)))}`;
+    }
   }
 
   // Pad with empty lines if fewer rows than available space
@@ -260,7 +267,7 @@ export function renderScreen(rows: ProjectRow[], selectedIndex: number, width: n
   // CURSOR_HOME repaints never leave trailing characters from previously-longer lines.
   const clearedRows = renderedRows.map(r => `${r}\x1b[0K`);
 
-  const lines = [header, separator, ...clearedRows, separator, footer];
+  const lines = [header, separator, ...clearedRows, lowerSeparator, footer];
   return lines.join("\n");
 }
 

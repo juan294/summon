@@ -486,6 +486,24 @@ describe("renderFooter", () => {
 });
 
 describe("renderScreen", () => {
+  it.each([
+    [80, "platform-services-notification-gateway-eu-west-1", "platform-services-notification-gateway-eu-west-2"],
+    [60, "company-frontend-web", "company-frontend-admin"],
+  ])("names the selected row in full when %d columns cut its name", (width, first, second) => {
+    const rows = [makeRow({ name: first }), makeRow({ name: second })];
+    for (const [index, row] of rows.entries()) {
+      const lines = renderScreen(rows, index, width, 10).split("\n");
+      expect(lines).toHaveLength(10);
+      expect(lines.at(-2)).toContain(` ${row.name} `);
+      expect(getDisplayWidth(visibleText(lines.at(-2)!))).toBe(width);
+    }
+  });
+
+  it("keeps a plain line above the keys when the selected name is shown in full", () => {
+    const rows = [makeRow({ name: "short" }), makeRow({ name: "platform-services-notification-gateway-eu-west-1" })];
+    expect(visibleText(renderScreen(rows, 0, 80, 10).split("\n").at(-2)!)).toBe("\u2500".repeat(80));
+  });
+
   it("composes header + rows + footer", () => {
     const rows = [makeRow(), makeRow({ name: "api", state: "stopped" })];
     const screen = renderScreen(rows, 0, 80, 24);

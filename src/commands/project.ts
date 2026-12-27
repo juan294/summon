@@ -201,9 +201,12 @@ export async function handleOpenCommand({ args, overrides }: CommandContext): Pr
 
   const activeCount = rows.filter((row) => isRunningState(row.state)).length;
   const { nameWidth } = computeColumnWidths(rows);
-  const colPad = " ".repeat(Math.max(0, nameWidth - "name".length));
-  console.log(`  summon — select a project${dryRun ? " to preview" : ""}${colPad}  ${activeCount} active / ${rows.length} total\n`);
   const width = process.stdout.columns || 80;
+  const title = `  summon — select a project${dryRun ? " to preview" : ""}`;
+  const counts = `  ${activeCount} active / ${rows.length} total`;
+  const spare = width - title.length - counts.length;
+  // The counts stand over the columns after the names while the terminal has room, and below the title when it has none.
+  console.log(`${title}${spare < 0 ? "\n" : " ".repeat(Math.min(spare, Math.max(0, nameWidth - "name".length)))}${counts}\n`);
   const numWidth = String(rows.length).length;
   const prefixWidth = 2 + numWidth + 2; // "  N  "
   for (const [index, { line, fullName }] of printedRows(rows, width - prefixWidth, { leadingPad: false }).entries()) {
@@ -213,7 +216,13 @@ export async function handleOpenCommand({ args, overrides }: CommandContext): Pr
   if (rows.some(row => row.programUnavailable)) console.log(PROGRAM_UNAVAILABLE_HINT);
   console.log(`(↑↓/jk in 'summon status' for interactive mode)`);
 
-  await openRow(rows[await pickProjectIndex(rows.length)]!, overrides);
+  const row = rows[await pickProjectIndex(rows.length)]!;
+  if (!dryRun && row.state === "stopped" && row.recordedStatus && !row.recordedStatus.endedAt) {
+    // The list shares one Git time among the workspaces it ends (`EndBudget`). This one has its own before a launch replaces its record.
+    const { readProjectStatus } = await import("../status.js");
+    readProjectStatus(row.name, REAL_READ);
+  }
+  await openRow(row, overrides);
 }
 
 function noProjects(): never {

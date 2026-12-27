@@ -497,6 +497,15 @@ export function gitFailure(error: unknown): GitFailure {
   return branch === undefined ? { kind: "other" } : { kind: "no-commits", branch };
 }
 
+/**
+ * Whether a repository that Git calls bare has a working tree all the same. A wrong `core.bare` setting gives the answer
+ * of a bare repository, and then the changed files are not known. `gitDir` is what `--absolute-git-dir` prints. A bare
+ * repository for dotfiles also has an index, but its directory is neither `.git` nor that of a linked worktree.
+ */
+export function hasWorkingTree(gitDir: string): boolean {
+  return existsSync(join(gitDir, "index")) && (basename(gitDir) === ".git" || existsSync(join(gitDir, "commondir")));
+}
+
 export async function gitOutput(dir: string, args: string[], options: GitReadOptions = {}): Promise<string> {
   const execFileAsync = await getGitExecFileAsync();
   const { stdout } = await execFileAsync("git", ["-C", dir, ...args], gitProcessOptions(options));

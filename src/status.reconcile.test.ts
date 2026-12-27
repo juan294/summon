@@ -559,7 +559,7 @@ describe("one read spends one bounded Git time on ended workspaces (charter snap
       const ended = names.map((name) => readStatusRecord(name)!.endedAt !== undefined);
       return { ms: performance.now() - start, ended, notices: names.map((name) => rows.find((r) => r.project === name)!.notices?.join(" ")), changes };
     };
-    const waits = "workspace ended outside Summon; its snapshot waits for the next status read, because Git was slow in this one";
+    const waits = "workspace ended outside Summon; its snapshot waits for the next status read, because Git was slow in this one. Run summon status --once before you launch it again.";
 
     const first = read();
     expect(first.ms).toBeLessThan(8000);

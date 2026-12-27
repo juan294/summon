@@ -95,7 +95,7 @@ export function reconcileStoppedLaunch(projectName: string, record: WorkspaceSta
   const deadline = budget.ended ? budget.deadline : undefined;
   const notice = endRexLaunch(projectName, record, { confirmedGone, deadline, onFailure: () => { failed = true; }, onDeadline: () => { waits = true; } });
   if (waits) {
-    notices.push(`${ENDED_OUTSIDE}; its snapshot waits for the next status read, because Git was slow in this one`);
+    notices.push(`${ENDED_OUTSIDE}; its snapshot waits for the next status read, because Git was slow in this one. Run summon status --once before you launch it again.`);
     return { kind: "current", record };
   }
   if (notice) {

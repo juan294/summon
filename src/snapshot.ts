@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { SNAPSHOTS_DIR } from "./paths.js";
 import { SummonError } from "./errors.js";
-import { MAX_STATE_FILE_BYTES, assertDirectoryPlace, directoryInTheWay, dirtyPaths, isBrokenLink, debugLog, atomicWrite, gitFailure, gitOutputSync, confinedPath, readRegularFile } from "./utils.js";
+import { MAX_STATE_FILE_BYTES, assertDirectoryPlace, directoryInTheWay, dirtyPaths, isBrokenLink, debugLog, atomicWrite, gitFailure, gitOutputSync, hasWorkingTree, confinedPath, readRegularFile } from "./utils.js";
 import { dim, green } from "./ui/ansi.js";
 import { warn } from "./ui/output.js";
 import { escapeControlChars } from "./ui/sanitize.js";
@@ -64,14 +64,12 @@ export function collectSnapshot(project: string, directory: string, layout: stri
   const [bare, branch] = head.split("\n");
   if (!branch) throw unavailable("the Git branch");
 
-  // A bare repository has no working tree, so nothing in it can be dirty.
   let dirty: string[] = [];
-  if (bare !== "true") {
-    try {
-      dirty = dirtyPaths(git(["status", "--porcelain=v1", "-z"], true));
-    } catch (error) {
-      throw unavailable("Git status", error);
-    }
+  try {
+    // A bare repository has no working tree, so nothing in it can be dirty.
+    if (bare !== "true" || hasWorkingTree(git(["rev-parse", "--absolute-git-dir"]))) dirty = dirtyPaths(git(["status", "--porcelain=v1", "-z"], true));
+  } catch (error) {
+    throw unavailable("Git status", error);
   }
   let log: string;
   try {

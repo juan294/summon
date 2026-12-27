@@ -9,7 +9,7 @@ import { escapeControlChars } from "./ui/sanitize.js";
 import { getDisplayWidth } from "./ui/width.js";
 import { sym } from "./ui/symbols.js";
 import { stateColor, styledDot } from "./ui/state-style.js";
-import { dirtyPaths, gitFailure, gitOutput, runPool, IO_CONCURRENCY } from "./utils.js";
+import { dirtyPaths, gitFailure, gitOutput, hasWorkingTree, runPool, IO_CONCURRENCY } from "./utils.js";
 
 // --- Types ---
 
@@ -98,7 +98,8 @@ async function gitStatus(directory: string, deadline?: number): Promise<Pick<Git
   }
   try {
     // A bare repository has no working tree, so nothing in it can be dirty.
-    return { dirty: await gitOutput(directory, ["rev-parse", "--is-bare-repository"], { deadline }) === "true" ? [] : null };
+    const [bare, ...gitDir] = (await gitOutput(directory, ["rev-parse", "--is-bare-repository", "--absolute-git-dir"], { deadline })).split("\n");
+    return { dirty: bare === "true" && !hasWorkingTree(gitDir.join("\n")) ? [] : null };
   } catch {
     return { dirty: null };
   }
@@ -291,10 +292,10 @@ export function formatBriefingSummary(summary: BriefingSummary, width = Infinity
   const sep = dim("\u2500".repeat(Math.min(48, Math.max(0, width - 2))));
   lines.push(`  ${sep}`);
   const counts = [
-    `${summary.totalProjects} projects`,
+    `${summary.totalProjects} project${summary.totalProjects === 1 ? "" : "s"}`,
     `${summary.activeCount} active`,
     ...(summary.unverifiedCount > 0 ? [`${summary.unverifiedCount} unverified`] : []),
-    `${summary.totalOvernightCommits} ${summary.historyIncomplete ? "known " : ""}overnight commits`,
+    `${summary.totalOvernightCommits} ${summary.historyIncomplete ? "known " : ""}overnight commit${summary.totalOvernightCommits === 1 ? "" : "s"}`,
   ];
   // A count stays on one line.
   lines.push(...fit("  ", "  ", counts.map((count, i) => (i === 0 ? count : `\u00B7 ${count}`)), width));

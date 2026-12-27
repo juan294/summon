@@ -83,6 +83,38 @@ describe("a directory without a working tree", () => {
     expect(briefing(worktree)).toContain("1 modified file (uncommitted)");
   });
 
+  it.each(["repository", "linked worktree"])("a working tree that a wrong setting calls bare is no clean one: %s", (kind) => {
+    const { base, repo, git, run, stored, briefing, commits } = sandbox();
+    commits();
+    let directory = repo;
+    if (kind === "linked worktree") {
+      directory = join(base, "linked");
+      git(["-C", repo, "worktree", "add", "-q", directory]);
+      git(["-C", repo, "config", "extensions.worktreeConfig", "true"]);
+    }
+    writeFileSync(join(directory, "changed.txt"), "");
+    expect(run("snapshot", "save", "p", "--dir", directory).status).toBe(0);
+    const good = stored();
+    expect(good.git.dirty).toEqual(["changed.txt"]);
+    git(["-C", repo, "config", "core.bare", "true"]);
+    expect(git(["-C", directory, "rev-parse", "--is-bare-repository"])).toBe("true");
+    expect(run("snapshot", "save", "p", "--dir", directory)).toEqual({ status: 1, out: expect.stringContaining("Could not read Git status") });
+    expect(stored()).toEqual(good);
+    expect(briefing(directory)).toContain("Working tree status unavailable");
+  });
+
+  it("a bare repository that keeps an index, as for dotfiles, is saved", () => {
+    const { base, home, git, run, stored, briefing, commits } = sandbox();
+    const bare = join(base, "dotfiles.git");
+    git(["clone", "-q", "--bare", commits(), bare]);
+    writeFileSync(join(home, ".profile"), "");
+    git([`--git-dir=${bare}`, `--work-tree=${home}`, "add", ".profile"]);
+    expect(existsSync(join(bare, "index"))).toBe(true);
+    expect(run("snapshot", "save", "p", "--dir", bare).status).toBe(0);
+    expect(stored().git).toMatchObject({ branch: "main", dirty: [] });
+    expect(briefing(bare)).toContain("Clean working tree");
+  });
+
   it("still saves nothing when Git fails in a real working tree", () => {
     const { config, repo, run, commits } = sandbox();
     commits();
@@ -299,4 +331,47 @@ else if (a.includes("session.view") && there) {
   expect((JSON.parse(readFileSync(record, "utf8")) as { endedAt?: string }).endedAt).toBeDefined();
   expect(run.stderr).toContain(`summon: note: p: workspace ended outside Summon; snapshot saved ${stored().timestamp}\n`);
   expect(run.status).toBe(2);
+});
+
+it("asks Git for messages in one language, because they decide what a failure means", () => {
+  const { bin, base, repo, env, commits } = sandbox();
+  commits();
+  writeFileSync(join(bin, "git"), `#!/bin/sh\nprintf '%s\\n' "$LC_ALL" >> '${base}/languages'\nexec /usr/bin/git "$@"\n`, { mode: 0o755 });
+  const result = spawnSync(process.execPath, [cli, "snapshot", "save", "p", "--dir", repo], { cwd: base, encoding: "utf8", input: "", timeout: 25_000, env: { ...env, LC_ALL: "es_ES.UTF-8" } });
+  expect(result.status, result.stderr).toBe(0);
+  expect(new Set(readFileSync(join(base, "languages"), "utf8").trim().split("\n"))).toEqual(new Set(["C"]));
+});
+
+it("a workspace whose end had no Git time in the list is ended before open launches it again", { timeout: 30_000 }, () => {
+  const { base, bin, config, git, env, stored } = sandbox();
+  const names = ["a", "b"];
+  writeFakeRex(join(bin, "rex"), `const a = process.argv.slice(2);
+if (a.includes("ls")) console.log(JSON.stringify({ sessions: [] }));
+else process.exit(1);
+`);
+  // Git takes the five seconds of one read for the first project.
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$2 $3" in ${join(base, "a")}\\ rev-parse|${join(base, "a")}\\ status) sleep 2.6;; esac\nexec /usr/bin/git "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "osascript"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  mkdirSync(join(config, "status"), { recursive: true });
+  writeFileSync(join(config, "projects"), names.map((name) => `${name}=${join(base, name)}\n`).join(""));
+  const record = (name: string) => join(config, "status", `${name}.json`);
+  for (const [index, name] of names.entries()) {
+    git(["init", "-q", "-b", "main", join(base, name)]);
+    git(["-C", join(base, name), "commit", "-q", "--allow-empty", "-m", "one"]);
+    // Not trusted, so the launch stops before it asks a terminal for anything.
+    writeFileSync(join(base, name, ".summon"), "panes=1\n");
+    const id = (kind: string, n: number) => `${kind}:0000aaaa-0000-0000-000${index}-00000000000${n}`;
+    writeFileSync(record(name), JSON.stringify({
+      version: 1, project: name, directory: join(base, name), pid: 1, startedAt: new Date().toISOString(), layout: "minimal", panes: ["editor"], source: "summon", backend: "rex",
+      launchId: `aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa${index}`,
+      rex: { server: `unix://${base}/s.sock`, hostId: "host-1", sessionId: id("session", 1), windowId: id("window", 2), rootBlockId: id("block", 3), blocks: [{ name: "editor", blockId: id("block", 3), label: "editor" }] },
+    }));
+  }
+  const run = spawnSync(process.execPath, [cli, "open"], { cwd: base, encoding: "utf8", input: "2\n", timeout: 25_000, env: { ...env, REX_BIN_DIR: bin } });
+  expect(run.stdout).toMatch(/^ {2}2 .* b +stopped/m);
+  expect(run.stderr).toContain("This project has a .summon file.");
+  expect((JSON.parse(readFileSync(record("a"), "utf8")) as { endedAt?: string }).endedAt).toBeDefined();
+  expect((JSON.parse(readFileSync(record("b"), "utf8")) as { endedAt?: string }).endedAt).toBeDefined();
+  expect(run.stderr).toContain(`summon: note: b: workspace ended outside Summon; snapshot saved ${stored("b").timestamp}\n`);
+  expect(stored("b").git.dirty).toEqual([".summon"]);
 });
