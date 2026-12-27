@@ -1,0 +1,150 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { cliBuild } from "../../fixtures/cli-builds.js";
+import { fakeTab, fakeTerminalId } from "../../fixtures/fake-osascript.js";
+import { ghosttySandbox, ids, oneWindow, typed } from "../../fixtures/ghostty-sandbox.js";
+import type { GhosttySandbox } from "../../fixtures/ghostty-sandbox.js";
+
+// Real launches through the bundled CLI under a synthetic HOME, against a model of Ghostty behind a fake `osascript`:
+// which panes of which tab a launch closes, builds in and types into.
+let tempRoot = "";
+let caseIndex = 0;
+let root = "";
+let sandbox: GhosttySandbox;
+let ghostty: GhosttySandbox["ghostty"];
+
+beforeAll(() => { tempRoot = mkdtempSync(join(tmpdir(), "summon-ghostty-cli-")); });
+afterAll(() => rmSync(tempRoot, { recursive: true, force: true }));
+beforeEach(() => {
+  root = join(tempRoot, `case-${caseIndex++}`);
+  sandbox = ghosttySandbox(root, cliBuild("unsplit"), ["alpha", "beta"]);
+  ghostty = sandbox.ghostty;
+});
+
+const run = (...args: string[]) => sandbox.run(args);
+
+describe("clean closes only the panes that Summon counted (sessions-tabs F1)", () => {
+  it("builds in the counted tab and leaves the tab that is selected meanwhile alone", async () => {
+    sandbox.config("clean=true", sandbox.onStart("state.windows[0].selected = 1;"));
+    ghostty.seed(oneWindow(fakeTab("counted", 1, 2, 3), fakeTab("other", 11, 12)));
+    const result = await run("alpha");
+    expect(result).toMatchObject({ status: 0 });
+    const [counted, other] = ghostty.read().windows[0]!.tabs;
+    expect(ids(other!)).toEqual([fakeTerminalId(11), fakeTerminalId(12)]);
+    expect(typed(other!)).toEqual([]);
+    expect(ids(counted!)[0]).toBe(fakeTerminalId(1));
+    expect(ids(counted!)).not.toContain(fakeTerminalId(2));
+    expect(ids(counted!)).not.toContain(fakeTerminalId(3));
+    expect(counted!.terminals[0]!.typed.join("\n")).toContain(join(root, "alpha"));
+    expect(result.stdout).toContain("Clearing 2 stale panes");
+  });
+
+  it("keeps a workspace out of the newly selected tab when the counted tab has one pane", async () => {
+    sandbox.config("clean=true", sandbox.onStart("state.windows[0].selected = 1;"));
+    ghostty.seed(oneWindow(fakeTab("counted", 1), fakeTab("other", 11)));
+    expect(await run("alpha")).toMatchObject({ status: 0 });
+    const [counted, other] = ghostty.read().windows[0]!.tabs;
+    expect(typed(other!)).toEqual([]);
+    expect(ids(other!)).toEqual([fakeTerminalId(11)]);
+    expect(counted!.terminals.length).toBeGreaterThan(1);
+  });
+
+  it.each([
+    ["is closed", "state.windows[0].tabs.shift();"],
+    ["gets another pane", "state.windows[0].tabs[0].terminals.push({ id: 'AAAAAAAA-0000-4000-8000-000000000099', typed: [] });"],
+  ])("stops before it closes or types anything when the counted tab %s meanwhile", async (_name, change) => {
+    sandbox.config("clean=true", sandbox.onStart(change));
+    ghostty.seed(oneWindow(fakeTab("counted", 1, 2, 3), fakeTab("other", 11, 12)));
+    const result = await run("alpha");
+    expect(result.status).toBe(1);
+    const { tabs } = ghostty.read().windows[0]!;
+    const other = tabs.at(-1)!;
+    expect(ids(other)).toEqual([fakeTerminalId(11), fakeTerminalId(12)]);
+    if (tabs.length === 2) expect(ids(tabs[0]!)).toEqual([1, 2, 3, 99].map(fakeTerminalId));
+    expect(tabs.flatMap(typed)).toEqual([]);
+    expect(result.stderr).toContain("Nothing was closed or typed.");
+    expect(result.stderr).not.toContain("summon-tab-changed");
+    expect(result.stderr.match(/summon: error:/g)).toHaveLength(1);
+  });
+
+  it("closes nothing when the panes of the tab cannot be read", async () => {
+    sandbox.config("clean=true");
+    ghostty.seed({ ...oneWindow(fakeTab("tab", 1, 2, 3)), fail: { probe: "no" } });
+    const result = await run("alpha");
+    expect(result.status).toBe(0);
+    expect(ids(ghostty.read().windows[0]!.tabs[0]!).slice(0, 3)).toEqual([1, 2, 3].map(fakeTerminalId));
+    expect(result.stderr).toContain("closes none");
+  });
+
+  it.each([1, 3])("two launches at once in a tab with %i pane(s): one builds, the other stops", async (panes) => {
+    sandbox.config("clean=true", sandbox.meet());
+    ghostty.seed(oneWindow(fakeTab("tab", ...Array.from({ length: panes }, (_, i) => i + 1))));
+    const results = await Promise.all([run("alpha"), run("beta")]);
+    expect(results.map((result) => result.status).sort()).toEqual([0, 1]);
+    const winner = results[0].status === 0 ? "alpha" : "beta";
+    const loser = winner === "alpha" ? "beta" : "alpha";
+    const [tab] = ghostty.read().windows[0]!.tabs;
+    expect(typed(tab!).join("\n")).toContain(join(root, winner));
+    expect(typed(tab!).join("\n")).not.toContain(join(root, loser));
+    expect(results.find((result) => result.status === 1)!.stderr).toContain("Nothing was closed or typed.");
+    expect(readdirSync(join(root, "home", ".config", "summon", "status")).filter((name) => name.endsWith(".lock"))).toEqual([]);
+  });
+
+  it("two new tabs at once: each project gets its own", async () => {
+    sandbox.config(sandbox.meet());
+    ghostty.seed(oneWindow(fakeTab("tab", 1)));
+    const results = await Promise.all([run("alpha", "--new-tab"), run("beta", "--new-tab")]);
+    expect(results.map((result) => result.status)).toEqual([0, 0]);
+    const { tabs } = ghostty.read().windows[0]!;
+    expect(tabs).toHaveLength(3);
+    for (const tab of tabs.slice(1)) {
+      const text = typed(tab).join("\n");
+      expect([text.includes(join(root, "alpha")), text.includes(join(root, "beta"))].filter(Boolean)).toHaveLength(1);
+    }
+    expect(existsSync(join(root, "ghostty.json.busy"))).toBe(false);
+  });
+});
+
+describe("a failed Ghostty script is reported once, in readable words (sessions-tabs F10)", () => {
+  const HELP = "Check that Ghostty is running and has access in System Settings > Privacy & Security (Accessibility and Automation), or run summon doctor.";
+
+  it("shows the script's error once, without the rollback mark or the osascript command", async () => {
+    sandbox.config();
+    ghostty.seed({ ...oneWindow(fakeTab("tab", 1)), fail: { alpha: "Ghostty got an error: boom (-2700)" } });
+    const result = await run("alpha", "--new-tab");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe(`Summoning alpha…\nsummon: error: Failed to execute workspace script: Ghostty got an error: boom (-2700). ${HELP}\nRe-run with SUMMON_DEBUG=1 for full details.\n`);
+    // The mark still does its work: the tab the launch opened is closed again.
+    expect(ghostty.read().windows[0]!.tabs.map((tab) => tab.id)).toEqual(["tab"]);
+  });
+
+  it("a session names the project once, with the same error", async () => {
+    sandbox.config();
+    ghostty.seed({ ...oneWindow(fakeTab("tab", 1)), fail: { alpha: "Ghostty got an error: boom (-2700)" } });
+    const result = await run("session", "--all");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`summon: error: launching alpha: Failed to execute workspace script: Ghostty got an error: boom (-2700). ${HELP}\n`);
+    expect(result.stderr.match(/boom/g)).toHaveLength(1);
+  });
+
+  it("a missing Accessibility permission is one line that says what to do", async () => {
+    sandbox.config();
+    ghostty.seed({ ...oneWindow(fakeTab("tab", 1)), fail: { access: "osascript is not allowed assistive access. (-1719)" } });
+    const result = await run("alpha");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe("summon: error: Accessibility permission is required to launch workspaces. Find Ghostty in System Settings > Privacy & Security > Accessibility and enable it, or run summon doctor to check all permissions.\n");
+  });
+
+  it("a tab that does not open gives one readable line", async () => {
+    sandbox.config();
+    ghostty.seed({ ...oneWindow(fakeTab("tab", 1)), fail: { beta: "summon-newtab-failed (-2700)" } });
+    const session = await run("session", "--all");
+    expect(session.status).toBe(0);
+    expect(session.stderr).toBe("Summoning alpha…\n✓ Workspace ready.\nSummoning beta…\nsummon: warning: [2/2] beta: tab failed to open — continuing.\n");
+    const direct = await run("beta", "--new-tab");
+    expect(direct.status).toBe(1);
+    expect(direct.stderr).toBe("Summoning beta…\nsummon: error: Ghostty did not open a new tab after multiple attempts.\nRe-run with SUMMON_DEBUG=1 for full details.\n");
+  });
+});

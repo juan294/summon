@@ -6,21 +6,30 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, readFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { cliBuild } from "./fixtures/cli-builds.js";
 
 // Every path trust.ts opens, so a test can show that a refused `.summon` was never opened (the real fs does the work).
 const opened = vi.hoisted(() => [] as string[]);
+// Runs once when the path is opened next: what another program does at that moment.
+const atOpen = vi.hoisted(() => new Map<string, () => void>());
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
-  return { ...fs, openSync: (...args: Parameters<typeof fs.openSync>) => { opened.push(String(args[0])); return fs.openSync(...args); } };
+  return { ...fs, openSync: (...args: Parameters<typeof fs.openSync>) => {
+    const path = String(args[0]);
+    opened.push(path);
+    const change = atOpen.get(path);
+    atOpen.delete(path);
+    change?.();
+    return fs.openSync(...args);
+  } };
 });
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "summon-trust-file-")));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 // paths.ts reads the home directory when it loads: stub HOME before importing trust.ts.
 vi.stubEnv("HOME", home);
-const { hashSummonFile, isTrusted, assertTrusted, clearTrustCache, readSummonFile, trustProject, withTrustPrompt, assertTrustedContent } = await import("./trust.js");
+const { hashSummonFile, isTrusted, assertTrusted, clearTrustCache, readSummonFile, trustProject, withTrustPrompt, assertTrustedContent, handleTrustCommand } = await import("./trust.js");
 
 const MIB = 1_048_576;
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -39,6 +48,7 @@ function trust(entries: Record<string, string>): void {
 
 describe("a trust database that cannot be used", () => {
   const file = join(home, ".config", "summon", "trust.json");
+  afterEach(() => rmSync(file, { recursive: true, force: true }));
   function warningsOf(): string {
     clearTrustCache();
     const spy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
@@ -77,6 +87,53 @@ describe("a trust database that cannot be used", () => {
     await withTrustPrompt(async () => assertTrustedContent(dir, content), io);
     expect(() => assertTrustedContent(prior, content)).not.toThrow();
     expect(() => assertTrustedContent(dir, content)).not.toThrow();
+  });
+
+  // reads-ports F2, F3: one instruction that fits the cause, the path of the file, one period.
+  it("a refused grant and the warning give the one instruction that fits", () => {
+    const dir = project((path) => writeFileSync(path, "editor = vim\n"));
+    const refusal = (): string => { try { trustProject(dir); return "granted"; } catch (error) { return (error as Error).message; } };
+    const cases: Array<[() => void, string]> = [
+      [() => mkdirSync(file, { recursive: true }), `${file} is a directory, not a file. Move it away, then retry.`],
+      [() => symlinkSync(home, file), `${file} is a symbolic link to a directory (${home}), not to a file. Replace the link, then retry.`],
+      [() => symlinkSync(join(home, "unmounted.json"), file), `${file} is a symbolic link that leads to no file. Restore that file or remove the link, then retry.`],
+      [() => symlinkSync(file, file), `${file} is a symbolic link that leads to no file. Restore that file or remove the link, then retry.`],
+      [() => { execFileSync("mkfifo", [file]); }, `${file} is not a regular file. Move it away, then retry.`],
+      [() => { writeFileSync(file, "{}"); chmodSync(file, 0o000); }, `${file} cannot be read (EACCES: permission denied). Restore access to it, then retry.`],
+      [() => writeFileSync(file, " ".repeat(MIB + 1)), `${file} is larger than 1048576 bytes. Back it up, remove the entries of projects that you no longer use, then retry.`],
+    ];
+    mkdirSync(join(home, ".config", "summon"), { recursive: true });
+    for (const [prepare, instruction] of cases) {
+      rmSync(file, { recursive: true, force: true });
+      prepare();
+      expect(refusal()).toBe(instruction);
+      expect(warningsOf()).toBe(`summon: warning: trust database: ${instruction} No project is trusted until then.\n`);
+    }
+    rmSync(file, { force: true });
+    trust({ ["x".repeat(MIB - 100)]: sha256("") });
+    expect(refusal()).toBe(`This grant would take ${file} over 1048576 bytes. Back it up, remove the entries of projects that you no longer use, then retry.`);
+  });
+
+  // reads-ports F5
+  it("summon trust prints the hash that it stored, also when .summon changes or goes away meanwhile", () => {
+    const [old, next] = ["editor = vim\n", "editor = nano\n"];
+    trust({});
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const dir = project((path) => writeFileSync(path, old));
+      atOpen.set(file, () => writeFileSync(join(dir, ".summon"), next)); // the grant has read the file by now
+      handleTrustCommand(dir);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ [dir]: sha256(old) });
+      expect(log.mock.calls.flat()).toEqual([`Trusted .summon file in: ${dir}`, `SHA-256: ${sha256(old)}`]);
+
+      log.mockClear();
+      const gone = project((path) => writeFileSync(path, old));
+      atOpen.set(file, () => rmSync(join(gone, ".summon")));
+      handleTrustCommand(gone);
+      expect(log.mock.calls.flat()).toEqual([`Trusted .summon file in: ${gone}`, `SHA-256: ${sha256(old)}`]);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("says to restore or remove a symbolic link to a missing file, and a grant never replaces it", () => {

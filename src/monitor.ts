@@ -165,6 +165,36 @@ export function renderRow(row: ProjectRow, width: number, selected: boolean, { l
   return line;
 }
 
+/** The name column that fits the rows, so names that differ only in their last characters stay apart. The detail column keeps at least as many columns as a name has by default. */
+function nameColumn(rows: ProjectRow[], width: number, fixed: number): number {
+  const longest = Math.max(...rows.map((row) => getDisplayWidth(escapeControlChars(row.name))));
+  return Math.max(NAME_WIDTH, Math.min(longest, width - fixed));
+}
+
+/**
+ * The rows of a list that is printed once (`status --once`, the picker, whose rows have no leading pad), each with the
+ * lines to print below it when the row cuts its name or its reason, which often ends with the command to run (F16).
+ */
+export function printedRows(rows: ProjectRow[], width: number, { leadingPad = true } = {}): Array<{ line: string; fullName?: string; fullReason?: string }> {
+  const fixed = PREFIX_COLS + (leadingPad ? ROW_PAD.length : 0);
+  // Without room for the detail the name column gives up what the padding after the uptime does not.
+  const narrow = width <= fixed;
+  const padding = 2 + UPTIME_WIDTH - Math.max(...rows.map((row) => row.uptime.length));
+  const nameWidth = narrow ? Math.max(4, Math.min(NAME_WIDTH, NAME_WIDTH + padding + width - fixed)) : nameColumn(rows, width, fixed);
+  const detailWidth = Math.max(0, width - fixed - (nameWidth - NAME_WIDTH));
+  return rows.map((row) => {
+    // Without a detail the row ends in padding (and in styling around no text), which would wrap: the spaces go, the styling stays.
+    const line = renderRow(row, width, false, { leadingPad, nameWidth });
+    const name = escapeControlChars(row.name);
+    const detail = rowDetail(row);
+    return {
+      line: narrow ? line.replace(/(?: |\p{Cc}\[[0-9;]*m)+$/u, (end) => end.replaceAll(" ", "")) : line,
+      ...(getDisplayWidth(name) > nameWidth ? { fullName: `      ${dim(`name: ${name}`)}` } : {}),
+      ...(detail && getDisplayWidth(detail) > detailWidth ? { fullReason: `      ${dim(`reason: ${detail}`)}` } : {}),
+    };
+  });
+}
+
 /** `note`: how stale the rows are (a read still running, or the age after a failed one), shown dim before the count. */
 export function renderHeader(activeCount: number, totalCount: number, width: number, note?: string): string {
   const left = `  ${bold("summon status")}`;
@@ -215,8 +245,9 @@ export function renderScreen(rows: ProjectRow[], selectedIndex: number, width: n
       "  No projects registered. Run `summon add <name> <path>` or `summon setup` to get started.",
     ];
   } else {
+    const nameWidth = nameColumn(rows, width, FIXED_COLS);
     renderedRows = visibleRows.map((row, i) =>
-      renderRow(row, width, scrollStart + i === selectedIndex),
+      renderRow(row, width, scrollStart + i === selectedIndex, { nameWidth }),
     );
   }
 
@@ -479,23 +510,11 @@ export async function printStatusOnce(): Promise<void> {
   const activeCount = rows.filter(r => isRunningState(r.state)).length;
   console.log(`Workspace status (${activeCount} active / ${rows.length} total):\n`);
 
-  const width = process.stdout.columns || 80;
-  // Printed once, the name column can fit its rows: names that differ only in their last characters stay apart. The
-  // detail column keeps at least as many columns as a name has by default.
-  const longest = Math.max(...rows.map((row) => getDisplayWidth(escapeControlChars(row.name))));
-  // Below FIXED_COLS a row has no room for its detail: the name column gives up what the padding after the uptime does not.
-  const narrow = width <= FIXED_COLS;
-  const padding = 2 + UPTIME_WIDTH - Math.max(...rows.map((row) => row.uptime.length));
-  const nameWidth = narrow ? Math.max(4, Math.min(NAME_WIDTH, NAME_WIDTH + padding + width - FIXED_COLS)) : Math.max(NAME_WIDTH, Math.min(longest, width - FIXED_COLS));
-  const detailWidth = Math.max(0, width - FIXED_COLS - (nameWidth - NAME_WIDTH));
-  for (const row of rows) {
-    // Without a detail the row ends in padding (and in styling around no text), which would wrap: the spaces go, the styling stays.
-    const line = renderRow(row, width, false, { nameWidth });
-    console.log(narrow ? line.replace(/(?: |\p{Cc}\[[0-9;]*m)+$/u, (end) => end.replaceAll(" ", "")) : line);
-    // A reason the detail column cuts off is printed in full: it often ends with the command to run (F16).
-    const detail = rowDetail(row);
-    if (detail && getDisplayWidth(detail) > detailWidth) console.log(`      ${dim(`reason: ${detail}`)}`);
-    for (const line of row.notices ?? []) console.log(`      ${dim(`note: ${escapeControlChars(line)}`)}`);
+  for (const [index, { line, fullName, fullReason }] of printedRows(rows, process.stdout.columns || 80).entries()) {
+    console.log(line);
+    if (fullName) console.log(fullName);
+    if (fullReason) console.log(fullReason);
+    for (const notice of rows[index]!.notices ?? []) console.log(`      ${dim(`note: ${escapeControlChars(notice)}`)}`);
   }
   if (rows.some(row => row.programUnavailable)) console.log(PROGRAM_UNAVAILABLE_HINT);
 }

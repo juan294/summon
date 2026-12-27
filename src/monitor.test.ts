@@ -1659,6 +1659,13 @@ describe("UX-L1 (#616): help overlay legend shows glyph/label mapping", () => {
   });
 });
 
+it("the dashboard keeps names apart that differ only in their last characters, and its rows within the width (reads-ports F1)", () => {
+  const rows = ["company-frontend-web", "company-frontend-admin"].map((name) => makeRow({ name }));
+  const shown = renderScreen(rows, 0, 80, 24).split("\n").map((line) => line.replace(/\p{Cc}\[[0-9;]*[A-Za-z]/gu, "")).filter((line) => line.includes("company"));
+  expect(shown.map((line) => /company-frontend-\w+/.exec(line)?.[0])).toEqual(rows.map((row) => row.name));
+  expect(shown.every((line) => line.length <= 80)).toBe(true);
+});
+
 describe("UX-L1 (#616): narrow terminal renders single-line guard message", () => {
   it("renderScreen returns narrow guard message when width < MIN_COLS (60)", () => {
     const rows = [makeRow()];

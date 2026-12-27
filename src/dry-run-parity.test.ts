@@ -103,6 +103,7 @@ it.each(["minimal", "reviewtree"])("never closes the caller's panes for a separa
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout.includes("summon-newtab-failed")).toBe(args.length > 0);
     expect(result.stdout.includes("close last terminal of targetTab")).toBe(args.length === 0);
+    expect(result.stderr.includes("closes only those, by their IDs")).toBe(args.length === 0);
   }
 });
 

@@ -2172,7 +2172,8 @@ describe("CLI integration", () => {
         }
         const result = cli(...args);
         expect(result.status).toBe(1);
-        expect(result.stderr).toBe(`summon: error: ${context} contains the control character \\u001b. ${rule}\n`);
+        const footer = args[0] === "session" ? "Session stopped at web [1/1].\n" : "";
+        expect(result.stderr).toBe(`summon: error: ${context} contains the control character \\u001b. ${rule}\n${footer}`);
         expect(readdirSync(home, { recursive: true, encoding: "utf8" }).filter((name) => name.endsWith(".setup"))).toEqual([]);
       });
     });

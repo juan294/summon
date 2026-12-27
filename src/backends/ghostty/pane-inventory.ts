@@ -13,6 +13,9 @@ export interface NativeMetadata {
 export const TERMINAL_ID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** The error of a launch script whose counted tab is gone or has other panes than the counted ones; nothing was closed or typed. */
+export const TAB_CHANGED = "summon-tab-changed";
+
 /** Physical creation order, deliberately independent of legacy display ordering. */
 export function traditionalInventory(plan: LayoutPlan): PaneDescriptor[] {
   const panes = [

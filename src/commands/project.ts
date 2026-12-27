@@ -194,7 +194,7 @@ export async function handleOpenCommand({ args, overrides }: CommandContext): Pr
     process.exit(1);
   }
 
-  const { loadProjectRows, renderRow, isRunningState } = await import("../monitor.js");
+  const { loadProjectRows, printedRows, isRunningState } = await import("../monitor.js");
 
   const rows = dryRun ? loadProjectRows({ ...PREVIEW_READ, batch: "preview" }) : loadProjectRows({ ...REAL_READ, batch: true });
   if (rows.length === 0) noProjects();
@@ -206,9 +206,9 @@ export async function handleOpenCommand({ args, overrides }: CommandContext): Pr
   const width = process.stdout.columns || 80;
   const numWidth = String(rows.length).length;
   const prefixWidth = 2 + numWidth + 2; // "  N  "
-  for (const [index, row] of rows.entries()) {
-    const num = String(index + 1).padStart(numWidth);
-    console.log(`  ${num}  ${renderRow(row, width - prefixWidth, false, { leadingPad: false })}`);
+  for (const [index, { line, fullName }] of printedRows(rows, width - prefixWidth, { leadingPad: false }).entries()) {
+    console.log(`  ${String(index + 1).padStart(numWidth)}  ${line}`);
+    if (fullName) console.log(fullName);
   }
   if (rows.some(row => row.programUnavailable)) console.log(PROGRAM_UNAVAILABLE_HINT);
   console.log(`(↑↓/jk in 'summon status' for interactive mode)`);

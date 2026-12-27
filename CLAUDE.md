@@ -77,7 +77,7 @@ src/
     workspace.ts        workspaceBackendFor, allWorkspaceBackends: the record-side backend for a stored backend field
     ghostty/
       read.ts           The Ghostty half of a status read: per-launch sidecar liveness (P12); no native scripting
-      backend.ts        GhosttyBackend adapter: AppleScript launch, executeScript, spinner, rollback, probePaneCount, decideCleanRestoredPanes, dry-run body
+      backend.ts        GhosttyBackend adapter: AppleScript launch, executeScript, spinner, rollback, countSelectedTab, decideCleanRestoredPanes, one launch script at a time, dry-run body
       workspace.ts      GhosttyWorkspace record port: focus, inspect, title through the native identity, sweepDeadGhosttyLaunches
       script.ts         AppleScript generator (pure function — builds script string)
       native.ts         Native Ghostty scripting: inventory, focus and title scripts and their runners (exact terminal ids)
@@ -140,6 +140,8 @@ src/
     rex-restore.test.ts D6 E2E: a private `rex server run --restore=true`, restarted, then summon restarts the restored session
   fixtures/
     fake-rex.ts         writeFakeRex: writes an executable fake `rex` (a Node script; each suite supplies its body)
+    fake-osascript.ts   writeFakeOsascript: a fake `osascript` over a model of Ghostty's windows, tabs and terminals in a JSON file
+    ghostty-sandbox.ts  ghosttySandbox: the built CLI under a private HOME with the fake osascript, with or without a terminal
     build-cli.ts        Bundles the CLI into a private directory for subprocess suites (never races the shared dist/)
     cli-builds.setup.ts Vitest globalSetup: bundles each CLI flavor once per run into private temp dirs
     cli-builds.ts       cliBuild(flavor): the entry of a bundled CLI flavor (unsplit, production)

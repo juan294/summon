@@ -33,6 +33,7 @@ export function optsToConfigMap(opts: Partial<LayoutOptions>): Map<string, strin
   if (opts.fullscreen) entries.set("fullscreen", "true");
   if (opts.maximize) entries.set("maximize", "true");
   if (opts.float) entries.set("float", "true");
+  if (opts.clean) entries.set("clean", "true");
   return entries;
 }
 
@@ -309,6 +310,7 @@ function resolveLayoutBase(
     if (customData.has("fullscreen")) base.fullscreen = customData.get("fullscreen") === "true";
     if (customData.has("maximize")) base.maximize = customData.get("maximize") === "true";
     if (customData.has("float")) base.float = customData.get("float") === "true";
+    if (customData.has("clean")) base.clean = customData.get("clean") === "true";
 
     const backgroundWarnings: string[] = [];
     const paneBackground = extractPaneBackground(customData, `custom layout "${layoutKey}"`, backgroundWarnings);
@@ -411,6 +413,9 @@ function layerConfigValues(
   const float = pick(cliOverrides.float, "float");
   if (newWindow !== undefined) result.newWindow = newWindow === "true";
   if (newTab !== undefined) result.newTab = newTab === "true";
+  // sessions-tabs F2: a flag also overrides the opposite key, whichever layer set it.
+  if (cliOverrides["new-tab"] === "true") result.newWindow = false;
+  else if (cliOverrides["new-window"] === "true") result.newTab = false;
   if (fullscreen !== undefined) result.fullscreen = fullscreen === "true";
   if (maximize !== undefined) result.maximize = maximize === "true";
   if (float !== undefined) result.float = float === "true";

@@ -204,17 +204,19 @@ export async function handlePortsCommand({ values }: Pick<CommandContext, "value
   }
 
   const termWidth = Math.min(process.stdout.columns || 80, 120);
-  // Fixed columns: "  " + port(6) + " " + project(16) + " " + source(18) + " " + dot(1) + " " + state
-  const FIXED_W = 2 + 6 + 1 + 16 + 1 + 18 + 1 + 1 + 1 + 6; // ~53 chars before conflict
-  const conflictWidth = Math.max(0, termWidth - FIXED_W);
+  // The project column fits its names, so names that differ only in their last characters stay apart (reads-ports F1).
+  const projectWidth = Math.max(16, ...rows.map((row) => row.project.length));
+  // Fixed columns: "  " + port(6) + " " + project + " " + source(18) + " " + dot(1) + " " + state
+  const fixedWidth = 2 + 6 + 1 + projectWidth + 1 + 18 + 1 + 1 + 1 + 6;
+  const conflictWidth = Math.max(0, termWidth - fixedWidth);
   const withDetail = rows.some((row) => row.detail !== "");
 
   // The DETAIL column appears only when a live port is shown, so a static-only table keeps its layout.
-  console.log(`  PORT   PROJECT          SOURCE             STATE${withDetail ? "      DETAIL" : ""}`);
+  console.log(`  PORT   ${"PROJECT".padEnd(projectWidth)} SOURCE             STATE${withDetail ? "      DETAIL" : ""}`);
   console.log("  " + dim("─".repeat(Math.min(60, termWidth - 2))));
   for (const row of rows) {
     const portStr = String(row.port).padEnd(6);
-    const projectStr = truncateLine(row.project, 16).padEnd(16);
+    const projectStr = row.project.padEnd(projectWidth);
     const sourceStr = truncateLine(row.source, 18).padEnd(18);
     const dot = styledDot(row.state);
     const stateStr = stateColor(row.state)(row.state);
@@ -232,10 +234,9 @@ export async function handlePortsCommand({ values }: Pick<CommandContext, "value
   } else {
     console.log();
     for (const [port, projects] of conflicts) {
-      const msg = `  ⚠ Port ${port} used by: ${projects.join(", ")}`;
-      console.log(yellow(truncateLine(msg, termWidth)));
+      console.log(yellow(`  ⚠ Port ${port} used by: ${projects.join(", ")}`));
     }
-    // Never cut: the claimant and where it claims the port are the part the user acts on (C24, 80 columns when piped).
+    // Neither is cut: the claimant and where it claims the port are the part the user acts on (C24, 80 columns when piped).
     for (const held of report.held) console.log(yellow(`  ⚠ ${heldLine(held)}`));
   }
   footer();

@@ -80,7 +80,7 @@ async function buildHelp(): Promise<string> {
     ["SESSIONS", [
       ["summon session <name>", `Launch a saved multi-project session`],
       ["summon session --all", `Launch every registered project`],
-      ["summon session add <name> ...", `Save a session`],
+      ["summon session add <name> ...", `Save a session (replaces one of that name)`],
       ["summon session remove <name>", `Delete a session`],
       ["summon session list", `List saved sessions`],
       ["summon session show <name>", `Print the project list for a session`],
@@ -414,7 +414,7 @@ Launch a saved multi-project session. Each project opens in its own terminal tab
 Actions:
   <name>              Launch the named session
   --all               Launch every registered project
-  add <name> ...      Save a new session
+  add <name> ...      Save a session; replaces one of that name and prints its old projects
   remove <name>       Delete a saved session
   list                List all saved sessions
   show <name>         Print the project list for a session

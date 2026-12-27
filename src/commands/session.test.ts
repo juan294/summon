@@ -35,6 +35,7 @@ vi.mock("../sessions.js", () => ({
   writeSession: (...args: unknown[]) => mockWriteSession(...args),
   deleteSession: (...args: unknown[]) => mockDeleteSession(...args),
   isValidSessionName: (...args: unknown[]) => mockIsValidSessionName(...args),
+  storedSessionName: () => undefined,
 }));
 
 const { handleSessionCommand } = await import("./session.js");

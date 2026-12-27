@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { execSync } from "node:child_process";
-import { planLayout, traditionalPaneNames } from "./layout.js";
+import { assertOnePlacement, planLayout, traditionalPaneNames } from "./layout.js";
 import type { LayoutOptions } from "./layout.js";
 import { listProjects } from "./config.js";
 import { COMMAND_CONFIG_KEYS, readTrustedSummonFile, resolveConfig } from "./config-resolve.js";
@@ -102,13 +102,14 @@ async function warnIfNested(
   dryRun: boolean | undefined,
   backend: TerminalBackend,
 ): Promise<boolean> {
-  // Only a backend that splits the caller's window can nest (a Rex launch creates its own session, F14).
-  if (!backend.splitsCallerWindow || !process.env[SUMMON_WORKSPACE_ENV] || opts.newWindow || dryRun || !process.stdin.isTTY) {
+  // Only a backend that splits the caller's window can nest (a Rex launch creates its own session, F14), and only in
+  // the caller's tab.
+  if (!backend.splitsCallerWindow || !process.env[SUMMON_WORKSPACE_ENV] || opts.newWindow || opts.newTab || dryRun || !process.stdin.isTTY) {
     return false;
   }
   warn("You're inside an existing summon workspace.");
   err("Launching here will nest splits inside this pane, which can get messy.");
-  err("Tip: Use --new-window to open in a separate window instead.\n");
+  err("Tip: Use --new-tab or --new-window to open in a separate tab or window instead.\n");
   const answer = (await promptUser("Continue anyway? [y/N] ")).toLowerCase();
   return answer !== "y";
 }
@@ -169,6 +170,7 @@ export function layoutOptsToTreePlanOpts(opts: Partial<LayoutOptions>): TreePlan
     maximize: opts.maximize,
     float: opts.float,
     cleanRestoredPanes: opts.cleanRestoredPanes,
+    countedPanes: opts.countedPanes,
   } satisfies TreePlanOptions;
 }
 /** The planned layout of either kind and its pane names, as recorded. */
@@ -226,25 +228,29 @@ function refuseLaunch(reason: string, dryRun: boolean): never {
 /** What a launch did: created a workspace, tried to show a live Rex workspace, or printed a dry run. */
 export type LaunchOutcome = "launched" | "restarted" | "switched" | "unshown" | "dry-run";
 
+/**
+ * `skippable`: a project whose own state files block it throws `ProjectBlockedError` instead of ending the process.
+ * `previewed`: the projects a session's dry run previewed as launches, where its real run switches to a project that is
+ * already open (Rex); a repeat is then previewed as that switch.
+ */
+interface LaunchOptions { projectName?: string; skippable?: boolean; previewed?: Set<string> }
+
 /** Launch once. Named sessions use this entry point and skip projects that require trust. */
-export async function launch(targetDir: string, cliOverrides?: CLIOverrides, options: { projectName?: string } = {}): Promise<LaunchOutcome> {
+export async function launch(targetDir: string, cliOverrides?: CLIOverrides, options: LaunchOptions = {}): Promise<LaunchOutcome> {
   const attempt = prepareLaunch(targetDir, cliOverrides, { ...options, skippable: true });
   return attempt();
 }
 
-/**
- * Resolve terminal and project once. Each attempt rechecks the lock and reads the current .summon bytes. `skippable`: a
- * project whose own state files block it throws `ProjectBlockedError` instead of ending the process.
- */
-export function prepareLaunch(targetDir: string, cliOverrides?: CLIOverrides, options: { projectName?: string; skippable?: boolean } = {}): () => Promise<LaunchOutcome> {
+/** Resolve terminal and project once. Each attempt rechecks the lock and reads the current .summon bytes. */
+export function prepareLaunch(targetDir: string, cliOverrides?: CLIOverrides, options: LaunchOptions = {}): () => Promise<LaunchOutcome> {
   if (!existsSync(targetDir)) throw new Error(`Directory not found: ${targetDir}`);
   const launchContext = resolveLaunchBackend(cliOverrides?.dryRun);
   for (const notice of launchContext.notices) err(notice);
   const projectName = resolveProjectName(targetDir, options.projectName);
-  return () => launchWorkspace(targetDir, projectName, launchContext, cliOverrides, options.skippable === true);
+  return () => launchWorkspace(targetDir, projectName, launchContext, cliOverrides, options);
 }
 
-async function launchWorkspace(targetDir: string, projectName: string, launchContext: LaunchContext, cliOverrides: CLIOverrides | undefined, skippable: boolean): Promise<LaunchOutcome> {
+async function launchWorkspace(targetDir: string, projectName: string, launchContext: LaunchContext, cliOverrides: CLIOverrides | undefined, { skippable, previewed }: LaunchOptions): Promise<LaunchOutcome> {
   const dryRun = cliOverrides?.dryRun === true;
   const backend: TerminalBackend = await createTerminalBackend(launchContext, { newWindow: cliOverrides?.["new-window"] === "true" });
   const unsaved = statusObstacle(projectName, { dryRun, launchFiles: backend.id === "rex" });
@@ -276,8 +282,9 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
     note(escapeControlChars(launchFilesUnreachable(projectName) ?? obstacle));
   }
   if (dryRun) {
-    if (before.kind !== "proceed") {
-      printDryRunSwitch(projectName, targetDir, backend, before);
+    const repeat = previewed?.has(projectName) === true;
+    if (before.kind !== "proceed" || repeat) {
+      printDryRunSwitch(projectName, targetDir, backend, before.kind === "proceed" ? { kind: "switched" } : before);
       return "dry-run";
     }
   } else {
@@ -309,6 +316,7 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
   }
 
   const { opts, machineConfig, starshipPreset, onStart, onStop, envVars, treeLayout, paneBackground, paneBackgroundWarnings } = config;
+  assertOnePlacement(opts); // before any prompt and on-start
   backend.checkLayout?.(() => planWorkspace(treeLayout, opts, targetDir).paneNames);
 
   if (await warnIfNested(opts, dryRun, backend)) {
@@ -444,6 +452,7 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
 
   if (dryRun) {
     await createAndPublish();
+    previewed?.add(projectName);
     return "dry-run";
   }
   // BE-L1: a backend may serialize creation and publication per project (Rex), after every prompt and on-start; under

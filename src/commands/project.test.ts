@@ -74,7 +74,7 @@ vi.mock("../monitor.js", async (original) => {
   return {
     loadProjectRows: (...args: unknown[]) => mockLoadProjectRows(...args),
     loadProjectRow: (...args: unknown[]) => mockLoadProjectRow(...args),
-    renderRow: (...args: unknown[]) => mockRenderRow(...args),
+    printedRows: (rows: unknown[], width: number, options: unknown) => rows.map((row) => ({ line: mockRenderRow(row, width, false, options) })),
     isLiveState,
     isRunningState,
   };

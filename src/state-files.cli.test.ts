@@ -157,7 +157,7 @@ describe("what the v2.3.11 recheck found", () => {
     writeFileSync(target, prior, { mode: 0o000 });
     const link = join(config, "trust.json");
     symlinkSync(target, link);
-    expect(run("trust", project)).toEqual({ status: 1, out: expect.stringContaining("restore access") });
+    expect(run("trust", project)).toEqual({ status: 1, out: expect.stringContaining("Restore access") });
     expect(lstatSync(target).mode & 0o777).toBe(0);
     chmodSync(target, 0o600);
     expect(readFileSync(target, "utf8")).toBe(prior);

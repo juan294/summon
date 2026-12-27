@@ -8,13 +8,15 @@ import {
   writeSession,
   deleteSession,
   isValidSessionName,
+  storedSessionName,
 } from "../sessions.js";
 import { SummonFileRefusedError, UntrustedSummonError } from "../trust.js";
-import { ProjectBlockedError, TabOpenError } from "../errors.js";
+import { ProjectBlockedError, SummonError, TabOpenError } from "../errors.js";
 import { exitCodeFor, exitWithUsageHint, getErrorMessage, PromptCancelled } from "../utils.js";
 import { spinWhile } from "../ui/progress.js";
 import { sym } from "../ui/symbols.js";
 import { fail, err, warn } from "../ui/output.js";
+import { escapeControlChars } from "../ui/sanitize.js";
 import { printProjectSuggestions } from "../cli/resolve-target.js";
 import type { CommandContext } from "./types.js";
 
@@ -36,18 +38,34 @@ type SkipReason = keyof typeof SKIP_REASONS;
 
 export async function handleSessionCommand(ctx: CommandContext): Promise<void> {
   const [sub, ...rest] = ctx.args;
+  // sessions-tabs F5: a word no command uses is a mistake, and the rest of the line may then mean something else.
+  if (sub !== undefined && ctx.values["all"] === true) refuseWord("--all launches every registered project and takes no name, but got", sub, "");
   switch (sub) {
     case "add":
       return cmdAdd(rest, ctx);
     case "remove":
+      if (rest[1] !== undefined) refuseWord("summon session remove takes one name, but got", rest[1]);
       return cmdRemove(rest);
     case "list":
+      if (rest[0] !== undefined) refuseWord("summon session list takes no name, but got", rest[0], "");
       return cmdList();
     case "show":
+      if (rest[1] !== undefined) refuseWord("summon session show takes one name, but got", rest[1]);
       return cmdShow(rest);
     default:
+      if (rest[0] !== undefined) refuseWord("summon session <name> takes one name, but got", rest[0]);
       return cmdLaunch(ctx, sub);
   }
+}
+
+function refuseWord(rule: string, word: string, end = " too"): never {
+  exitWithUsageHint(`${rule} "${escapeControlChars(word)}"${end}.`, "session");
+}
+
+function validSessionNameOrExit(name: string): void {
+  if (isValidSessionName(name)) return;
+  fail(`Invalid session name: "${escapeControlChars(name)}". Names must start with a letter and contain only letters, digits, hyphens, and underscores.`);
+  process.exit(1);
 }
 
 /** Unknown project names: the error, the closest registered names (UX-M3), the register hint, exit 1. */
@@ -88,6 +106,7 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
       process.exit(1);
     }
 
+    validSessionNameOrExit(name);
     const sessionProjects = readSession(name);
     if (sessionProjects === null) {
       fail(`Session not found: ${name}`);
@@ -128,19 +147,37 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
   const detection = resolveBackendForLaunch();
   const backend = detection.ok ? await createTerminalBackend(detection) : null;
   const opensTabs = backend?.opensSessionTabs ?? true;
+  // sessions-tabs F13: where a real run switches to a project that is already open, its preview remembers what it opened.
+  const previewed = ctx.overrides.dryRun && !opensTabs ? new Set<string>() : undefined;
   // D1: a skipped project is printed before its launch starts; watch from here so it keeps the launcher tab.
   if (backend && !ctx.overrides.dryRun) backend.watchOutput?.();
 
+  // sessions-tabs F3: a guard, a declined prompt or the wizard can end the process inside a launch, so the exit itself says
+  // where the session stopped.
+  let current = 0;
+  const sayStopped = (): void => {
+    process.removeListener("exit", sayStopped);
+    err(`Session stopped at ${projects[current]!} [${current + 1}/${total}].`);
+    const prior = { launched: "Already launched", switched: "Already switched to", restarted: "Already restarted", unshown: "Running but not shown", "dry-run": "Already previewed" };
+    for (const kind of Object.keys(prior) as LaunchOutcome[]) {
+      if (results[kind].length) err(`${prior[kind]}: ${results[kind].join(", ")}`);
+    }
+    if (current + 1 < total) err(`Not started: ${projects.slice(current + 1).join(", ")}`);
+  };
+  process.once("exit", sayStopped);
+
   for (let i = 0; i < total; i++) {
+    current = i;
     const proj = projects[i]!;
-    const dir = getProject(proj)!;
+    const dir = getProject(proj);
     const newTab = opensTabs && (placed.length > 0 || baseOverrides["new-tab"] === "true");
     const overrides = { ...baseOverrides, "new-tab": newTab ? "true" : undefined };
     if (placed.length > 0) {
       delete overrides["new-window"];
     }
     try {
-      const outcome = await spinWhile(`[${i + 1}/${total}] Summoning ${proj}...`, () => launch(dir, overrides));
+      if (dir === undefined) throw new SummonError(`${proj} is not a registered project any more. Register it again with summon add ${proj} <path>, or leave it out of the session.`);
+      const outcome = await spinWhile(`[${i + 1}/${total}] Summoning ${proj}...`, () => previewed ? launch(dir, overrides, { previewed }) : launch(dir, overrides));
       const step = `[${i + 1}/${total}]`;
       console.log(`${step} ${labels[outcome]} ${proj}`);
       results[outcome].push(proj);
@@ -168,16 +205,15 @@ async function cmdLaunch(ctx: CommandContext, name: string | undefined): Promise
       }
       // UX-L3: a user cancel (a declined prompt, Ctrl+C) stops the run quietly with 130; any other failure is an error (1).
       if (!(caught instanceof PromptCancelled)) fail(`launching ${proj}: ${getErrorMessage(caught)}`);
-      const prior = { launched: "Already launched", switched: "Already switched to", restarted: "Already restarted", unshown: "Running but not shown", "dry-run": "Already previewed" };
-      for (const kind of Object.keys(prior) as LaunchOutcome[]) {
-        if (results[kind].length) err(`${prior[kind]}: ${results[kind].join(", ")}`);
-      }
+      sayStopped();
       process.exit(exitCodeFor(caught));
     }
     if (!ctx.overrides.dryRun && i < total - 1) {
       await new Promise((r) => setTimeout(r, INTER_LAUNCH_DELAY_MS));
     }
   }
+
+  process.removeListener("exit", sayStopped);
 
   // A dry run never switches (P2): each project printed its request or a switch preview (R2 K2); nothing was launched or shown.
   if (backend?.showAgain && placed.length > 1 && !ctx.overrides.dryRun) backend.showAgain(placed[0]!);
@@ -213,12 +249,7 @@ async function cmdAdd(rest: string[], _ctx: CommandContext): Promise<void> {
     process.exit(1);
   }
 
-  if (!isValidSessionName(name)) {
-    fail(
-      `Invalid session name: "${name}". Names must start with a letter and contain only letters, digits, hyphens, and underscores.`,
-    );
-    process.exit(1);
-  }
+  validSessionNameOrExit(name);
 
   const missing: string[] = [];
   for (const proj of projectArgs) {
@@ -228,8 +259,20 @@ async function cmdAdd(rest: string[], _ctx: CommandContext): Promise<void> {
   }
   if (missing.length > 0) exitUnknownProjects(missing);
 
-  writeSession(name, projectArgs);
-  console.log(`${sym.ok} Session saved: ${name} (${projectArgs.length} project(s): ${projectArgs.join(", ")})`);
+  const stored = storedSessionName(name);
+  const before = stored === undefined ? undefined : savedProjects(stored);
+  writeSession(stored ?? name, projectArgs);
+  console.log(`${sym.ok} Session ${stored === undefined ? "saved" : "replaced"}: ${stored ?? name} (${projectArgs.length} project(s): ${projectArgs.join(", ")})`);
+  if (before !== undefined) console.log(`  Before: ${before}`);
+}
+
+/** The project list a save replaces (sessions-tabs F6), or why it cannot be shown. */
+function savedProjects(name: string): string {
+  try {
+    return readSession(name)?.join(", ") || "no projects";
+  } catch (error) {
+    return `not readable (${getErrorMessage(error)})`;
+  }
 }
 
 async function cmdRemove(rest: string[]): Promise<void> {
@@ -239,19 +282,17 @@ async function cmdRemove(rest: string[]): Promise<void> {
     exitWithUsageHint("Usage: summon session remove <name>");
   }
 
-  if (!isValidSessionName(name)) {
-    fail(`Invalid session name: "${name}". Names must start with a letter and contain only letters, digits, hyphens, and underscores.`);
-    process.exit(1);
-  }
+  validSessionNameOrExit(name);
 
-  const removed = deleteSession(name);
+  const stored = storedSessionName(name) ?? name;
+  const removed = deleteSession(stored);
   if (!removed) {
     fail(`Session not found: ${name}`);
     err("Run 'summon session list' to see saved sessions.");
     process.exit(1);
   }
 
-  console.log(`${sym.ok} Removed session: ${name}`);
+  console.log(`${sym.ok} Removed session: ${stored}`);
 }
 
 async function cmdList(): Promise<void> {
@@ -274,10 +315,7 @@ async function cmdShow(rest: string[]): Promise<void> {
     exitWithUsageHint("Usage: summon session show <name>");
   }
 
-  if (!isValidSessionName(name)) {
-    fail(`Invalid session name: "${name}". Names must start with a letter and contain only letters, digits, hyphens, and underscores.`);
-    process.exit(1);
-  }
+  validSessionNameOrExit(name);
 
   const projects = readSession(name);
   if (projects === null) {

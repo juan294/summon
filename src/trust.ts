@@ -9,9 +9,9 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { atomicWriteUserFile, brokenLink, confirm, isBrokenLink, isInteractiveTerminal, linkToDirectory, PromptCancelled, MAX_STATE_FILE_BYTES, readRegularFile } from "./utils.js";
+import { atomicWriteUserFile, brokenLink, confirm, directoryInTheWay, isBrokenLink, isInteractiveTerminal, PromptCancelled, MAX_STATE_FILE_BYTES, readRegularFile } from "./utils.js";
 import { TRUST_FILE, CONFIG_DIR } from "./paths.js";
 import { readCappedRegularFile } from "./config.js";
 import type { CappedReadRefusal } from "./config.js";
@@ -98,10 +98,6 @@ const HASH_RE = /^[0-9a-f]{64}$/;
  * The database as read, or empty with the warning for `fault` when it cannot be used. The warning says what a grant does
  * then (`storeTrust` replaces the database), and is escaped: a JSON error quotes the damaged file.
  */
-function isDirectory(path: string): boolean {
-  try { return statSync(path).isDirectory(); } catch { return false; }
-}
-
 function trustDbRead(db: Record<string, string>, fault?: string, blocked = false) {
   // `blocked`: a grant cannot be written there either; the fault then says what to do.
   const next = blocked ? "No project is trusted until then" : "No project is trusted until it is repaired; trusting a project now replaces it";
@@ -110,7 +106,17 @@ function trustDbRead(db: Record<string, string>, fault?: string, blocked = false
   return { entries: db, failed: fault !== undefined };
 }
 
-const TRUST_RECOVERY = "Back up the trust database, restore access or remove obsolete entries, then retry summon trust <directory>.";
+const SHRINK_TRUST = "Back it up, remove the entries of projects that you no longer use, then retry.";
+
+/** What is wrong with a trust database that cannot be read, and the one thing to do about it (reads-ports F2, F3). */
+function trustDbObstacle(error: NodeJS.ErrnoException, broken: boolean): string {
+  if (broken) return brokenLink(TRUST_FILE);
+  // Without a code: `readRegularFile` refused what stands there.
+  if (error.code !== undefined) return `${TRUST_FILE} cannot be read (${error.message.split(", ")[0]}). Restore access to it, then retry.`;
+  const stat = statSync(TRUST_FILE, { throwIfNoEntry: false });
+  if (stat?.isDirectory()) return directoryInTheWay(TRUST_FILE);
+  return `${error.message}. ${stat?.isFile() ? SHRINK_TRUST : "Move it away, then retry."}`;
+}
 
 /** Only an absent file or readable, damaged JSON can be replaced by an explicit grant. */
 function loadTrustDb(forGrant = false) {
@@ -121,13 +127,9 @@ function loadTrustDb(forGrant = false) {
     const code = (error as NodeJS.ErrnoException).code;
     const broken = (code === "ENOENT" || code === "ELOOP") && isBrokenLink(TRUST_FILE);
     if (code === "ENOENT" && !broken) return trustDbRead({});
-    const directory = isDirectory(TRUST_FILE);
-    const reason = broken ? brokenLink(TRUST_FILE)
-      : directory && lstatSync(TRUST_FILE, { throwIfNoEntry: false })?.isSymbolicLink() ? linkToDirectory(TRUST_FILE)
-      : (error as Error).message;
-    if (forGrant) throw new SummonError(`${escapeControlChars(reason)}. ${TRUST_RECOVERY}`);
-    const fault = broken || directory ? `trust database: ${reason}` : `could not read trust database at ${TRUST_FILE}: ${reason}. ${TRUST_RECOVERY}`;
-    return trustDbRead({}, fault, true);
+    const obstacle = trustDbObstacle(error as NodeJS.ErrnoException, broken);
+    if (forGrant) throw new SummonError(escapeControlChars(obstacle));
+    return trustDbRead({}, `trust database: ${obstacle}`, true);
   }
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -200,13 +202,13 @@ export function isTrusted(dir: string): boolean {
 }
 
 /**
- * Add the current .summon file hash to the trust database.
- * No-op if the .summon file does not exist.
+ * Add the current .summon file hash to the trust database and return it.
+ * No-op, and null, if the .summon file does not exist.
  */
-export function trustProject(dir: string): void {
+export function trustProject(dir: string): string | null {
   const hash = hashSummonFile(dir);
-  if (hash === null) return;
-  storeTrust(normalizeDir(dir), hash);
+  if (hash !== null) storeTrust(normalizeDir(dir), hash);
+  return hash;
 }
 
 function normalizeDir(dir: string): string {
@@ -220,7 +222,7 @@ function storeTrust(normalizedDir: string, hash: string): void {
     const db = loadTrustDb(true).entries;
     db[normalizedDir] = hash;
     const bytes = JSON.stringify(db, null, 2) + "\n";
-    if (Buffer.byteLength(bytes) > MAX_STATE_FILE_BYTES) throw new SummonError(`Trust grant exceeds the ${MAX_STATE_FILE_BYTES}-byte limit. ${TRUST_RECOVERY}`);
+    if (Buffer.byteLength(bytes) > MAX_STATE_FILE_BYTES) throw new SummonError(escapeControlChars(`This grant would take ${TRUST_FILE} over ${MAX_STATE_FILE_BYTES} bytes. ${SHRINK_TRUST}`));
     atomicWriteUserFile(TRUST_FILE, bytes, { encoding: "utf-8", mode: 0o600 });
   });
   trustCache.delete(normalizedDir);
@@ -360,12 +362,12 @@ export async function withTrustPrompt<T>(attempt: () => Promise<T>, io: TrustPro
  */
 export function handleTrustCommand(dir: string): void {
   const resolvedDir = resolve(dir);
-  const summonPath = join(resolvedDir, ".summon");
-  if (!existsSync(summonPath)) {
+  // One read: the hash printed is the one stored, whatever happens to the file meanwhile (reads-ports F5).
+  const hash = trustProject(resolvedDir);
+  if (hash === null) {
     fail(`No .summon file found in: ${resolvedDir}`);
     process.exit(1);
   }
-  trustProject(resolvedDir);
   console.log(`Trusted .summon file in: ${resolvedDir}`);
-  console.log(`SHA-256: ${hashSummonFile(resolvedDir)}`);
+  console.log(`SHA-256: ${hash}`);
 }

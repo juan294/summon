@@ -149,6 +149,9 @@ vi.mock("node:fs", () => ({
   writeFileSync: vi.fn(),
   renameSync: vi.fn(),
   rmSync: vi.fn(),
+  // It releases the lock of its script.
+  unlinkSync: vi.fn(),
+  rmdirSync: vi.fn(),
   readFileSync: vi.fn((path: string) => {
     if (path.endsWith("Ghostty.sdef")) return '<class name="terminal"><property name="id"/><property name="pid"/><property name="tty"/></class>';
     // A project's .summon is the content mockReadKVFile describes: the launcher reads it once and parses those bytes (SE-M1).
@@ -218,7 +221,7 @@ vi.mock("./backends/ghostty/script.js", () => ({
 // Import after mocks are set up
 const mockedFs = await import("node:fs");
 const { launch, prepareLaunch, resolveProjectName, layoutOptsToTreePlanOpts } = await import("./launcher.js");
-const { probePaneCount, decideCleanRestoredPanes } = await import("./backends/ghostty/backend.js");
+const { countSelectedTab, decideCleanRestoredPanes } = await import("./backends/ghostty/backend.js");
 const { readTrustedSummonFile, resolveConfig } = await import("./config-resolve.js");
 const { closeCreatedContainer, withLaunchSpinner, GhosttyBackend, ghosttyCommandEntries } = await import("./backends/ghostty/backend.js");
 const { isStaticLaunchSpinner } = await import("./ui/progress.js");
@@ -783,6 +786,18 @@ describe("command name validation", () => {
 });
 
 describe("osascript error handling", () => {
+  /** The error of a failed launch, which the caller prints; the launch itself prints only its progress (sessions-tabs F10). */
+  async function launchError(): Promise<string> {
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const error = await launch("/tmp/workspace").then(() => undefined, (caught: Error) => caught);
+      expect(writeSpy.mock.calls.map((c) => String(c[0]))).toEqual(["Summoning workspace\u2026\n"]);
+      return error!.message;
+    } finally {
+      writeSpy.mockRestore();
+    }
+  }
+
   it("shows generic error with Ghostty hint for non-accessibility errors", async () => {
     vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"]]));
     mockExecFileSync.mockImplementation((bin: string, args?: string[], opts?: Record<string, unknown>) => {
@@ -794,16 +809,12 @@ describe("osascript error handling", () => {
       return "";
     });
 
-    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-
-    await expect(launch("/tmp/workspace")).rejects.toThrow();
-    const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join(" ");
-    expect(allWrites).toContain("connection is invalid (-609)");
-    expect(allWrites).toContain("Is Ghostty running?");
-    expect(allWrites).toMatch(/Accessibility/);
-    expect(allWrites).toMatch(/Automation/);
-    expect(allWrites).toContain("summon doctor");
-    writeSpy.mockRestore();
+    const message = await launchError();
+    expect(message).toContain("connection is invalid (-609)");
+    expect(message).toContain("Check that Ghostty is running");
+    expect(message).toMatch(/Accessibility/);
+    expect(message).toMatch(/Automation/);
+    expect(message).toContain("summon doctor");
   });
 
   it("shows accessibility-specific error when osascript reports assistive access", async () => {
@@ -817,14 +828,10 @@ describe("osascript error handling", () => {
       return "";
     });
 
-    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-
-    await expect(launch("/tmp/workspace")).rejects.toThrow();
-    const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join(" ");
-    expect(allWrites).toContain("Accessibility permission");
-    expect(allWrites).not.toContain("Is Ghostty running?");
-    expect(allWrites).toContain("summon doctor");
-    writeSpy.mockRestore();
+    const message = await launchError();
+    expect(message).toContain("Accessibility permission");
+    expect(message).not.toContain("Check that Ghostty is running");
+    expect(message).toContain("summon doctor");
   });
 
   it("shows accessibility-specific error when osascript reports error code -1719", async () => {
@@ -838,14 +845,10 @@ describe("osascript error handling", () => {
       return "";
     });
 
-    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-
-    await expect(launch("/tmp/workspace")).rejects.toThrow();
-    const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join(" ");
-    expect(allWrites).toContain("Accessibility permission");
-    expect(allWrites).not.toContain("Is Ghostty running?");
-    expect(allWrites).toContain("summon doctor");
-    writeSpy.mockRestore();
+    const message = await launchError();
+    expect(message).toContain("Accessibility permission");
+    expect(message).not.toContain("Check that Ghostty is running");
+    expect(message).toContain("summon doctor");
   });
 
   it("handles non-Error thrown values gracefully", async () => {
@@ -859,12 +862,8 @@ describe("osascript error handling", () => {
       return "";
     });
 
-    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-
-    await expect(launch("/tmp/workspace")).rejects.toThrow();
-    const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join(" ");
-    expect(allWrites).toContain("string error");
-    writeSpy.mockRestore();
+    const message = await launchError();
+    expect(message).toContain("string error");
   });
 });
 
@@ -887,11 +886,9 @@ describe("pre-flight accessibility check", () => {
 
     const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
-    await expect(launch("/tmp/workspace")).rejects.toThrow("Accessibility permission");
-    const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join(" ");
-    expect(allWrites).toContain("Accessibility permission is required");
-    expect(allWrites).toContain("System Events");
-    expect(allWrites).toContain("summon doctor");
+    await expect(launch("/tmp/workspace")).rejects.toThrow(/^Accessibility permission is required .*System Settings.*summon doctor/);
+    // The caller prints the error; the check itself adds nothing (sessions-tabs F10).
+    expect(writeSpy).not.toHaveBeenCalled();
     writeSpy.mockRestore();
   });
 
@@ -914,8 +911,7 @@ describe("pre-flight accessibility check", () => {
 
     writeSpy.mockClear();
     mainScript = "denied";
-    await expect(launch("/tmp/workspace")).rejects.toThrow("Failed to execute workspace script");
-    expect(writeSpy.mock.calls.map((c) => String(c[0])).join(" ")).toContain("Ghostty needs Accessibility permission");
+    await expect(launch("/tmp/workspace")).rejects.toThrow("Accessibility permission is required");
     writeSpy.mockRestore();
   });
 
@@ -950,12 +946,7 @@ describe("pre-flight accessibility check", () => {
     vi.mocked(listConfig).mockReturnValue(new Map([["layout", "mytree"]]));
     mockAccessibilityDenied();
 
-    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-
-    await expect(launch("/tmp/workspace", { layout: "mytree" })).rejects.toThrow("Accessibility permission");
-    const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join(" ");
-    expect(allWrites).toContain("Accessibility permission is required");
-    writeSpy.mockRestore();
+    await expect(launch("/tmp/workspace", { layout: "mytree" })).rejects.toThrow("Accessibility permission is required");
   });
 });
 
@@ -2254,7 +2245,7 @@ describe("custom tree layout integration (Phase 4)", () => {
       expect(warnSpy.mock.calls.map((c) => c[0]).slice(0, 3)).toEqual([
         "summon: warning: You're inside an existing summon workspace.\n",
         "Launching here will nest splits inside this pane, which can get messy.\n",
-        "Tip: Use --new-window to open in a separate window instead.\n\n",
+        "Tip: Use --new-tab or --new-window to open in a separate tab or window instead.\n\n",
       ]);
       expect(mockExecFileSync).toHaveBeenCalled();
       warnSpy.mockRestore();
@@ -2881,37 +2872,32 @@ describe("resolveProjectName — basename sanitization", () => {
   });
 });
 
-describe("probePaneCount", () => {
-  it("returns parsed integer when osascript succeeds", () => {
+const COUNTED_IDS = ["1", "2", "3", "4", "5"].map((n) => `AAAAAAAA-0000-4000-8000-00000000000${n}`);
+const countAnswer = (ids: string[]): string => ["SUMMON_TAB_V1", ...ids].join("\n") + "\n";
+
+describe("countSelectedTab", () => {
+  function answer(text: string | Error): void {
     mockExecFileSync.mockImplementation((bin: string) => {
-      if (bin === "osascript") return "5\n";
-      return "";
+      if (bin !== "osascript") return "";
+      if (text instanceof Error) throw text;
+      return text;
     });
-    expect(probePaneCount()).toBe(5);
+  }
+
+  it("returns the terminal IDs of the selected tab in order", () => {
+    answer(countAnswer(COUNTED_IDS));
+    expect(countSelectedTab()).toEqual(COUNTED_IDS);
   });
 
-  it("returns null when osascript throws", () => {
-    mockExecFileSync.mockImplementation((bin: string) => {
-      if (bin === "osascript") throw new Error("Ghostty not running");
-      return "";
-    });
-    expect(probePaneCount()).toBeNull();
-  });
-
-  it("returns null when output is non-numeric", () => {
-    mockExecFileSync.mockImplementation((bin: string) => {
-      if (bin === "osascript") return "garbage\n";
-      return "";
-    });
-    expect(probePaneCount()).toBeNull();
-  });
-
-  it("returns null on negative output", () => {
-    mockExecFileSync.mockImplementation((bin: string) => {
-      if (bin === "osascript") return "-1\n";
-      return "";
-    });
-    expect(probePaneCount()).toBeNull();
+  it.each([
+    ["osascript throws", new Error("Ghostty not running")],
+    ["the answer has no frame", "garbage\n"],
+    ["the tab has no terminal", countAnswer([])],
+    ["one answer is not a terminal ID", countAnswer([COUNTED_IDS[0]!, "missing value"])],
+    ["an ID is there twice", countAnswer([COUNTED_IDS[0]!, COUNTED_IDS[0]!])],
+  ])("returns null when %s", (_name, text) => {
+    answer(text);
+    expect(countSelectedTab()).toBeNull();
   });
 });
 
@@ -2931,19 +2917,19 @@ describe("decideCleanRestoredPanes", () => {
     mockExecFileSync.mockImplementation((bin: string) => {
       if (bin === "osascript") {
         if (n === null) throw new Error("probe error");
-        return `${n}\n`;
+        return countAnswer(COUNTED_IDS.slice(0, n));
       }
       return "";
     });
   }
 
-  it("sets cleanRestoredPanes=true and notifies when probe > 1 and SUMMON_WORKSPACE unset", () => {
+  it("passes the counted panes on and notifies when there is more than one and SUMMON_WORKSPACE is unset", () => {
     mockProbe(5);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     const opts: Record<string, unknown> = { newWindow: false };
     // clean must be explicitly enabled (BE-H1 #362)
     decideCleanRestoredPanes(opts, { clean: "true" }, new Map(), new Map(), false);
-    expect(opts["cleanRestoredPanes"]).toBe(true);
+    expect(opts["countedPanes"]).toEqual(COUNTED_IDS);
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Clearing 4 stale panes"));
     logSpy.mockRestore();
   });
@@ -2964,6 +2950,7 @@ describe("decideCleanRestoredPanes", () => {
     const opts: Record<string, unknown> = {};
     decideCleanRestoredPanes(opts, {}, new Map(), new Map(), false);
     expect(opts["cleanRestoredPanes"]).toBeUndefined();
+    expect(opts["countedPanes"]).toBeUndefined();
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
@@ -2971,6 +2958,7 @@ describe("decideCleanRestoredPanes", () => {
     const opts: Record<string, unknown> = { newTab: true };
     decideCleanRestoredPanes(opts, {}, new Map([["clean", "true"]]), new Map(), false);
     expect(opts["cleanRestoredPanes"]).toBeUndefined();
+    expect(opts["countedPanes"]).toBeUndefined();
     expect(mockExecFileSync.mock.calls.some(call => call[0] === "osascript")).toBe(false);
   });
 
@@ -2979,6 +2967,7 @@ describe("decideCleanRestoredPanes", () => {
     const opts: Record<string, unknown> = { newWindow: true };
     decideCleanRestoredPanes(opts, {}, new Map(), new Map(), false);
     expect(opts["cleanRestoredPanes"]).toBeUndefined();
+    expect(opts["countedPanes"]).toBeUndefined();
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
@@ -2986,6 +2975,7 @@ describe("decideCleanRestoredPanes", () => {
     const opts: Record<string, unknown> = {};
     decideCleanRestoredPanes(opts, {}, new Map(), new Map(), true);
     expect(opts["cleanRestoredPanes"]).toBeUndefined();
+    expect(opts["countedPanes"]).toBeUndefined();
     expect(warnSpy).not.toHaveBeenCalled();
     // execFileSync should not have been called for osascript
     const osascriptCalls = mockExecFileSync.mock.calls.filter(
@@ -3005,20 +2995,24 @@ describe("decideCleanRestoredPanes", () => {
     expect(osascriptCalls).toHaveLength(0);
   });
 
-  it("no-op when count <= 1", () => {
+  it("a tab with one pane is counted too, so the workspace stays in it, but nothing is announced", () => {
     mockProbe(1);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     const opts: Record<string, unknown> = {};
-    decideCleanRestoredPanes(opts, {}, new Map(), new Map(), false);
-    expect(opts["cleanRestoredPanes"]).toBeUndefined();
-    expect(warnSpy).not.toHaveBeenCalled();
+    decideCleanRestoredPanes(opts, { clean: "true" }, new Map(), new Map(), false);
+    expect(opts["countedPanes"]).toEqual([COUNTED_IDS[0]]);
+    expect(logSpy).not.toHaveBeenCalled();
+    logSpy.mockRestore();
   });
 
-  it("no-op when probe returns null (osascript errors)", () => {
+  it("closes nothing and says so when the panes cannot be read (osascript errors)", () => {
     mockProbe(null);
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const opts: Record<string, unknown> = {};
-    decideCleanRestoredPanes(opts, {}, new Map(), new Map(), false);
-    expect(opts["cleanRestoredPanes"]).toBeUndefined();
-    expect(warnSpy).not.toHaveBeenCalled();
+    decideCleanRestoredPanes(opts, { clean: "true" }, new Map(), new Map(), false);
+    expect(opts).toEqual({});
+    expect(writeSpy.mock.calls.map((c) => String(c[0])).join("")).toBe("summon: note: the panes of the selected Ghostty tab could not be read, so clean closes none.\n");
+    writeSpy.mockRestore();
   });
 
   it("no-op when CLI override clean=false", () => {
@@ -3026,6 +3020,7 @@ describe("decideCleanRestoredPanes", () => {
     const opts: Record<string, unknown> = {};
     decideCleanRestoredPanes(opts, { clean: "false" }, new Map(), new Map(), false);
     expect(opts["cleanRestoredPanes"]).toBeUndefined();
+    expect(opts["countedPanes"]).toBeUndefined();
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
@@ -3035,6 +3030,7 @@ describe("decideCleanRestoredPanes", () => {
     const opts: Record<string, unknown> = {};
     decideCleanRestoredPanes(opts, {}, project, new Map(), false);
     expect(opts["cleanRestoredPanes"]).toBeUndefined();
+    expect(opts["countedPanes"]).toBeUndefined();
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
@@ -3044,7 +3040,7 @@ describe("decideCleanRestoredPanes", () => {
     const project = new Map([["clean", "false"]]);
     const opts: Record<string, unknown> = {};
     decideCleanRestoredPanes(opts, { clean: "true" }, project, new Map(), false);
-    expect(opts["cleanRestoredPanes"]).toBe(true);
+    expect(opts["countedPanes"]).toEqual(COUNTED_IDS);
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Clearing"));
     logSpy.mockRestore();
   });
@@ -3060,14 +3056,7 @@ describe("BE-M12: osascript 30-second timeout (#302)", () => {
       return "";
     });
 
-    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-
-    await expect(launch("/tmp/workspace")).rejects.toThrow("Ghostty did not respond within 30 seconds");
-    const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join(" ");
-    expect(allWrites).toContain("Ghostty did not respond within 30 seconds");
-    expect(allWrites).toContain("Is Ghostty running?");
-
-    writeSpy.mockRestore();
+    await expect(launch("/tmp/workspace")).rejects.toThrow("Ghostty did not respond within 30 seconds. Is Ghostty running?");
   });
 
   it("passes timeout: 30_000 to execFileSync for main script execution", async () => {
@@ -3300,13 +3289,13 @@ describe("skip-pane integration in launch() (UX-S2 #340)", () => {
 });
 
 describe("newWindow and newTab mutual exclusion", () => {
-  it("throws with a descriptive error when both new-window and new-tab are set", async () => {
-    vi.mocked(listConfig).mockReturnValue(new Map());
+  it("throws with a descriptive error when both new-window and new-tab are set in the config", async () => {
+    vi.mocked(listConfig).mockReturnValue(new Map([["new-window", "true"], ["new-tab", "true"]]));
     mockReadKVFile.mockReturnValue(new Map());
 
     await expect(
-      launch("/tmp/workspace", { editor: "vim", "new-window": "true", "new-tab": "true", dryRun: true }),
-    ).rejects.toThrow("--new-window and --new-tab are mutually exclusive");
+      launch("/tmp/workspace", { editor: "vim", dryRun: true }),
+    ).rejects.toThrow("new-window and new-tab are both true in the config. Set one of them to false, or pass --new-window or --new-tab.");
   });
 });
 
@@ -3576,7 +3565,7 @@ describe("AR-L1 #318 #604: layoutOptsToTreePlanOpts adapter — all LayoutOption
 });
 
 describe("AR-L1 #318: layoutOptsToTreePlanOpts adapter unit tests", () => {
-  it("maps all 9 LayoutOptions plan fields when all are set", () => {
+  it("maps all 10 LayoutOptions plan fields when all are set", () => {
     const opts = {
       autoResize: false,
       editorSize: 80,
@@ -3587,6 +3576,7 @@ describe("AR-L1 #318: layoutOptsToTreePlanOpts adapter unit tests", () => {
       maximize: false,
       float: true,
       cleanRestoredPanes: true,
+      countedPanes: COUNTED_IDS,
     };
     const result = layoutOptsToTreePlanOpts(opts);
     expect(result).toEqual(opts);
@@ -3635,9 +3625,9 @@ describe("#604 / #437 / #450 (#563): pipeline unification — adapter uses expor
   //   expression in layoutOptsToTreePlanOpts will fail tsc until the new field is added.
   //   This is verified by the typecheck step in CI.
   //
-  // Runtime proof: the adapter returns exactly the 9 TreePlanOptions fields.
+  // Runtime proof: the adapter returns exactly the 10 TreePlanOptions fields.
 
-  it("returns exactly the 9 TreePlanOptions fields — no more, no less", () => {
+  it("returns exactly the 10 TreePlanOptions fields — no more, no less", () => {
     const result = layoutOptsToTreePlanOpts({
       autoResize: true,
       editorSize: 80,
@@ -3655,6 +3645,7 @@ describe("#604 / #437 / #450 (#563): pipeline unification — adapter uses expor
     expect(Object.keys(result).sort()).toEqual([
       "autoResize",
       "cleanRestoredPanes",
+      "countedPanes",
       "editorSize",
       "float",
       "fontSize",
@@ -3665,7 +3656,7 @@ describe("#604 / #437 / #450 (#563): pipeline unification — adapter uses expor
     ]);
   });
 
-  it("forwards all 9 fields with correct values (exhaustiveness at runtime)", () => {
+  it("forwards every field with correct values (exhaustiveness at runtime)", () => {
     const result = layoutOptsToTreePlanOpts({
       autoResize: false,
       editorSize: 65,
@@ -4635,7 +4626,7 @@ describe("AR-M1: launches dispatch through the backend port", () => {
     mockExecSync.mockImplementation(() => { order.push("on-start"); return ""; });
     const previous = mockExecFileSync.getMockImplementation();
     mockExecFileSync.mockImplementation((bin: string, args?: string[], opts?: { input?: string }) => {
-      if (bin === "osascript" && args?.[0] === "-e" && String(args[1]).includes("count of terminals")) { order.push("probe"); return "1\n"; }
+      if (bin === "osascript" && args?.[0] === "-e" && String(args[1]).includes("SUMMON_TAB_V1")) { order.push("probe"); return countAnswer(COUNTED_IDS.slice(0, 1)); }
       if (bin === "osascript" && opts?.input) order.push("script");
       return previous?.(bin, args, opts);
     });
@@ -4764,7 +4755,7 @@ describe("BE-L1: one Rex launch at a time per project", () => {
     expect(statusModule.publishStatus).not.toHaveBeenCalled();
   });
 
-  it("a Ghostty launch takes no launch lock, and a dry run neither", async () => {
+  it("a Ghostty launch takes no launch lock of its project, and a dry run neither", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
       await launch("/tmp/workspace", { dryRun: true });

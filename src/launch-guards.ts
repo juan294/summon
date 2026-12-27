@@ -8,38 +8,27 @@
  *   - Dangerous command metacharacter confirmation with skip-pane support (UX-S2 #340)
  */
 
-import { isGhosttyInstalled, isAccessibilityError, checkAccessibility, promptUser, ACCESSIBILITY_SETTINGS_PATH, ACCESSIBILITY_ENABLE_HINT, ACCESSIBILITY_REQUIRED_MSG, CANCELLED_EXIT_CODE } from "./utils.js";
+import { isGhosttyInstalled, isAccessibilityError, checkAccessibility, promptUser, ACCESSIBILITY_SETTINGS_PATH, CANCELLED_EXIT_CODE } from "./utils.js";
 import { commandHasShellMeta } from "./command-spec.js";
 import { fail, err, warn } from "./ui/output.js";
 import { escapeControlChars } from "./ui/sanitize.js";
 import { holdProgress } from "./ui/progress.js";
+import { SummonError } from "./errors.js";
 
 // Re-export for callers that previously imported these from utils via launcher
 export { isAccessibilityError };
 
-export function printAccessibilityHint(): void {
-  err(ACCESSIBILITY_REQUIRED_MSG);
-  err(`Grant access in: ${ACCESSIBILITY_SETTINGS_PATH}`);
-  err(ACCESSIBILITY_ENABLE_HINT);
-  err("");
-  err("Tip: Run 'summon doctor' to check all permissions.");
-}
-
 export function ensureGhostty(): void {
   if (!isGhosttyInstalled()) {
-    const msg = "Ghostty.app not found. Please install Ghostty 1.3.1+ from https://ghostty.org";
-    fail(msg);
-    throw new Error(msg);
+    throw new SummonError("Ghostty.app not found. Please install Ghostty 1.3.1+ from https://ghostty.org");
   }
 }
 
+/** What the user reads when macOS denied Accessibility access; part of the error, which the caller prints once. */
+export const ACCESSIBILITY_HELP = `Accessibility permission is required to launch workspaces. Find Ghostty in ${ACCESSIBILITY_SETTINGS_PATH} and enable it, or run summon doctor to check all permissions.`;
+
 export function ensureAccessibility(): void {
-  if (!checkAccessibility()) {
-    fail("Accessibility permission is required to launch workspaces.");
-    err("");
-    printAccessibilityHint();
-    throw new Error("Accessibility permission is required to launch workspaces.");
-  }
+  if (!checkAccessibility()) throw new SummonError(ACCESSIBILITY_HELP);
 }
 
 /**

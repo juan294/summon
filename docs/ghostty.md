@@ -79,9 +79,13 @@ summon set clean true        # every launch
 summon <project> --no-clean  # skip it once when enabled in config
 ```
 
-Clean is off by default. When enabled, Summon counts the panes in the front window's selected tab, prints `Clearing <n> stale panes from previous session...` and closes every pane except the first. It does nothing inside a running Summon workspace (`SUMMON_WORKSPACE` is set), when opening a new tab or window, or when the tab has one pane. Later projects in a session open in separate tabs and leave the first tab intact. A dry run skips the pane count and shows the close step only for an explicit `--clean`. Rex ignores clean.
+Clean is off by default. A layout can also set `clean`. When enabled, Summon counts the panes in the front window's selected tab, prints `Clearing <n> stale panes from previous session...`, builds the workspace in that tab and closes every counted pane except the first. It closes only the panes that it counted, by their terminal IDs, also when you select another tab before the workspace is built. When the counted tab was closed or its panes changed since, the launch stops with exit 1 before it closes or types anything. When the panes cannot be read, Summon says so and closes none. Clean does nothing inside a running Summon workspace (`SUMMON_WORKSPACE` is set), when opening a new tab or window, or when the tab has one pane. Later projects in a session open in separate tabs and leave the first tab intact. A dry run skips the pane count and shows a close step only for an explicit `--clean`, with a note that a real launch closes the counted panes by their IDs. Rex ignores clean.
 
 A program in a closed pane, such as LazyGit or vim, receives SIGHUP. Save your work before launching with clean from a restored tab.
+
+## Several launches at once
+
+Summon runs one Ghostty launch script at a time. A second `summon` command that starts meanwhile prints `waiting for another summon launch in Ghostty to finish.` and continues when the first script has ended, so two launches never build in each other's tab. `summon doctor` names a launch lock that a stopped process left behind.
 
 ## Optional detach binding
 

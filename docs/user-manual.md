@@ -339,7 +339,7 @@ A Ghostty workspace is `active` or `stopped` (or `unknown` when its status recor
 | `stopped` | The session no longer exists, or it exists with no live recorded pane (reason `empty Rex session remains; run summon clean <project>` or `no live panes`) |
 | `unknown` | Summon could not read the workspace's liveness: the Rex server did not answer, its answer had a shape Summon cannot read, the record's Rex identity could not be read, the `rex` CLI is missing, or the status record file itself cannot be read (any backend; for example, a newer Summon wrote it). Summon assumes nothing and never launches over it. For an unreadable record the reason gives the fix, `record unreadable; run summon '<directory>' to replace it`: a launch from that directory replaces the record. When the recorded directory is not an absolute path that can be shown safely, the reason names the project's registered directory instead; when that cannot be used either, the reason is `record unreadable; launch <project> again to replace it` |
 
-A registered project that was never launched has no record and is `stopped`. For a Rex workspace, a glyph before the project name shows the program status that the root pane's program announced through OSC 7501 (`blocked`, `error`, `working`, `done`). In status and the project picker, `?` beside the dot means the program report was unavailable. The workspace can still be active. A blank column can mean idle or no report. A later read tries again. A Rex workspace that ended outside Summon (for example, `rex kill`) is reconciled on the next status read. Summon attempts a snapshot, marks the record as ended and removes the launch files. If Git is unavailable, the previous snapshot stays in place. A storage failure can be retried on a later read. When several workspaces ended, one read gives their Git reads five seconds together and ends at least one of them. A workspace that it had no time for stays open with a note, and the next read continues. `summon status --once` (and `summon status` with piped output) prints one notice for what its own read ended; `summon inspect`, `summon focus` and `summon title` print it on stderr.
+A registered project that was never launched has no record and is `stopped`. For a Rex workspace, a glyph before the project name shows the program status that the root pane's program announced through OSC 7501 (`blocked`, `error`, `working`, `done`). In status and the project picker, `?` beside the dot means the program report was unavailable. The workspace can still be active. A blank column can mean idle or no report. A later read tries again. The name column fits the longest project name. When the terminal is too narrow for a name, `summon status --once` and the picker print the full name on a line below the row. A Rex workspace that ended outside Summon (for example, `rex kill`) is reconciled on the next status read. Summon attempts a snapshot, marks the record as ended and removes the launch files. If Git is unavailable, the previous snapshot stays in place. A storage failure can be retried on a later read. When several workspaces ended, one read gives their Git reads five seconds together and ends at least one of them. A workspace that it had no time for stays open with a note, and the next read continues. `summon status --once` (and `summon status` with piped output) prints one notice for what its own read ended; `summon inspect`, `summon focus` and `summon title` print it on stderr.
 
 ```bash
 summon status                     # interactive TUI with auto-refresh
@@ -396,7 +396,9 @@ A project whose `.summon` Summon refuses to read (not a regular file, larger tha
 
 Launch multiple registered projects at once: one Ghostty tab per project, or one Rex session per project under Rex.
 
-A *session* is a named list of registered project names stored at `~/.config/summon/sessions/<name>`. The order of projects in the file defines the launch order (the tab order under Ghostty). The file can be a symlink, for example into a dotfiles checkout: `list`, `show` and a launch read it, and `summon session add` refuses to replace it. The file (or the file the symlink points to) must be a regular file of at most 1 MiB with one project name per line; `#` comment lines and blank lines are skipped. Summon refuses any other file with an error that names the file, and the line number for a line that is not a project name. `summon session list` shows only files whose names are valid session names.
+A *session* is a named list of registered project names stored at `~/.config/summon/sessions/<name>`. The order of projects in the file defines the launch order (the tab order under Ghostty). The file can be a symlink, for example into a dotfiles checkout: `list`, `show` and a launch read it, and `summon session add` refuses to replace it and names the link. The file (or the file the symlink points to) must be a regular file of at most 1 MiB with one project name per line; `#` comment lines and blank lines are skipped. Summon refuses any other file with an error that names the file, and the line number for a line that is not a project name. `summon session list` shows only files whose names are valid session names. When the sessions directory or a session file cannot be used, the error gives its path and what to do.
+
+A session name starts with a letter and contains only letters, digits, hyphens and underscores. On a disk that ignores letter case (the macOS default), `Work` and `work` are one session, which keeps the name of the first save.
 
 ```bash
 # Save a session
@@ -409,21 +411,25 @@ summon session daily
 summon session --all
 ```
 
-Under Ghostty, the first project uses the selected tab unless you request `--new-tab` or `--new-window`. Each later project opens a new tab. Summon verifies the Cmd+T keystroke against Ghostty’s tab count before building the panes. Opening a new tab or window skips `--clean` on the original tab. If a tab cannot open, the session reports the failure and continues with the remaining projects. Launch is otherwise sequential; a hard error (osascript failure, missing directory) aborts the session.
+Under Ghostty, the first project uses the selected tab unless you request `--new-tab` or `--new-window`. Each later project opens a new tab. Summon verifies the Cmd+T keystroke against Ghostty’s tab count before building the panes. Opening a new tab or window skips `--clean` on the original tab. If a tab cannot open, the session reports the failure and continues with the remaining projects. Launch is otherwise sequential. A failed launch script, a missing directory, a project that is no longer registered, a refusal or a declined prompt stops the session.
 
 Under Rex, each project gets its own session. A project whose session is already running is switched to (`Switched to <project>`) instead of launched again. When more than one project succeeded, Summon shows the first project's session again at the end. The summary counts launches, restarts, switches, workspaces that could not be shown and previews.
 
 `summon session --all --dry-run` skips the pause between live launches. A saved group accepts all registered project names, including `api.v2`, `2demo` and `_tools`. A skipped project or failed tab produces `Session incomplete` with the reasons and affected names. These best-effort runs still exit 0. Review the summary and retry only the affected projects after resolving the cause. If Rex cannot confirm a new launch, the group stops with exit 1. A retry that still cannot verify that launch stops with exit 2. Cancellation exits 130.
 
-CLI flags on `summon session` (e.g. `--starship-preset`, `--layout`) apply to every project unless overridden by that project's `.summon` file. Passing `--new-window` opens the first project in a new window; the remaining projects open as tabs in that window. Under Rex, `--new-window` applies to the first project only: it gets a fresh session, and the other projects launch or switch as usual.
+When a session stops before its end, stderr says where: `Session stopped at <project> [2/3].`, then the projects that are already launched (`Already launched: <names>`) and the ones that were not started (`Not started: <names>`). The exit code is the one of the project that stopped it (see [Exit Codes](#exit-codes)). A signal that ends Summon outside a prompt prints no such lines.
+
+CLI flags on `summon session` apply to every project and win over that project's `.summon` file, as in a single launch (for example `--starship-preset` or `--panes`). `--layout` replaces the layout that the `.summon` file names; keys that the file sets itself, such as `panes`, still win over the values in a layout. `--new-window`, or `new-window=true` in the config of the first project, opens the first project in a new window; the remaining projects open as tabs in that window. Under Rex, `--new-window` applies to the first project only: it gets a fresh session, and the other projects launch or switch as usual. When a session names the same project or directory twice, a dry run shows the second one as a switch, as a real run does.
 
 | Subcommand | Description |
 |---|---|
-| `summon session add <name> <p1> <p2> ...` | Save a session |
+| `summon session add <name> <p1> <p2> ...` | Save a session. An existing session of that name is replaced without a prompt: Summon says so and prints the old project list (`Before: ...`) |
 | `summon session remove <name>` | Delete a session |
 | `summon session list` | List saved sessions |
 | `summon session show <name>` | Print a session's project list |
 | `summon session --all` | Launch every registered project |
+
+A word that a `session` command does not use, such as a second name, is a usage error (exit 1) before anything is launched, saved or removed.
 
 Reserved names (cannot be used as session names): `add`, `remove`, `list`, `show`, `all`.
 
@@ -773,7 +779,7 @@ editor-size=70
 new-window=true
 ```
 
-Supported options: `editor-size`, `auto-resize`, `font-size`, `new-window`, `fullscreen`, `maximize`, `float`.
+Supported options: `editor-size`, `auto-resize`, `font-size`, `new-window`, `new-tab`, `clean`, `fullscreen`, `maximize`, `float`. As with every layout key, a flag, `.summon` or the machine config wins over the layout.
 
 ### Using a Custom Layout
 
@@ -913,6 +919,8 @@ float=true
 
 If both `--fullscreen` and `--maximize` are set, fullscreen takes priority.
 
+`--new-window` wins over `new-tab=true` in config, and `--new-tab` wins over `new-window=true`. Both flags in one command are an error. Both keys set to `true` in config are an error too, unless a flag decides.
+
 Under Rex, `maximize`, `float`, `fullscreen`, `font-size` and `clean` have no equivalent. Each one given as a flag (`--maximize`, `--float`, `--fullscreen`, `--font-size`, `--clean`) prints one notice (`Rex cannot honor <key>; ignored`) and the launch continues. The same keys in config (machine config, `.summon` or a layout) are Ghostty preferences: Rex ignores them silently, so one config works in both terminals. `new-window=true` in config is ignored the same way under Rex. `summon doctor` names the ones set in your machine config.
 
 Under Rex, `--new-window` creates a fresh session instead of switching to the running one. Rex opens new windows with their own session and does not let a client move a session into another window, so Summon shows the new session in the current window with a notice. When the earlier session is still alive, the launch says once that it stays open and that `rex kill <id>` closes it. `--new-tab` has no separate meaning under Rex: a workspace is always one session in the current window.
@@ -987,7 +995,7 @@ When summon launches, config values are resolved in this order (first wins):
 | `font-size` | number | | Font size for workspace panes (in points). Ignored under Rex. |
 | `on-start` | string | | Command to run in the target directory before workspace creation. |
 | `on-stop` | string | | Command to run after workspace closes. It runs once per workspace end, in the workspace's first pane shell (your functions and aliases work), with its output in `~/.config/summon/logs/cleanup-<project>.log`. |
-| `clean` | boolean | `false` | Auto-close stale panes from a prior Ghostty session before building a new layout. Set to `true` to enable globally (or pass `--clean` per launch). Ignored under Rex. |
+| `clean` | boolean | `false` | Auto-close stale panes from a prior Ghostty session before building a new layout. Set to `true` to enable globally (or pass `--clean` per launch). A layout can set it too. Ignored under Rex. |
 | `new-window` | boolean | `false` | Open workspace in a new Ghostty window instead of reusing the front window. Under Rex, a new session is shown in the current window; only the `--new-window` flag skips the switch to a running session. |
 | `new-tab` | boolean | `false` | Open workspace in a new Ghostty tab instead of reusing the front tab. No separate meaning under Rex. |
 | `fullscreen` | boolean | `false` | Start workspace in fullscreen mode. Ignored under Rex. |
@@ -1067,7 +1075,7 @@ All files use `key=value` format, one entry per line.
 | `FORCE_COLOR` | Any value except `0` or `false` turns ANSI colors on, and `0` or `false` turns them off, whether or not the output is a terminal. Without it, stdout and stderr each get color only when that stream is a terminal. A non-empty `NO_COLOR` wins over it. |
 | `COLORTERM` | When set to `truecolor` or `24bit`, the setup wizard shows colored palette swatches for Starship presets. |
 | `STARSHIP_CONFIG` | Set automatically by summon when `starship-preset` is configured. Points each workspace to a cached preset TOML file. Do not set manually. |
-| `SUMMON_WORKSPACE` | Set to `1` in all panes inside a summon workspace. Used to detect nested launches — if you run `summon` inside an existing workspace, you'll see a warning prompt suggesting `--new-window` instead. There is no warning when the backend is Rex, because a Rex launch creates its own session. |
+| `SUMMON_WORKSPACE` | Set to `1` in all panes inside a summon workspace. Used to detect nested launches — if you run `summon` inside an existing workspace, you'll see a warning prompt suggesting `--new-tab` or `--new-window` instead. There is no warning when the project opens in a new tab or window, or when the backend is Rex, because a Rex launch creates its own session. |
 | `SUMMON_DEBUG` | Set to `1` to enable debug output. Each message is timestamped and written to stderr only; Summon does not write debug output to a file. Useful for diagnosing launch issues or AppleScript failures. |
 | `SUMMON_NO_CACHE` | No effect. It disabled a cross-invocation read cache (`~/.config/summon/cache.json`), which is gone: machine config and the project registry are read from disk on every invocation. An old `cache.json` is no longer read, and you can delete it. |
 | `SUMMON_NO_SPINNER` | When set (to any value), launch progress is printed as plain lines instead of an animated spinner. In a terminal, a plain line is cut to the terminal width (also with `NO_COLOR`); a pipe or a file gets the whole line. |
@@ -1172,7 +1180,7 @@ summon trust .                    # trust the .summon file in current directory
 summon trust ~/code/myapp         # trust a specific project
 ```
 
-Trust is stored in `~/.config/summon/trust.json` and revoked automatically if the `.summon` file content changes. If the JSON is damaged, Summon warns that a new grant replaces it and drops all other grants. An unreadable or oversized database blocks new grants. Summon also refuses a grant that would take the file over 1,048,576 bytes, including the final newline. Back up the file, restore access or remove obsolete entries, then retry `summon trust <dir>`. `trust.json`, `config`, `projects` and layouts can be symbolic links (for example into a dotfiles checkout): Summon writes to the target and keeps the link, and refuses to write when the link leads to no file. Re-run `summon trust <dir>` after any edit.
+Trust is stored in `~/.config/summon/trust.json` and revoked automatically if the `.summon` file content changes. If the JSON is damaged, Summon warns that a new grant replaces it and drops all other grants. An unreadable or oversized database blocks new grants. Summon also refuses a grant that would take the file over 1,048,576 bytes, including the final newline. Each refusal gives the path of the file and one instruction that fits the cause: restore access to it, move away what is not a file, or back it up and remove the entries of projects that you no longer use. The `SHA-256` line of `summon trust` is the hash that was stored. `trust.json`, `config`, `projects` and layouts can be symbolic links (for example into a dotfiles checkout): Summon writes to the target and keeps the link, and refuses to write when the link leads to no file. Re-run `summon trust <dir>` after any edit.
 
 A `.summon` must be a regular file of at most 1 MiB. A symlink to such a file is fine (for example from a dotfiles repository). Summon refuses a `.summon` that is a directory, a FIFO, a device or a socket, or that is larger than 1 MiB, without reading it, and `summon trust` refuses it too. `summon session` skips such a project like an untrusted one and lists it as `skipped (refused .summon)`.
 

@@ -369,7 +369,8 @@ export function probeAccessibility(): "granted" | "denied" | "unknown" {
     execFileSync(
       "osascript",
       ["-e", 'tell application "System Events" to get name of first process'],
-      { encoding: "utf-8", timeout: 2000, killSignal: "SIGKILL" },
+      // The caller words a denial; osascript's own text would repeat it.
+      { encoding: "utf-8", timeout: 2000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"] },
     );
     return "granted";
   } catch (caught) {

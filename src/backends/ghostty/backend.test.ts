@@ -380,11 +380,17 @@ describe("root pane setup script (SE-M2)", () => {
     await settled();
     const before = counts();
     const run = hangingScript([]); // the stop request is not what ends it: the group signal is
+    const lock = join(TEST_HOME, "status", ".ghostty.launch.lock");
+    const lockAtKill: boolean[] = [];
+    kill.mockImplementation((_pid, name) => { if (name === "SIGINT") lockAtKill.push(existsSync(lock)); return true; });
     const outcome = GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx).then(() => "resolved", (error: Error) => error);
     await run.started;
+    expect(existsSync(lock)).toBe(true);
     process.emit("SIGINT", "SIGINT");
     run.child!.emit("exit", null, "SIGINT");
     expect(String(await outcome)).toMatch(/interrupted/);
+    // The process ends without leaving the lock that keeps launch scripts apart (sessions-tabs F1).
+    expect(lockAtKill).toEqual([false]);
     expect(kill.mock.calls).toEqual([[process.pid, "SIGINT"]]);
     expect(existsSync(setupFile())).toBe(false);
     expect(stderrText()).not.toContain("Is Ghostty running?");
@@ -449,7 +455,6 @@ describe("root pane setup script (SE-M2)", () => {
     mockExecFile.mockImplementation((_file: string, _args: string[], _opts: Record<string, unknown>, callback: Callback) =>
       fakeChild(() => setImmediate(() => callback(Object.assign(new Error("Command failed: osascript"), { code: null, killed: true, signal: "SIGTERM" }), "", ""))));
     await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx)).rejects.toThrow("Ghostty did not respond within 30 seconds");
-    expect(stderrText()).toContain("Is Ghostty running?");
     expect(existsSync(setupFile())).toBe(false);
     expect(kill).not.toHaveBeenCalled();
     await settled();
@@ -511,7 +516,7 @@ describe("Ghostty failure rollback (BE-M2)", () => {
   it("closes exactly the window a --new-window launch created, with a bounded osascript", async () => {
     failLaunchWith("execution error: Ghostty got an error: Can't split. [summon-rollback window:W-1234] (-1728)");
     const rejection = GhosttyBackend.launch({ kind: "traditional", plan: planLayout({ newWindow: true }) }, ctx);
-    await expect(rejection).rejects.toThrow("Failed to execute workspace script: Command failed: osascript\nexecution error: Ghostty got an error: Can't split. (-1728)");
+    await expect(rejection).rejects.toThrow("Failed to execute workspace script: Ghostty got an error: Can't split. (-1728). Check that");
     const calls = rollbackCalls();
     expect(calls).toHaveLength(1);
     const [bin, args, opts] = calls[0]!;

@@ -1,3 +1,5 @@
+import { SummonError } from "./errors.js";
+
 /** Format a pane title: "role · cmd" or just "role" when cmd is falsy (both backends label panes this way). */
 export function formatTitle(role: string, cmd: string | null | undefined): string {
   return cmd ? `${role} \u00B7 ${cmd}` : role;
@@ -32,7 +34,11 @@ export interface LayoutOptions {
   fullscreen: boolean;
   maximize: boolean;
   float: boolean;
+  /** The layout's own `clean` key; the flag, `.summon` and the machine config come first (Ghostty). */
+  clean?: boolean;
   cleanRestoredPanes: boolean;
+  /** Ghostty: the terminal IDs of the tab a real launch counted for `clean`, in order. The workspace is built there on the first; the others are closed. */
+  countedPanes?: readonly string[];
 }
 
 const DEFAULT_OPTIONS: LayoutOptions = {
@@ -70,6 +76,7 @@ export interface LayoutPlan {
   maximize: boolean;
   float: boolean;
   cleanRestoredPanes: boolean;
+  countedPanes?: readonly string[];
 }
 
 function parseShell(value: string): { hasShell: boolean; shellCommand: string | null } {
@@ -126,11 +133,17 @@ export function planLayout(partial?: Partial<LayoutOptions>): LayoutPlan {
     maximize: opts.maximize,
     float: opts.float,
     cleanRestoredPanes: opts.cleanRestoredPanes,
+    ...(opts.countedPanes ? { countedPanes: opts.countedPanes } : {}),
   };
-  if (result.newWindow && result.newTab) {
-    throw new Error("--new-window and --new-tab are mutually exclusive");
-  }
+  assertOnePlacement(result);
   return result;
+}
+
+/** Two opposite flags are refused when they are parsed, and one flag decides over the config, so both keys come from it. */
+export function assertOnePlacement({ newWindow, newTab }: { newWindow?: boolean | undefined; newTab?: boolean | undefined }): void {
+  if (newWindow && newTab) {
+    throw new SummonError("new-window and new-tab are both true in the config. Set one of them to false, or pass --new-window or --new-tab.");
+  }
 }
 
 /** Extract pane names from a traditional LayoutPlan. */

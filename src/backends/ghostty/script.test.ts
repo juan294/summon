@@ -835,7 +835,7 @@ describe("generateAppleScript", () => {
 
       it("throws when both newWindow and newTab are true", () => {
         expect(() => planLayout({ newWindow: true, newTab: true })).toThrow(
-          "--new-window and --new-tab are mutually exclusive",
+          "new-window and new-tab are both true in the config",
         );
       });
     });
@@ -964,6 +964,39 @@ describe("generateAppleScript", () => {
       const plan = planLayout();
       const script = generateAppleScript(plan, "/tmp/test");
       expect(script).not.toContain("font size");
+    });
+  });
+
+  describe("countedPanes (sessions-tabs F1)", () => {
+    const IDS = [1, 2, 3].map((n) => `AAAAAAAA-0000-4000-8000-00000000000${n}`);
+    const tree = buildTreePlan({ type: "pane", name: "main", command: "vim" }, { countedPanes: IDS });
+    it.each([
+      ["traditional", "paneRoot", () => generateAppleScript(planLayout({ countedPanes: IDS, autoResize: false }), "/tmp")],
+      ["tree", "pane_main", () => generateTreeAppleScript(tree, "/tmp")],
+    ])("a %s launch checks the counted tab first, closes only its other panes and never reads the selection", (_name, root, generate) => {
+      const lines = generate().split("\n").map((line) => line.trim());
+      const at = (line: string): number => {
+        expect(lines).toContain(line);
+        return lines.indexOf(line);
+      };
+      expect(at(`set summonPanes to {"${IDS[0]}", "${IDS[1]}", "${IDS[2]}"}`)).toBeLessThan(at('if not summonTabFound then error "summon-tab-changed"'));
+      expect(at('if not summonTabFound then error "summon-tab-changed"')).toBeLessThan(at(`close terminal id "${IDS[2]}"`));
+      expect(lines.filter((line) => line.startsWith("close "))).toEqual([`close terminal id "${IDS[2]}"`, `close terminal id "${IDS[1]}"`]);
+      expect(at(`close terminal id "${IDS[1]}"`)).toBeLessThan(at(`set ${root} to terminal id "${IDS[0]}"`));
+      expect(lines.findIndex((line) => line.startsWith("input text"))).toBeGreaterThan(at(`set ${root} to terminal id "${IDS[0]}"`));
+      expect(lines.filter((line) => /selected tab|front window/.test(line))).toEqual([]);
+    });
+
+    it("a tab with one pane is checked too, and nothing is closed", () => {
+      const script = generateAppleScript(planLayout({ countedPanes: IDS.slice(0, 1) }), "/tmp");
+      expect(script).toContain('error "summon-tab-changed"');
+      expect(script).not.toMatch(/^\s*close /m);
+    });
+
+    it.each([{ newTab: true }, { newWindow: true }])("%o opens its own place and leaves the counted panes alone", (placement) => {
+      const script = generateAppleScript(planLayout({ countedPanes: IDS, ...placement }), "/tmp");
+      expect(script).not.toContain(IDS[0]);
+      expect(script).not.toMatch(/^\s*close /m);
     });
   });
 
@@ -1265,7 +1298,7 @@ describe("generateTreeAppleScript", () => {
   it("throws when both newWindow and newTab are true in buildTreePlan", () => {
     const tree: LayoutNode = { type: "pane", name: "editor", command: "claude" };
     expect(() => buildTreePlan(tree, { newWindow: true, newTab: true })).toThrow(
-      "--new-window and --new-tab are mutually exclusive",
+      "new-window and new-tab are both true in the config",
     );
   });
 
