@@ -26,7 +26,7 @@ import { confirmDangerousCommands } from "./launch-guards.js";
 import { PROJECT_NAME_RE, sanitizeProjectName } from "./validation.js";
 import { canonicalDirectory, registeredProjectName } from "./project-directory.js";
 import { isStarshipInstalled, ensurePresetConfig } from "./starship.js";
-import { SummonError } from "./trust.js";
+import { SummonError, UntrustedSummonError } from "./trust.js";
 import { ProjectBlockedError } from "./errors.js";
 import { escapeControlChars } from "./ui/sanitize.js";
 // command-spec is a pure utility module with no imports from this file.
@@ -101,12 +101,14 @@ async function warnIfNested(
   opts: Partial<LayoutOptions>,
   dryRun: boolean | undefined,
   backend: TerminalBackend,
+  beforeQuestion: () => void,
 ): Promise<boolean> {
   // Only a backend that splits the caller's window can nest (a Rex launch creates its own session, F14), and only in
   // the caller's tab.
   if (!backend.splitsCallerWindow || !process.env[SUMMON_WORKSPACE_ENV] || opts.newWindow || opts.newTab || dryRun || !process.stdin.isTTY) {
     return false;
   }
+  beforeQuestion();
   warn("You're inside an existing summon workspace.");
   err("Launching here will nest splits inside this pane, which can get messy.");
   err("Tip: Use --new-tab or --new-window to open in a separate tab or window instead.\n");
@@ -233,7 +235,7 @@ export type LaunchOutcome = "launched" | "restarted" | "switched" | "unshown" | 
  * `previewed`: the projects a session's dry run previewed as launches, where its real run switches to a project that is
  * already open (Rex); a repeat is then previewed as that switch.
  */
-interface LaunchOptions { projectName?: string; skippable?: boolean; previewed?: Set<string> }
+interface LaunchOptions { projectName?: string; skippable?: boolean; previewed?: Set<string>; place?: string[] | undefined }
 
 /** Launch once. Named sessions use this entry point and skip projects that require trust. */
 export async function launch(targetDir: string, cliOverrides?: CLIOverrides, options: LaunchOptions = {}): Promise<LaunchOutcome> {
@@ -247,10 +249,20 @@ export function prepareLaunch(targetDir: string, cliOverrides?: CLIOverrides, op
   const launchContext = resolveLaunchBackend(cliOverrides?.dryRun);
   for (const notice of launchContext.notices) err(notice);
   const projectName = resolveProjectName(targetDir, options.projectName);
-  return () => launchWorkspace(targetDir, projectName, launchContext, cliOverrides, options);
+  const held: HeldPlace = { place: options.place };
+  return () => launchWorkspace(targetDir, projectName, launchContext, cliOverrides, options, held);
 }
 
-async function launchWorkspace(targetDir: string, projectName: string, launchContext: LaunchContext, cliOverrides: CLIOverrides | undefined, { skippable, previewed }: LaunchOptions): Promise<LaunchOutcome> {
+/** Where the launch builds, kept from one attempt to the next: the trust question comes between two of them (`withTrustPrompt`). */
+interface HeldPlace { place: string[] | undefined }
+
+/** The place for a caller that asks its own questions before `prepareLaunch` (the first-run setup); it goes into the launch as `place`. */
+export async function selectedLaunchPlace(): Promise<string[] | undefined> {
+  const context = resolveBackendForLaunch();
+  return context.ok ? (await createTerminalBackend(context)).launchPlace?.() ?? undefined : undefined;
+}
+
+async function launchWorkspace(targetDir: string, projectName: string, launchContext: LaunchContext, cliOverrides: CLIOverrides | undefined, { skippable, previewed }: LaunchOptions, held: HeldPlace): Promise<LaunchOutcome> {
   const dryRun = cliOverrides?.dryRun === true;
   const backend: TerminalBackend = await createTerminalBackend(launchContext, { newWindow: cliOverrides?.["new-window"] === "true" });
   const unsaved = statusObstacle(projectName, { dryRun, launchFiles: backend.id === "rex" });
@@ -263,12 +275,24 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
   };
   if (obstacle !== undefined && ((refusal && !refusal.unlessRunning) || !backend.findsRunning?.(projectName, targetDir))) blocked(obstacle);
 
+  const beforeQuestion = (): void => {
+    if (!dryRun) held.place ??= backend.launchPlace?.() ?? undefined;
+  };
+  const readProjectFile = (): string | undefined => {
+    try {
+      return readTrustedSummonFile(targetDir, cliOverrides ?? {});
+    } catch (error) {
+      if (error instanceof UntrustedSummonError && !skippable && isInteractiveTerminal()) beforeQuestion();
+      throw error;
+    }
+  };
+
   // Trust gate before any .summon value is used: one read, hashed and parsed from the same bytes.
   // SummonError is rethrown so callers (e.g. `session --all`) can choose to skip
   // an untrusted project and continue with the rest, instead of terminating the
   // whole process. The top-level direct-launch entry catches SummonError and
   // converts it to a clean exit 1 with the user-facing message.
-  let config = resolveConfig(targetDir, cliOverrides ?? {}, readTrustedSummonFile(targetDir, cliOverrides ?? {}));
+  let config = resolveConfig(targetDir, cliOverrides ?? {}, readProjectFile());
   refuseRexPaneTabs(config, launchContext.backend);
   const launchId = newLaunchId();
   // Rex: late adoption and the P2 switch, before the wizard, the pane probe and on-start, so a switch never reruns them.
@@ -304,12 +328,13 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
     // WB I6/D4: a dry run never starts the wizard (it would save settings) and refuses like a non-interactive run,
     // so it never previews a launch the real run would refuse.
     if (isInteractiveTerminal() && !dryRun) {
+      beforeQuestion();
       console.log("No editor configured. Let's set up your workspace.\n");
       const { runSetup } = await import("./setup.js");
       await runSetup({ backend: launchContext.backend });
       // Re-resolve config after setup saved new values. `.summon` is read and checked again (SE-M1):
       // the wizard can wait for minutes, and only bytes that pass the trust check are acted on.
-      config = resolveConfig(targetDir, cliOverrides ?? {}, readTrustedSummonFile(targetDir, cliOverrides ?? {}));
+      config = resolveConfig(targetDir, cliOverrides ?? {}, readProjectFile());
       refuseRexPaneTabs(config, launchContext.backend);
     } else {
       throw new Error("No editor configured. Run `summon setup` interactively or use: summon set editor <command>");
@@ -320,12 +345,12 @@ async function launchWorkspace(targetDir: string, projectName: string, launchCon
   assertOnePlacement(opts); // before any prompt and on-start
   backend.checkLayout?.(() => planWorkspace(treeLayout, opts, targetDir).paneNames);
 
-  if (await warnIfNested(opts, dryRun, backend)) {
+  if (await warnIfNested(opts, dryRun, backend, beforeQuestion)) {
     // UX-L3: declining is a user cancel: exit 130, without an error line or the debug hint.
     throw new PromptCancelled("Launch aborted by user (nested workspace).");
   }
-  // Ghostty: the tab to build in, read before everything that can wait (decideLaunchTab); Rex: one P8 notice per flag it cannot honor.
-  backend.applyLaunchOptions({ opts, overrides: cliOverrides ?? {}, dryRun });
+  // Ghostty: the tab to build in, read now unless a question came first (decideLaunchTab); Rex: one P8 notice per flag it cannot honor.
+  backend.applyLaunchOptions({ opts, overrides: cliOverrides ?? {}, dryRun, ...(held.place ? { place: held.place } : {}) });
 
   let effectiveOnStart = onStart;
   let effectiveOnStop = onStop;

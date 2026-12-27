@@ -69,6 +69,62 @@ describe("clean closes only the panes that Summon counted (sessions-tabs F1)", (
     expect(result.stderr.match(/summon: error:/g)).toHaveLength(1);
   });
 
+  // Recheck finding N1 (S3) of v2.3.13: the tab was read only after these questions.
+  it.each<[string, string[], Record<string, string>, number[]]>([
+    ["the trust question, with clean", ["clean=true"], {}, [1]],
+    ["the trust question, without clean", [], {}, [1, 2, 3]],
+    ["the question about a nested workspace", ["clean=true"], { SUMMON_WORKSPACE: "1" }, [1, 2, 3]],
+  ])("builds in the first tab when another one is selected during %s", async (question, config, env, kept) => {
+    sandbox.config(...config);
+    if (question.startsWith("the trust")) writeFileSync(join(root, "alpha", ".summon"), "editor=editor\n");
+    ghostty.seed(oneWindow(fakeTab("first", 1, 2, 3), fakeTab("other", 11, 12, 13)));
+    const result = await sandbox.run(["alpha"], { env, answers: ["y"], whileAsked: () => {
+      const state = ghostty.read();
+      state.windows[0]!.selected = 1;
+      ghostty.seed(state);
+    } });
+    expect(result.status, result.stdout).toBe(0);
+    const [first, other] = ghostty.read().windows[0]!.tabs;
+    expect(ids(other!)).toEqual([11, 12, 13].map(fakeTerminalId));
+    expect(typed(other!)).toEqual([]);
+    expect(ids(first!).filter((id) => [1, 2, 3].map(fakeTerminalId).includes(id))).toEqual(kept.map(fakeTerminalId));
+    expect(typed(first!).join("\n")).toContain(join(root, "alpha"));
+    expect(ghostty.read().log!.filter((script) => script.includes("SUMMON_TAB_V1"))).toHaveLength(1);
+  });
+
+  it("builds in the first tab when another one is selected during the first-run setup", async () => {
+    rmSync(join(sandbox.summonDir, "config"), { force: true });
+    rmSync(join(sandbox.summonDir, "projects"));
+    for (const tool of ["vim", "lazygit"]) sandbox.executable(tool, "#!/bin/sh\n");
+    ghostty.seed(oneWindow(fakeTab("first", 1, 2, 3), fakeTab("other", 11, 12, 13)));
+    const result = await sandbox.run([join(root, "alpha"), "--clean"], { answers: Array<string>(12).fill(""), whileAsked: () => {
+      const state = ghostty.read();
+      state.windows[0]!.selected = 1;
+      ghostty.seed(state);
+    } });
+    expect(result.status, result.stdout).toBe(0);
+    const [first, other] = ghostty.read().windows[0]!.tabs;
+    expect(ids(other!)).toEqual([11, 12, 13].map(fakeTerminalId));
+    expect(typed(first!).join("\n")).toContain(join(root, "alpha"));
+  });
+
+  it("an untrusted project file off a terminal asks nothing, so Ghostty is not asked either", async () => {
+    writeFileSync(join(root, "alpha", ".summon"), "editor=editor\n");
+    ghostty.seed(oneWindow(fakeTab("first", 1, 2)));
+    expect(await run("alpha")).toMatchObject({ status: 1 });
+    expect(ghostty.read().log ?? []).toEqual([]);
+  });
+
+  it("a dry run asks the trust question, and Ghostty nothing", async () => {
+    sandbox.config("clean=true");
+    writeFileSync(join(root, "alpha", ".summon"), "editor=editor\n");
+    ghostty.seed(oneWindow(fakeTab("first", 1, 2)));
+    const result = await sandbox.run(["alpha", "--dry-run"], { answers: ["y"] });
+    expect(result.status, result.stdout).toBe(0);
+    expect(result.stdout).toContain("Trust this file and continue?");
+    expect(ghostty.read().log ?? []).toEqual([]);
+  });
+
   it("closes nothing when the panes of the tab cannot be read", async () => {
     sandbox.config("clean=true");
     ghostty.seed({ ...oneWindow(fakeTab("tab", 1, 2, 3)), fail: { probe: "no" } });

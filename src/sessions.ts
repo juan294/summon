@@ -21,6 +21,7 @@ import { LAYOUT_NAME_RE, readCappedRegularFile } from "./config.js";
 import { PROJECT_NAME_RE, PROJECT_NAME_RULE } from "./validation.js";
 import { SummonError } from "./trust.js";
 import { assertDirectoryPlace, brokenLink, directoryInTheWay, getErrorMessage, isBrokenLink } from "./utils.js";
+import { shellQuote } from "./shell-escape.js";
 import { escapeControlChars } from "./ui/sanitize.js";
 
 const SESSION_NAME_RE = LAYOUT_NAME_RE;
@@ -85,18 +86,29 @@ function usingSessions<T>(path: string, use: "read" | "saved" | "removed", step:
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (error instanceof SummonError || code === undefined) throw error;
-    throw new SummonError(escapeControlChars(sessionObstacle(path, use, code, getErrorMessage(error))));
+    throw new SessionFileError(sessionObstacle(path, use, code, getErrorMessage(error)));
   }
 }
 
-function sessionObstacle(path: string, use: string, code: string, message: string): string {
+/** `reason` is the message without what to do about it, for a file that is replaced meanwhile. */
+export class SessionFileError extends SummonError {
+  readonly reason: string;
+  constructor({ reason, fix = "" }: { reason: string; fix?: string }) {
+    super(escapeControlChars(reason + fix));
+    this.reason = escapeControlChars(reason);
+  }
+}
+
+function sessionObstacle(path: string, use: string, code: string, message: string): { reason: string; fix?: string } {
   let reachable = true;
   try { accessSync(SESSIONS_DIR, X_OK); } catch { reachable = false; }
-  if (reachable && isBrokenLink(path)) return brokenLink(path);
-  if (reachable && path !== SESSIONS_DIR && lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return directoryInTheWay(path);
+  if (reachable && isBrokenLink(path)) return { reason: brokenLink(path) };
+  if (reachable && path !== SESSIONS_DIR && lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return { reason: directoryInTheWay(path) };
   const directory = existsSync(SESSIONS_DIR) ? SESSIONS_DIR : dirname(SESSIONS_DIR);
-  const fix = code === "EACCES" || code === "EPERM" ? ` Fix the permissions of ${reachable && use === "read" ? path : directory}, then retry.` : "";
-  return `${path === SESSIONS_DIR ? "The sessions directory" : "Session file"} ${path} cannot be ${use} (${message.split(", ")[0]}).${fix}`;
+  // macOS answers EPERM, not EACCES, for a locked file (the Finder's "Locked", the flag uchg), whatever the permissions say.
+  const fix = code === "EPERM" && use !== "read" && path !== SESSIONS_DIR && existsSync(path) ? ` If it is locked, unlock it with chflags nouchg ${shellQuote(path)}, then retry.`
+    : code === "EACCES" || code === "EPERM" ? ` Fix the permissions of ${reachable && use === "read" ? path : directory}, then retry.` : "";
+  return { reason: `${path === SESSIONS_DIR ? "The sessions directory" : "Session file"} ${path} cannot be ${use} (${message.split(", ")[0]}).`, fix };
 }
 
 const NOT_REGULAR = " is not a regular file. A session must be a regular file (a symlink to one is fine).";

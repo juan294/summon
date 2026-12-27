@@ -206,6 +206,7 @@ async function main(): Promise<void> {
         });
         const { runSetup } = await import("./setup.js");
         const { detectedSetupBackend } = await import("./commands/setup.js");
+        const place = isDirectoryTarget ? await (await import("./launcher.js")).selectedLaunchPlace() : undefined;
         // A directory target launches right after the wizard, and the launch prints the detection notices itself.
         // UX-L2: when the launch follows, the wizard's last line says so instead of "Run summon .".
         await runSetup({ ...detectedSetupBackend({ showNotices: !isDirectoryTarget }), launchNext: isDirectoryTarget });
@@ -216,7 +217,7 @@ async function main(): Promise<void> {
           const overrides = buildOverrides(parsed.values);
           const { resolveTargetDirectory } = await import("./cli/resolve-target.js");
           const targetDir = resolveTargetDirectory(parsed.subcommand, Object.keys(registry));
-          await launchOrExit(targetDir, overrides);
+          await launchOrExit(targetDir, overrides, place);
         }
         process.exit(0);
       }
@@ -270,12 +271,12 @@ async function main(): Promise<void> {
  * A direct launch: an untrusted `.summon` (SummonError) is a branded error and exit 1, without the debug hint (UX-M2).
  * On a terminal the user is first offered to trust the file and launch (UX-M4); declining exits 130.
  */
-async function launchOrExit(targetDir: string, overrides: CLIOverrides): Promise<void> {
+async function launchOrExit(targetDir: string, overrides: CLIOverrides, place?: string[]): Promise<void> {
   // PE-M1 (#474): launch and trust load only when a launch happens, not at startup.
   const { prepareLaunch } = await import("./launcher.js");
   const { SummonError, withTrustPrompt } = await import("./trust.js");
   try {
-    await withTrustPrompt(prepareLaunch(targetDir, overrides));
+    await withTrustPrompt(prepareLaunch(targetDir, overrides, { place }));
   } catch (error) {
     if (!(error instanceof SummonError)) throw error;
     const { fail } = await import("./ui/output.js");

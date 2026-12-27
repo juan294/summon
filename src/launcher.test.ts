@@ -205,6 +205,7 @@ vi.mock("./trust.js", () => ({
   hashSummonFile: vi.fn(() => null),
   isTrusted: vi.fn(() => true),
   SummonFileRefusedError: class SummonFileRefusedError extends Error {},
+  UntrustedSummonError: class UntrustedSummonError extends Error {},
   readSummonFile: (dir: string) => mockReadSummonFile(dir),
   trustProject: vi.fn(),
   handleTrustCommand: vi.fn(),
@@ -4618,7 +4619,7 @@ describe("AR-M1: launches dispatch through the backend port", () => {
       Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });
       errSpy.mockRestore();
     }
-    expect(order).toEqual(["detect", "trust", "config", "rex-state", "setup", "trust", "probe", "on-start", "script"]);
+    expect(order).toEqual(["detect", "trust", "config", "rex-state", "probe", "setup", "trust", "on-start", "script"]);
     expect(mockRunSetup).toHaveBeenCalledWith({ backend: "ghostty" });
     expect(mockCreateRexBackend).not.toHaveBeenCalled();
     expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();

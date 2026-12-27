@@ -930,6 +930,8 @@ function ownedSessions(launchId: string): Set<string> {
   return owned;
 }
 
+const sessionName = ({ sessionId, label }: { sessionId: string; label: string }): string => `${sessionId} "${truncate(escapeControlChars(label), 60)}"`;
+
 /** The most sessions a message names. */
 const NAMED_SESSIONS = 5;
 
@@ -956,7 +958,7 @@ function possibleSessions(project: string, launch: UnverifiedLaunch, sessions: r
   // A session of an id without a time sorts last.
   const distance = (sessionId: string): number => { const ms = reported.has(sessionId) ? -1 : Math.abs(after(sessionId)); return Number.isNaN(ms) ? Infinity : ms; };
   possible.sort((a, b) => distance(a.sessionId) < distance(b.sessionId) ? -1 : 1);
-  const named = possible.slice(0, NAMED_SESSIONS).map(({ sessionId, label }) => `${sessionId} "${truncate(escapeControlChars(label), 60)}"`);
+  const named = possible.slice(0, NAMED_SESSIONS).map(sessionName);
   return possible.length > named.length ? [...named, `${possible.length - named.length} more`] : named;
 }
 
@@ -969,7 +971,8 @@ export interface UnverifiedAdvice {
 /**
  * Charter launch-retry F4 and F5 of v2.3.13: removing the files of a launch removes the only trace of its session. So
  * no command is given while its launcher lives, or the `rex` process that a killed launcher left (`orphanedCreate`), and
- * none without the sessions that can be its own. `cli` is the launch's server; `needed`: the caller cannot go on without
+ * none without the sessions that can be its own. No command either while Rex lists the session that the launch file
+ * names: once it is closed, the next read removes the files. `cli` is the launch's server; `needed`: the caller cannot go on without
  * that server anyway, so it waits for one that does not answer. Another server can be gone for good, and must not block
  * the project for ever.
  */
@@ -990,6 +993,8 @@ export function unverifiedAdvice(project: string, launch: UnverifiedLaunch, cli:
     const text = `The sessions on ${escapeControlChars(cli.server)} could not be listed (${listed.reason}).`;
     return needed ? { text: `${text} Open the Rex app, then ${again}.` } : { text, command };
   }
+  const own = "problem" in launch ? undefined : listed.sessions.find(({ sessionId }) => sessionId === launch.session);
+  if (own) return { text: `Its session in Rex is ${sessionName(own)}. Wait until its panes have started, or close it with rex kill ${own.sessionId}, then ${again}.` };
   const sessions = possibleSessions(project, launch, listed.sessions, cli.server);
   return { text: sessions.length > 0 ? `Sessions in Rex that can be its workspace: ${sessions.join(", ")}. If one of them is, close it first with rex kill <session>.` : "", command };
 }

@@ -178,6 +178,13 @@ describe("SE-L1: reading .summon (in process)", () => {
     expect(isTrusted(dir)).toBe(true);
   });
 
+  // Recheck finding of v2.3.13: `summon trust` printed the raw ELOOP.
+  it("a link that leads to itself is no project config, for a launch and for a grant", () => {
+    const dir = project((file) => symlinkSync(file, file));
+    expect(() => assertTrusted(dir)).not.toThrow();
+    expect(trustProject(dir)).toBeNull();
+  });
+
   it("reads a file of exactly 1 MiB and refuses a larger one", () => {
     const full = "#".repeat(MIB - 1) + "\n";
     expect(hashSummonFile(project((file) => writeFileSync(file, full)))).toBe(sha256(full));

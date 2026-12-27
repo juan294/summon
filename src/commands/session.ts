@@ -9,6 +9,7 @@ import {
   deleteSession,
   isValidSessionName,
   storedSessionName,
+  SessionFileError,
 } from "../sessions.js";
 import { SummonFileRefusedError, UntrustedSummonError } from "../trust.js";
 import { ProjectBlockedError, SummonError, TabOpenError } from "../errors.js";
@@ -275,7 +276,7 @@ function savedProjects(name: string): string {
   try {
     return readSession(name)?.join(", ") || "no projects";
   } catch (error) {
-    return `not readable (${getErrorMessage(error)})`;
+    return `not readable (${error instanceof SessionFileError ? error.reason : getErrorMessage(error)})`;
   }
 }
 

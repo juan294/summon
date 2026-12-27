@@ -425,12 +425,12 @@ export function countSelectedTab({ start }: { start: boolean }): string[] | null
 
 /**
  * Read the front window's selected tab now, before everything that can take time (prompts, on-start, an install, another
- * launch): the launch builds in it whichever tab is selected later. With clean (outside a summon workspace) every counted
+ * launch), unless it was read before an earlier question (`place`): the launch builds in it whichever tab is selected later. With clean (outside a summon workspace) every counted
  * pane but the first is closed, without a check of the tab's title; otherwise nothing is closed. Clean also starts a
  * Ghostty that does not run, because the panes that it restores are the ones to close. When the tab cannot be read,
  * nothing is closed either, and the launch uses the tab that is selected when its script runs.
  */
-export function decideLaunchTab(opts: Partial<LayoutOptions>, cliOverrides: CLIOverrides, dryRun: boolean | undefined): void {
+export function decideLaunchTab(opts: Partial<LayoutOptions>, cliOverrides: CLIOverrides, dryRun: boolean | undefined, place?: string[]): void {
   if (opts.newWindow || opts.newTab) return;
 
   // Clean is off by default (BE-H1 #362).
@@ -443,7 +443,7 @@ export function decideLaunchTab(opts: Partial<LayoutOptions>, cliOverrides: CLIO
     return;
   }
 
-  const panes = countSelectedTab({ start: clean });
+  const panes = place ?? countSelectedTab({ start: clean });
   if (panes === null) {
     if (clean) note("the panes of the selected Ghostty tab could not be read, so clean closes none.");
     return;
@@ -500,8 +500,10 @@ export const GhosttyBackend: TerminalBackend = {
     return reason === undefined ? undefined : { kind: "refused", reason, everyProject: true };
   },
 
-  applyLaunchOptions({ opts, overrides, dryRun }: LaunchOptionsInput) {
-    decideLaunchTab(opts, overrides, dryRun);
+  launchPlace: () => countSelectedTab({ start: false }),
+
+  applyLaunchOptions({ opts, overrides, dryRun, place }: LaunchOptionsInput) {
+    decideLaunchTab(opts, overrides, dryRun, place);
   },
 
   async launch(layout, ctx) {

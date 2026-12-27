@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -369,6 +370,29 @@ describe("readable session errors", () => {
       } finally {
         chmodSync(sessions(), 0o700);
       }
+    });
+
+    // Recheck findings N2 and N3 of v2.3.13. "Locked" in the Finder is the flag uchg.
+    it("a locked file", async () => {
+      session("work", "alpha");
+      execFileSync("/usr/bin/chflags", ["uchg", file()]);
+      try {
+        const denied = (use: string) => `summon: error: Session file ${file()} cannot be ${use} (EPERM: operation not permitted). If it is locked, unlock it with chflags nouchg '${file()}', then retry.\n`;
+        expect(await outcome("add")).toEqual([1, denied("saved")]);
+        expect(await outcome("remove")).toEqual([1, denied("removed")]);
+      } finally {
+        execFileSync("/usr/bin/chflags", ["nouchg", file()]);
+      }
+      expect(readFileSync(file(), "utf8")).toBe("alpha\n");
+    });
+
+    it("a replaced file that could not be read needs no repair any more", async () => {
+      session("work", "alpha");
+      chmodSync(file(), 0o000);
+      const { status, stdout } = await sandbox.run(["session", "add", "work", "beta"]);
+      expect(status).toBe(0);
+      expect(stdout).toContain(`  Before: not readable (Session file ${file()} cannot be read (EACCES: permission denied).)\n`);
+      expect(readFileSync(file(), "utf8")).toBe("beta\n");
     });
 
     it("no sessions directory can be made", async () => {

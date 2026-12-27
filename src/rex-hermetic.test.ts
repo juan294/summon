@@ -859,16 +859,25 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     ["the write of its record failed", "closed", true], ["the write of its record failed", "open", false],
     ["Ctrl+C ended the launch after Rex had made the session", "closed", true], ["Ctrl+C ended the launch after Rex had made the session", "open", false],
   ])("a workspace whose panes never reported and that has no record (%s, %s)", { timeout: 60_000 }, (cause, _state, closed) => {
-    const { launch, status } = repairFixture();
+    const { run, launch, status } = repairFixture();
     writeState({ sessions: [LAUNCHER], clients: [CLIENT], ...(cause.startsWith("Ctrl+C") ? { interruptDuring: "session.create" } : {}) });
     launch();
     rmSync(join(status, "repair.json"), { force: true });
     const [first] = readState().sessions.filter((s) => s.label === "repair");
-    writeState({ sessions: closed ? [LAUNCHER] : [LAUNCHER, first!], clients: [CLIENT] });
+    // Another session made after it, with the project's name: the launch file says which one is the workspace.
+    const later = { ...first!, session_id: first!.session_id.replace(/.$/, (c) => c === "0" ? "1" : "0") };
+    writeState({ sessions: closed ? [LAUNCHER] : [LAUNCHER, later, first!], clients: [CLIENT] });
     const next = launch();
     expect(next.status, next.stderr).toBe(closed ? 0 : 2);
-    if (closed) expect(next.stdout).toContain("Workspace [repair] created in Rex");
-    else expect(next.stderr).toContain(`${first!.session_id} "repair"`);
+    if (closed) return expect(next.stdout).toContain("Workspace [repair] created in Rex");
+    const itsOwn = `Its session in Rex is ${first!.session_id} "repair". Wait until its panes have started, or close it with rex kill ${first!.session_id}, then `;
+    expect(next.stderr).toContain(`${itsOwn}retry.\n`);
+    const review = run("clean", "repair", "--orphans");
+    expect(review.stdout + review.stderr).toContain(`${itsOwn}run summon clean repair --orphans again.`);
+    for (const text of [next.stderr, review.stdout + review.stderr]) {
+      expect(text).not.toContain(later.session_id);
+      expect(text).not.toContain("rm -f");
+    }
   });
 
   // Recheck finding N3 of v2.3.13, route C: a launch in Ghostty replaced the record of the first workspace.

@@ -163,8 +163,13 @@ function hashContent(content: string): string {
  * Returns the hex digest, or null if the file does not exist.
  */
 export function hashSummonFile(dir: string): string | null {
-  const content = readSummonFile(dir);
-  return content === null ? null : hashContent(content);
+  try {
+    const content = readSummonFile(dir);
+    return content === null ? null : hashContent(content);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ELOOP") return null; // a link to itself: no file, as `assertTrusted` sees it
+    throw error;
+  }
 }
 
 /**

@@ -89,6 +89,8 @@ export interface LaunchOptionsInput {
   opts: Partial<LayoutOptions>;
   overrides: CLIOverrides;
   dryRun: boolean;
+  /** What `launchPlace` read before the launch asked its first question. */
+  place?: string[];
 }
 
 /** What a backend's dry run prints: the body after the headers, and notes for stderr. */
@@ -120,6 +122,11 @@ export interface TerminalBackend {
   checkLayout?(paneNames: () => string[]): void;
   /** The backend itself says that on-stop will run: Rex decides a launch again after on-start, and a restart that keeps the program of its root pane has no cleanup trap to run the hook. Otherwise the launcher says it. */
   announcesOnStop?: true;
+  /**
+   * Real launches only, just before the first question (trust, wizard, nested workspace): the panes of the tab to build
+   * in. The user can select another tab while the question waits. Null when they cannot be read (yet).
+   */
+  launchPlace?(): string[] | null;
   /** After the nested-workspace check: adjust or comment on the launch options. */
   applyLaunchOptions(input: LaunchOptionsInput): void;
   /**
