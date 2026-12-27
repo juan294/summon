@@ -67,12 +67,25 @@ export class UnprintableValueError extends SummonError {
 
 /**
  * SE-L1: the one way `.summon` is read: config.ts readCappedRegularFile (path check, non-blocking open, check of the
- * opened file, read of at most MAX_CONFIG_FILE_BYTES + 1 bytes). Returns null when there is no file (ENOENT). Throws
- * SummonFileRefusedError for a FIFO, device, socket, directory or larger file; other errors (EACCES) propagate.
+ * opened file, read of at most MAX_CONFIG_FILE_BYTES + 1 bytes). Returns null when there is no file. Throws
+ * SummonFileRefusedError for a FIFO, device, socket, directory or larger file, and a SummonError when the system does not
+ * give the file (no access, a volume that does not answer): the caller never takes that for "no project config".
  */
 export function readSummonFile(dir: string): string | null {
   const path = join(dir, ".summon");
-  return readCappedRegularFile(path, (reason) => new SummonFileRefusedError(path, reason));
+  try {
+    return readCappedRegularFile(path, (reason) => new SummonFileRefusedError(path, reason));
+  } catch (error) {
+    const { code, message } = error as NodeJS.ErrnoException;
+    if (leadsToNoFile(error)) return null;
+    if (code === undefined) throw error;
+    throw new SummonError(escapeControlChars(`${path} cannot be read (${message.split(", ")[0]}). Restore access to it, then retry.`), { cause: error });
+  }
+}
+
+/** Nothing at the path, a path that no file can have, or a link that leads to one of these, to itself or below a file. */
+export function leadsToNoFile(error: unknown): boolean {
+  return ["ENOENT", "ENOTDIR", "ELOOP", "ENAMETOOLONG"].includes((error as NodeJS.ErrnoException).code ?? "");
 }
 
 /** Mtime-based cache: avoid rehashing on every launch when the file hasn't changed. */
@@ -163,19 +176,8 @@ function hashContent(content: string): string {
  * Returns the hex digest, or null if the file does not exist.
  */
 export function hashSummonFile(dir: string): string | null {
-  try {
-    const content = readSummonFile(dir);
-    return content === null ? null : hashContent(content);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ELOOP") return null; // a link to itself: no file, as `assertTrusted` sees it
-    throw withoutAccess(dir, error) ?? error;
-  }
-}
-
-/** A `.summon` without read access: a grant cannot help, so a launch and `summon trust` both say what does. */
-function withoutAccess(dir: string, error: unknown): SummonError | undefined {
-  const { code, message } = error as NodeJS.ErrnoException;
-  return code === "EACCES" || code === "EPERM" ? new SummonError(escapeControlChars(`${join(dir, ".summon")} cannot be read (${message.split(", ")[0]}). Restore access to it, then retry.`)) : undefined;
+  const content = readSummonFile(dir);
+  return content === null ? null : hashContent(content);
 }
 
 /**
@@ -296,29 +298,9 @@ export function assertTrustedContent(targetDir: string, content: string): void {
  */
 export function assertTrusted(targetDir: string, opts?: { skip?: boolean }): void {
   if (opts?.skip) return;
-  // No file (absent, or a link that leads to none) is no project config. Otherwise one read, then the check of exactly
-  // those bytes: an untrusted file's error (UntrustedSummonError) carries them, so `session --all` skips the project and
-  // the trust prompt trusts what was checked. Every other error fails closed.
-  const path = join(targetDir, ".summon");
-  if (!existsSync(path)) {
-    try {
-      statSync(path);
-    } catch (error) {
-      const refusal = withoutAccess(targetDir, error); // a directory without search permission hides it
-      if (refusal) throw refusal;
-    }
-    return;
-  }
-  let content: string | null;
-  try {
-    content = readSummonFile(targetDir);
-  } catch (err) {
-    if (err instanceof SummonFileRefusedError) throw err; // SE-L1: a FIFO, device or oversized file, said as such
-    throw withoutAccess(targetDir, err) ?? new Error(
-      `Cannot verify trust for this project; run 'summon trust ${normalizeDir(targetDir)}' to re-establish`,
-      { cause: err },
-    );
-  }
+  // One read, then the check of exactly those bytes: an untrusted file's error (UntrustedSummonError) carries them, so
+  // `session --all` skips the project and the trust prompt trusts what was checked.
+  const content = readSummonFile(targetDir);
   if (content !== null) assertTrustedContent(targetDir, content);
 }
 

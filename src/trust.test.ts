@@ -599,7 +599,8 @@ describe("SE-L3 #610: assertTrusted and assertTrustedContent consistency", () =>
 
 describe("assertTrusted fail-closed", () => {
   it.each([
-    ["EIO", "EIO: i/o error, read", /^Cannot verify trust for this project; run 'summon trust \/some\/dir'/],
+    ["EIO", "EIO: i/o error, read", /^\/some\/dir\/\.summon cannot be read \(EIO: i\/o error\)\. Restore access to it, then retry\.$/],
+    [undefined, "out of memory", /^out of memory$/],
     ["EACCES", "EACCES: permission denied, open '/some/dir/.summon'", /^\/some\/dir\/\.summon cannot be read \(EACCES: permission denied\)\. Restore access to it, then retry\.$/],
   ])("throws when .summon cannot be read (%s)", (code, message, said) => {
     mockExistsSync.mockImplementation((p: string) => {
@@ -613,6 +614,15 @@ describe("assertTrusted fail-closed", () => {
     });
 
     expect(() => assertTrusted("/some/dir")).toThrow(said);
+  });
+
+  // Review of v2.3.13: a network volume that does not answer made the launch go on without the project settings.
+  it.each([["EIO", true], ["ESTALE", true], ["ETIMEDOUT", true], ["ENOENT", false], ["ENOTDIR", false], ["ELOOP", false]])("when the check for .summon fails with %s: refused %s", (code, refused) => {
+    mockExistsSync.mockReturnValue(false);
+    mockStatSync.mockImplementation(() => { throw Object.assign(new Error(`${code}: why, stat '/some/dir/.summon'`), { code }); });
+    const check = () => assertTrusted("/some/dir");
+    if (refused) expect(check).toThrow(new SummonError(`/some/dir/.summon cannot be read (${code}: why). Restore access to it, then retry.`));
+    else expect(check).not.toThrow();
   });
 });
 

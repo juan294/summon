@@ -1011,17 +1011,16 @@ describe("readTrustedSummonFile", () => {
     vi.mocked(assertTrustedContent).mockReset();
   });
 
-  it("reads once, with no existence check: a missing or unreadable file is checked as no file", async () => {
+  it("reads once, with no existence check: a missing file is checked as no file, an unreadable one stops the launch", async () => {
     const fs = await import("node:fs");
     vi.mocked(fs.existsSync).mockClear();
-    for (const code of ["ENOENT", "EISDIR"]) {
-      vi.mocked(assertTrusted).mockClear();
-      vi.mocked(assertTrustedContent).mockClear();
-      vi.mocked(fs.readFileSync).mockImplementationOnce(() => { throw Object.assign(new Error(code), { code }); });
-      expect(readTrustedSummonFile("/tmp/workspace", {})).toBe("");
-      expect(assertTrusted).toHaveBeenCalledWith("/tmp/workspace");
-      expect(assertTrustedContent).not.toHaveBeenCalled();
-    }
+    const fails = (code: string) => vi.mocked(fs.readFileSync).mockImplementationOnce(() => { throw Object.assign(new Error(code), { code }); });
+    fails("ENOENT");
+    expect(readTrustedSummonFile("/tmp/workspace", {})).toBe("");
+    expect(assertTrusted).toHaveBeenCalledWith("/tmp/workspace");
+    fails("EIO");
+    expect(() => readTrustedSummonFile("/tmp/workspace", {})).toThrow("EIO");
+    expect(assertTrustedContent).not.toHaveBeenCalled();
     expect(vi.mocked(fs.existsSync)).not.toHaveBeenCalledWith(SUMMON);
   });
 

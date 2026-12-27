@@ -13,6 +13,8 @@ import { cliBuild } from "./fixtures/cli-builds.js";
 const opened = vi.hoisted(() => [] as string[]);
 // Runs once when the path is opened next: what another program does at that moment.
 const atOpen = vi.hoisted(() => new Map<string, () => void>());
+// The next check of the path fails with this error, as on a volume that wakes up.
+const failsOnce = vi.hoisted(() => new Map<string, string>());
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
   return { ...fs, openSync: (...args: Parameters<typeof fs.openSync>) => {
@@ -22,6 +24,11 @@ vi.mock("node:fs", async (original) => {
     atOpen.delete(path);
     change?.();
     return fs.openSync(...args);
+  }, statSync: (...args: Parameters<typeof fs.statSync>) => {
+    const code = failsOnce.get(String(args[0]));
+    failsOnce.delete(String(args[0]));
+    if (code) throw Object.assign(new Error(`${code}: why, stat '${String(args[0])}'`), { code });
+    return fs.statSync(...args);
   } };
 });
 
@@ -31,6 +38,7 @@ afterAll(() => rmSync(home, { recursive: true, force: true }));
 vi.stubEnv("HOME", home);
 const { hashSummonFile, isTrusted, assertTrusted, clearTrustCache, readSummonFile, trustProject, withTrustPrompt, assertTrustedContent, handleTrustCommand, UntrustedSummonError } = await import("./trust.js");
 const { SummonError } = await import("./errors.js");
+const { readTrustedSummonFile } = await import("./config-resolve.js");
 
 const MIB = 1_048_576;
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -180,8 +188,21 @@ describe("SE-L1: reading .summon (in process)", () => {
   });
 
   // Recheck finding of v2.3.13: `summon trust` printed the raw ELOOP.
-  it("a link that leads to itself is no project config, for a launch and for a grant", () => {
-    const dir = project((file) => symlinkSync(file, file));
+  // Review of v2.3.13: the second check worked, so the launch went on without the project settings.
+  it("refuses a .summon whose first check fails, also when the next one works", () => {
+    const dir = project((file) => writeFileSync(file, "editor = vim\n"));
+    trust({ [dir]: sha256("editor = vim\n") });
+    failsOnce.set(join(dir, ".summon"), "EIO");
+    expect(() => readTrustedSummonFile(dir, {})).toThrow(new SummonError(`${join(dir, ".summon")} cannot be read (EIO: why). Restore access to it, then retry.`));
+    expect(readTrustedSummonFile(dir, {})).toBe("editor = vim\n");
+  });
+
+  it.each([
+    ["itself", (file: string) => symlinkSync(file, file)],
+    ["a name that no file can have", (file: string) => symlinkSync("n".repeat(300), file)],
+    ["a path below a file", (file: string) => { writeFileSync(`${file}.d`, ""); symlinkSync(`${file}.d/file`, file); }],
+  ])("a link that leads to %s is no project config, for a launch and for a grant", (_target, make) => {
+    const dir = project(make);
     expect(() => assertTrusted(dir)).not.toThrow();
     expect(trustProject(dir)).toBeNull();
   });
@@ -319,9 +340,10 @@ describe("SE-L1: a hostile .summon cannot hang the CLI (child processes)", () =>
   });
 
   // Recheck finding N2 of v2.3.13 (reads-ports): the notes held the raw ELOOP.
-  it.each([".summon", "package.json"])("summon ports says that the target is missing when %s is a link to itself", (name) => {
+  it.each([[".summon", "itself"], ["package.json", "itself"], [".summon", "a path below a file"], ["package.json", "a path below a file"]])("summon ports says that the target is missing when %s is a link to %s", (name, target) => {
     const dir = project();
-    symlinkSync(name, join(dir, name));
+    writeFileSync(join(dir, "file"), "");
+    symlinkSync(target === "itself" ? name : "file/below", join(dir, name));
     const config = join(home, ".config", "summon");
     mkdirSync(config, { recursive: true });
     writeFileSync(join(config, "projects"), `loop=${dir}\n`);

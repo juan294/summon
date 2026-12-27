@@ -14,7 +14,7 @@ import { listConfig, readKVFromString, readCustomLayout, isCustomLayout, layoutO
 import { parseTreeDSL, extractPaneDefinitions, extractPaneCwds, extractPaneBackground, assertPaneCwdContained } from "./tree.js";
 import type { LayoutNode } from "./tree.js";
 import { warn } from "./ui/output.js";
-import { assertTrusted, assertTrustedContent, readSummonFile, SummonFileRefusedError, UnprintableValueError } from "./trust.js";
+import { assertTrusted, assertTrustedContent, readSummonFile, UnprintableValueError } from "./trust.js";
 import { parseIntInRange, parsePositiveFloat, ENV_KEY_RE } from "./validation.js";
 
 /** Convert resolved layout options to a key-value config map suitable for saving as a custom layout. */
@@ -481,15 +481,7 @@ export function resolveConfig(targetDir: string, cliOverrides: CLIOverrides, sum
  */
 export function readTrustedSummonFile(targetDir: string, cliOverrides: CLIOverrides): string | undefined {
   if (cliOverrides["no-project-config"] === "true") return undefined;
-  let content: string | null;
-  try {
-    content = readSummonFile(targetDir);
-  } catch (error) {
-    // SE-L1: a FIFO, device or oversized file is refused as such.
-    if (error instanceof SummonFileRefusedError) throw error;
-    // A file that cannot be read (EACCES): the check below is the one for a directory without content, and fails closed.
-    content = null;
-  }
+  const content = readSummonFile(targetDir);
   if (content !== null) assertTrustedContent(targetDir, content);
   else assertTrusted(targetDir);
   // No file at check time is an empty project config, never a later read of whatever appears meanwhile.

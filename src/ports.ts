@@ -6,7 +6,7 @@ import { readAllStatuses } from "./status.js";
 import type { ResolvedStatus } from "./status.js";
 import { isRunningState } from "./status-record.js";
 import type { WorkspaceState } from "./status-record.js";
-import { isTrustedContent, portTrustLookup, readSummonFile, SummonFileRefusedError } from "./trust.js";
+import { isTrustedContent, leadsToNoFile, portTrustLookup, readSummonFile, SummonError, SummonFileRefusedError } from "./trust.js";
 import { getErrorMessage, runPool, IO_CONCURRENCY } from "./utils.js";
 import type { LivePort, LivePortsResult, LivePortsStatus } from "./backends/port.js";
 import { escapeControlChars } from "./ui/sanitize.js";
@@ -68,9 +68,10 @@ const LINK_TARGET_MISSING = "file or link target is missing";
 /** Why a project file was not read, in the refusal's own words (display-safe). */
 function sourceReadReason(error: unknown): string {
   if (error instanceof SummonFileRefusedError) return error.reason;
-  const code = (error as NodeJS.ErrnoException).code;
-  if (code === "ELOOP") return LINK_TARGET_MISSING;
-  return code === "EACCES" || code === "EPERM" ? "permission denied" : escapeControlChars(getErrorMessage(error));
+  if (leadsToNoFile(error)) return LINK_TARGET_MISSING;
+  const system = error instanceof SummonError ? error.cause : error; // readSummonFile adds what a launch must say
+  const { code } = system as NodeJS.ErrnoException;
+  return code === "EACCES" || code === "EPERM" ? "permission denied" : escapeControlChars(getErrorMessage(system));
 }
 
 export async function detectProjectPorts(
