@@ -138,7 +138,7 @@ async function openRow(row: ProjectRow, overrides: CommandContext["overrides"]):
     // Loaded here so `list`, `add` and `remove` never load the status reader or the record backends (PE-L2).
     const { focusWorkspace } = await import("../workspace-focus.js");
     const armClose = await watchSwitch(row.name);
-    const result = focusWorkspace(row.name, undefined, row.directory);
+    const result = focusWorkspace(row.name, undefined, row.directory, noteChange);
     if (result.kind !== "focused") { fail(escapeControlChars(result.reason)); process.exit(2); }
     console.log(`Switched to [${name}]`);
     armClose();

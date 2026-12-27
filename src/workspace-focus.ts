@@ -39,11 +39,11 @@ export function previewRecorded(project: string, status: ResolvedStatus | undefi
   return directoryRefusal(project, status.directory, directory) ?? workspaceBackendFor(status.backend).previewFocus(project, status);
 }
 
-/** Focus only a recorded exact identity. Legacy/stale records never launch implicitly. */
-export function focusWorkspace(projectName: string, paneName?: string, directory?: string): FocusResult {
+/** Focus only a recorded exact identity. Legacy/stale records never launch implicitly. `onChange` as in `focusRecorded`; the dashboard, which owns the screen, passes none. */
+export function focusWorkspace(projectName: string, paneName?: string, directory?: string, onChange?: ReadOptions["onChange"]): FocusResult {
   if (!PROJECT_NAME_RE.test(projectName)) return workspaceBackendFor(undefined).focus(projectName, null, paneName);
   const file = readRecordFile(projectName);
-  if (file.kind === "record") return focusRecorded(file.record.project, file.record, paneName, directory);
+  if (file.kind === "record") return focusRecorded(file.record.project, file.record, paneName, directory, onChange);
   const unreadable = unreadableRecordMessage(projectName, file);
   return unreadable ? { kind: "unavailable", code: "unavailable", reason: unreadable } : { kind: "unavailable", code: "missing", reason: noRecordMessage(projectName) };
 }

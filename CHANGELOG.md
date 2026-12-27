@@ -9,25 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.3.13] - 2026-12-27
 
-This patch speeds up session previews and the Rex project picker. It also protects your last saved snapshot when Git is unavailable.
+This patch prevents duplicate Rex sessions after a failed launch and keeps Ghostty launches in the tab they started from. It also protects your last saved snapshot and speeds up session previews and the Rex project picker.
 
 ### Fixed
 
-- If Rex creates a workspace but loses the reply, an ordinary retry now looks for the original session. If Summon cannot verify the result, it stops and tells you how to check before you launch again. The message ends with the command that clears the attempt. Run it only when Rex shows no session for that launch. Two simultaneous launches can still both run `on-start`.
-- A Rex launch that ends before Rex receives the request leaves nothing behind, so the next launch starts normally. This covers Ctrl+C before Summon asks for the session, a server that does not answer the connection and a `rex` that cannot start.
+- If Rex creates a workspace but loses the reply, an ordinary retry now looks for the original session. If Summon cannot verify the result, it stops, names the Rex sessions that can belong to that launch, also renamed ones, and gives the command that clears the attempt. It gives no such command while the process that started the launch is alive. Two simultaneous launches can still both run `on-start`.
+- A Rex launch that ends before Rex receives the request leaves nothing behind, so the next launch starts normally. This covers Ctrl+C before Summon asks for the session, a server that does not answer the connection and a `rex` that cannot start. The same is true when Rex answers with an error of its own, such as no free terminals, and made no session.
+- A `rex` that crashes while it creates a workspace, a launch file that Summon cannot read, or a launch folder that it cannot list no longer leads to a second session. The next launch stops and says what to do. `summon clean <project> --orphans` lists such a launch file.
+- `summon open` and `summon switch` name `summon clean <project> --orphans` for a launch that Summon cannot verify.
 - `summon inspect` keeps the details it has already read when a Rex pane times out. It skips only that kind of read on later panes and tells you how to retry. An unreadable port list no longer looks empty.
-- In Ghostty, `--new-tab` leaves the original tab's panes alone even with `--clean`. The first project in a session now honors `--new-tab` too.
-- Saved sessions accept registered project names such as `api.v2` and `2demo`. If a project is skipped or a tab fails to open, the summary names the affected projects. These partial runs still exit 0.
-- Git snapshots preserve filenames, including leading spaces. A failed or oversized save leaves the previous snapshot intact. A delayed exit from a closed workspace can no longer overwrite a newer snapshot.
-- If Git is unavailable when a Rex workspace ends, cleanup can finish without a new snapshot. Summon cannot reconstruct the missed state. Once Git responds, run `summon snapshot save <project> --dir <directory>` to save the current state.
-- `summon ports` and `summon doctor` report incomplete checks when a source cannot be read. `summon ports --json` includes `claimNotes` for missing claims. `summon trust` refuses a change that would make its file too large to read.
+- In Ghostty, `--clean` closes only the panes that Summon counted, and never builds in a tab that you select meanwhile. A launch with `on-start` builds in the tab that was selected before the command started. If that tab is gone or changed, the launch stops before it closes or types anything.
+- Ghostty launches that start at the same time run one after the other, so each workspace gets its own tab. A failed launch prints one readable error.
+- In Ghostty, `--new-tab` leaves the original tab's panes alone even with `--clean`. The first project in a session now honors `--new-tab` too. `--new-tab` and `--new-window` override the opposite setting, and `new-window=true` in the config applies to the first project of a session.
+- A layout can set `clean`, as the manual says. A project that opens in a new tab no longer asks the nested-workspace question.
+- Saved sessions accept registered project names such as `api.v2` and `2demo`. If a project is skipped or a tab fails to open, the summary names the affected projects. These partial runs still exit 0. A session that stops says where it stopped, what was launched and what was not started.
+- `summon session` refuses words that it does not use, so `summon session work --all` no longer launches every project. `summon session add` says when it replaces a session and shows the old list.
+- Git snapshots preserve filenames, including leading spaces. A failed or oversized save leaves the previous snapshot intact. A delayed exit from a closed workspace can no longer overwrite a newer snapshot. Snapshots do not depend on your Git display settings, and file names that are not valid UTF-8 stay distinct.
+- If Git is unavailable when a Rex workspace ends, cleanup can finish without a new snapshot. Summon cannot reconstruct the missed state. The notice gives the time of the last snapshot. Once Git responds, run `summon snapshot save <project> --dir <directory>` to save the current state. `summon open`, `summon inspect`, `summon focus` and `summon title` now print this notice too.
+- `summon snapshot save` without `--layout` keeps the layout name of the workspace or of the last snapshot. `summon snapshot clear` exits 1 when it cannot remove a snapshot.
+- `summon ports` and `summon doctor` report incomplete checks when a source cannot be read. `summon ports --json` includes `claimNotes` for missing claims. `summon trust` refuses a change that would make its file too large to read, gives one instruction for each problem and prints the hash that it stored.
+- The project picker, the dashboard and `summon ports` tell apart projects whose names differ only at the end.
 
 ### Changed
 
 - `summon session --all --dry-run` skips the pause between launches. In a local eight-project test, the median preview took 146 ms, down from 1.57 seconds. Live launches keep their pacing.
 - `summon open` and `summon switch` without a project name share a Rex status request across eligible workspaces. In a local test with 16 active workspaces on one server, the picker used one Rex process instead of 33. Selecting a project still checks its identity again.
 - `summon ports` reads the trust file at most once per scan.
-- After reading workspace status, `summon briefing` gives Git five seconds across all projects. It marks missing details as unavailable. Run it again when Git responds.
+- After reading workspace status, `summon briefing` gives Git five seconds across all projects. It marks missing details as unavailable. Run it again when Git responds. It fits a 40-column terminal.
+- When several Rex workspaces ended, a status read no longer waits up to five seconds for each. The next read continues with the rest.
 
 ### Known issues
 

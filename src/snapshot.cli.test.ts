@@ -272,3 +272,31 @@ else process.exit(1);
   expect(first.status).toBe(2);
   expect(run().stderr).not.toContain("ended outside Summon");
 });
+
+it("open says on stderr that it recorded the end of a workspace that was still running in its list", () => {
+  const { base, bin, config, repo, env, stored, commits } = sandbox();
+  commits();
+  const id = (kind: string, n: number) => `${kind}:0000aaaa-0000-0000-0000-00000000000${n}`;
+  const ended = join(base, "ended");
+  // The session is there for the list and gone after it.
+  writeFakeRex(join(bin, "rex"), `const fs = require("node:fs"); const a = process.argv.slice(2);
+const there = !fs.existsSync(${JSON.stringify(ended)});
+if (a.includes("ls")) console.log(JSON.stringify({ sessions: there ? [{ session_id: ${JSON.stringify(id("session", 1))}, label: "p" }] : [] }));
+else if (a.includes("session.view") && there) {
+  fs.writeFileSync(${JSON.stringify(ended)}, "");
+  console.log(JSON.stringify({ session_id: ${JSON.stringify(id("session", 1))}, label: "p", revision: 1, windows: [{ window_id: ${JSON.stringify(id("window", 2))}, label: "p", layers: [{ layer_id: "l", kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks: [{ block_id: ${JSON.stringify(id("block", 3))}, host_id: "host-1" }] }] }] }));
+} else process.exit(1);
+`);
+  mkdirSync(join(config, "status"), { recursive: true });
+  writeFileSync(join(config, "projects"), `p=${repo}\n`);
+  const record = join(config, "status", "p.json");
+  writeFileSync(record, JSON.stringify({
+    version: 1, project: "p", directory: repo, pid: 1, startedAt: new Date().toISOString(), layout: "minimal", panes: ["editor"], source: "summon", backend: "rex",
+    launchId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    rex: { server: `unix://${base}/s.sock`, hostId: "host-1", sessionId: id("session", 1), windowId: id("window", 2), rootBlockId: id("block", 3), blocks: [{ name: "editor", blockId: id("block", 3), label: "editor" }] },
+  }));
+  const run = spawnSync(process.execPath, [cli, "open", "p"], { cwd: base, encoding: "utf8", input: "", timeout: 25_000, env: { ...env, REX_BIN_DIR: bin } });
+  expect((JSON.parse(readFileSync(record, "utf8")) as { endedAt?: string }).endedAt).toBeDefined();
+  expect(run.stderr).toContain(`summon: note: p: workspace ended outside Summon; snapshot saved ${stored().timestamp}\n`);
+  expect(run.status).toBe(2);
+});
