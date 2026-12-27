@@ -31,7 +31,7 @@ const { launchArtifactPaths, launchArtifactFiles, readLaunchManifest, writeLaunc
 const { readStatusRecord, withOwnedRecord, removeLaunchFileSet, statusTestHooks, launchLockFile, LAUNCH_LOCK_STALE_MS } = await import("../../status-record.js");
 const { withFileLock, STALE_LOCK_MS } = await import("../../file-lock.js");
 const { STATUS_DIR } = await import("../../paths.js");
-const { createWorkspace, forgetEndedLaunch, unusableLaunches, unverifiedAdvice, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, awaitInterruptedLaunch, awaitDiedLauncher, awaitOrphanedCreate, orphanedCreate, planAdoption, adoptionPreview, previewAdoptionForLaunch, realRunReports, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
+const { createWorkspace, forgetEndedLaunch, unusableLaunches, unverifiedAdvice, unverifiedLaunchRefusal, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, awaitInterruptedLaunch, awaitDiedLauncher, awaitOrphanedCreate, orphanedCreate, planAdoption, adoptionPreview, previewAdoptionForLaunch, realRunReports, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
 const { selectInApp } = await import("./app.js");
 const { sessionListings, sessionState } = await import("./status.js");
 const { writingRoutine } = await import("../../ui/output.js");
@@ -1221,6 +1221,100 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
       `earlier launch ${ID} of chapa never confirmed its session; summon clean chapa --orphans names it`,
       `removed the files of earlier launch ${ID2} (its Rex session is gone)`,
     ]);
+  });
+
+  // Fourth recheck of v2.3.13 (launch-retry N6): the launch file says which session Rex made. A root pane file that names
+  // another one made Summon adopt the workspace of another project, or take its own open session for gone.
+  it.each([["open", true], ["closed", false]])("never follows a root pane file to another session than its launch file (that session is %s)", (_state, open) => {
+    const other = "session:0000bbbb-0000-0000-0000-000000000009";
+    writeLaunchManifest(manifestFor(ID, { session: SESSION }));
+    for (const [i, name] of ["editor", "sidebar"].entries()) writePane(ID, name, other, blockId(i + 1));
+    const cli = fakeCli({ "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }, ...(open ? [{ session_id: other, label: "other" }] : [])] }), "session-view": () => liveView([blockId(1), blockId(2)]) });
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([`earlier launch ${ID} of chapa has pane files that do not belong to its session (editor, sidebar); summon clean chapa --orphans names it`]);
+    expect(readLaunchManifest("chapa", ID)).not.toBeNull();
+    expect(readStatusRecord("chapa")).toBeNull();
+  });
+
+  // Review of that repair: without `session` in the launch file (a lost answer, 2.3.12 or older, a restart), and for a
+  // file that names only a block, Summon still followed the root pane's file into the other workspace.
+  describe("a root pane file that leads to the workspace of another project", () => {
+    const other = "session:0000bbbb-0000-0000-0000-000000000009";
+    const names = (project: string, sessionId: string) => writeFileSync(join(STATUS_DIR, `${project}.json`), JSON.stringify(recordFor(ID2, { project, rex: { ...recordFor(ID2).rex, sessionId } })));
+    const leads = (extra: Partial<LaunchManifest>, known: "record" | "launch file" | "nothing", line = other) => {
+      writeLaunchManifest(manifestFor(ID, extra));
+      writePane(ID, "editor", line, blockId(1));
+      if (known === "record") names("other", other);
+      if (known === "launch file") writeLaunchManifest(manifestFor(ID2, { project: "other", session: other }));
+      return fakeCli({
+        "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }, { session_id: other, label: "chapa" }] }),
+        "session-view": () => liveView([blockId(1)]),
+        "block-inspect": () => ok("block-inspect", { session_id: other, block: { block_id: blockId(1) } }),
+      });
+    };
+    it.each<[string, Partial<LaunchManifest>, "record" | "launch file" | "nothing", string?]>([
+      ["a launch without a known session", {}, "record"],
+      ["the same, the other workspace has only its launch file", {}, "launch file"],
+      ["a restart", { restarts: SESSION }, "record"],
+      ["a restart, and nothing else names the other session", { restarts: SESSION }, "nothing"],
+      ["a file that names only a block", { session: SESSION }, "record", ""],
+      ["a file that names only a block, no known session", {}, "record", ""],
+    ])("is never followed: %s", (_name, extra, known, line) => {
+      const cli = leads(extra, known, line);
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([`earlier launch ${ID} of chapa has pane files that do not belong to its session (editor); summon clean chapa --orphans names it`]);
+      expect(readLaunchManifest("chapa", ID)).not.toBeNull();
+      expect(readStatusRecord("chapa")).toBeNull();
+    });
+
+    it("is this project's own session when its own record names it, in any letter case", () => {
+      names("Chapa", SESSION);
+      writeLaunchManifest(manifestFor());
+      writePane(ID, "editor", SESSION, blockId(1));
+      const cli = fakeCli({ "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] }), "session-view": () => liveView([blockId(1)]) });
+      expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli })).join()).not.toContain("do not belong");
+    });
+  });
+
+  describe("the refusal of a launch without a known session", () => {
+    const refusal = (sessions: Array<{ session_id: string; label: string }>) => unverifiedLaunchRefusal("chapa", manifestFor(), SERVER, () => fakeCli({ "ls": () => ok("ls", { sessions }) }));
+
+    it("still advises to wait when a side pane wrote its file before the root pane", () => {
+      writeLaunchManifest(manifestFor());
+      writePane(ID, "sidebar", SESSION, blockId(2));
+      const text = refusal([{ session_id: SESSION, label: "chapa" }]);
+      expect(text).toContain("Wait for startup, run summon status --once and retry after confirmation.");
+      expect(text).not.toContain("cannot use its pane file");
+    });
+
+    it("names its session although a damaged pane file of another launch names it too", () => {
+      const own = "session:0000bbbb-0000-0000-0000-000000000009";
+      writeLaunchManifest(manifestFor());
+      writeLaunchManifest(manifestFor(ID2, { project: "other", session: SESSION }));
+      const files = launchArtifactPaths("other", ID2);
+      mkdirSync(files.dir, { recursive: true });
+      writeFileSync(files.pane("editor").file, `${own}\n${blockId(1)}\n`);
+      const text = refusal([{ session_id: SESSION, label: "other" }, { session_id: own, label: "chapa" }]);
+      expect(text).toContain(`Sessions in Rex that can be its workspace: ${own} "chapa".`);
+      expect(text).not.toContain(SESSION);
+    });
+  });
+
+  it("still adopts a launch whose root pane is in another session now: its file names only the block", () => {
+    const now = "session:0000bbbb-0000-0000-0000-000000000009";
+    writeLaunchManifest(manifestFor(ID, { session: SESSION }));
+    writePane(ID, "editor", "", blockId(1));
+    const cli = fakeCli({
+      "block-inspect": () => ok("block-inspect", { session_id: now, block: { block_id: blockId(1) } }),
+      "ls": () => ok("ls", { sessions: [{ session_id: now, label: "chapa" }] }),
+      "session-view": () => liveView([blockId(1)]),
+    });
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([`adopted earlier launch ${ID} of chapa (Rex session ${now})`]);
+  });
+
+  it("names every pane whose file cannot be read, also when the root is one of them", () => {
+    writeLaunchManifest(manifestFor());
+    for (const name of ["editor", "shell"]) writePane(ID, name, SESSION, blockId(1), { raw: "half" });
+    const cli = fakeCli({ "ls": () => ok("ls", { sessions: [] }) });
+    expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([`earlier launch ${ID} of chapa left an unreadable pane file (editor, shell); summon clean chapa --orphans names it`]);
   });
 
   it("reports an absent token, a malformed pane file and a foreign pane file without touching them", async () => {

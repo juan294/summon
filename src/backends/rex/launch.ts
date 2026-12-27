@@ -92,6 +92,35 @@ export function readPaneMapping(manifest: LaunchManifest, root: PaneFile, lookup
   return mapping;
 }
 
+export interface UnusablePanes {
+  /** Panes whose file names no block. */
+  unreadable: string[];
+  /** Panes whose file leads to a session that is not this launch's. */
+  foreign: string[];
+  /** The root pane is one of `foreign`: its session is never adopted, ended or offered for closing. */
+  strayRoot: boolean;
+}
+
+/**
+ * The panes whose own file cannot confirm the launch. The launch file says which session is the launch's; without that,
+ * the root pane's file does, unless another workspace owns that session. A file without a session line names only a
+ * block, which can be in another session than at the start: `rootLookup` says where the root's is now, and only a
+ * session that another workspace owns is then not this launch's.
+ */
+export function unusablePanes(project: string, manifest: LaunchManifest, rootLookup?: BlockSessionLookup): UnusablePanes {
+  const paths = launchArtifactPaths(project, manifest.launchId);
+  const panes = manifest.paneOrder.map((name) => ({ name, file: readPaneFile(paths.pane(name).file) }));
+  const known = launchSession(manifest);
+  let others: Set<string> | undefined;
+  const ofAnother = (sessionId: string): boolean => sessionId !== known && (others ??= claimedSessions({ project }).sessions).has(sessionId);
+  const root = panes[0];
+  const own = known ?? (typeof root?.file === "object" && !ofAnother(root.file.sessionId) ? root.file.sessionId : undefined);
+  const resolved = root?.file === "unresolved" && rootLookup ? readPaneFile(paths.pane(root.name).file, rootLookup) : undefined;
+  const isForeign = ({ file }: { file: PaneFileRead }): boolean => typeof file === "object" && (own === undefined ? ofAnother(file.sessionId) : file.sessionId !== own);
+  const foreign = panes.filter((pane) => isForeign(pane) || (pane === root && typeof resolved === "object" && ofAnother(resolved.sessionId))).map(({ name }) => name);
+  return { unreadable: panes.filter(({ file }) => file === "malformed").map(({ name }) => name), foreign, strayRoot: root !== undefined && foreign.includes(root.name) };
+}
+
 /** Wait for the root pane's file (the ownership token). */
 export async function waitForToken(paths: LaunchArtifactPaths, rootName: string, options: PollOptions, lookup?: BlockSessionLookup): Promise<PaneFileRead> {
   let lastRead: PaneFileRead = "absent";
@@ -911,27 +940,45 @@ function possibleLauncher(project: string, launch: UnverifiedLaunch): { pid: num
   }
 }
 
-/** The sessions that a status record, or a file of another launch, names: each belongs to a workspace that Summon knows. */
-function ownedSessions(launchId: string): Set<string> {
-  const owned = new Set<string>();
+/** The session of a launch as its launch file names it: the one that Rex made for it, or the one that it restarts. */
+const launchSession = (manifest: LaunchManifest): string | undefined => manifest.session ?? manifest.restarts;
+
+/**
+ * The sessions that the status records and the launch files name, without those of one project (in any letter case) or
+ * of one launch. `paneFiles`: the pane files of launches whose launch file names no session.
+ */
+function claimedSessions(without: { project?: string; launchId?: string }): { sessions: Set<string>; paneFiles: string[] } {
+  const sessions = new Set<string>();
+  const paneFiles: string[] = [];
   for (const entry of readdirSync(STATUS_DIR)) {
-    const project = /^(.+)\.json$/.exec(entry)?.[1];
-    const record = project === undefined ? null : recordOf(readBatchRecord(project, "prepare").file);
-    if (record?.rex) owned.add(record.rex.sessionId);
-    if (!entry.endsWith(".launches")) continue;
+    const [, project, kind] = /^(.+)\.(json|launches)$/.exec(entry) ?? [];
+    if (project === undefined || project.toLowerCase() === without.project?.toLowerCase()) continue;
+    if (kind === "json") {
+      const record = recordOf(readBatchRecord(project, "prepare").file);
+      if (record?.rex) sessions.add(record.rex.sessionId);
+      continue;
+    }
     let names: string[] = [];
     try { names = readdirSync(join(STATUS_DIR, entry)); } catch { /* it names none */ }
-    for (const name of names) {
-      if (!name.includes(".pane.") || name.endsWith(".tmp") || name.startsWith(launchId)) continue;
-      const pane = readPaneFile(join(STATUS_DIR, entry, name));
-      if (typeof pane !== "string") owned.add(pane.sessionId);
+    const settled = without.launchId === undefined ? [] : [without.launchId];
+    for (const id of launchIdsOf(names, ".json")) {
+      const manifest = id === without.launchId ? null : readLaunchManifest(project, id);
+      const session = manifest ? launchSession(manifest) : undefined;
+      if (session !== undefined) { sessions.add(session); settled.push(id); }
     }
-    for (const other of launchIdsOf(names, ".json")) {
-      const session = other === launchId ? undefined : readLaunchManifest(entry.slice(0, -".launches".length), other)?.session;
-      if (session !== undefined) owned.add(session);
-    }
+    paneFiles.push(...names.filter((name) => name.includes(".pane.") && !name.endsWith(".tmp") && !settled.some((id) => name.startsWith(id))).map((name) => join(STATUS_DIR, entry, name)));
   }
-  return owned;
+  return { sessions, paneFiles };
+}
+
+/** The sessions that a status record, or a file of another launch, names: each belongs to a workspace that Summon knows. */
+function ownedSessions(launchId: string): Set<string> {
+  const { sessions, paneFiles } = claimedSessions({ launchId });
+  for (const file of paneFiles) {
+    const pane = readPaneFile(file);
+    if (typeof pane !== "string") sessions.add(pane.sessionId);
+  }
+  return sessions;
 }
 
 const sessionName = ({ sessionId, label }: { sessionId: string; label: string }): string => `${sessionId} "${truncate(escapeControlChars(label), 60)}"`;
@@ -1000,28 +1047,27 @@ export function unverifiedAdvice(project: string, launch: UnverifiedLaunch, cli:
   const own = "problem" in launch ? undefined : listed.sessions.find(({ sessionId }) => sessionId === launch.session);
   if (own && !ownedSessions(launch.launchId).has(own.sessionId)) {
     const kill = rexKill(cli.server, own.sessionId);
-    const how = unusablePane(project, launch) === undefined ? `Wait until its panes have started, or close it with ${kill}` : `Close it with ${kill}`;
+    const how = unusablePane(project, launch, cli) === undefined ? `Wait until its panes have started, or close it with ${kill}` : `Close it with ${kill}`;
     return { text: `Its session in Rex is ${sessionName(own)}. ${how}, then ${again}.` };
   }
   const sessions = possibleSessions(project, launch, listed.sessions, cli.server);
   return { text: sessions.length > 0 ? `Sessions in Rex that can be its workspace: ${sessions.join(", ")}. If one of them is, close it first with ${rexKill(cli.server, "<session>")}.` : "", command };
 }
 
-/** A pane file that names no block, or another session than the launch: nothing confirms the launch, however long its panes run. */
-function unusablePane(project: string, launch: UnverifiedLaunch): string | undefined {
+/** A pane file that cannot confirm the launch, however long its panes run. */
+function unusablePane(project: string, launch: UnverifiedLaunch, cli: RexCli | undefined): string | undefined {
   if ("problem" in launch) return undefined;
-  const paths = launchArtifactPaths(project, launch.launchId);
-  return launch.paneOrder.map((name) => paths.pane(name).file).find((file) => {
-    const pane = readPaneFile(file);
-    return typeof pane === "string" ? pane === "malformed" : launch.session !== undefined && pane.sessionId !== launch.session;
-  });
+  const { unreadable, foreign } = unusablePanes(project, launch, (blockId) => cli && resolveBlockSession(cli, blockId));
+  const name = [...unreadable, ...foreign][0];
+  return name === undefined ? undefined : launchArtifactPaths(project, launch.launchId).pane(name).file;
 }
 
 /** What a launch says when an earlier one may have a session that nothing confirms; the command, when there is one, comes last. */
 export function unverifiedLaunchRefusal(project: string, launch: UnverifiedLaunch, server: string, cliFor: AdoptDeps["cliFor"]): string {
   const at = "problem" in launch ? server : launch.server;
-  const advice = unverifiedAdvice(project, launch, at === undefined ? undefined : cliFor(at), at === server, "retry");
-  const unusable = unusablePane(project, launch);
+  const cli = at === undefined ? undefined : cliFor(at);
+  const advice = unverifiedAdvice(project, launch, cli, at === server, "retry");
+  const unusable = unusablePane(project, launch, cli);
   return [
     "problem" in launch
       ? `Earlier Rex launch ${launch.launchId} of [${project}] cannot be verified: ${escapeControlChars(launch.file)} ${launch.problem}.${launch.fix ? ` ${launch.fix} and retry.` : ""}`
@@ -1214,15 +1260,16 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     // WB L2: while a launch of the project holds its lock, a launch without a confirmed session may be that one.
     const restartingRecorded = recorded?.restored && manifest.restarts === recorded.sessionId && manifest.server === recorded.server;
     if (root === "absent" && restartingRecorded && options.forLaunch) continue;
-    const sessionUnconfirmed = mapping === undefined || mapping.malformed.length > 0;
+    const unusable = unusablePanes(project, manifest, () => typeof root === "object" ? root.sessionId : undefined);
+    const sessionUnconfirmed = mapping === undefined || mapping.malformed.length > 0 || unusable.strayRoot;
     const hold = sessionUnconfirmed || restartingRecorded ? lock() : undefined;
     if (hold && hold.kind !== "free") { report(`earlier launch ${id} of ${ownerName}: ${leftForLock(project, hold)}`); continue; }
     if (root === "block-gone") { report(closedRootNotice(ownerName, id)); continue; }
     if (root === "absent" && isKindId(manifest.session, "session") && earlierSessionFate(project, listings, deps.cliFor(manifest.server), manifest.session, lock).kind === "gone") { pending?.delete(manifest); decisions.push({ kind: "remove", manifest }); continue; }
     if (root === "absent" && neverCreated(project, manifest, recorded?.sessionId, listings, () => deps.cliFor(manifest.server))) { pending?.delete(manifest); decisions.push({ kind: "remove", manifest, uncreated: true }); continue; }
     if (root === "absent") { report(`earlier launch ${id} of ${ownerName} never confirmed its session; ${cleanHint(ownerName)}`); continue; }
-    if (root === "malformed" || mapping === undefined) { report(`earlier launch ${id} of ${ownerName} left an unreadable pane file (${rootName ?? "root"}); ${cleanHint(ownerName)}`); continue; }
-    if (mapping.malformed.length > 0) { report(`earlier launch ${id} of ${ownerName} left an unreadable pane file (${mapping.malformed.join(", ")}); ${cleanHint(ownerName)}`); continue; }
+    if (root === "malformed" || mapping === undefined || mapping.malformed.length > 0) { report(`earlier launch ${id} of ${ownerName} left an unreadable pane file (${unusable.unreadable.join(", ") || "root"}); ${cleanHint(ownerName)}`); continue; }
+    if (unusable.strayRoot) { report(`earlier launch ${id} of ${ownerName} has pane files that do not belong to its session (${unusable.foreign.join(", ")}); ${cleanHint(ownerName)}`); continue; }
     const cli = deps.cliFor(manifest.server);
     const fate = earlierSessionFate(project, listings, cli, root.sessionId, lock);
     if (fate.kind === "unlisted" || fate.kind === "unreadable") { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: ${fate.reason}; nothing adopted or removed`); continue; }

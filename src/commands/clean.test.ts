@@ -483,6 +483,29 @@ describe("summon clean <project> (plan P17)", () => {
 });
 
 describe("summon clean --orphans <project>", () => {
+  // Fourth recheck of v2.3.13 (launch-retry N6): the review said how to close the session of the other workspace.
+  it("offers only the session of the launch file when a root pane file names the open session of another workspace", async () => {
+    const other = "session:0000aaaa-0000-0000-0000-000000000009";
+    writeStatus(record());
+    writeLaunchManifest(manifest(GEN3, { session: SESSION2 }));
+    writePane(GEN3, other);
+    server({ [SESSION]: [BLOCK], [SESSION2]: [BLOCK], [other]: [BLOCK] });
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stdout()).toContain("has pane files that do not belong to its session (editor); left in place as evidence.");
+    expect(stdout()).toMatch(new RegExp(`rex .*kill ${SESSION2}`));
+    expect(stdout() + stderr()).not.toContain(other);
+  });
+
+  it("names every pane whose file cannot be read, also when the root is one of them", async () => {
+    writeStatus(record());
+    writeLaunchManifest(manifest(GEN3, { panes: ["editor", "shell"], paneOrder: ["editor", "shell"], blockLabels: { editor: "editor", shell: "shell" } }));
+    writePane(GEN3, SESSION2, "half");
+    writeFileSync(paths(GEN3).pane("shell").file, "half");
+    server({ [SESSION]: [BLOCK] });
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stdout()).toContain("has an unreadable pane file (editor, shell); left in place as evidence.");
+  });
+
   it("names the pane whose file cannot be read when it is not the root", async () => {
     writeStatus(record());
     writeLaunchManifest(manifest(GEN3, { panes: ["editor", "shell"], paneOrder: ["editor", "shell"], blockLabels: { editor: "editor", shell: "shell" } }));

@@ -9,7 +9,7 @@ import { createRexCli, defaultRexServer, resolveBlockSession, rexKill } from "./
 import { SESSION_GONE, checkRestored, focusRex, inspectRex, recordedSessionState, sessionListings, stateFromView, titleRex, viewBlockIds, viewSession } from "./status.js";
 import type { SessionListings, SessionView } from "./status.js";
 import type { RexIdentity } from "./types.js";
-import { adoptDeps, adoptOrphans, earlierSessionFate, launchLockOnce, leftForLock, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, unusableLaunches, unverifiedAdvice, withRecoveryCommand } from "./launch.js";
+import { adoptDeps, adoptOrphans, earlierSessionFate, launchLockOnce, leftForLock, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, unusableLaunches, unusablePanes, unverifiedAdvice, withRecoveryCommand } from "./launch.js";
 import type { LaunchLockHold, UnverifiedLaunch } from "./launch.js";
 import { endRexLaunch } from "./reconcile.js";
 import { requireRexBinary, rexBinaryPath, rexCommandGate } from "./read.js";
@@ -174,9 +174,12 @@ function reviewOrphan(project: string, manifest: LaunchManifest, record: Workspa
   // (the rule of `planAdoption`, charter finding apps-names F1 of v2.3.7).
   if (root === "absent" && !existsSync(paths.manifest)) return `${where}: another command removed it during the review; nothing left to do.`;
   const mapping = typeof root === "string" ? undefined : readPaneMapping(manifest, root, lookup);
-  if (typeof root === "string" || mapping === undefined || mapping.malformed.length > 0) {
+  const unusable = unusablePanes(project, manifest, () => typeof root === "object" ? root.sessionId : undefined);
+  if (typeof root === "string" || mapping === undefined || mapping.malformed.length > 0 || unusable.strayRoot) {
     const reason = root === "absent" ? "never confirmed its session"
-      : root === "block-gone" ? "its root block closed before its session was recorded" : `has an unreadable pane file (${mapping?.malformed.join(", ") ?? rootName ?? "root"})`;
+      : root === "block-gone" ? "its root block closed before its session was recorded"
+      : root === "malformed" || unusable.unreadable.length > 0 ? `has an unreadable pane file (${unusable.unreadable.join(", ") || "root"})`
+      : `has pane files that do not belong to its session (${unusable.foreign.join(", ")})`;
     return leftInPlace(project, manifest, `${where}: ${reason}`, binary);
   }
   if (!manifest.server || !cli) return `${where}: manifest names no server; left in place.`;

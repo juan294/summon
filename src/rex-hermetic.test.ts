@@ -900,9 +900,10 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
 
   // Second recheck of v2.3.13 (launch-retry N4): the panes run already, so waiting never helps.
   it.each([
-    ["cannot be read", "damaged\n"],
-    ["names another session", "session:01a2b8f4-0acf-7a59-82b6-55c42a873422\nblock:01a2b8f4-0acf-7a59-82b6-55c42a873423\n"],
-  ])("does not advise to wait for the panes when a pane file %s", { timeout: 60_000 }, (_case, content) => {
+    ["cannot be read", "sidebar", "damaged\n"],
+    ["names another session", "sidebar", "session:01a2b8f4-0acf-7a59-82b6-55c42a873422\nblock:01a2b8f4-0acf-7a59-82b6-55c42a873423\n"],
+    ["of the root names another session", "editor", "session:01a2b8f4-0acf-7a59-82b6-55c42a873422\nblock:01a2b8f4-0acf-7a59-82b6-55c42a873423\n"],
+  ])("does not advise to wait for the panes when a pane file %s", { timeout: 60_000 }, (_case, pane, content) => {
     const { launch, status } = repairFixture();
     writeState({ sessions: [LAUNCHER], clients: [CLIENT], interruptDuring: "session.create" });
     launch();
@@ -910,11 +911,11 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     const files = join(status, "repair.launches");
     const id = readdirSync(files).find((name) => name.endsWith(".json"))!.slice(0, -5);
     const own = readState().sessions.find((s) => s.label === "repair")!.session_id;
-    writeFileSync(join(files, `${id}.pane.sidebar`), content);
+    writeFileSync(join(files, `${id}.pane.${pane}`), content);
     const next = launch();
     expect(next.status).toBe(2);
     expect(next.stderr).toContain(`Its session in Rex is ${own} "repair". Close it with rex kill ${own}, then retry.\n`);
-    expect(next.stderr).toContain(`Summon cannot use its pane file ${join(files, `${id}.pane.sidebar`)}. `);
+    expect(next.stderr).toContain(`Summon cannot use its pane file ${join(files, `${id}.pane.${pane}`)}. `);
     expect(next.stderr).not.toContain("Wait");
   });
 
