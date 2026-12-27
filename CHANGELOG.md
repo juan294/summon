@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.13] - 2026-12-26
+
+This patch speeds up session previews and the Rex project picker. It also protects your last saved snapshot when Git is unavailable.
+
+### Fixed
+
+- If Rex creates a workspace but loses the reply, an ordinary retry now looks for the original session. If Summon cannot verify the result, it stops and tells you how to check before you launch again. Two simultaneous launches can still both run `on-start`.
+- `summon inspect` keeps the details it has already read when a Rex pane times out. It skips only that kind of read on later panes and tells you how to retry. An unreadable port list no longer looks empty.
+- In Ghostty, `--new-tab` leaves the original tab's panes alone even with `--clean`. The first project in a session now honors `--new-tab` too.
+- Saved sessions accept registered project names such as `api.v2` and `2demo`. If a project is skipped or a tab fails to open, the summary names the affected projects. These partial runs still exit 0.
+- Git snapshots preserve filenames, including leading spaces. A failed or oversized save leaves the previous snapshot intact. A delayed exit from a closed workspace can no longer overwrite a newer snapshot.
+- If Git is unavailable when a Rex workspace ends, cleanup can finish without a new snapshot. Summon cannot reconstruct the missed state. Once Git responds, run `summon snapshot save <project> --dir <directory>` to save the current state.
+- `summon ports` and `summon doctor` report incomplete checks when a source cannot be read. `summon ports --json` includes `claimNotes` for missing claims. `summon trust` refuses a change that would make its file too large to read.
+
+### Changed
+
+- `summon session --all --dry-run` skips the pause between launches. In a local eight-project test, the median preview took 146 ms, down from 1.57 seconds. Live launches keep their pacing.
+- `summon open` and `summon switch` without a project name share a Rex status request across eligible workspaces. In a local test with 16 active workspaces on one server, the picker used one Rex process instead of 33. Selecting a project still checks its identity again.
+- `summon ports` reads the trust file at most once per scan.
+- After reading workspace status, `summon briefing` gives Git five seconds across all projects. It marks missing details as unavailable. Run it again when Git responds.
+
+### Known issues
+
+- With ksh as the login shell, a program started by a shell function or a sourced file in a restored Rex pane can receive the restart command (G4, S4). Summon cannot reliably distinguish that program from a slow shell startup command. Exit the program before running `summon <project>`, or use `--new-window`.
+
 ## [2.3.12] - 2026-12-23
 
 This patch fixes the restart of a Rex workspace after a Rex server restart, when Rex has started Claude Code again in its root pane. Install it before you restart the Rex server for an update.
@@ -1360,7 +1385,8 @@ Found by the release charters on this candidate. None loses data or blocks norma
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.12...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.3.13...develop
+[2.3.13]: https://github.com/juan294/summon/compare/v2.3.12...v2.3.13
 [2.3.12]: https://github.com/juan294/summon/compare/v2.3.11...v2.3.12
 [2.3.11]: https://github.com/juan294/summon/compare/v2.3.10...v2.3.11
 [2.3.10]: https://github.com/juan294/summon/compare/v2.3.9...v2.3.10
