@@ -4,7 +4,7 @@
  * the exact native identity, Rex through the shared pre-flight (plan P10) and the caller's app (P7).
  */
 import { recordedDirectoryConflict } from "./project-directory.js";
-import { resolveRecordStatus, type ResolvedStatus } from "./status.js";
+import { resolveRecordStatus, type ReadOptions, type ResolvedStatus } from "./status.js";
 import { workspaceBackendFor } from "./backends/workspace.js";
 import type { FocusPreview, FocusResult, NativeFailure } from "./backends/port.js";
 import { PROJECT_NAME_RE } from "./validation.js";
@@ -27,9 +27,9 @@ function directoryRefusal(project: string, recorded: string, directory?: string)
   if (reason) return { kind: "unavailable", code: "unavailable", reason };
 }
 
-/** Focus a record the caller already read; a different selected directory is refused before the backend runs. */
-export function focusRecorded(projectName: string, record: WorkspaceStatus, paneName?: string, directory?: string): FocusResult {
-  const status = resolveRecordStatus(projectName, record);
+/** Focus a record the caller already read; a different selected directory is refused before the backend runs. `onChange` hears what the status read changed. */
+export function focusRecorded(projectName: string, record: WorkspaceStatus, paneName?: string, directory?: string, onChange?: ReadOptions["onChange"]): FocusResult {
+  const status = resolveRecordStatus(projectName, record, { onChange });
   return directoryRefusal(projectName, status.directory, directory) ?? workspaceBackendFor(status.backend).focus(projectName, status, paneName);
 }
 

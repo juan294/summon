@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { SNAPSHOTS_DIR } from "./paths.js";
 import { SummonError } from "./errors.js";
-import { MAX_STATE_FILE_BYTES, dirtyPaths, isBrokenLink, debugLog, atomicWrite, gitOutputSync, confinedPath, readRegularFile } from "./utils.js";
+import { MAX_STATE_FILE_BYTES, assertDirectoryPlace, directoryInTheWay, dirtyPaths, isBrokenLink, debugLog, atomicWrite, gitFailure, gitOutputSync, confinedPath, readRegularFile } from "./utils.js";
 import { dim, green } from "./ui/ansi.js";
 import { warn } from "./ui/output.js";
 import { escapeControlChars } from "./ui/sanitize.js";
@@ -18,6 +18,8 @@ export interface ContextSnapshot {
     dirty: string[];
     recentCommits: string[];
   };
+  /** The launch whose end this snapshot captured; absent in a snapshot that the user saved. */
+  launchId?: string;
   version: 1;
 }
 
@@ -30,40 +32,55 @@ function snapshotPath(project: string): string {
 /** A missed Git observation cannot be reconstructed at the end of a launch. Storage failures are retryable. */
 export class SnapshotUnavailable extends SummonError {}
 
-/** A non-repository returns null. A repository with no first commit returns undefined. */
-export function collectSnapshot(project: string, directory: string, layout: string): ContextSnapshot | null | undefined {
-  const unavailable = (field: string) => new SnapshotUnavailable(
-    `Snapshot not saved. Could not read ${field} in ${escapeControlChars(directory)}. Check the directory and Git access, then retry.`,
-  );
+const tooLarge = () => new SnapshotUnavailable(`Snapshot not saved. It exceeds the ${MAX_STATE_FILE_BYTES}-byte limit. Reduce the working tree or history output and retry.`);
+
+/**
+ * A non-repository returns null. A branch with no first commit returns undefined. `deadline` (a `performance.now()`
+ * time) bounds the Git reads together; without it each has its own limit.
+ */
+export function collectSnapshot(project: string, directory: string, layout: string, deadline?: number): ContextSnapshot | null | undefined {
   // Git treats -C "" as the caller's working directory.
   if (!directory) throw new SnapshotUnavailable("Snapshot not saved. Specify a project directory with --dir and retry.");
-  let branch: string;
+  const unavailable = (field: string, error: unknown = {}) => gitFailure(error).kind === "too-large" ? tooLarge() : new SnapshotUnavailable(
+    `Snapshot not saved. Could not read ${field} in ${escapeControlChars(directory)}. Check the directory and Git access, then retry.`,
+  );
+  const git = (args: string[], raw = false): string => gitOutputSync(directory, args, { raw, deadline });
+
+  let head: string;
   try {
-    branch = gitOutputSync(directory, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    head = git(["rev-parse", "--is-bare-repository", "--abbrev-ref", "HEAD"]);
   } catch (error) {
-    const { status, stderr } = error as { status?: number; stderr?: string };
-    if (status === 128 && stderr?.startsWith("fatal: not a git repository (or any of the parent directories): .git")) return null;
-    if (status === 128) {
+    if (gitFailure(error).kind === "no-repository") return null;
+    if ((error as { status?: number }).status === 128) {
+      // A branch without a commit has no HEAD to name; only `log` tells it from a damaged one.
       try {
-        const headers = gitOutputSync(directory, ["status", "--porcelain=v2", "--branch", "--untracked-files=no"]);
-        if (headers.split("\n").includes("# branch.oid (initial)")) return undefined;
-      } catch { /* No confirmation of an unborn branch. */ }
+        git(["log", "-1"]);
+      } catch (logError) {
+        if (gitFailure(logError).kind === "no-commits") return undefined;
+      }
     }
-    throw unavailable("the Git branch");
+    throw unavailable("the Git branch", error);
   }
+  const [bare, branch] = head.split("\n");
   if (!branch) throw unavailable("the Git branch");
 
-  let dirty: string[];
-  try {
-    dirty = dirtyPaths(gitOutputSync(directory, ["status", "--porcelain=v1", "-z"], { raw: true }));
-  } catch {
-    throw unavailable("Git status");
+  // A bare repository has no working tree, so nothing in it can be dirty.
+  let dirty: string[] = [];
+  if (bare !== "true") {
+    try {
+      dirty = dirtyPaths(git(["status", "--porcelain=v1", "-z"], true));
+    } catch (error) {
+      throw unavailable("Git status", error);
+    }
   }
   let log: string;
   try {
-    log = gitOutputSync(directory, ["log", "--oneline", "-3"]);
-  } catch {
-    throw unavailable("Git history");
+    // An own format, without the user's signature, decoration, color and encoding settings.
+    log = git(["log", "--no-show-signature", "--encoding=UTF-8", "--format=%h %s", "-3"]);
+  } catch (error) {
+    // In a bare repository without a commit HEAD has a name, so the first read passed.
+    if (gitFailure(error).kind === "no-commits") return undefined;
+    throw unavailable("Git history", error);
   }
   if (!log) throw unavailable("Git history");
   const recentCommits = log.split("\n").filter(Boolean);
@@ -78,12 +95,11 @@ export function collectSnapshot(project: string, directory: string, layout: stri
   };
 }
 
-/** Write a snapshot file atomically. Takes no lock of its own: generation-checked callers run it inside `withOwnedRecord`. */
+/** Write a snapshot file atomically. Takes no lock of its own. */
 export function writeSnapshotFile(snapshot: ContextSnapshot): void {
   const bytes = JSON.stringify(snapshot, null, 2) + "\n";
-  if (Buffer.byteLength(bytes) > MAX_STATE_FILE_BYTES) {
-    throw new SnapshotUnavailable(`Snapshot not saved. It exceeds the ${MAX_STATE_FILE_BYTES}-byte limit. Reduce the working tree or history output and retry.`);
-  }
+  if (Buffer.byteLength(bytes) > MAX_STATE_FILE_BYTES) throw tooLarge();
+  assertDirectoryPlace(SNAPSHOTS_DIR, "its snapshots");
   mkdirSync(SNAPSHOTS_DIR, { recursive: true, mode: 0o700 });
   atomicWrite(snapshotPath(snapshot.project), bytes, { mode: 0o600 });
 }
@@ -94,12 +110,46 @@ export function saveSnapshot(project: string, directory: string, layout: string)
   return snapshot;
 }
 
+/** A stored snapshot, also one of a newer Summon: its bytes and the few fields that decide what may replace it. */
+export interface StoredSnapshot { bytes: string; timestamp: string; layout?: string; launchId?: string }
+
+/** The stored snapshot, whatever became of its directory; undefined when there is none that can be read. Prints nothing. */
+export function storedSnapshot(project: string): StoredSnapshot | undefined {
+  const filePath = snapshotPath(project);
+  let bytes: string;
+  let data: Partial<Record<keyof ContextSnapshot, unknown>>;
+  try {
+    bytes = readRegularFile(filePath);
+    data = JSON.parse(bytes) as typeof data;
+    if (!(typeof data.version === "number" && data.version > 1) && !parseContextSnapshot(data)) return undefined;
+  } catch {
+    return undefined;
+  }
+  const { timestamp, layout, launchId } = data;
+  if (typeof timestamp !== "string" || !Number.isFinite(Date.parse(timestamp))) return undefined;
+  return { bytes, timestamp, ...(typeof layout === "string" ? { layout } : {}), ...(typeof launchId === "string" ? { launchId } : {}) };
+}
+
+/**
+ * Write what was collected for launch `launchId`, which ended. The Git reads take time, so a snapshot stored after they
+ * began (`before` is `storedSnapshot` from that moment) can know a later state: it is kept and returned. The content
+ * decides, so equal timestamps and a changed clock do not matter; one that cannot be read is replaced. Callers run it
+ * inside `withOwnedRecord`.
+ */
+export function writeLaunchSnapshot(snapshot: ContextSnapshot, launchId: string, before: StoredSnapshot | undefined): StoredSnapshot | undefined {
+  const stored = storedSnapshot(snapshot.project);
+  if (stored && stored.bytes !== before?.bytes) return stored;
+  writeSnapshotFile({ ...snapshot, launchId });
+  return undefined;
+}
+
 export function readSnapshot(project: string, options: { strict?: boolean } = {}): ContextSnapshot | null {
   const filePath = snapshotPath(project);
   const unreadable = (): null => {
     if (options.strict) throw new SummonError(`Cannot read the saved snapshot for ${project}. Restore the file or save the current state from the project directory with summon snapshot save ${project}.`);
     return null;
   };
+  if (options.strict) assertDirectoryPlace(SNAPSHOTS_DIR, "its snapshots");
   let data: unknown;
   try {
     data = JSON.parse(readRegularFile(filePath));
@@ -168,14 +218,19 @@ function parseContextSnapshot(raw: unknown, strict = false): ContextSnapshot | n
   return raw as ContextSnapshot;
 }
 
+/** Whether there was a snapshot to remove. One that cannot be removed is an error. */
 export function clearSnapshot(project: string): boolean {
   const filePath = snapshotPath(project);
-  if (!existsSync(filePath)) return false;
+  assertDirectoryPlace(SNAPSHOTS_DIR, "its snapshots");
   try {
     unlinkSync(filePath);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ENOENT") return false;
+    // unlink refuses a directory with EPERM.
+    if (code === "EPERM" && lstatSync(filePath).isDirectory()) throw new SummonError(directoryInTheWay(filePath));
+    throw new SummonError(`Could not remove the snapshot of ${project}. Summon cannot delete ${filePath} (${code}). Check the permissions of the file and its directory, then retry.`);
   }
 }
 

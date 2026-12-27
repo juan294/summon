@@ -353,13 +353,14 @@ describe("clearSnapshot", () => {
     expect(clearSnapshot("nonexistent")).toBe(false);
   });
 
-  it("returns false when the snapshot file cannot be removed", () => {
+  it("refuses to report a snapshot that it could not remove as absent", () => {
     mkdirSync(TEST_SNAPSHOTS_DIR, { recursive: true });
     const filePath = join(TEST_SNAPSHOTS_DIR, "locked.json");
     writeFileSync(filePath, "{}");
     chmodSync(TEST_SNAPSHOTS_DIR, 0o500);
     try {
-      expect(clearSnapshot("locked")).toBe(false);
+      expect(() => clearSnapshot("locked")).toThrow(`Summon cannot delete ${filePath} (EACCES)`);
+      expect(existsSync(filePath)).toBe(true);
     } finally {
       chmodSync(TEST_SNAPSHOTS_DIR, 0o700);
       rmSync(filePath, { force: true });

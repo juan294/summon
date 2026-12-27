@@ -100,6 +100,7 @@ import type { ProjectBriefing, BriefingSummary, CommitSummary } from "./briefing
 // AR-M1 #603: import resetGitOutputCache to reset the lazy execFileAsync in utils.ts
 // so that each test gets a fresh promisified function from the current mock.
 const { resetGitOutputCache } = await import("./utils.js");
+const { getDisplayWidth } = await import("./ui/width.js");
 
 const { listProjects } = await import("./config.js") as unknown as {
   listProjects: ReturnType<typeof vi.fn>;
@@ -929,3 +930,79 @@ describe("four-state rows (plan P10, Phase 4)", () => {
   });
 });
 
+
+describe("the briefing fits its terminal", () => {
+  beforeEach(() => {
+    vi.stubEnv("NO_COLOR", "1");
+    resetGitDataCache();
+    resetGitOutputCache();
+  });
+  const REASON = "restored by Rex after a server restart; run summon back to restart its commands";
+  const projects = [
+    makeBriefing({ name: "a-project-with-quite-a-long-name", state: "stopped", uptime: null }),
+    makeBriefing({ name: "back", state: "restored", uptime: null, reason: REASON, gitBranch: null, overnightCommits: null, dirtyFiles: null }),
+    makeBriefing({ name: "web", uptime: 12 * 3600000, dirtyFiles: ["a", "b"], overnightCommits: [
+      makeCommit({ subject: "feat(search): keep the last query while the index is built again", isAgent: true }),
+      makeCommit({ subject: "docs: 日本語の説明を追加して、 例を新しくしました" }),
+    ] }),
+  ];
+  const summary = makeSummary({ unverifiedCount: 12, totalOvernightCommits: 120, historyIncomplete: true, recommendation: "web (long-running, uncommitted changes)" });
+  const words = (text: string) => text.replace(/[\u2500-\u257f]+/g, " ").split(/\s+/).filter(Boolean).join(" ");
+
+  it.each([40, 60, 80])("at %i columns no line is wider, and no word is lost", (width) => {
+    const output = formatFullBriefing(projects, summary, width);
+    expect(output.split("\n").filter((line) => getDisplayWidth(line) > width)).toEqual([]);
+    const body = (text: string) => words(text.split("\n").slice(3).join("\n"));
+    expect(body(output)).toBe(body(formatFullBriefing(projects, summary)));
+    expect(output).not.toMatch(/ $/m);
+  });
+
+  it("does not cut a word that is longer than a line, so a branch can be copied", () => {
+    const branch = "feature/a-branch-name-that-is-longer-than-forty-columns";
+    expect(formatProjectBriefing(makeBriefing({ gitBranch: branch }), 40).split("\n").slice(1, 3)).toEqual(["  \u251C\u2500 Branch:", `  \u2502  ${branch}`]);
+  });
+
+  it("keeps the tree and the aligned states at 40 columns", () => {
+    expect(formatProjectBriefing(projects[2]!, 40)).toBe([
+      "  \u25CF web                       active",
+      "  \u251C\u2500 Branch: main",
+      "  \u251C\u2500 2 commits since yesterday",
+      "  \u2502   \u2022 feat(search): keep the last",
+      "  \u2502     query while the index is built",
+      "  \u2502     again (agent)",
+      "  \u2502   \u2022 docs: 日本語の説明を追加して、",
+      "  \u2502     例を新しくしました (you)",
+      "  \u251C\u2500 \u26A0 2 modified files (uncommitted)",
+      "  \u2514\u2500 Workspace running for 12h",
+    ].join("\n"));
+    expect(formatProjectBriefing(projects[1]!, 40).split("\n").slice(0, 4)).toEqual([
+      "  \u25D0 back                      restored",
+      "    (restored by Rex after a server",
+      "    restart; run summon back to restart",
+      "    its commands)",
+    ]);
+    expect(formatProjectBriefing(projects[0]!, 40).split("\n").slice(0, 2)).toEqual(["  \u25CB a-project-with-quite-a-long-name", "    stopped"]);
+  });
+
+  it("uses the columns of the terminal, and its full layout when the output is no terminal", async () => {
+    listProjects.mockReturnValue([["web", "/tmp/web"]]);
+    readAllStatuses.mockReturnValue([]);
+    getGitBranch.mockReturnValue("main");
+    execFileSync.mockReturnValue("");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const columns = Object.getOwnPropertyDescriptor(process.stdout, "columns");
+    const longest = async (value: number | undefined) => {
+      Object.defineProperty(process.stdout, "columns", { value, configurable: true });
+      log.mockClear();
+      await runBriefing();
+      return Math.max(...log.mock.calls.flat().join("\n").split("\n").map((line) => getDisplayWidth(line)));
+    };
+    try {
+      expect(await longest(40)).toBe(40);
+      expect(await longest(undefined)).toBe(51);
+    } finally {
+      if (columns) Object.defineProperty(process.stdout, "columns", columns); else delete (process.stdout as { columns?: number }).columns;
+      log.mockRestore();
+    }
+  });
+});

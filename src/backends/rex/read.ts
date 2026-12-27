@@ -15,6 +15,7 @@ import { checkRestored, SESSION_GONE, stateFromView, NO_LIVE_PANES, listingAfter
 import type { ProgramStatus, RexSessionState, SessionListings } from "./status.js";
 import type { RexIdentity } from "./types.js";
 import { ENDED_OUTSIDE, endsLaunch, needsReconciliation, adoptOnce, reconcileStoppedLaunch, refreshUnverifiedPanes } from "./reconcile.js";
+import type { EndBudget } from "./reconcile.js";
 import { launchLockHold, adoptDeps, adoptionPreview, adoptionRemovals, closedRootNotice, earlierLaunchOwner, forecastAdoption, planAdoption, readPaneFile } from "./launch.js";
 import { launchFilesUnreachable, liveUptime, ownDirectory, pendingSetupFiles, readStatusRecord, rexIdentityMissing, unknownRow, unverifiedMessage, unverifiedPanes } from "../../status-record.js";
 import type { RexWorkspaceStatus, WorkspaceStatus } from "../../status-record.js";
@@ -55,15 +56,16 @@ export function resetRexBinaryMemo(): void {
 
 /**
  * Per-read Rex state (plan P10 "grouped by server"): each server is listed once per read and each project is adopted
- * at most once; `readAllStatuses` shares one read across its rows.
+ * at most once; `readAllStatuses` shares one read across its rows, with one Git time for the workspaces it ends.
  */
 interface RexReadState {
   listings: SessionListings;
   adopted: Set<string>;
+  ending: EndBudget;
 }
 
 function rexState(read: StatusRead): RexReadState {
-  return read.scratch<RexReadState>("rex", () => ({ listings: sessionListings(), adopted: new Set() }));
+  return read.scratch<RexReadState>("rex", () => ({ listings: sessionListings(), adopted: new Set(), ending: {} }));
 }
 
 interface Candidate {
@@ -273,7 +275,7 @@ function resolveRexGeneration(projectName: string, record: WorkspaceStatus, bina
   const unverified = probed.reason === NO_LIVE_PANES ? unverifiedPanes(current) : 0;
   const reason = unverified > 0 ? `${probed.reason}; ${unverified} pane${unverified === 1 ? "" : "s"} unverified` : probed.reason;
   if (read.options.reconcile) {
-    const ended = reconcileStoppedLaunch(projectName, current, probed, unverified, notices, read.options.onChange);
+    const ended = reconcileStoppedLaunch(projectName, current, probed, unverified, notices, read.options.onChange, state.ending);
     if (ended.kind === "superseded") return ended;
     current = ended.record;
   } else if (read.options.onChange && !current.endedAt && endsLaunch(projectName, current, probed, unverified)) {

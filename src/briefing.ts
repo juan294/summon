@@ -6,9 +6,10 @@ import { isRunningState } from "./status-record.js";
 import type { WorkspaceState } from "./status-record.js";
 import { bold, dim, green, yellow, cyan } from "./ui/ansi.js";
 import { escapeControlChars } from "./ui/sanitize.js";
+import { getDisplayWidth } from "./ui/width.js";
 import { sym } from "./ui/symbols.js";
 import { stateColor, styledDot } from "./ui/state-style.js";
-import { dirtyPaths, gitOutput, runPool, IO_CONCURRENCY } from "./utils.js";
+import { dirtyPaths, gitFailure, gitOutput, runPool, IO_CONCURRENCY } from "./utils.js";
 
 // --- Types ---
 
@@ -29,6 +30,8 @@ export interface ProjectBriefing {
   gitBranch: string | null;
   overnightCommits: CommitSummary[] | null;
   dirtyFiles: string[] | null;
+  /** Git named more changed files than Summon reads; `dirtyFiles` is null. */
+  tooManyDirty?: boolean;
   lastSession: string | null;
 }
 
@@ -54,7 +57,7 @@ export function isAgentCommit(author: string, message: string): boolean {
 
 // --- Git data collection ---
 
-type GitData = { branch: string | null; commits: CommitSummary[] | null; dirty: string[] | null };
+type GitData = { branch: string | null; commits: CommitSummary[] | null; dirty: string[] | null; tooManyDirty?: boolean };
 type GitCacheEntry = { data: GitData; timestamp: number };
 
 const MAX_CACHE_AGE_MS = 10 * 60 * 1000; // 10 minutes
@@ -66,37 +69,38 @@ export function resetGitDataCache(): void {
 }
 
 /**
- * Run `git -C <dir> <args>` and return trimmed stdout split into lines (null on failure).
- * AR-M1 #603: delegates to shared gitOutput helper in utils.ts.
- */
-async function gitLines(directory: string, args: string[], deadline?: number): Promise<string[] | null> {
-  try {
-    const raw = await gitOutput(directory, args, { deadline });
-    return raw ? raw.split("\n") : [];
-  } catch {
-    return null;
-  }
-}
-
-/**
  * SE-M1: the fields are split on NUL, which git cannot store in an author or subject, and the subject comes last, so
- * any text in it stays in it. The subject is kept raw: agent detection reads it, and display escapes it.
+ * any text in it stays in it. The subject is kept raw: agent detection reads it, and display escapes it. A branch
+ * without a commit has an empty history, and only this error names it.
  */
-async function gitLog(directory: string, deadline?: number): Promise<CommitSummary[] | null> {
-  const lines = await gitLines(directory, ["log", "--format=%H%x00%an%x00%s", "--since=yesterday 00:00"], deadline);
-  if (!lines) return null;
-  return lines.map(line => {
+async function gitLog(directory: string, deadline?: number): Promise<{ commits: CommitSummary[] | null; emptyBranch?: string }> {
+  let raw: string;
+  try {
+    raw = await gitOutput(directory, ["log", "--no-show-signature", "--encoding=UTF-8", "--format=%H%x00%an%x00%s", "--since=yesterday 00:00"], { deadline });
+  } catch (error) {
+    const failure = gitFailure(error);
+    return failure.kind === "no-commits" ? { commits: [], emptyBranch: failure.branch } : { commits: null };
+  }
+  const commits = (raw ? raw.split("\n") : []).map(line => {
     const [hash = "", author = "", ...rest] = line.split("\0");
     const subject = rest.join("\0");
     return { hash, subject, author, isAgent: isAgentCommit(author, subject) };
   });
+  return { commits };
 }
 
-async function gitStatus(directory: string, deadline?: number): Promise<string[] | null> {
+async function gitStatus(directory: string, deadline?: number): Promise<Pick<GitData, "dirty" | "tooManyDirty">> {
   try {
-    return dirtyPaths(await gitOutput(directory, ["status", "--porcelain=v1", "-z"], { raw: true, deadline }));
+    return { dirty: dirtyPaths(await gitOutput(directory, ["status", "--porcelain=v1", "-z"], { raw: true, deadline })) };
+  } catch (error) {
+    if (gitFailure(error).kind === "too-large") return { dirty: null, tooManyDirty: true };
+    if ((error as { code?: unknown }).code !== 128) return { dirty: null };
+  }
+  try {
+    // A bare repository has no working tree, so nothing in it can be dirty.
+    return { dirty: await gitOutput(directory, ["rev-parse", "--is-bare-repository"], { deadline }) === "true" ? [] : null };
   } catch {
-    return null;
+    return { dirty: null };
   }
 }
 
@@ -104,31 +108,27 @@ export async function collectGitData(directory: string, deadline?: number): Prom
   const cached = gitDataCache.get(directory);
   if (cached && Date.now() - cached.timestamp <= MAX_CACHE_AGE_MS) return cached.data;
 
-  const [branch, log, dirty] = await Promise.all([
+  const [head, { commits, emptyBranch }, status] = await Promise.all([
     getGitBranch(directory, deadline),
     gitLog(directory, deadline),
     gitStatus(directory, deadline),
   ]);
 
-  // git log fails on unborn branches as well as damaged repositories. Only Git's
-  // explicit (initial) marker establishes an empty history.
-  let commits = log;
-  if (log === null && dirty !== null) {
-    const headers = await gitLines(directory, ["status", "--porcelain=v2", "--branch", "--untracked-files=no"], deadline);
-    if (headers?.includes("# branch.oid (initial)")) commits = [];
-  }
-  const result: GitData = { branch, commits, dirty };
-  if (branch && commits && dirty) gitDataCache.set(directory, { data: result, timestamp: Date.now() });
+  const branch = emptyBranch ?? head;
+  const result: GitData = { branch, commits, ...status };
+  if (branch && commits && status.dirty) gitDataCache.set(directory, { data: result, timestamp: Date.now() });
   return result;
 }
 
 // --- Prioritization ---
 
+const hasChanges = (p: ProjectBriefing): boolean => p.tooManyDirty === true || (p.dirtyFiles?.length ?? 0) > 0;
+
 export function generateRecommendation(projects: ProjectBriefing[]): string | null {
   // Priority order:
   // 1. Active + dirty + long uptime (>8h) = stale
   const stale = projects.find(
-    p => p.state === "active" && p.dirtyFiles?.length && p.uptime !== null && p.uptime > 8 * 3600000,
+    p => p.state === "active" && hasChanges(p) && p.uptime !== null && p.uptime > 8 * 3600000,
   );
   if (stale) return `${stale.name} (long-running, uncommitted changes)`;
 
@@ -137,7 +137,7 @@ export function generateRecommendation(projects: ProjectBriefing[]): string | nu
   if (agentWork) return `${agentWork.name} (agent commits to review)`;
 
   // 3. Project with uncommitted changes
-  const dirty = projects.find(p => p.dirtyFiles?.length);
+  const dirty = projects.find(hasChanges);
   if (dirty) return `${dirty.name} (uncommitted changes)`;
 
   return null;
@@ -165,6 +165,7 @@ export async function collectBriefingData(): Promise<{ projects: ProjectBriefing
       gitBranch: gitData.branch,
       overnightCommits: gitData.commits,
       dirtyFiles: gitData.dirty,
+      ...(gitData.tooManyDirty ? { tooManyDirty: true } : {}),
       lastSession: null, // Phase 5 integration point
     } satisfies ProjectBriefing;
   });
@@ -192,102 +193,127 @@ export async function collectBriefingData(): Promise<{ projects: ProjectBriefing
 
 // --- Formatting (pure functions) ---
 
-/** SE-M1: names, branches, subjects and reasons come from disk or from repositories; each is escaped as it is shown. */
-export function formatProjectBriefing(project: ProjectBriefing): string {
+/** `style` on each word, so a line break between two words leaves no style open. */
+const styled = (text: string, style: (word: string) => string): string[] => text.split(" ").map((word) => word && style(word));
+
+/**
+ * `words` on as many lines as `width` columns need: the first line starts with `first`, the others with `rest`. A word
+ * longer than a line stays whole, so a branch, a path or a command can be copied.
+ */
+function fit(first: string, rest: string, words: string[], width: number): string[] {
+  // eslint-disable-next-line no-control-regex -- styles take no columns
+  const columns = (text: string) => getDisplayWidth(text.replace(/\x1b\[[0-9;]*m/g, ""));
   const lines: string[] = [];
+  let line = first + (words[0] ?? "");
+  for (const word of words.slice(1)) {
+    if (columns(line) + 1 + columns(word) <= width) line += ` ${word}`;
+    else {
+      lines.push(line.trimEnd());
+      line = rest + word;
+    }
+  }
+  return [...lines, line];
+}
+
+/** One line of a project's tree: its words, and lines of its own below it. */
+interface TreeItem { words: string[]; bullets?: string[][] }
+
+/**
+ * SE-M1: names, branches, subjects and reasons come from disk or from repositories; each is escaped as it is shown.
+ * `width` is the terminal's; without one (piped output) nothing is wrapped.
+ */
+export function formatProjectBriefing(project: ProjectBriefing, width = Infinity): string {
+  const plain = (text: string): string[] => text.split(" ");
   const name = escapeControlChars(project.name);
   // UX-M2 (#601): use canonical sym glyphs so dots are consistent with ports/monitor outputs.
   const dot = styledDot(project.state);
   // D6: a restored session is not running its commands; the hint says how to restart them.
-  const stateLabel = project.state === "restored" ? `${yellow("restored")}${project.reason ? dim(` (${escapeControlChars(project.reason)})`) : ""}`
-    : project.state === "unknown" ? dim(`unverified${project.reason ? ` (${escapeControlChars(project.reason)})` : ""}`)
-      : stateColor(project.state)(project.state);
+  const state = project.state === "restored" ? yellow("restored") : project.state === "unknown" ? dim("unverified") : stateColor(project.state)(project.state);
+  const reason = project.reason && (project.state === "restored" || project.state === "unknown") ? styled(`(${escapeControlChars(project.reason)})`, dim) : [];
+  // The state column leaves room for the longest state and gives way on a narrow terminal.
+  const gap = Math.max(1, Math.min(40, width - 14) - getDisplayWidth(name));
+  const lines = fit(`  ${dot} `, "    ", [...`${bold(name)}${" ".repeat(gap)}${state}`.split(" "), ...reason], width);
 
-  lines.push(`  ${dot} ${bold(name)}${" ".repeat(Math.max(1, 40 - name.length))}${stateLabel}`);
-
-  if (project.gitBranch) {
-    lines.push(`  \u251C\u2500 Branch: ${cyan(escapeControlChars(project.gitBranch))}`);
-  } else {
-    lines.push("  \u251C\u2500 Branch unavailable");
-  }
+  const items: TreeItem[] = [
+    { words: project.gitBranch ? ["Branch:", ...styled(escapeControlChars(project.gitBranch), cyan)] : plain("Branch unavailable") },
+  ];
 
   if (project.overnightCommits === null) {
-    lines.push("  \u251C\u2500 Commit history unavailable");
+    items.push({ words: plain("Commit history unavailable") });
   } else if (project.overnightCommits.length > 0) {
     const count = project.overnightCommits.length;
-    lines.push(`  \u251C\u2500 ${count} commit${count !== 1 ? "s" : ""} since yesterday`);
-    const shown = project.overnightCommits.slice(0, 5);
-    for (const c of shown) {
-      const tag = c.isAgent ? dim(" (agent)") : dim(" (you)");
-      lines.push(`  \u2502   \u2022 ${escapeControlChars(c.subject)}${tag}`);
-    }
-    if (count > 5) lines.push(`  \u2502   ${dim(`+ ${count - 5} more`)}`);
+    const bullets = project.overnightCommits.slice(0, 5).map((c) => ["\u2022", ...plain(escapeControlChars(c.subject)), dim(c.isAgent ? "(agent)" : "(you)")]);
+    if (count > 5) bullets.push(styled(`+ ${count - 5} more`, dim));
+    items.push({ words: plain(`${count} commit${count !== 1 ? "s" : ""} since yesterday`), bullets });
   } else {
-    lines.push(`  \u251C\u2500 No new commits`);
+    items.push({ words: plain("No new commits") });
   }
 
-  if (project.dirtyFiles === null) {
-    lines.push("  \u251C\u2500 Working tree status unavailable");
+  if (project.tooManyDirty) {
+    items.push({ words: styled(`${sym.warn} Too many modified files to count (uncommitted)`, yellow) });
+  } else if (project.dirtyFiles === null) {
+    items.push({ words: plain("Working tree status unavailable") });
   } else if (project.dirtyFiles.length > 0) {
     const count = project.dirtyFiles.length;
-    lines.push(`  \u251C\u2500 ${yellow(`${sym.warn} ${count} modified file${count !== 1 ? "s" : ""} (uncommitted)`)}`);
+    items.push({ words: styled(`${sym.warn} ${count} modified file${count !== 1 ? "s" : ""} (uncommitted)`, yellow) });
   } else {
-    lines.push(`  \u251C\u2500 Clean working tree`);
+    items.push({ words: plain("Clean working tree") });
   }
 
   // Uptime warning for long-running workspaces
   if (project.state === "active" && project.uptime !== null && project.uptime > 8 * 3600000) {
-    const hours = Math.floor(project.uptime / 3600000);
-    lines.push(`  \u2514\u2500 Workspace running for ${yellow(`${hours}h`)}`);
+    items.push({ words: [...plain("Workspace running for"), yellow(`${Math.floor(project.uptime / 3600000)}h`)] });
   } else if (project.lastSession) {
-    lines.push(`  \u2514\u2500 Last session: ${dim(project.lastSession)}`);
-  } else {
-    // Scan backward for last \u251C\u2500 line and convert to \u2514\u2500 (robust to sub-lines)
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (lines[i]?.includes("\u251C\u2500")) {
-        lines[i] = lines[i]!.replace("\u251C\u2500", "\u2514\u2500");
-        break;
-      }
-    }
+    items.push({ words: [...plain("Last session:"), ...styled(project.lastSession, dim)] });
   }
+
+  items.forEach(({ words, bullets = [] }, index) => {
+    const last = index === items.length - 1;
+    const below = last ? "     " : "  \u2502  ";
+    lines.push(...fit(`  ${last ? "\u2514" : "\u251C"}\u2500 `, below, words, width));
+    for (const bullet of bullets) lines.push(...fit(`${below} `, `${below}   `, bullet, width));
+  });
 
   return lines.join("\n");
 }
 
-export function formatBriefingHeader(): string {
-  const date = new Date().toLocaleDateString("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-  const title = `summon briefing \u2014 ${date}`;
-  const border = "\u2550".repeat(title.length + 4);
-  return `  \u2554${border}\u2557\n  \u2551  ${bold(title)}  \u2551\n  \u255A${border}\u255D`;
+export function formatBriefingHeader(width = Infinity): string {
+  const title = (weekday?: "short") => `summon briefing \u2014 ${new Date().toLocaleDateString("en-US", { weekday, month: "short", day: "numeric", year: "numeric" })}`;
+  // The box takes 8 columns more than its title; the day of the week goes first.
+  const full = title("short");
+  const shown = full.length + 8 <= width ? full : title();
+  const border = "\u2550".repeat(shown.length + 4);
+  return `  \u2554${border}\u2557\n  \u2551  ${bold(shown)}  \u2551\n  \u255A${border}\u255D`;
 }
 
-export function formatBriefingSummary(summary: BriefingSummary): string {
+export function formatBriefingSummary(summary: BriefingSummary, width = Infinity): string {
   const lines: string[] = [];
-  const sep = dim("\u2500".repeat(48));
+  const sep = dim("\u2500".repeat(Math.min(48, Math.max(0, width - 2))));
   lines.push(`  ${sep}`);
-  const unverified = summary.unverifiedCount > 0 ? ` \u00B7 ${summary.unverifiedCount} unverified` : "";
-  lines.push(`  ${summary.totalProjects} projects \u00B7 ${summary.activeCount} active${unverified} \u00B7 ${summary.totalOvernightCommits} ${summary.historyIncomplete ? "known " : ""}overnight commits`);
+  const counts = [
+    `${summary.totalProjects} projects`,
+    `${summary.activeCount} active`,
+    ...(summary.unverifiedCount > 0 ? [`${summary.unverifiedCount} unverified`] : []),
+    `${summary.totalOvernightCommits} ${summary.historyIncomplete ? "known " : ""}overnight commits`,
+  ];
+  // A count stays on one line.
+  lines.push(...fit("  ", "  ", counts.map((count, i) => (i === 0 ? count : `\u00B7 ${count}`)), width));
   if (summary.allClean) {
     lines.push(`  ${green(sym.ok)} All projects clean`);
   }
   if (summary.recommendation) {
-    lines.push(`\n  Start with: ${bold(escapeControlChars(summary.recommendation))}`);
+    lines.push("", ...fit("  ", "  ", ["Start", "with:", ...styled(escapeControlChars(summary.recommendation), bold)], width));
   }
   return lines.join("\n");
 }
 
-export function formatFullBriefing(projects: ProjectBriefing[], summary: BriefingSummary): string {
-  const parts = [formatBriefingHeader(), ""];
+export function formatFullBriefing(projects: ProjectBriefing[], summary: BriefingSummary, width = Infinity): string {
+  const parts = [formatBriefingHeader(width), ""];
   for (const p of projects) {
-    parts.push(formatProjectBriefing(p));
+    parts.push(formatProjectBriefing(p, width));
     parts.push("");
   }
-  parts.push(formatBriefingSummary(summary));
+  parts.push(formatBriefingSummary(summary, width));
   return parts.join("\n");
 }
 
@@ -299,5 +325,5 @@ export async function runBriefing(): Promise<void> {
     console.log("No projects registered. Use 'summon add <name> <path>' to register projects.");
     return;
   }
-  console.log(formatFullBriefing(projects, summary));
+  console.log(formatFullBriefing(projects, summary, process.stdout.columns || Infinity));
 }

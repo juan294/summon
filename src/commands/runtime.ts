@@ -20,7 +20,8 @@ export async function handleSnapshotCommand({ args, values }: CommandContext): P
   const {
     saveSnapshot,
     collectSnapshot,
-    writeSnapshotFile,
+    storedSnapshot,
+    writeLaunchSnapshot,
     readSnapshot,
     clearSnapshot,
     formatRestorationBanner,
@@ -30,40 +31,42 @@ export async function handleSnapshotCommand({ args, values }: CommandContext): P
     case "save": {
       const dir = values.dir ?? process.cwd();
       const project = values.project ?? snapshotArgs[0] ?? (resolve(dir).split("/").pop() || "unknown");
-      const layout = values.layout ?? "unknown";
       validateProjectNameOrExit(project, "snapshot project name");
+      const { readStatusRecord, withOwnedRecord } = await import("../status-record.js");
+      const layout = values.layout ?? readStatusRecord(project)?.layout ?? storedSnapshot(project)?.layout ?? "unknown";
       let snapshot: ReturnType<typeof collectSnapshot>;
       if (values.launch === undefined) {
         snapshot = saveSnapshot(project, dir, layout);
       } else {
         // Generation-checked save (plan P12): the cleanup trap of launch <id> may write the
-        // snapshot only while the record still belongs to that launch. The git reads happen
-        // before the lock; only the ownership check and the file write hold it.
+        // snapshot only while the record still belongs to that launch, and never over one saved
+        // since its git reads began. The git reads happen before the lock; only the checks and
+        // the file write hold it.
         const { isLaunchId } = await import("../launch-identity.js");
         if (!isLaunchId(values.launch)) {
           exitWithUsageHint("Usage: summon snapshot save --launch <launch-id> (a UUID written by summon)");
         }
-        const { withOwnedRecord } = await import("../status-record.js");
+        const { launch } = values;
+        const before = storedSnapshot(project);
         let failure: unknown;
         try {
           snapshot = collectSnapshot(project, dir, layout);
         } catch (error) {
           failure = error;
         }
-        let open = false;
-        withOwnedRecord(project, { launchId: values.launch }, current => {
+        let report = false;
+        withOwnedRecord(project, { launchId: launch }, current => {
           // A detached trap may finish after reconciliation or a manual recovery save.
           if (!current || current.endedAt) return null;
-          open = true;
           if (failure) throw failure;
-          if (snapshot) writeSnapshotFile(snapshot);
+          report = !snapshot || !writeLaunchSnapshot(snapshot, launch, before);
           return null;
         });
-        if (!open) return;
+        if (!report) return;
       }
       if (snapshot) console.log(`Snapshot saved for ${project}`);
       else if (snapshot === null) console.log(`No git repo found in ${escapeControlChars(dir)}`);
-      else console.log(`Snapshot skipped for ${project}. The repository has no commits yet.`);
+      else console.log(`Snapshot skipped for ${project}. The current branch has no commits yet.`);
       return;
     }
     case "show": {

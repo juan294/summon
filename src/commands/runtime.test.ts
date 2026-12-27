@@ -35,19 +35,21 @@ vi.mock("../monitor.js", () => ({
 }));
 
 const mockCollectSnapshot = vi.fn();
-const mockWriteSnapshotFile = vi.fn();
+const mockWriteLaunchSnapshot = vi.fn();
 const mockWithOwnedRecord = vi.fn();
 
 vi.mock("../status-record.js", async (original) => ({
   // The real rule (D6 added `restored`), so this mock cannot drift from it.
   isLiveState: ((await original()) as typeof import("../status-record.js")).isLiveState,
+  readStatusRecord: () => null,
   withOwnedRecord: (...args: unknown[]) => mockWithOwnedRecord(...args),
 }));
 
 vi.mock("../snapshot.js", () => ({
   saveSnapshot: (...args: unknown[]) => mockSaveSnapshot(...args),
   collectSnapshot: (...args: unknown[]) => mockCollectSnapshot(...args),
-  writeSnapshotFile: (...args: unknown[]) => mockWriteSnapshotFile(...args),
+  storedSnapshot: () => undefined,
+  writeLaunchSnapshot: (...args: unknown[]) => mockWriteLaunchSnapshot(...args),
   readSnapshot: (...args: unknown[]) => mockReadSnapshot(...args),
   clearSnapshot: (...args: unknown[]) => mockClearSnapshot(...args),
   formatRestorationBanner: (...args: unknown[]) => mockFormatRestorationBanner(...args),
@@ -535,9 +537,9 @@ describe("handleSnapshotCommand save --launch <id> (plan P12)", () => {
     mockCollectSnapshot.mockReturnValue(snapshot);
     mockWithOwnedRecord.mockImplementation((_project: string, _expectation: unknown, action: (current: { launchId: string }) => unknown) => {
       expect(mockCollectSnapshot).toHaveBeenCalledTimes(1);
-      expect(mockWriteSnapshotFile).not.toHaveBeenCalled();
+      expect(mockWriteLaunchSnapshot).not.toHaveBeenCalled();
       expect(action({ launchId: LAUNCH })).toBeNull();
-      expect(mockWriteSnapshotFile).toHaveBeenCalledWith(snapshot);
+      expect(mockWriteLaunchSnapshot).toHaveBeenCalledWith(snapshot, LAUNCH, undefined);
       return { outcome: "unchanged", afterErrors: [] };
     });
 
@@ -560,7 +562,7 @@ describe("handleSnapshotCommand save --launch <id> (plan P12)", () => {
 
     await handleSnapshotCommand(makeContext({ args: ["save", "api"], values: { launch: LAUNCH } }));
 
-    expect(mockWriteSnapshotFile).not.toHaveBeenCalled();
+    expect(mockWriteLaunchSnapshot).not.toHaveBeenCalled();
     expect(logSpy).not.toHaveBeenCalled();
     logSpy.mockRestore();
   });
@@ -575,7 +577,7 @@ describe("handleSnapshotCommand save --launch <id> (plan P12)", () => {
 
     await handleSnapshotCommand(makeContext({ args: ["save", "api"], values: { dir: "/tmp/demo", launch: LAUNCH } }));
 
-    expect(mockWriteSnapshotFile).not.toHaveBeenCalled();
+    expect(mockWriteLaunchSnapshot).not.toHaveBeenCalled();
     expect(logSpy).toHaveBeenCalledWith("No git repo found in /tmp/demo");
     logSpy.mockRestore();
   });

@@ -53,12 +53,12 @@ vi.mock("./paths.js", () => ({
 // Snapshots are collected from git; here the collector is faked and the writer writes a plain file.
 const snapshotMocks = vi.hoisted(() => ({
   collectSnapshot: vi.fn((..._args: unknown[]): unknown => null),
-  writeSnapshotFile: vi.fn((_snapshot: unknown): void => {}),
+  writeLaunchSnapshot: vi.fn((_snapshot: unknown): void => {}),
 }));
 vi.mock("./snapshot.js", async (original) => ({
   ...(await original<typeof import("./snapshot.js")>()),
   collectSnapshot: (...args: unknown[]) => snapshotMocks.collectSnapshot(...args),
-  writeSnapshotFile: (snapshot: unknown) => snapshotMocks.writeSnapshotFile(snapshot),
+  writeLaunchSnapshot: (snapshot: unknown) => snapshotMocks.writeLaunchSnapshot(snapshot),
 }));
 
 const { compareStatuses, readMaySpawn, statusesMaySpawn, readStatus, readAllStatuses, readProjectStatus, getGitBranch, resetRexBinaryMemo } = await import("./status.js");

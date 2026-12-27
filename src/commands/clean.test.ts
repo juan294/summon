@@ -385,12 +385,14 @@ describe("summon clean <project> (plan P17)", () => {
   it.each(["gone", "closed"])("reports a missed Git capture without repeating cleanup (%s)", async mode => {
     const { collectSnapshot, SnapshotUnavailable } = await import("../snapshot.js");
     vi.mocked(collectSnapshot).mockImplementationOnce(() => { throw new SnapshotUnavailable("Git unavailable."); });
-    writeStatus(record({ directory: "/tmp/Jo's repo" }));
+    const directory = join(TEST_STATUS_DIR, "Jo's repo");
+    mkdirSync(directory, { recursive: true });
+    writeStatus(record({ directory }));
     writeSidecars(GEN);
     server(mode === "closed" ? { [SESSION]: [] } : {});
     await handleCleanCommand(context(["chapa"]));
     expect(stderr()).toContain("Git unavailable.");
-    expect(stderr()).toContain("summon snapshot save chapa --dir '/tmp/Jo'\\''s repo'");
+    expect(stderr()).toContain(`summon snapshot save chapa --dir '${join(TEST_STATUS_DIR, "Jo")}'\\''s repo'`);
     expect(stderr()).not.toContain("will retry");
     expect(readStatusRecord("chapa")!.endedAt).toBeDefined();
     expect(existsSync(paths().pid)).toBe(false);

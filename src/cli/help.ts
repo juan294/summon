@@ -318,8 +318,10 @@ Manage workspace context snapshots.
 
 Actions:
   save [--dir <path>] [--project <name>] [--layout <name>] [--launch <id>]
-        Save a snapshot of the current project state. --launch <id> (used by the
-        workspace cleanup trap) saves only for the same open launch.
+        Save a snapshot of the current project state. Without --layout it keeps the
+        layout name of the workspace, else that of the last snapshot. --launch <id>
+        (used by the workspace cleanup trap) saves only for the same open launch, and
+        never over a snapshot that was saved after its Git reads began.
   show <project>    Display a saved snapshot
   clear <project>   Remove a saved snapshot`,
 
