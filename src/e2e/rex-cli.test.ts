@@ -434,15 +434,18 @@ describe("rex cli e2e", () => {
     const other = spawnSync(which, ["snapshot", "save", "--dir", projectDir("one"), "--project", one, "--layout", "default", "--launch", launchId], { env: { ...childEnv(), HOME: scratch }, encoding: "utf8", timeout: 30_000 });
     expect(existsSync(join(scratch, ".config", "summon", "snapshots", `${one}.json`)), `${which} wrote the snapshot (status ${other.status}): ${other.stdout}${other.stderr}`).toBe(false);
     console.log(`C10a: the root pane resolves summon to ${which}${resolved !== which ? ` (${resolved})` : ""}; with the trap's flags it exited ${other.status} and wrote nothing`);
-    // A slow Git status must outlive Rex's terminal teardown, not depend on machine load.
+    // A slow Git status must outlive Rex's terminal teardown, not depend on machine load. Git asks this hook twice (its
+    // versions 2 and 1), 3 s in all: past Summon's 5 s limit for one Git command nothing would be saved.
     const slowMonitor = join(home, "slow-fsmonitor.sh");
-    writeFileSync(slowMonitor, "#!/bin/sh\nsleep 3\nexit 1\n");
+    writeFileSync(slowMonitor, "#!/bin/sh\nsleep 1.5\nexit 1\n");
     chmodSync(slowMonitor, 0o755);
+    writeFileSync(join(projectDir("one"), "unsaved.txt"), "");
     execFileSync("git", ["-C", projectDir("one"), "config", "core.fsmonitor", slowMonitor], { env: childEnv() });
     await killConfirmed(sessionId);
     await until(() => (existsSync(snapshotOf(one)) && !launchFiles(one, launchId).some((f) => f.endsWith(".pid") || f.endsWith(".active")) ? true : undefined), 8000, "the trap's snapshot and marker removal");
-    const snapshot = JSON.parse(readFileSync(snapshotOf(one), "utf8")) as { project?: string; directory?: string; layout?: string };
+    const snapshot = JSON.parse(readFileSync(snapshotOf(one), "utf8")) as { project?: string; directory?: string; layout?: string; git?: { dirty?: string[] } };
     expect(snapshot.project).toBe(one);
+    expect(snapshot.git?.dirty, "the slow status was read to its end").toContain("unsaved.txt");
     expect(snapshot.directory).toBe(projectDir("one"));
     // The label the launch hands the trap: the CLI `--layout` value, else `default` (both backends; the config's `pair` is not named).
     expect(snapshot.layout).toBe("default");
