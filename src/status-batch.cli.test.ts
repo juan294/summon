@@ -470,6 +470,23 @@ it("names an earlier launch of a name in another letter case as the ordinary rea
   expect(readChild("legacy").rows.find(row => row.project === "alpha")?.notices).toEqual([note]);
 });
 
+// Review of v2.3.13 (X1): the ordinary reader removes such a launch, the combined read kept a note about it for ever.
+it("leaves an earlier launch whose file names its session to the ordinary reader", () => {
+  const a = seed("alpha");
+  seed("bravo");
+  seed("charlie");
+  const old = history(a);
+  const file = old.prefix + ".json";
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), session: "session:" + randomUUID() }));
+  const first = readChild().rows.find(row => row.project === "alpha");
+  expect(first).toMatchObject({ state: "active", notices: ["removed the files of earlier launch " + old.launchId + " (its Rex session is gone)"] });
+  expect(existsSync(file)).toBe(false);
+  expect(existsSync(old.receipt)).toBe(false);
+  const second = readChild();
+  expect(second.ops).toEqual(["do"]);
+  expect(second.rows.find(row => row.project === "alpha")?.notices ?? []).toEqual([]);
+});
+
 it("leaves two projects with noncanonical selectors out, and uses no combined read for the one that remains", () => {
   const first = history(seed("alpha"), "block:" + "0".repeat(36));
   const second = history(seed("bravo"), "block:" + "1".repeat(36));

@@ -91,6 +91,8 @@ function earlierRoots(record: RexWorkspaceStatus, manifests: LaunchManifest[]): 
   for (const manifest of manifests) {
     if (manifest.restarts !== undefined) return;
     if (manifest.launchId === record.launchId) continue;
+    // Its files go once that session is gone (`planAdoption`): a closed root block alone does not settle it.
+    if (manifest.session !== undefined) return;
     const root = manifest.paneOrder[0];
     if (!root || manifest.backend !== "rex" || manifest.server !== record.rex.server) return;
     const file = launchArtifactPaths(record.project, manifest.launchId).pane(root).file;

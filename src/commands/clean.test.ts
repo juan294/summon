@@ -496,6 +496,53 @@ describe("summon clean --orphans <project>", () => {
     expect(stdout() + stderr()).not.toContain(other);
   });
 
+  // Review of v2.3.13 (X1): closing the session, as the review says, must end the launch also when its panes had started.
+  it("removes a launch whose root block closed together with the session of its launch file", async () => {
+    writeStatus(record());
+    writeLaunchManifest(manifest(GEN3, { session: SESSION2 }));
+    writePane(GEN3, "", `\n${BLOCK}\n`);
+    const gone = { "block-inspect": () => fail("block-inspect", "not-found", `session scope: no open block has ID ${BLOCK}`) };
+    server({ [SESSION]: [BLOCK], [SESSION2]: [] }, gone);
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stdout()).toMatch(new RegExp(`its root block closed before its session was recorded; left in place as evidence\\..*kill ${SESSION2}`));
+    expect(existsSync(launchArtifactPaths("chapa", GEN3).manifest)).toBe(true);
+    server({ [SESSION]: [BLOCK] }, gone);
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stderr()).toContain(`removed the files of earlier launch ${GEN3} (its Rex session is gone)`);
+    expect(existsSync(launchArtifactPaths("chapa", GEN3).manifest)).toBe(false);
+  });
+
+  // Fifth recheck of v2.3.13 (launch-retry N7): both launches lost their answer, so only the window says whose session it is.
+  it("offers no command for a session whose window has the name of another project", async () => {
+    const other = "session:0000aaaa-0000-0000-0000-000000000009";
+    writeStatus(record());
+    writeLaunchManifest(manifest(GEN3));
+    writePane(GEN3, other);
+    writeLaunchManifest(manifest(GEN2, { project: "other" }));
+    server({ [SESSION]: [BLOCK], [other]: [BLOCK] });
+    const answer = rex.answers["session-view"]!;
+    rex.answers["session-view"] = (argv, on, input) => {
+      const result = answer(argv, on, input);
+      return input?.includes(other) ? JSON.parse(JSON.stringify(result).replaceAll("[chapa]", "[other]")) : result;
+    };
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stdout()).toContain("has pane files that do not belong to its session (editor); left in place as evidence.");
+    expect(stdout() + stderr()).not.toContain(`kill ${other}`);
+  });
+
+  // Fifth recheck of v2.3.13 (launch-retry N8): the launch named its own session, the review the one of the user.
+  it("offers the session of the launch file, not the one that a root block is in, while both are open", async () => {
+    const other = "session:0000aaaa-0000-0000-0000-000000000009";
+    writeStatus(record());
+    writeLaunchManifest(manifest(GEN3, { session: SESSION2 }));
+    writePane(GEN3, "", `\n${BLOCK}\n`);
+    server({ [SESSION]: [BLOCK], [SESSION2]: [BLOCK], [other]: [BLOCK] }, { "block-inspect": () => ok("block-inspect", { session_id: other, block: { block_id: BLOCK } }) });
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stdout()).toContain("has pane files that do not belong to its session (editor); left in place as evidence.");
+    expect(stdout()).toMatch(new RegExp(`rex .*kill ${SESSION2}`));
+    expect(stdout() + stderr()).not.toContain(other);
+  });
+
   it("names every pane whose file cannot be read, also when the root is one of them", async () => {
     writeStatus(record());
     writeLaunchManifest(manifest(GEN3, { panes: ["editor", "shell"], paneOrder: ["editor", "shell"], blockLabels: { editor: "editor", shell: "shell" } }));

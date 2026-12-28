@@ -9,7 +9,7 @@ import { createRexCli, defaultRexServer, resolveBlockSession, rexKill } from "./
 import { SESSION_GONE, checkRestored, focusRex, inspectRex, recordedSessionState, sessionListings, stateFromView, titleRex, viewBlockIds, viewSession } from "./status.js";
 import type { SessionListings, SessionView } from "./status.js";
 import type { RexIdentity } from "./types.js";
-import { adoptDeps, adoptOrphans, earlierSessionFate, launchLockOnce, leftForLock, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, unusableLaunches, unusablePanes, unverifiedAdvice, withRecoveryCommand } from "./launch.js";
+import { adoptDeps, adoptOrphans, earlierSessionFate, launchLockOnce, leadsAstray, leftForLock, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, unusableLaunches, unusablePanes, unverifiedAdvice, withRecoveryCommand } from "./launch.js";
 import type { LaunchLockHold, UnverifiedLaunch } from "./launch.js";
 import { endRexLaunch } from "./reconcile.js";
 import { requireRexBinary, rexBinaryPath, rexCommandGate } from "./read.js";
@@ -199,6 +199,9 @@ function reviewOrphan(project: string, manifest: LaunchManifest, record: Workspa
   if (fate.kind === "in-progress") return `${where}: ${leftForLock(`[${project}]`, fate.hold)}.`;
   if (fate.kind === "gone") return removed("its Rex session is gone");
   if (fate.kind === "unreadable") return `${where}: session could not be read (${fate.reason}); left in place.`;
+  if (rootName !== undefined && leadsAstray(project, manifest, fate.view)) {
+    return leftInPlace(project, manifest, `${where}: has pane files that do not belong to its session (${rootName})`, binary);
+  }
   // D6 (R3): the current record's session itself. While the record still reads restored, this launch is its restart that
   // adoption has yet to publish; otherwise a later launch restarted the session and this launch's files are left over.
   if (record?.rex && record.rex.sessionId === root.sessionId) {

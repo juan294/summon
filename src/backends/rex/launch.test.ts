@@ -1265,6 +1265,58 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
       expect(readStatusRecord("chapa")).toBeNull();
     });
 
+    // Fifth recheck of v2.3.13 (launch-retry N7 and N8): no file of the other workspace names its session, or none exists.
+    describe("and only Rex can tell", () => {
+      const shows = (label: string, sessions: string[]) => fakeCli({
+        "ls": () => ok("ls", { sessions: sessions.map((id) => ({ session_id: id, label: "chapa" })) }),
+        "session-view": () => ok("session-view", { ...viewJson([blockId(1)]), session_id: other, windows: viewJson([blockId(1)]).windows.map((window) => ({ ...window, label })) }),
+        "block-inspect": () => ok("block-inspect", { session_id: other, block: { block_id: blockId(1) } }),
+      });
+      const left = [`earlier launch ${ID} of chapa has pane files that do not belong to its session (editor); summon clean chapa --orphans names it`];
+
+      it("leaves a session whose window has the name of another project that Summon knows", () => {
+        writeLaunchManifest(manifestFor());
+        writePane(ID, "editor", other, blockId(1));
+        writeLaunchManifest(manifestFor(ID2, { project: "other" }));
+        const cli = shows("[other]", [SESSION, other]);
+        expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual(left);
+        expect(readStatusRecord("chapa")).toBeNull();
+        const text = unverifiedLaunchRefusal("chapa", manifestFor(), SERVER, () => cli);
+        expect(text).toContain(`Summon cannot use its pane file ${launchArtifactPaths("chapa", ID).pane("editor").file}.`);
+        expect(text).not.toContain("Wait for startup");
+      });
+
+      it.each([["[Chapa]"], ["[unknown]"], ["[../status/other]"], ["my tab"]])("still adopts a session whose window is named %s", (label) => {
+        writeLaunchManifest(manifestFor());
+        writePane(ID, "editor", other, blockId(1));
+        writeLaunchManifest(manifestFor(ID2, { project: "other" }));
+        expect(adoptOrphans("chapa", depsFor({ [SERVER]: shows(label, [SESSION, other]) }))).toEqual([`adopted earlier launch ${ID} of chapa (Rex session ${other})`]);
+      });
+
+      // Review of that repair: once the launch's own session was closed, as advised, the other one was taken for it again.
+      it.each<[string, Partial<LaunchManifest>, boolean]>([["open", { session: SESSION }, true], ["closed", { session: SESSION }, false], ["open, of a restart", { restarts: SESSION }, true], ["closed, of a restart", { restarts: SESSION }, false]])("leaves the session of a block when the launch file names another one: %s", (_state, extra, open) => {
+        writeLaunchManifest(manifestFor(ID, extra));
+        writePane(ID, "editor", "", blockId(1));
+        expect(adoptOrphans("chapa", depsFor({ [SERVER]: shows("mine", open ? [SESSION, other] : [other]) }))).toEqual(left);
+      });
+
+      it("then names the files to remove, and no session, once the launch's own one is closed", () => {
+        writeLaunchManifest(manifestFor(ID, { session: SESSION }));
+        writePane(ID, "editor", "", blockId(1));
+        const asked: string[] = [];
+        const refusal = (sessions: string[]) => {
+          const cli = shows("mine", sessions);
+          return unverifiedLaunchRefusal("chapa", manifestFor(ID, { session: SESSION }), SERVER, () => ({ ...cli, call: (op, ...rest) => { asked.push(op); return cli.call(op, ...rest); } }));
+        };
+        expect(refusal([SESSION, other])).toMatch(new RegExp(`Its session in Rex is ${SESSION} "chapa"\\. Close it with rex .*kill ${SESSION}, then retry\\.$`));
+        // One question for the block, however often the text needs the answer: a server that hangs costs its limit each time.
+        expect(asked.filter((op) => op === "block-inspect")).toHaveLength(1);
+        const text = refusal([other]);
+        expect(text).toContain(`If Rex shows no session for it, remove its files and retry: rm -f `);
+        expect(text).not.toContain(other);
+      });
+    });
+
     it("stops with the fix when the status folder cannot be listed, and adopts nothing", () => {
       const cli = leads({}, "record");
       chmodSync(STATUS_DIR, 0o300);
@@ -1309,9 +1361,9 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     });
   });
 
-  it("still adopts a launch whose root pane is in another session now: its file names only the block", () => {
+  it("still adopts a launch without a known session whose root file names only a block", () => {
     const now = "session:0000bbbb-0000-0000-0000-000000000009";
-    writeLaunchManifest(manifestFor(ID, { session: SESSION }));
+    writeLaunchManifest(manifestFor());
     writePane(ID, "editor", "", blockId(1));
     const cli = fakeCli({
       "block-inspect": () => ok("block-inspect", { session_id: now, block: { block_id: blockId(1) } }),
@@ -1692,6 +1744,30 @@ describe("adoptOrphans: background panes (plan D9, S6)", () => {
     expect(JSON.parse(cli.calls.find((c) => c.op === "block-float")!.input!)).toEqual({ session_id: SESSION, block_id: blockId(4), bounds: floatBounds(0) });
     expect(JSON.parse(cli.calls.find((c) => c.op === "layer-state")!.input!)).toEqual({ session_id: SESSION, layer_id: LAYER, state: "minimized" });
     expect(readStatusRecord("chapa")).toMatchObject({ launchId: ID, backend: "rex" });
+  });
+
+  // Review of v2.3.13 (X1): the panes started between the refusal and the `rex kill` it printed. Their files name only a
+  // block, which closed with the session, so the launch blocked its project although the user had done as told.
+  it.each<[string, Partial<LaunchManifest>, boolean]>([["a new workspace", { session: SESSION }, true], ["a restart", { restarts: SESSION }, false]])("a closed root block of %s is left over once the session of its launch file is gone", (_name, extra, blocks) => {
+    writeLaunchManifest(manifestFor(ID, extra));
+    writePane(ID, "editor", "", blockId(8));
+    let open = true;
+    const cli = fakeCli({
+      ls: () => ok("ls", { sessions: [{ session_id: "session:0000bbbb-0000-0000-0000-000000000009", label: "other" }, ...(open ? [{ session_id: SESSION, label: "chapa" }] : [])] }),
+      "session-view": () => ok("session-view", viewJson([blockId(2)])),
+      "block-inspect": () => fail("block-inspect", "not-found", "none", `session scope: no open block has ID ${blockId(8)}`),
+    });
+    const read = () => adoptOrphansForLaunch("chapa", depsFor({ [SERVER]: cli }), "/Users/me/code/chapa");
+    const closed = `earlier launch ${ID} of chapa has a closed root block without a recorded session; summon clean chapa --orphans names it`;
+    // Its other panes still run in it: the launch stays, and a new one keeps the project from a second session.
+    const before = read();
+    expect(before.notices).toEqual([{ text: closed }]);
+    expect(before.pendingCreate?.launchId).toBe(blocks ? ID : undefined);
+    open = false;
+    const after = read();
+    expect(after.notices).toEqual([{ text: `removed the files of earlier launch ${ID} (its Rex session is gone)`, routine: true, done: true }]);
+    expect(after.pendingCreate).toBeUndefined();
+    expect(readdirSync(launchArtifactPaths("chapa", ID).dir)).toEqual([]);
   });
 
   it.each(["live", "gone"])("an unresolved block vetoes work on a %s orphan until a later read confirms closure", (session) => {
