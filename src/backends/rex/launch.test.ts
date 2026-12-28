@@ -1286,6 +1286,19 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
         expect(text).not.toContain("Wait for startup");
       });
 
+      // Sixth recheck of v2.3.13 (launch-retry N9): the refusal sent the user to the side pane's file, which was right.
+      it("names the root pane's file, not the one of a side pane that is right", () => {
+        const two = { panes: ["editor", "side"], paneOrder: ["editor", "side"], blockLabels: { editor: "editor", side: "side" } };
+        writeLaunchManifest(manifestFor(ID, two));
+        writePane(ID, "editor", other, blockId(1));
+        writePane(ID, "side", SESSION, blockId(2));
+        writeLaunchManifest(manifestFor(ID2, { project: "other" }));
+        const refusal = (label: string) => unverifiedLaunchRefusal("chapa", manifestFor(ID, two), SERVER, () => shows(label, [SESSION, other]));
+        const file = (name: string) => `Summon cannot use its pane file ${launchArtifactPaths("chapa", ID).pane(name).file}.`;
+        expect(refusal("[other]")).toContain(file("editor"));
+        expect(refusal("[chapa]")).toContain(file("side"));
+      });
+
       it.each([["[Chapa]"], ["[unknown]"], ["[../status/other]"], ["my tab"]])("still adopts a session whose window is named %s", (label) => {
         writeLaunchManifest(manifestFor());
         writePane(ID, "editor", other, blockId(1));

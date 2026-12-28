@@ -1069,9 +1069,10 @@ export function unverifiedAdvice(project: string, launch: UnverifiedLaunch, cli:
 /** A pane file that cannot confirm the launch, however long its panes run. */
 function unusablePane(project: string, launch: UnverifiedLaunch, cli: RexCli | undefined): string | undefined {
   if ("problem" in launch) return undefined;
-  const { unreadable, foreign, root } = unusablePanes(project, launch, (blockId) => cli && resolveBlockSession(cli, blockId));
-  let name = [...unreadable, ...foreign][0];
-  if (name === undefined && cli && typeof root === "object" && launchSession(launch) === undefined) {
+  const { unreadable, foreign, strayRoot, root } = unusablePanes(project, launch, (blockId) => cli && resolveBlockSession(cli, blockId));
+  let name = unreadable[0] ?? foreign[0];
+  // The other panes are measured by the root's file, so Rex is asked about that one first.
+  if (unreadable.length === 0 && !strayRoot && cli && typeof root === "object" && launchSession(launch) === undefined) {
     const viewed = viewSession(cli, root.sessionId);
     if (viewed.ok && leadsAstray(project, launch, viewed.view)) name = launch.paneOrder[0];
   }
