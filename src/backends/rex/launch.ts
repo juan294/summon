@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { launchArtifactFiles, launchArtifactPaths, launchFileList, launchFilesOf, launchIdsOf, listLaunchManifests, listUnusableManifests, livingLauncher, noteSession, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
 import type { LaunchArtifactPaths, LaunchFileSet, LaunchManifest, UnusableManifest } from "../../launch-identity.js";
 import { STATUS_DIR } from "../../paths.js";
-import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, launchRestored, ownDirectory, pendingSetupFiles, readBatchRecord, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
+import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, launchRestored, listStatusDir, ownDirectory, pendingSetupFiles, readBatchRecord, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import { deliverPendingSignals, inspectLock } from "../../file-lock.js";
 import { awakeMsSince, lastSystemSleep, parseSleepStamp, totalSleepMs, type SystemSleep } from "../../system-sleep.js";
 import type { ConditionalRecordExpectation, LaunchOwnership, LaunchRemoval, OwnedLaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
@@ -950,7 +950,7 @@ const launchSession = (manifest: LaunchManifest): string | undefined => manifest
 function claimedSessions(without: { project?: string; launchId?: string }): { sessions: Set<string>; paneFiles: string[] } {
   const sessions = new Set<string>();
   const paneFiles: string[] = [];
-  for (const entry of readdirSync(STATUS_DIR)) {
+  for (const { name: entry } of listStatusDir()) {
     const [, project, kind] = /^(.+)\.(json|launches)$/.exec(entry) ?? [];
     if (project === undefined || project.toLowerCase() === without.project?.toLowerCase()) continue;
     if (kind === "json") {

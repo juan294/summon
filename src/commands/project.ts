@@ -9,6 +9,7 @@ import { withTrustPrompt } from "../trust.js";
 import { promptUser, exitWithUsageHint, PromptCancelled, CANCELLED_EXIT_CODE } from "../utils.js";
 import { fail, warn, forecastChange, noteChange } from "../ui/output.js";
 import { unverifiedMessage } from "../status-record.js";
+import { isNoDirectory } from "../project-directory.js";
 import { parseMenuNumber, projectArgOrExit } from "../validation.js";
 import type { LaunchPlace } from "../backends/port.js";
 import type { ProjectRow } from "../monitor.js";
@@ -39,18 +40,16 @@ export async function handleAddCommand({ args }: CommandContext): Promise<void> 
     warn(`'${name}' is also a summon command, so 'summon ${name}' runs the command; launch this project with 'summon open ${name}'.`);
   }
   const resolved = expandHome(path);
-  const pathExists = existsSync(resolved);
+  const problem = !existsSync(resolved) ? "path does not exist" : isNoDirectory(resolved) ? "path is not a directory" : undefined;
   // WB M1: the directory is printed with its controls and bidi overrides escaped; the registry keeps it as given.
   const shown = escapeControlChars(resolved);
-  if (!pathExists) {
-    warn(`path does not exist: ${shown}`);
-  }
+  if (problem) warn(`${problem}: ${shown}`);
   addProject(name, resolved);
   // UX-M1 (#395): distinguish between clean registration and registration with a warning
-  if (pathExists) {
-    console.log(`${sym.ok} Registered: ${name} → ${shown}`);
+  if (problem) {
+    console.log(`${sym.warn} Registered with warning: ${name} → ${shown} (${problem})`);
   } else {
-    console.log(`${sym.warn} Registered with warning: ${name} → ${shown} (path does not exist)`);
+    console.log(`${sym.ok} Registered: ${name} → ${shown}`);
   }
 }
 

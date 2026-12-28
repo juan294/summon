@@ -33,6 +33,7 @@ This patch prevents duplicate Rex sessions after a failed launch and keeps Ghost
 - A warning about a damaged status record is printed once in each command, not once for each time that the record is read.
 - `summon ports` and `summon doctor` report incomplete checks when a source cannot be read. `summon ports --json` includes `claimNotes` for missing claims. `summon trust` refuses a change that would make its file too large to read, gives one instruction for each problem and prints the hash that it stored.
 - A launch stops with exit 1 when it cannot read the `.summon` file of the project, and says so. Before, it ignored the project settings without a word when the directory of that file was closed or its volume did not answer.
+- `summon <path>` refuses a file (`Not a directory`) instead of building a workspace in which no pane can start. `summon add` warns about such a path.
 - The project picker, the dashboard and `summon ports` tell apart projects whose names differ only at the end. When a row of the dashboard cuts a name, the line above the keys names the selected project in full, or by its end when the terminal is too narrow.
 
 ### Changed

@@ -1265,6 +1265,17 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
       expect(readStatusRecord("chapa")).toBeNull();
     });
 
+    it("stops with the fix when the status folder cannot be listed, and adopts nothing", () => {
+      const cli = leads({}, "record");
+      chmodSync(STATUS_DIR, 0o300);
+      try {
+        expect(() => adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toThrow(`the status directory ${STATUS_DIR} cannot be read (EACCES). Fix its permissions, then retry.`);
+      } finally {
+        chmodSync(STATUS_DIR, 0o700);
+      }
+      expect(readStatusRecord("chapa")).toBeNull();
+    });
+
     it("is this project's own session when its own record names it, in any letter case", () => {
       names("Chapa", SESSION);
       writeLaunchManifest(manifestFor());

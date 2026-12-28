@@ -2,6 +2,15 @@ import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { escapeControlChars } from "./ui/sanitize.js";
 
+/** The path leads to something that is no directory, so no pane can start there. False when it cannot be examined. */
+export function isNoDirectory(path: string): boolean {
+  try {
+    return !statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Existing symlinks may name the same checkout, and so may another letter case on a case-insensitive disk (realpath keeps
  * the case as typed there, so the device and inode decide). An unreadable, different path cannot establish that identity.

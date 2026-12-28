@@ -4903,7 +4903,7 @@ describe("absolute command paths and fix hints", () => {
 
       expect(stdout).toContain("-- Backend: rex");
       expect(notes).toEqual([]);
-      expect(mockStatSync).not.toHaveBeenCalled();
+      expect(mockStatSync.mock.calls.flat()).not.toContain("/opt/homebrew/bin/nope");
     });
 
     it("prints no note when every command resolves (T2.4)", async () => {

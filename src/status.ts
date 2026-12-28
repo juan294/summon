@@ -5,8 +5,7 @@
  * reconciles by default; one that passes `{ reconcile: false }` writes nothing. The writing Rex steps (adoption, pane
  * refresh, end of a launch) live in backends/rex/reconcile.ts. The record layer is status-record.ts, imported directly.
  */
-import { existsSync, readdirSync } from "node:fs";
-import type { Dirent } from "node:fs";
+import { existsSync } from "node:fs";
 import { STATUS_DIR } from "./paths.js";
 import { gitOutput, isDebug } from "./utils.js";
 import { listLaunchManifests, matchesLaunchProject } from "./launch-identity.js";
@@ -15,7 +14,7 @@ import type { BackendId } from "./backend-detect.js";
 import type { ProgramStatus } from "./backends/rex/status.js";
 import type { RecordReader, StatusCandidate, StatusRead } from "./backends/port.js";
 import { recordReaderFor } from "./backends/read.js";
-import { assertStatusDir, readBatchRecord, readRecordFile, readStatusRecord, recordUnreadable, registryLookup, unknownRow } from "./status-record.js";
+import { assertStatusDir, listStatusDir, readBatchRecord, readRecordFile, readStatusRecord, recordUnreadable, registryLookup, unknownRow } from "./status-record.js";
 import type { RecordFile, UnknownCause, WorkspaceState, WorkspaceStatus } from "./status-record.js";
 
 // The monitor passes the `rex` binary its parent resolved to its child read (PE-H1); the memo is the Rex reader's.
@@ -206,16 +205,6 @@ export function readProjectStatus(projectName: string, options: ReadOptions = {}
     ? unreadableRows(projectName, file)
     : unverifiedLaunchRows(projectName, read, true);
   return rows[0] ?? null;
-}
-
-function listStatusDir(): Dirent[] {
-  try {
-    return readdirSync(STATUS_DIR, { withFileTypes: true });
-  } catch (error) {
-    const { code } = error as NodeJS.ErrnoException;
-    if (code !== "EACCES" && code !== "EPERM") throw error;
-    throw new Error(`the status directory ${STATUS_DIR} cannot be read (${code}). Fix its permissions, then retry.`, { cause: error });
-  }
 }
 
 /** The projects with a record and the projects with a launches directory, from one listing of STATUS_DIR. */

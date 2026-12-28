@@ -24,7 +24,7 @@ import type { DryRunInputs } from "./dry-run.js";
 import { fail, err, note, warn } from "./ui/output.js";
 import { confirmDangerousCommands } from "./launch-guards.js";
 import { PROJECT_NAME_RE, sanitizeProjectName } from "./validation.js";
-import { canonicalDirectory, registeredProjectName } from "./project-directory.js";
+import { canonicalDirectory, isNoDirectory, registeredProjectName } from "./project-directory.js";
 import { isStarshipInstalled, ensurePresetConfig } from "./starship.js";
 import { SummonError, UntrustedSummonError } from "./trust.js";
 import { ProjectBlockedError } from "./errors.js";
@@ -245,7 +245,8 @@ export async function launch(targetDir: string, cliOverrides?: CLIOverrides, opt
 
 /** Resolve terminal and project once. Each attempt rechecks the lock and reads the current .summon bytes. */
 export function prepareLaunch(targetDir: string, cliOverrides?: CLIOverrides, options: LaunchOptions = {}): () => Promise<LaunchOutcome> {
-  if (!existsSync(targetDir)) throw new Error(`Directory not found: ${targetDir}`);
+  if (!existsSync(targetDir)) throw new Error(`Directory not found: ${escapeControlChars(targetDir)}`);
+  if (isNoDirectory(targetDir)) throw new Error(`Not a directory: ${escapeControlChars(targetDir)}`);
   const launchContext = resolveLaunchBackend(cliOverrides?.dryRun);
   for (const notice of launchContext.notices) err(notice);
   const projectName = resolveProjectName(targetDir, options.projectName);

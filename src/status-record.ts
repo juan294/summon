@@ -1,4 +1,5 @@
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import type { Dirent } from "node:fs";
 import { dirname, join } from "node:path";
 import { CONFIG_DIR, STATUS_DIR } from "./paths.js";
 import { assertDirectoryPlace, debugLog, atomicWrite, getErrorMessage, confinedPath, matchesProjectEntry, readRegularFile } from "./utils.js";
@@ -359,6 +360,17 @@ export function lockStaleBound(directory: string): number | undefined {
 /** STATUS_DIR is there and is no directory: every record read and write needs it, so the message says what to do. */
 export function assertStatusDir(): void {
   assertDirectoryPlace(STATUS_DIR, "its status records");
+}
+
+/** What is in STATUS_DIR. One that cannot be listed hides workspaces, so the message says what to do. */
+export function listStatusDir(): Dirent[] {
+  try {
+    return readdirSync(STATUS_DIR, { withFileTypes: true });
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code !== "EACCES" && code !== "EPERM") throw error;
+    throw new Error(`the status directory ${STATUS_DIR} cannot be read (${code}). Fix its permissions, then retry.`, { cause: error });
+  }
 }
 
 function makeStatusDir(): void {

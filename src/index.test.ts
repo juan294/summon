@@ -1568,6 +1568,15 @@ describe("CLI integration", () => {
       expect(result.stderr).toBe("summon: warning: path does not exist: /tmp/nonexistent-path-xyz-191\n");
     });
 
+    it("warns when adding a project whose path is a file", () => {
+      const file = join(TEMP_HOME, "not-a-directory");
+      writeFileSync(file, "");
+      const result = run("add", "file-proj", file);
+      expect([result.status, result.stderr]).toEqual([0, `summon: warning: path is not a directory: ${file}\n`]);
+      expect(result.stdout).toContain(`Registered with warning: file-proj → ${file} (path is not a directory)`);
+      expect(run("remove", "file-proj").status).toBe(0);
+    });
+
     it("does not warn when adding a project with existing path", () => {
       const result = run("add", "real-proj", "/tmp");
       expect(result.status).toBe(0);

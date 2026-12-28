@@ -25,6 +25,38 @@ beforeEach(() => {
 
 const run = (...args: string[]) => sandbox.run(args);
 
+// Review of v2.3.13: the launch built a workspace, although no pane can start in a file.
+describe("a file in the place of the project directory", () => {
+  it.each<[string, (file: string) => string[]]>([
+    ["a path", (file) => [file]],
+    ["a dry run", (file) => [file, "--dry-run"]],
+    ["a registered name", () => ["filed"]],
+    ["summon open", () => ["open", "filed"]],
+  ])("is refused before anything is built: %s", async (_name, args) => {
+    const file = join(root, "file");
+    writeFileSync(file, "");
+    writeFileSync(join(sandbox.summonDir, "projects"), `filed=${file}\n`);
+    sandbox.config();
+    ghostty.seed(oneWindow(fakeTab("own", 1)));
+    const before = ghostty.read();
+    const result = await run(...args(file));
+    expect([result.status, result.stdout]).toEqual([1, ""]);
+    expect(result.stderr).toContain(`summon: error: Not a directory: ${file}\n`);
+    expect(ghostty.read()).toEqual(before);
+    expect(existsSync(join(sandbox.summonDir, "status"))).toBe(false);
+  });
+
+  it.each([["a file", "Not a directory"], ["nothing", "Directory not found"]])("is named without raw control characters when the path leads to %s", async (found, reason) => {
+    const path = join(root, "esc\u001b[31mred");
+    if (found === "a file") writeFileSync(path, "");
+    sandbox.config();
+    const result = await run(path);
+    expect([result.status, result.stdout]).toEqual([1, ""]);
+    expect(result.stderr).toContain(`summon: error: ${reason}: ${join(root, "esc")}\\u001b[31mred\n`);
+    expect(result.stderr).not.toContain("\u001b");
+  });
+});
+
 describe("clean closes only the panes that Summon counted (sessions-tabs F1)", () => {
   it("builds in the counted tab and leaves the tab that is selected meanwhile alone", async () => {
     sandbox.config("clean=true", sandbox.onStart("state.windows[0].selected = 1;"));

@@ -411,7 +411,7 @@ summon session daily
 summon session --all
 ```
 
-Under Ghostty, the first project uses the selected tab unless you request `--new-tab` or `--new-window`. Each later project opens a new tab. Summon verifies the Cmd+T keystroke against Ghostty’s tab count before building the panes. Opening a new tab or window skips `--clean` on the original tab. If a tab cannot open, the session reports the failure and continues with the remaining projects. Launch is otherwise sequential. A failed launch script, a missing directory, a project that is no longer registered, a refusal or a declined prompt stops the session.
+Under Ghostty, the first project uses the selected tab unless you request `--new-tab` or `--new-window`. Each later project opens a new tab. Summon verifies the Cmd+T keystroke against Ghostty’s tab count before building the panes. Opening a new tab or window skips `--clean` on the original tab. If a tab cannot open, the session reports the failure and continues with the remaining projects. Launch is otherwise sequential. A failed launch script, a missing directory or a file in its place, a project that is no longer registered, a refusal or a declined prompt stops the session.
 
 Under Rex, each project gets its own session. A project whose session is already running is switched to (`Switched to <project>`) instead of launched again. When more than one project succeeded, Summon shows the first project's session again at the end. The summary counts launches, restarts, switches, workspaces that could not be shown and previews.
 

@@ -187,7 +187,6 @@ describe("SE-L1: reading .summon (in process)", () => {
     expect(isTrusted(dir)).toBe(true);
   });
 
-  // Recheck finding of v2.3.13: `summon trust` printed the raw ELOOP.
   // Review of v2.3.13: the second check worked, so the launch went on without the project settings.
   it("refuses a .summon whose first check fails, also when the next one works", () => {
     const dir = project((file) => writeFileSync(file, "editor = vim\n"));
@@ -197,6 +196,7 @@ describe("SE-L1: reading .summon (in process)", () => {
     expect(readTrustedSummonFile(dir, {})).toBe("editor = vim\n");
   });
 
+  // Recheck finding of v2.3.13: `summon trust` printed the raw ELOOP.
   it.each([
     ["itself", (file: string) => symlinkSync(file, file)],
     ["a name that no file can have", (file: string) => symlinkSync("n".repeat(300), file)],
