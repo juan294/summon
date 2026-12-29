@@ -871,19 +871,24 @@ Events keystrokes (Cmd+T / Cmd+N). Both use an anchored, poll-verified pattern
 implemented by `emitVerifiedKeystroke` in `backends/ghostty/script.ts`:
 
 1. **Anchor** — for new-tab, `set summonWin to front window` captures the target
-   window before the keystroke. For new-window, `set summonWindowsBefore` captures
-   `count of windows` as a baseline.
-2. **Baseline** — `count of tabs of summonWin` (new-tab) or `count of windows`
-   (new-window) is read inside a `try` block. If the query throws (future
+   window before the keystroke, and `activate window summonWin` brings it forward
+   again directly before each keystroke.
+2. **Baseline** — `id of every tab of summonWin` (new-tab) or `id of every window`
+   (new-window) is read inside a `try` block, and their count is the baseline. If the query throws (future
    compatibility fallback), the value stays `-1` and the block degrades to a
    single keystroke + fixed delay.
 3. **Retry loop** — up to `KEYSTROKE_ATTEMPTS` (2) times: set `frontmost to
    true`, settle for `KEYSTROKE_SETTLE_DELAY` (0.15s), send the keystroke, then
    poll up to `TAB_POLL_ATTEMPTS` (12) × `TAB_POLL_INTERVAL` (0.05s) ≈ 0.6s for
    the count to increase.
-4. **Sentinel error** — if all attempts fail, the script raises
+4. **Identity** — the new tab or window is the one in front, unless its ID was in
+   the baseline: then it is the one whose ID was not, and without one (it was
+   closed again) the script stops with the sentinel error. The panes and the
+   rollback mark use that tab or window. With a baseline of `-1` the one in front
+   is used, without a rollback mark.
+5. **Sentinel error** — if all attempts fail, the script raises
    `error "summon-newtab-failed"` or `error "summon-newwindow-failed"`.
-5. **Error mapping** — `executeScript` in `backends/ghostty/backend.ts` catches these sentinels
+6. **Error mapping** — `executeScript` in `backends/ghostty/backend.ts` catches these sentinels
    before the rollback step: `summon-newtab-failed` maps to `TabOpenError`
    (recoverable — `session --all` skips and continues); `summon-newwindow-failed`
    maps to a plain `Error`. Neither triggers `closeCreatedContainer()` because no

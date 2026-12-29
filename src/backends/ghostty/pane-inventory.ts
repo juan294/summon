@@ -16,6 +16,18 @@ export const TERMINAL_ID_RE =
 /** The error of a launch script whose launch tab (`LaunchTab`) is gone or no longer has the panes it needs; nothing was closed or typed. */
 export const TAB_CHANGED = "summon-tab-changed";
 
+/**
+ * The loop over every window (`w`) and its tabs (`t`) in a script, each held by its ID. `repeat with t in tabs of w` holds
+ * "item 2 of every tab of item 1 of every window": once another window comes forward, that is a tab of the other window,
+ * or no tab at all (-1719).
+ */
+export const EACH_WINDOW = `set windowIds to id of every window
+  repeat with windowId in windowIds
+    set w to window id (windowId as text)`;
+export const EACH_TAB = `set tabIds to id of every tab of w
+    repeat with tabId in tabIds
+      set t to tab id (tabId as text) of w`;
+
 /** Physical creation order, deliberately independent of legacy display ordering. */
 export function traditionalInventory(plan: LayoutPlan): PaneDescriptor[] {
   const panes = [

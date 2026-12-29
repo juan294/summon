@@ -523,6 +523,8 @@ describe("Ghostty failure rollback (BE-M2)", () => {
     expect(bin).toBe("osascript");
     expect(args).toEqual([]);
     expect(opts.input).toContain('if (id of w as text) is "W-1234" then');
+    expect(opts.input).toContain("set w to window id (windowId as text)");
+    expect(opts.input).not.toMatch(/\b(in|of) (windows|tabs)\b/);
     expect(opts.input).toContain("close window w");
     expect(opts.input).not.toContain("close tab");
     expect(opts.timeout).toBe(5_000);
@@ -538,6 +540,9 @@ describe("Ghostty failure rollback (BE-M2)", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]![2].input).toContain('if (id of t as text) is "T-99" then');
     expect(calls[0]![2].input).toContain("close tab t");
+    // By position, a window that comes forward between the check and the close would lose its own tab.
+    expect(calls[0]![2].input).toContain("set t to tab id (tabId as text) of w");
+    expect(calls[0]![2].input).not.toMatch(/\b(in|of) (windows|tabs)\b/);
     expect(calls[0]![2].input).not.toContain("close window");
   });
 

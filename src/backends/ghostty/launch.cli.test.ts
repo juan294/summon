@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliBuild } from "../../fixtures/cli-builds.js";
 import { fakeTab, fakeTerminalId } from "../../fixtures/fake-osascript.js";
+import type { FakeGhostty } from "../../fixtures/fake-osascript.js";
 import { ghosttySandbox, ids, oneWindow, typed } from "../../fixtures/ghostty-sandbox.js";
 import type { GhosttySandbox } from "../../fixtures/ghostty-sandbox.js";
 
@@ -235,6 +236,72 @@ describe("clean closes only the panes that Summon counted (sessions-tabs F1)", (
       expect([text.includes(join(root, "alpha")), text.includes(join(root, "beta"))].filter(Boolean)).toHaveLength(1);
     }
     expect(existsSync(join(root, "ghostty.json.busy"))).toBe(false);
+  });
+});
+
+// Review Z1: the launch took what was in front after its keystroke. A window or tab that the user clicked at that moment
+// got the panes, and was closed when the launch failed.
+describe("--new-window and --new-tab use what they open, not what comes forward at that moment", () => {
+  const seed = (comesForward: FakeGhostty["comesForward"], fail?: Record<string, string>) => ghostty.seed({
+    front: 0,
+    windows: [{ id: "w1", selected: 0, tabs: [fakeTab("a", 1), fakeTab("b", 2)] }, { id: "w2", selected: 0, tabs: [fakeTab("c", 3), fakeTab("d", 4)] }],
+    comesForward,
+    ...(fail && { fail }),
+  });
+  const own = (state: FakeGhostty) => state.windows.map((window) => window.tabs.filter((tab) => /^[abcd]$/.test(tab.id)));
+
+  it.each<[string, string, NonNullable<FakeGhostty["comesForward"]>]>([
+    ["a window after Cmd+N", "--new-window", { when: "after", window: 1, tab: 1 }],
+    ["a window after Cmd+T", "--new-tab", { when: "after", window: 1, tab: 1 }],
+    ["a tab of the same window after Cmd+T", "--new-tab", { when: "after", window: 0, tab: 1 }],
+    ["a window before Cmd+T", "--new-tab", { when: "before", window: 1, tab: 0 }],
+  ])("%s", async (_name, flag, comesForward) => {
+    sandbox.config();
+    seed(comesForward);
+    const before = own(ghostty.read());
+    expect(await run("alpha", flag)).toMatchObject({ status: 0 });
+    const after = ghostty.read();
+    expect(own(after).slice(0, 2)).toEqual(before);
+    const opened = flag === "--new-window" ? after.windows[2]!.tabs : after.windows[0]!.tabs.slice(2);
+    expect(opened).toHaveLength(1);
+    expect(opened[0]!.terminals.length).toBeGreaterThan(1);
+    expect(typed(opened[0]!).join("\n")).toContain(join(root, "alpha"));
+
+    // The same, and then the launch fails: only what it opened is closed.
+    seed(comesForward, { alpha: "boom" });
+    expect(await run("alpha", flag)).toMatchObject({ status: 1 });
+    expect(ghostty.read().windows.map((window) => window.tabs)).toEqual(before);
+  });
+
+  it.each([["--new-window", "window"], ["--new-tab", "tab"]])("%s stops when the new one closes again at once", async (flag, kind) => {
+    sandbox.config();
+    seed({ when: "after", window: 0, tab: 1, closes: true });
+    const before = own(ghostty.read());
+    const result = await run("alpha", flag);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`summon: error: Ghostty did not open a new ${kind} after multiple attempts.`);
+    expect(ghostty.read().windows.map((window) => window.tabs)).toEqual(before);
+  });
+
+  it.each([[[]], [["--new-tab"]]])("a Ghostty without a window is named, with what to do (%j)", async (flags) => {
+    sandbox.config();
+    ghostty.seed({ front: 0, windows: [] });
+    const result = await run("alpha", ...flags);
+    expect(result.stderr).toContain("summon: error: Ghostty has no open window. Open one and run summon again, or use --new-window.\n");
+    expect(result.stderr).not.toMatch(/-17\d\d/);
+    expect(result.status).not.toBe(0);
+    expect(ghostty.read().windows).toEqual([]);
+    expect(await run("alpha", "--new-window")).toMatchObject({ status: 0 });
+  });
+
+  // Ghostty with macos-applescript = false answers every question with an empty list, also when it has windows.
+  it.each([[[]], [["--new-tab"]], [["--new-window"]]])("a Ghostty with AppleScript switched off still names its setting (%j)", async (flags) => {
+    sandbox.config();
+    ghostty.seed({ front: 0, windows: [], fail: { alpha: "Ghostty got an error: AppleScript is disabled by the macos-applescript configuration. (-1743)" } });
+    const result = await run("alpha", ...flags);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("AppleScript is disabled by the macos-applescript configuration. (-1743)");
+    expect(result.stderr).not.toContain("no open window");
   });
 });
 
