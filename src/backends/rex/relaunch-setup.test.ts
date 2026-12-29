@@ -19,6 +19,7 @@ const { endPreviousLaunch, justStarted, planRelaunch, realPaneWait, relaunchRest
 const { launchLiveness, launchRestored, withOwnedRecord } = await import("../../status-record.js");
 const { planLayout, getPreset } = await import("../../layout.js");
 const { parseTreeDSL, resolveTreeCommands, buildTreePlan } = await import("../../tree.js");
+const { classifyRexFailure } = await import("./errors.js");
 import type { SessionCreateInput, RexBlockNode, RexLayoutNode } from "./layout.js";
 
 const ID = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f";
@@ -795,6 +796,56 @@ describe("D6 relaunch: the panes it types into and records", () => {
     const plan = (present: number[], gone: number) => planRelaunch(fakeCli({ [block(gone)]: silent }, {}, [], () => present), target(["editor", "side"]).record, ALL, undefined);
     expect(plan([2], 1)).toEqual({ ok: false, reason: "Workspace [chapa] was restored by Rex, but its root pane was closed. Run summon chapa --new-window." });
     expect(plan([1], 2)).toMatchObject({ ok: true, target: { panes: [{ shell: true }, { closed: true }] } });
+  });
+
+  // The v2.3.13 gate on ab28ceb: Rex named the helper of the side shell's startup files, and both had ended with the server before Summon asked for their age.
+  it("names a pane as not restarted when the program it was seen to run ended with the server", async () => {
+    const program = (name: string): Answer => {
+      const { pid } = spawnSync("/bin/sh", ["-c", "exit 0"]);
+      return { ok: true, json: { child: { pid }, foreground: { pid, name } } };
+    };
+    // The texts of rex 1.0.1. A server that stops can end the connection of a question it already took (exit 1).
+    const views = {
+      gone: { code: 4, stderr: "Error: no Rex server is running at /tmp/rex.sock, and autostart is disabled\n" },
+      dropped: { code: 1, stderr: "Error: reading API control: reading control message: failed to get reader: failed to read frame header: EOF\n" },
+      killed: { code: 3, stderr: 'Error: stream response "control-1" failed: session session:1 not found (status=404 code=session_not_found)\n' },
+      slow: { code: null, signal: "SIGKILL" as const, timedOut: true, stderr: "" },
+      slowConnection: { code: 4, stderr: "Error: connecting to Rex server unix:///tmp/rex.sock: timed out\n" },
+      unstarted: { code: null, startError: "spawn EAGAIN", stderr: "" },
+    };
+    const restart = (view: keyof typeof views, before: Answer | undefined, now: Answer | undefined, panes = ["editor", "side"]) => {
+      const processes: Record<string, Answer> = before ? { [block(2)]: before } : {};
+      const cli = fakeCli(processes);
+      const decision = planRelaunch(cli, target(["editor", "side"]).record, ALL, undefined);
+      if (!decision.ok) throw new Error(decision.reason);
+      if (now) processes[block(2)] = now;
+      const call = cli.call.bind(cli);
+      cli.call = ((op: string, argv: string[], options?: object) => op === "session-view"
+        ? classifyRexFailure(op, { signal: null, timedOut: false, enoent: false, stdout: "", ...views[view] })
+        : call(op as never, argv, options)) as typeof cli.call;
+      return relaunchRestored(cli, decision.target, treeInput("editor | side"), panes);
+    };
+    const unreadable: Answer = { ok: false, reason: "no such block", outcome: "none" };
+    for (const view of ["gone", "dropped", "killed"] as const) {
+      expect(await restart(view, undefined, program("sleep")), view).toMatchObject({ failure: expect.stringMatching(/(?:no Rex server is running|EOF|not found).*\. Not restarted: side\. Run summon chapa again/), notices: [], notRestarted: ["side"] });
+      // A pane that ran a program before the restart was never to get a line.
+      expect(await restart(view, program("vim"), undefined), view).toMatchObject({ failure: expect.not.stringContaining("Not restarted"), notices: ["left as is: side runs vim"] });
+      // One that could not be read then gets no line either.
+      expect(await restart(view, unreadable, undefined), view).toMatchObject({ failure: expect.stringContaining(". Not restarted: side. Run"), notices: [], notRestarted: ["side"] });
+      expect(await restart(view, undefined, undefined), view).toMatchObject({ failure: expect.not.stringContaining("Not restarted"), notRestarted: [] });
+    }
+    // A server that is only slow, or a rex that macOS could not start, can still run that program.
+    for (const view of ["slow", "slowConnection", "unstarted"] as const) {
+      const left = await restart(view, undefined, program("vim"));
+      expect(left, view).toMatchObject({ notices: ["left as is: side runs vim"], notRestarted: [] });
+      expect(left.failure, view).toBeUndefined();
+      expect((await restart(view, undefined, undefined)).failure, view).toBeUndefined();
+      const unread = await restart(view, unreadable, undefined);
+      expect(unread, view).toMatchObject({ notices: ["left as is: side (its program could not be read)"], notRestarted: ["side"] });
+      expect(unread.failure, view).toBeUndefined();
+      // A pane without a command that the launcher does not count (a sidebar) got no line either.
+      expect((await restart(view, undefined, unreadable, ["editor"])).failure, view).toContain(". Not restarted: side. Run");
+    }
   });
 
   it("justStarted reads the age of a process from ps", () => {
