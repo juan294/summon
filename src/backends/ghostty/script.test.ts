@@ -803,7 +803,7 @@ describe("generateAppleScript", () => {
         expect(script).toContain("count of tabs of summonWin");
         expect(script).toContain('error "summon-newtab-failed"');
         expect(script).toContain("set frontmost to true");
-        expect(script.match(/error "summon-newtab-failed"/g)).toHaveLength(1);
+        expect(script.match(/error "summon-newtab-failed"/g)).toHaveLength(2); // no new tab, or a new one that closed at once
       });
 
       it("does not emit summonWin anchor when newTab=false (default regression guard)", () => {
@@ -987,6 +987,7 @@ describe("generateAppleScript", () => {
         "repeat with summonId in summonIdsNow",
         "if summonIdsBefore does not contain (summonId as text) then set win to window id (summonId as text)",
         "end repeat",
+        'if summonIdsBefore contains (id of win as text) then error "summon-newwindow-failed"',
         "end if",
         'set summonRollback to ""',
         "try",
@@ -1011,6 +1012,7 @@ describe("generateAppleScript", () => {
         "repeat with summonId in summonIdsNow",
         "if summonIdsBefore does not contain (summonId as text) then set summonTab to tab id (summonId as text) of summonWin",
         "end repeat",
+        'if summonIdsBefore contains (id of summonTab as text) then error "summon-newtab-failed"',
         "end if",
         'set summonRollback to ""',
         "try",

@@ -313,13 +313,15 @@ const everyId = (elements: "windows" | "tabs of summonWin"): string =>
 
 /**
  * Review Z1: what is in front after the keystroke can be the user's own window or tab, when it came forward in the
- * meantime. If its id was there before the keystroke, take the element whose id was not.
+ * meantime. If its id was there before the keystroke, take the element whose id was not. When there is none, the new
+ * one is closed again: stop with the sentinel, before anything is built in the user's (review Y1).
  */
 function emitTakeOpened(
   { add }: ScriptBuilder,
   targetVar: string,
   beforeVar: string,
   elements: "windows" | "tabs of summonWin",
+  errorSentinel: string,
 ): void {
   const byId = elements === "windows" ? "window id (summonId as text)" : "tab id (summonId as text) of summonWin";
   add(1, `if ${beforeVar} is not -1 and summonIdsBefore contains (id of ${targetVar} as text) then`);
@@ -327,6 +329,7 @@ function emitTakeOpened(
   add(2, "repeat with summonId in summonIdsNow");
   add(3, `if summonIdsBefore does not contain (summonId as text) then set ${targetVar} to ${byId}`);
   add(2, "end repeat");
+  add(2, `if summonIdsBefore contains (id of ${targetVar} as text) then error "${errorSentinel}"`);
   add(1, "end if");
 }
 
@@ -370,7 +373,7 @@ function emitNewWindow(
   }
   sb.add(1, "set win to front window");
   if (newWindow) {
-    emitTakeOpened(sb, "win", "summonWindowsBefore", "windows");
+    emitTakeOpened(sb, "win", "summonWindowsBefore", "windows", "summon-newwindow-failed");
     emitRollbackMark(sb, "window", "summonWindowsBefore", "win");
   }
 }
@@ -393,7 +396,7 @@ function emitNewTab(sb: ScriptBuilder): void {
     "tabs of summonWin", "summon-newtab-failed", "summonWin",
   );
   add(1, "set summonTab to selected tab of summonWin");
-  emitTakeOpened(sb, "summonTab", "summonTabsBefore", "tabs of summonWin");
+  emitTakeOpened(sb, "summonTab", "summonTabsBefore", "tabs of summonWin", "summon-newtab-failed");
   emitRollbackMark(sb, "tab", "summonTabsBefore", "summonTab");
 }
 

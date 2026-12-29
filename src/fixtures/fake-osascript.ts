@@ -12,8 +12,8 @@ export interface FakeGhostty {
   restores?: FakeGhostty["windows"];
   /** What fails, and the text it fails with: a project's launch script, `probe` (the count) or `access` (the Accessibility check). */
   fail?: Record<string, string>;
-  /** The window, and its tab, that comes forward right before or after the keystroke that opens one, as when the user clicks it. */
-  comesForward?: { when: "before" | "after"; window: number; tab: number };
+  /** The window, and its tab, that comes forward right before or after the keystroke that opens one, as when the user clicks it; `closes`: the new one closes at once. */
+  comesForward?: { when: "before" | "after"; window: number; tab: number; closes?: boolean };
   next?: number;
   /** Every script that ran, in order. */
   log?: string[];
@@ -83,6 +83,7 @@ if (load().restores) {
 if (project === undefined) {
   if (failure) die(failure);
   const tab = selected(load());
+  if (script.includes("return count of windows")) { console.log(String(load().windows.length)); process.exit(0); }
   if (/close (window w|tab t)/.test(script)) {
     const id = /is "([^"]*)"/.exec(script)[1];
     step((state) => {
@@ -103,8 +104,8 @@ for (const raw of script.split("\n")) {
   const line = raw.trim();
   let match;
   if ((match = /^delay ([\d.]+)$/.exec(line))) { Atomics.wait(pause, 0, 0, Number(match[1]) * 1000); continue; }
-  // A tab or window that does not open fails at its keystroke, any other failure at the first split.
-  if (failure && (failure.startsWith("summon-new") ? /^keystroke "/ : / to split \S+ direction /).test(line)) fail(failure);
+  // A tab or window that does not open fails at its keystroke, a switched-off AppleScript at the first command, any other failure at the first split.
+  if (failure && (failure.startsWith("summon-new") ? /^keystroke "/ : failure.includes("(-1743)") ? /^set cfg to / : / to split \S+ direction /).test(line)) fail(failure);
   const error = step((state) => {
     const add = (tab) => { const p = { id: "BBBBBBBB-0000-4000-8000-" + String(state.next = (state.next ?? 0) + 1).padStart(12, "0"), typed: [] }; tab.terminals.push(p); return p.id; };
     const close = (id) => { const tab = tabOf(state, id); if (!tab) return missing(id); tab.terminals = tab.terminals.filter((p) => p.id !== id); };
@@ -122,16 +123,24 @@ for (const raw of script.split("\n")) {
       add(tab);
       if (line.startsWith('keystroke "n"')) { state.windows.push({ id: "new-window-" + n, selected: 0, tabs: [tab] }); state.front = state.windows.length - 1; }
       else { const w = state.windows[state.front]; w.tabs.push(tab); w.selected = w.tabs.length - 1; }
+      if (state.comesForward?.closes) {
+        for (const w of state.windows) w.tabs = w.tabs.filter((t) => t !== tab);
+        state.windows = state.windows.filter((w) => w.tabs.length > 0);
+      }
       click(state, "after");
     }
     else if (/^tell process "Ghostty" to set frontmost to true$/.test(line)) click(state, "before");
     // Windows and tabs are held by their ids, as in Ghostty.
     else if ((match = /^set (win|summonWin) to front window$/.exec(line))) vars[match[1]] = state.windows[state.front]?.id;
+    else if (line === "activate window summonWin" && !vars.summonWin) return "Can’t make missing value into type specifier. (-1700)";
     else if (line === "activate window summonWin") state.front = state.windows.findIndex((w) => w.id === vars.summonWin);
     else if (line === "set summonTab to selected tab of summonWin") { const w = windowOf(state, vars.summonWin); vars.summonTab = w.tabs[w.selected].id; }
-    else if ((match = /^set (summonIdsBefore|summonIdsNow) to id of every (window|tab of summonWin)$/.exec(line))) vars[match[1]] = (match[2] === "window" ? state.windows : windowOf(state, vars.summonWin).tabs).map((x) => x.id);
+    else if ((match = /^set (summonIdsBefore|summonIdsNow) to id of every (window|tab of summonWin)$/.exec(line))) vars[match[1]] = (match[2] === "window" ? state.windows : windowOf(state, vars.summonWin)?.tabs ?? []).map((x) => x.id);
     else if ((match = /^if summonIdsBefore does not contain \(summonId as text\) then set (win|summonTab) to /.exec(line))) {
-      if (vars.summonIdsBefore.includes(vars[match[1]])) vars[match[1]] = vars.summonIdsNow.findLast((id) => !vars.summonIdsBefore.includes(id));
+      if (vars.summonIdsBefore.includes(vars[match[1]])) vars[match[1]] = vars.summonIdsNow.findLast((id) => !vars.summonIdsBefore.includes(id)) ?? vars[match[1]];
+    }
+    else if ((match = /^if summonIdsBefore contains \(id of (win|summonTab) as text\) then error "([\w-]+)"$/.exec(line))) {
+      if (vars.summonIdsBefore.includes(vars[match[1]])) return match[2] + " (-2700)";
     }
     else if ((match = /then set summonRollback to "(window|tab):" & \(id of (\w+) as text\)$/.exec(line))) {
       if (!vars.summonIdsBefore.includes(vars[match[2]])) created = match[1] + ":" + vars[match[2]];

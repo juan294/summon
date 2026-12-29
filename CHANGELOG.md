@@ -22,9 +22,10 @@ This patch prevents duplicate Rex sessions after a failed launch and keeps Ghost
 - `summon inspect` keeps the details it has already read when a Rex pane times out. It skips only that kind of read on later panes and tells you how to retry. An unreadable port list no longer looks empty.
 - In Ghostty, `--clean` closes only the panes that Summon counted, and stops before it closes or types anything if that tab is gone or changed.
 - A Ghostty launch into the current tab builds in the tab that was selected when it started. Before, it could type into another tab that you selected during a prompt, an `on-start` command or an install.
-- In Ghostty, `--new-window` and `--new-tab` now always use the window or tab that they open. If another window came forward at that moment, Summon could build the workspace in it, and close it after an error.
+- In Ghostty, `--new-window` and `--new-tab` now use the window or tab that they open. If another window or tab came forward at that moment, Summon could build the workspace in it, and close it after an error.
 - Switching to another Ghostty window at the moment when Summon looks for a tab no longer stops `summon focus`, `summon inspect` or `summon title`. After a failed launch, such a switch can no longer make Summon close a tab of the other window.
 - `summon focus` on a workspace in a Ghostty window behind another one no longer changes the selected tab of the window in front.
+- When Ghostty runs without an open window, a launch now says so and names `--new-window`, instead of a raw AppleScript error.
 - Ghostty launches that start at the same time run one after the other, so two launches from different tabs, or with `--new-tab`, no longer mix their panes. Two launches from the same tab still share it.
 - A failed Ghostty launch prints one readable error and closes the tab or window that it opened. An error about a missing window no longer asks for the Accessibility permission.
 - In Ghostty, `--new-tab` leaves the original tab's panes alone even with `--clean`. The first project in a session now honors `--new-tab` too. `--new-tab` and `--new-window` override the opposite setting, and `new-window=true` in the config applies to the first project of a session.

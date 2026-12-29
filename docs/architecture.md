@@ -882,9 +882,10 @@ implemented by `emitVerifiedKeystroke` in `backends/ghostty/script.ts`:
    poll up to `TAB_POLL_ATTEMPTS` (12) × `TAB_POLL_INTERVAL` (0.05s) ≈ 0.6s for
    the count to increase.
 4. **Identity** — the new tab or window is the one in front, unless its ID was in
-   the baseline: then it is the one whose ID was not. The panes and the rollback
-   mark use that tab or window, so a window that comes forward in the meantime is
-   never built in or closed.
+   the baseline: then it is the one whose ID was not, and without one (it was
+   closed again) the script stops with the sentinel error. The panes and the
+   rollback mark use that tab or window. With a baseline of `-1` the one in front
+   is used, without a rollback mark.
 5. **Sentinel error** — if all attempts fail, the script raises
    `error "summon-newtab-failed"` or `error "summon-newwindow-failed"`.
 6. **Error mapping** — `executeScript` in `backends/ghostty/backend.ts` catches these sentinels

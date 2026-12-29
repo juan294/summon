@@ -334,6 +334,9 @@ async function executeScript(script: string, inventory: PaneDescriptor[], target
       // (BE-M2): a launch into the user's own window, or a failure before the open was verified
       // (such as a denied keystroke), closes nothing.
       const denied = isAccessibilityError(message);
+      if (!denied && !created && MISSING_OBJECT_RE.test(message) && ghosttyHasNoWindow()) {
+        throw new SummonError("Ghostty has no open window. Open one and run summon again, or use --new-window.", { cause: caught });
+      }
       if (created) closeCreatedContainer(created);
       const help = denied ? ACCESSIBILITY_HELP : "Check that Ghostty is running and has access in System Settings > Privacy & Security (Accessibility and Automation), or run summon doctor.";
       throw new Error(`Failed to execute workspace script: ${scriptError(message)}. ${help}`, { cause: caught });
@@ -402,6 +405,21 @@ const COUNT_SCRIPT = `tell application "Ghostty"
 end tell`;
 const COUNT_RUNNING_SCRIPT = `if application "Ghostty" is not running then return "SUMMON_TAB_V1"
 ${COUNT_SCRIPT}`;
+
+const WINDOWS_SCRIPT = `if application "Ghostty" is not running then return ""
+tell application "Ghostty" to return count of windows`;
+
+/** AppleScript's numbers for an object that is not there. Only then the window count says why: with macos-applescript = false it is 0 too (-1743, review V1). */
+const MISSING_OBJECT_RE = /\((?:-1728|-1719|-1700)\)/;
+
+/** After a launch script did not find its window or tab: whether Ghostty runs without a window. */
+function ghosttyHasNoWindow(): boolean {
+  try {
+    return execFileSync("osascript", ["-e", WINDOWS_SCRIPT], { encoding: "utf-8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] }).trim() === "0";
+  } catch {
+    return false;
+  }
+}
 
 /**
  * The terminal IDs of the front window's selected tab, in order (the workspace is built on the first). Null when
