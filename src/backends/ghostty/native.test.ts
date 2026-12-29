@@ -96,8 +96,16 @@ describe("native bridge", () => {
     ["a tab title", () => generateTitleScript(id, "tab", { kind: "set", text: "x" })],
   ])("%s holds each window and tab by its ID: a position is another tab once a window comes forward", (_name, generate) => {
     const lines = generate().split("\n").map((line) => line.trim());
-    expect(lines).toContain("set w to window id (windowId as text)");
-    expect(lines).toContain("set t to tab id (tabId as text) of w");
+    const start = lines.indexOf("set windowIds to id of every window");
+    expect(lines.slice(start, start + 7)).toEqual([
+      "set windowIds to id of every window",
+      "repeat with windowId in windowIds",
+      "set w to window id (windowId as text)",
+      "set tabIds to id of every tab of w",
+      "repeat with tabId in tabIds",
+      "set t to tab id (tabId as text) of w",
+      "set liveIds to id of every terminal of t",
+    ]);
     expect(lines.filter((line) => /\b(in|of) (windows|tabs)\b/.test(line))).toEqual([]);
   });
   it("P2-missing-identity never reports a false successful focus", () => {

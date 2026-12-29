@@ -793,7 +793,7 @@ describe("generateAppleScript", () => {
         const plan = planLayout({ newTab: true });
         const script = generateAppleScript(plan, "/tmp/test");
         expect(script).toContain('keystroke "t" using command down');
-        expect(script).toContain("set paneRoot to terminal 1 of selected tab of summonWin");
+        expect(script).toContain("set paneRoot to terminal 1 of summonTab");
       });
 
       it("anchors new-tab to summonWin and verifies tab count", () => {
@@ -967,6 +967,66 @@ describe("generateAppleScript", () => {
     });
   });
 
+  // Review Z1: a window or tab of the user that came forward after the keystroke was taken for the new one: the panes were
+  // built in it, and the rollback of a later error closed it.
+  describe("the window or tab that the keystroke opened, not the one in front", () => {
+    const block = (options: Parameters<typeof planLayout>[0], from: string, to: string): string[] => {
+      const lines = generateAppleScript(planLayout(options), "/tmp").split("\n").map((line) => line.trim());
+      expect(lines).toContain(from);
+      return lines.slice(lines.indexOf(from), lines.indexOf(to, lines.indexOf(from)) + 1);
+    };
+
+    it("--new-window reads the window IDs first, and takes a window that was not among them", () => {
+      expect(block({ newWindow: true }, "set summonWindowsBefore to -1", "end try")).toEqual([
+        "set summonWindowsBefore to -1", "try", "set summonIdsBefore to id of every window", "set summonWindowsBefore to count of summonIdsBefore", "end try",
+      ]);
+      expect(block({ newWindow: true }, "set win to front window", "set paneRoot to terminal 1 of selected tab of win")).toEqual([
+        "set win to front window",
+        "if summonWindowsBefore is not -1 and summonIdsBefore contains (id of win as text) then",
+        "set summonIdsNow to id of every window",
+        "repeat with summonId in summonIdsNow",
+        "if summonIdsBefore does not contain (summonId as text) then set win to window id (summonId as text)",
+        "end repeat",
+        "end if",
+        'set summonRollback to ""',
+        "try",
+        'if summonWindowsBefore is not -1 and summonIdsBefore does not contain (id of win as text) then set summonRollback to "window:" & (id of win as text)',
+        "end try",
+        "try",
+        "set paneRoot to terminal 1 of selected tab of win",
+      ]);
+    });
+
+    it("--new-tab brings its window forward for the keystroke, and takes a tab that was not there", () => {
+      expect(block({ newTab: true }, "set summonTabsBefore to -1", "end try")).toEqual([
+        "set summonTabsBefore to -1", "try", "set summonIdsBefore to id of every tab of summonWin", "set summonTabsBefore to count of summonIdsBefore", "end try",
+      ]);
+      expect(block({ newTab: true }, "activate window summonWin", 'keystroke "t" using command down')).toEqual([
+        "activate window summonWin", 'tell application "System Events"', 'tell process "Ghostty"', 'keystroke "t" using command down',
+      ]);
+      expect(block({ newTab: true }, "set summonTab to selected tab of summonWin", "set paneRoot to terminal 1 of summonTab")).toEqual([
+        "set summonTab to selected tab of summonWin",
+        "if summonTabsBefore is not -1 and summonIdsBefore contains (id of summonTab as text) then",
+        "set summonIdsNow to id of every tab of summonWin",
+        "repeat with summonId in summonIdsNow",
+        "if summonIdsBefore does not contain (summonId as text) then set summonTab to tab id (summonId as text) of summonWin",
+        "end repeat",
+        "end if",
+        'set summonRollback to ""',
+        "try",
+        'if summonTabsBefore is not -1 and summonIdsBefore does not contain (id of summonTab as text) then set summonRollback to "tab:" & (id of summonTab as text)',
+        "end try",
+        "try",
+        "set paneRoot to terminal 1 of summonTab",
+      ]);
+    });
+
+    it("the default mode opens nothing and asks nothing of this", () => {
+      expect(generateAppleScript(planLayout(), "/tmp")).not.toMatch(/summonIds|activate window/);
+      expect(generateAppleScript(planLayout({ newWindow: true }), "/tmp")).not.toContain("activate window");
+    });
+  });
+
   describe("launchTab (sessions-tabs F1)", () => {
     const IDS = [1, 2, 3].map((n) => `AAAAAAAA-0000-4000-8000-00000000000${n}`);
     const tree = buildTreePlan({ type: "pane", name: "main", command: "vim" }, { launchTab: { panes: IDS, clean: true } });
@@ -989,9 +1049,19 @@ describe("generateAppleScript", () => {
 
     // Found in the release gate: `repeat with t in tabs of w` holds "item 2 of every tab of item 1 of every window", so a
     // window that came forward during the search failed the launch (-1719). One question is answered from one state.
-    it.each([true, false])("asks for the panes of every tab in one question, never by position (clean: %s)", (clean) => {
+    it.each([[true, "is equal to"], [false, "contains"]])("asks for the panes of every tab in one question, never by position (clean: %s)", (clean, match) => {
       const lines = generateAppleScript(planLayout({ launchTab: { panes: IDS, clean }, autoResize: false }), "/tmp").split("\n").map((line) => line.trim());
-      expect(lines).toContain("set summonTabs to id of every terminal of every tab of every window");
+      const search = lines.slice(lines.indexOf("set summonTabFound to false"), lines.indexOf('if not summonTabFound then error "summon-tab-changed"'));
+      expect(search).toEqual([
+        "set summonTabFound to false",
+        "set summonTabs to id of every terminal of every tab of every window",
+        "repeat with summonWindow in summonTabs",
+        "repeat with summonTab in summonWindow",
+        "set liveIds to contents of summonTab",
+        `if liveIds ${match} summonPanes then set summonTabFound to true`,
+        "end repeat",
+        "end repeat",
+      ]);
       expect(lines.filter((line) => /\b(in|of) (windows|tabs)\b/.test(line))).toEqual([]);
     });
 
@@ -1280,7 +1350,7 @@ describe("generateTreeAppleScript", () => {
 
     it("emits Cmd+T keystroke", () => {
       expect(newTabScript).toContain('keystroke "t" using command down');
-      expect(newTabScript).toContain("set pane_editor to terminal 1 of selected tab of summonWin");
+      expect(newTabScript).toContain("set pane_editor to terminal 1 of summonTab");
     });
 
     it("anchors to summonWin and verifies tab count", () => {

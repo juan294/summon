@@ -256,23 +256,26 @@ function emitClosePrelude(sb: ScriptBuilder, cleanRestoredPanes: boolean, newWin
 }
 
 /**
- * Emit a verified keystroke pattern: snapshot a count, send Cmd+key with retries,
- * poll for the count to increase, raise an error sentinel if all attempts fail.
- * When the count query throws (future Ghostty incompatibility), degrades to a
+ * Emit a verified keystroke pattern: read the ids that are there (`summonIdsBefore`) and their count, send Cmd+key
+ * with retries, poll for the count to increase, raise an error sentinel if all attempts fail.
+ * When the id query throws (future Ghostty incompatibility), degrades to a
  * single keystroke + fixed delay rather than aborting.
+ * `inWindowVar` is the window that must take the key: the settle delay is long enough for another one to come forward.
  */
 function emitVerifiedKeystroke(
   sb: ScriptBuilder,
   key: "n" | "t",
   beforeVar: string,
   openedVar: string,
-  countExpr: string,
+  elements: "windows" | "tabs of summonWin",
   errorSentinel: string,
+  inWindowVar?: string,
 ): void {
   const { add } = sb;
   add(1, `set ${beforeVar} to -1`);
   add(1, "try");
-  add(2, `set ${beforeVar} to ${countExpr}`);
+  add(2, `set summonIdsBefore to ${everyId(elements)}`);
+  add(2, `set ${beforeVar} to count of summonIdsBefore`);
   add(1, "end try");
   add(1, `set ${openedVar} to false`);
   add(1, `repeat ${KEYSTROKE_ATTEMPTS} times`);
@@ -280,6 +283,7 @@ function emitVerifiedKeystroke(
   add(3, `tell process "${GHOSTTY_APP_NAME}" to set frontmost to true`);
   add(2, "end tell");
   add(2, `delay ${KEYSTROKE_SETTLE_DELAY}`);
+  if (inWindowVar) add(2, `activate window ${inWindowVar}`);
   add(2, 'tell application "System Events"');
   add(3, `tell process "${GHOSTTY_APP_NAME}"`);
   add(4, `keystroke "${key}" using command down`); // lint-allow-escape: key is typed "n"|"t" (TypeScript literal union) — compile-time constant, no user input
@@ -292,7 +296,7 @@ function emitVerifiedKeystroke(
   add(2, "end if");
   add(2, `repeat ${TAB_POLL_ATTEMPTS} times`);
   add(3, `delay ${TAB_POLL_INTERVAL}`);
-  add(3, `if (${countExpr}) > ${beforeVar} then`);
+  add(3, `if (count of ${elements}) > ${beforeVar} then`);
   add(4, `set ${openedVar} to true`);
   add(4, "exit repeat");
   add(3, "end if");
@@ -304,18 +308,41 @@ function emitVerifiedKeystroke(
   add(1, "end if");
 }
 
+const everyId = (elements: "windows" | "tabs of summonWin"): string =>
+  elements === "windows" ? "id of every window" : "id of every tab of summonWin";
+
+/**
+ * Review Z1: what is in front after the keystroke can be the user's own window or tab, when it came forward in the
+ * meantime. If its id was there before the keystroke, take the element whose id was not.
+ */
+function emitTakeOpened(
+  { add }: ScriptBuilder,
+  targetVar: string,
+  beforeVar: string,
+  elements: "windows" | "tabs of summonWin",
+): void {
+  const byId = elements === "windows" ? "window id (summonId as text)" : "tab id (summonId as text) of summonWin";
+  add(1, `if ${beforeVar} is not -1 and summonIdsBefore contains (id of ${targetVar} as text) then`);
+  add(2, `set summonIdsNow to ${everyId(elements)}`); // on its own line: the inline form fails with -1700
+  add(2, "repeat with summonId in summonIdsNow");
+  add(3, `if summonIdsBefore does not contain (summonId as text) then set ${targetVar} to ${byId}`);
+  add(2, "end repeat");
+  add(1, "end if");
+}
+
 /**
  * BE-M2: after the script has opened a window or tab, record that container's id and open an
  * outer `try`; emitRollbackHandler ends it and re-raises any later error with
  * ` [summon-rollback <kind>:<id>]` appended, so the backend's rollback closes only what this
  * script created (src/backends/ghostty/backend.ts parses the mark). The id is recorded only when the open
- * was verified by the count check (`before` is not -1), never for a guessed front window.
+ * was verified by the count check (`before` is not -1) and the id was not there before the keystroke, never for a
+ * guessed front window.
  * Default mode reuses the user's window and emits neither part, so its script is unchanged.
  */
-function emitRollbackMark(sb: ScriptBuilder, kind: "window" | "tab", beforeVar: string, containerExpr: string): void {
+function emitRollbackMark(sb: ScriptBuilder, kind: "window" | "tab", beforeVar: string, containerVar: string): void {
   sb.add(1, 'set summonRollback to ""');
   sb.add(1, "try");
-  sb.add(2, `if ${beforeVar} is not -1 then set summonRollback to "${kind}:" & (id of ${containerExpr} as text)`);
+  sb.add(2, `if ${beforeVar} is not -1 and summonIdsBefore does not contain (id of ${containerVar} as text) then set summonRollback to "${kind}:" & (id of ${containerVar} as text)`);
   sb.add(1, "end try");
   sb.add(1, "try");
 }
@@ -338,11 +365,14 @@ function emitNewWindow(
     emitVerifiedKeystroke(
       sb, "n",
       "summonWindowsBefore", "summonWindowOpened",
-      "count of windows", "summon-newwindow-failed",
+      "windows", "summon-newwindow-failed",
     );
   }
   sb.add(1, "set win to front window");
-  if (newWindow) emitRollbackMark(sb, "window", "summonWindowsBefore", "win");
+  if (newWindow) {
+    emitTakeOpened(sb, "win", "summonWindowsBefore", "windows");
+    emitRollbackMark(sb, "window", "summonWindowsBefore", "win");
+  }
 }
 
 /**
@@ -360,9 +390,11 @@ function emitNewTab(sb: ScriptBuilder): void {
   emitVerifiedKeystroke(
     sb, "t",
     "summonTabsBefore", "summonTabOpened",
-    "count of tabs of summonWin", "summon-newtab-failed",
+    "tabs of summonWin", "summon-newtab-failed", "summonWin",
   );
-  emitRollbackMark(sb, "tab", "summonTabsBefore", "selected tab of summonWin");
+  add(1, "set summonTab to selected tab of summonWin");
+  emitTakeOpened(sb, "summonTab", "summonTabsBefore", "tabs of summonWin");
+  emitRollbackMark(sb, "tab", "summonTabsBefore", "summonTab");
 }
 
 /** Emit where the workspace goes and its root pane: the tab read before the launch, a new tab, a new window or the front window's selected tab. */
@@ -374,7 +406,7 @@ function emitRootPane(sb: ScriptBuilder, rootPaneVar: string, plan: Pick<LayoutP
   emitClosePrelude(sb, plan.cleanRestoredPanes, plan.newWindow);
   if (plan.newTab) {
     emitNewTab(sb);
-    sb.add(1, `set ${rootPaneVar} to terminal 1 of selected tab of summonWin`);
+    sb.add(1, `set ${rootPaneVar} to terminal 1 of summonTab`);
   } else {
     emitNewWindow(sb, plan.newWindow);
     sb.add(1, `set ${rootPaneVar} to terminal 1 of selected tab of win`);

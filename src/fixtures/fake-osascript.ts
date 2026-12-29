@@ -12,6 +12,8 @@ export interface FakeGhostty {
   restores?: FakeGhostty["windows"];
   /** What fails, and the text it fails with: a project's launch script, `probe` (the count) or `access` (the Accessibility check). */
   fail?: Record<string, string>;
+  /** The window, and its tab, that comes forward right before or after the keystroke that opens one, as when the user clicks it. */
+  comesForward?: { when: "before" | "after"; window: number; tab: number };
   next?: number;
   /** Every script that ran, in order. */
   log?: string[];
@@ -56,6 +58,8 @@ function die(message) {
 }
 const selected = (state) => { const w = state.windows[state.front]; return w && w.tabs[w.selected]; };
 const tabs = (state) => state.windows.flatMap((w) => w.tabs);
+const click = (state, when) => { const at = state.comesForward; if (at?.when === when) { state.front = at.window; state.windows[at.window].selected = at.tab; } };
+const windowOf = (state, id) => state.windows.find((w) => w.id === id);
 const tabOf = (state, id) => tabs(state).find((t) => t.terminals.some((p) => p.id === id));
 const missing = (id) => "Ghostty got an error: Can’t get terminal id \"" + id + "\". (-1728)";
 
@@ -116,10 +120,24 @@ for (const raw of script.split("\n")) {
       const n = state.next = (state.next ?? 0) + 1;
       const tab = { id: "new-tab-" + n, terminals: [] };
       add(tab);
-      if (line.startsWith('keystroke "n"')) { state.windows.push({ id: "new-window-" + n, selected: 0, tabs: [tab] }); state.front = state.windows.length - 1; created = "window:new-window-" + n; }
-      else { const w = state.windows[state.front]; w.tabs.push(tab); w.selected = w.tabs.length - 1; created = "tab:" + tab.id; }
+      if (line.startsWith('keystroke "n"')) { state.windows.push({ id: "new-window-" + n, selected: 0, tabs: [tab] }); state.front = state.windows.length - 1; }
+      else { const w = state.windows[state.front]; w.tabs.push(tab); w.selected = w.tabs.length - 1; }
+      click(state, "after");
     }
-    else if ((match = /^set (\w+) to terminal 1 of selected tab of/.exec(line))) vars[match[1]] = selected(state).terminals[0].id;
+    else if (/^tell process "Ghostty" to set frontmost to true$/.test(line)) click(state, "before");
+    // Windows and tabs are held by their ids, as in Ghostty.
+    else if ((match = /^set (win|summonWin) to front window$/.exec(line))) vars[match[1]] = state.windows[state.front]?.id;
+    else if (line === "activate window summonWin") state.front = state.windows.findIndex((w) => w.id === vars.summonWin);
+    else if (line === "set summonTab to selected tab of summonWin") { const w = windowOf(state, vars.summonWin); vars.summonTab = w.tabs[w.selected].id; }
+    else if ((match = /^set (summonIdsBefore|summonIdsNow) to id of every (window|tab of summonWin)$/.exec(line))) vars[match[1]] = (match[2] === "window" ? state.windows : windowOf(state, vars.summonWin).tabs).map((x) => x.id);
+    else if ((match = /^if summonIdsBefore does not contain \(summonId as text\) then set (win|summonTab) to /.exec(line))) {
+      if (vars.summonIdsBefore.includes(vars[match[1]])) vars[match[1]] = vars.summonIdsNow.findLast((id) => !vars.summonIdsBefore.includes(id));
+    }
+    else if ((match = /then set summonRollback to "(window|tab):" & \(id of (\w+) as text\)$/.exec(line))) {
+      if (!vars.summonIdsBefore.includes(vars[match[2]])) created = match[1] + ":" + vars[match[2]];
+    }
+    else if ((match = /^set (\w+) to terminal 1 of selected tab of win$/.exec(line))) { const w = windowOf(state, vars.win); if (!w) return "Ghostty got an error: Can’t get window 1. (-1728)"; vars[match[1]] = w.tabs[w.selected].terminals[0].id; }
+    else if ((match = /^set (\w+) to terminal 1 of summonTab$/.exec(line))) vars[match[1]] = tabs(state).find((t) => t.id === vars.summonTab).terminals[0].id;
     else if ((match = /^set (\w+) to terminal id "([^"]+)"$/.exec(line))) vars[match[1]] = match[2];
     // Focusing a terminal brings its tab and window forward.
     else if ((match = /^focus (\w+)$/.exec(line))) {
