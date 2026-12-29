@@ -217,16 +217,18 @@ function emitNativeCapture(sb: ScriptBuilder, inventory: PaneDescriptor[]): void
  * Build in the tab that was read before the launch, whichever tab is selected now. The tab is known by its terminal
  * UUIDs. With `clean` only the counted panes are closed, and a tab whose panes are no longer exactly those (closed, split
  * by the user, or already used by another launch) stops the script here. Without it only the first pane must still be
- * there. The early focus brings the tab forward, so the resize below measures its window.
+ * there. The panes of all tabs are one question, so a window that comes forward meanwhile cannot disturb the search.
+ * The early focus brings the tab forward, so the resize below measures its window.
  */
 function emitLaunchTab({ add }: ScriptBuilder, rootPaneVar: string, { panes: read, clean }: LaunchTab): void {
   const panes = (clean ? read : read.slice(0, 1)).map((id) => `"${escapeAppleScript(id)}"`);
   add(1, `-- Use the tab that was read before the launch and close ${clean ? "only its counted panes" : "nothing"}`);
   add(1, `set summonPanes to {${panes.join(", ")}}`);
   add(1, "set summonTabFound to false");
-  add(1, "repeat with w in windows");
-  add(2, "repeat with t in tabs of w");
-  add(3, "set liveIds to id of every terminal of t");
+  add(1, "set summonTabs to id of every terminal of every tab of every window");
+  add(1, "repeat with summonWindow in summonTabs");
+  add(2, "repeat with summonTab in summonWindow");
+  add(3, "set liveIds to contents of summonTab");
   add(3, `if liveIds ${clean ? "is equal to" : "contains"} summonPanes then set summonTabFound to true`);
   add(2, "end repeat");
   add(1, "end repeat");

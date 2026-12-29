@@ -987,6 +987,14 @@ describe("generateAppleScript", () => {
       expect(lines.filter((line) => /selected tab|front window/.test(line))).toEqual([]);
     });
 
+    // Found in the release gate: `repeat with t in tabs of w` holds "item 2 of every tab of item 1 of every window", so a
+    // window that came forward during the search failed the launch (-1719). One question is answered from one state.
+    it.each([true, false])("asks for the panes of every tab in one question, never by position (clean: %s)", (clean) => {
+      const lines = generateAppleScript(planLayout({ launchTab: { panes: IDS, clean }, autoResize: false }), "/tmp").split("\n").map((line) => line.trim());
+      expect(lines).toContain("set summonTabs to id of every terminal of every tab of every window");
+      expect(lines.filter((line) => /\b(in|of) (windows|tabs)\b/.test(line))).toEqual([]);
+    });
+
     it("the tab comes forward before auto-resize measures the front window", () => {
       const lines = generateAppleScript(planLayout({ launchTab: { panes: IDS, clean: false }, autoResize: true }), "/tmp").split("\n").map((line) => line.trim());
       const measured = lines.findIndex((line) => line.includes("System Events"));

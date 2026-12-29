@@ -3,7 +3,7 @@ import type { PlannedLayout } from "../../tree.js";
 import { findPaneByName } from "../../tree.js";
 import { generateAppleScript, generateTreeAppleScript } from "./script.js";
 import { ACCESSIBILITY_HELP, ensureGhostty, ensureAccessibility, isAccessibilityError } from "../../launch-guards.js";
-import { traditionalInventory, treeInventory, parseNativeCapture, TAB_CHANGED, TERMINAL_ID_RE } from "./pane-inventory.js";
+import { EACH_TAB, EACH_WINDOW, traditionalInventory, treeInventory, parseNativeCapture, TAB_CHANGED, TERMINAL_ID_RE } from "./pane-inventory.js";
 import type { NativeMetadata, PaneDescriptor } from "./pane-inventory.js";
 import type { BackendLaunchContext, BackendLaunchResult, LaunchOptionsInput, TerminalBackend } from "../port.js";
 import type { LayoutOptions } from "../../layout.js";
@@ -99,7 +99,7 @@ export function closeCreatedContainer(created: CreatedContainer): void {
   const id = escapeAppleScript(created.id);
   const closeScript = created.kind === "window"
     ? `tell application "Ghostty"
-  repeat with w in windows
+  ${EACH_WINDOW}
     if (id of w as text) is "${id}" then
       close window w
       return
@@ -107,8 +107,8 @@ export function closeCreatedContainer(created: CreatedContainer): void {
   end repeat
 end tell`
     : `tell application "Ghostty"
-  repeat with w in windows
-    repeat with t in tabs of w
+  ${EACH_WINDOW}
+    ${EACH_TAB}
       if (id of t as text) is "${id}" then
         close tab t
         return

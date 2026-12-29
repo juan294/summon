@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { escapeAppleScript } from "../../shell-escape.js";
 import { probeGhosttyNative } from "./probe.js";
-import { TERMINAL_ID_RE } from "./pane-inventory.js";
+import { EACH_TAB, EACH_WINDOW, TERMINAL_ID_RE } from "./pane-inventory.js";
 import { validateTitleText } from "../../ui/sanitize.js";
 import type { FocusResult, NativeFailure, TitleOperation, TitleResult, TitleScope } from "../port.js";
 
@@ -41,8 +41,8 @@ export function generateInventoryScript(ids: string[]): string {
 set remainingCount to count of wantedIds
 set resultValue to current application's NSMutableArray's array()
 tell application "Ghostty"
-  repeat with w in windows
-    repeat with t in tabs of w
+  ${EACH_WINDOW}
+    ${EACH_TAB}
       set liveIds to id of every terminal of t
       repeat with wantedId in wantedIds
         if liveIds contains (wantedId as text) then
@@ -81,8 +81,8 @@ set targetFound to false
 set resultValue to current application's NSMutableDictionary's dictionary()
 resultValue's setObject:false forKey:"focused"
 tell application "Ghostty"
-  repeat with w in windows
-    repeat with t in tabs of w
+  ${EACH_WINDOW}
+    ${EACH_TAB}
       set liveIds to id of every terminal of t
       if liveIds contains wantedId then
           set p to terminal id wantedId
@@ -259,8 +259,8 @@ set targetFound to false
 set resultValue to current application's NSMutableDictionary's dictionary()
 resultValue's setObject:false forKey:"found"
 tell application "Ghostty"
-  repeat with w in windows
-    repeat with t in tabs of w
+  ${EACH_WINDOW}
+    ${EACH_TAB}
       set liveIds to id of every terminal of t
       if liveIds contains wantedId then
         set p to terminal id wantedId

@@ -10,6 +10,7 @@ import { planLayout } from "../layout.js";
 import { buildTreePlan, parseTreeDSL } from "../tree.js";
 import type { NativeMetadata } from "../backends/ghostty/pane-inventory.js";
 import {
+  EACH_WINDOW,
   traditionalInventory,
   treeInventory,
   parseNativeCapture,
@@ -48,7 +49,7 @@ use scripting additions
 if application "Ghostty" is not running then error "summon-not-running"
 set rows to current application's NSMutableArray's array()
 tell application "Ghostty"
- repeat with w in windows
+ ${EACH_WINDOW}
   set liveIds to id of every terminal of w
   set liveDirectories to working directory of every terminal of w
   set livePids to pid of every terminal of w

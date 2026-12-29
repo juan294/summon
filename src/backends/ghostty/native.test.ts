@@ -89,6 +89,17 @@ describe("native bridge", () => {
     expect(inventory).toContain("if remainingCount is 0 then exit repeat");
     expect(inventory).toContain("set p to terminal id (wantedId as text)");
   });
+  it.each([
+    ["inspect", () => generateInventoryScript([id])],
+    ["focus", () => generateNativeFocusScript(id)],
+    ["a pane title", () => generateTitleScript(id, "pane", { kind: "read" })],
+    ["a tab title", () => generateTitleScript(id, "tab", { kind: "set", text: "x" })],
+  ])("%s holds each window and tab by its ID: a position is another tab once a window comes forward", (_name, generate) => {
+    const lines = generate().split("\n").map((line) => line.trim());
+    expect(lines).toContain("set w to window id (windowId as text)");
+    expect(lines).toContain("set t to tab id (tabId as text) of w");
+    expect(lines.filter((line) => /\b(in|of) (windows|tabs)\b/.test(line))).toEqual([]);
+  });
   it("P2-missing-identity never reports a false successful focus", () => {
     exec.mockReturnValue('{"focused":false}');
     expect(focusTerminal(id, app)).toMatchObject({
