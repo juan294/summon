@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.3.13] - 2026-12-27
+## [2.3.13] - 2026-12-29
 
 This patch prevents duplicate Rex sessions after a failed launch and keeps Ghostty launches in the tab they started from. It also protects your last saved snapshot and speeds up session previews and the Rex project picker.
 
