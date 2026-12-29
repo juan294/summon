@@ -1,7 +1,7 @@
 import { REX_READ_TIMEOUT_MS } from "./cli.js";
 import type { RexCli } from "./cli.js";
 import { asRecord, isKindId } from "./types.js";
-import { mostSevereProgramStatus, parseSessionView, viewBlockIds } from "./status.js";
+import { parseProgramReport, parseSessionView, viewBlockIds } from "./status.js";
 import type { ProgramStatus, SessionListing, SessionView } from "./status.js";
 
 // A connection must attach before it can read another session. No implicit targets,
@@ -86,10 +86,8 @@ function observation(row: Record<string, unknown>, sid: string, bid: string): Ba
   if (!view || view.sessionId !== sid) return;
   if (!viewBlockIds(view).has(bid)) return { view };
   if (row["emptyProgram"] === true && row["programFailed"] === undefined && row["program"] === undefined) return { view };
-  const reply = asRecord(row["program"]);
-  const records = reply?.["records"];
-  if (row["programFailed"] || row["emptyProgram"] || !Array.isArray(records) || records.some(item => !asRecord(item))) return { view, programFailed: true };
-  const program = mostSevereProgramStatus(reply);
+  const program = row["programFailed"] || row["emptyProgram"] ? null : parseProgramReport(row["program"]);
+  if (program === null) return { view, programFailed: true };
   return program ? { view, program } : { view };
 }
 

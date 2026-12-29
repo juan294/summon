@@ -36,7 +36,7 @@ export function brokenLink(path: string): string {
 }
 
 /** A symbolic link to a directory where Summon keeps a file. */
-export function linkToDirectory(path: string): string {
+function linkToDirectory(path: string): string {
   return `${path} is a symbolic link to a directory (${realpathSync(path)}), not to a file. Replace the link, then retry.`;
 }
 
@@ -110,12 +110,12 @@ export function atomicWrite(path: string, content: string, options?: Parameters<
   // with a umask-wide mode if the caller forgets to specify one).
   const resolvedOptions: Parameters<typeof writeFileSync>[2] =
     options == null ? { mode: 0o600 } : options;
-  writeFileSync(tmpPath, content, resolvedOptions);
   try {
+    writeFileSync(tmpPath, content, resolvedOptions);
     beforeRename?.();
     renameSync(tmpPath, path);
   } catch (err) {
-    // BE-M4 #605: clean up orphaned temp file on rename failure (best-effort)
+    // BE-M4 #605: clean up the temp file of a write or rename that failed, for example on a full disk (best-effort)
     try { unlinkSync(tmpPath); } catch { /* ignore cleanup errors */ }
     if ((err as NodeJS.ErrnoException).code === "EISDIR") throw new Error(directoryInTheWay(path), { cause: err });
     throw err;
@@ -350,11 +350,12 @@ export const ACCESSIBILITY_ENABLE_HINT = "Find Ghostty in the list and enable it
 export const ACCESSIBILITY_REQUIRED_MSG = "Ghostty needs Accessibility permission to control panes via System Events.";
 
 /**
- * Check whether an osascript error is an Accessibility permission denial.
- * macOS error -1719 (errAEAccessNotAllowed) surfaces as "assistive access" in the message.
+ * Check whether an osascript error is an Accessibility permission denial: its English words, or kAXErrorAPIDisabled
+ * (-25211) in any language. An older macOS answers the same words with -1719, but that is also the code of an index that
+ * is not there ("Can't get window 1 of process Ghostty"), which no permission repairs.
  */
 export function isAccessibilityError(message: string): boolean {
-  return message.includes("assistive access") || message.includes("-1719");
+  return message.includes("assistive access") || message.includes("-25211");
 }
 
 /**
@@ -369,7 +370,8 @@ export function probeAccessibility(): "granted" | "denied" | "unknown" {
     execFileSync(
       "osascript",
       ["-e", 'tell application "System Events" to get name of first process'],
-      { encoding: "utf-8", timeout: 2000, killSignal: "SIGKILL" },
+      // The caller words a denial; osascript's own text would repeat it.
+      { encoding: "utf-8", timeout: 2000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"] },
     );
     return "granted";
   } catch (caught) {
@@ -411,7 +413,7 @@ export function openAccessibilitySettings(): void {
 type ExecFileAsyncFn = (
   cmd: string,
   args: string[],
-  opts: { encoding: BufferEncoding; timeout: number; killSignal?: string; env: NodeJS.ProcessEnv },
+  opts: ReturnType<typeof gitProcessOptions>,
 ) => Promise<{ stdout: string; stderr: string }>;
 
 let _gitExecFileAsync: ExecFileAsyncFn | undefined;
@@ -432,16 +434,86 @@ async function getGitExecFileAsync(): Promise<ExecFileAsyncFn> {
   return _gitExecFileAsyncInitPromise;
 }
 
-export async function gitOutput(dir: string, args: string[]): Promise<string> {
-  const execFileAsync = await getGitExecFileAsync();
-  const { stdout } = await execFileAsync("git", ["-C", dir, ...args], {
-    encoding: "utf-8",
-    timeout: 5000,
+const utf8Path = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/** A path of raw Git output. Bytes that are not UTF-8 would all become the same character, so such a name is quoted with octal escapes, as Git shows it. */
+function gitPath(raw: string): string {
+  try {
+    return utf8Path.decode(Buffer.from(raw, "latin1"));
+  } catch {
+    return `"${raw.replace(/["\\]/g, "\\$&").replace(/[^ -~]/g, (byte) => `\\${byte.charCodeAt(0).toString(8).padStart(3, "0")}`)}"`;
+  }
+}
+
+/** Porcelain v1 -z (read raw) has two status columns, a space, and an unquoted destination. Rename and copy add a source. */
+export function dirtyPaths(raw: string): string[] {
+  const entries = raw.split("\0");
+  if (entries.pop() !== "") throw new Error("Truncated git status");
+  const paths: string[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (entry.length < 4 || entry.startsWith("  ") || !/^(?:[ MTADRCU]{2}|\?\?|!!) /.test(entry)) throw new Error("Invalid git status");
+    paths.push(gitPath(entry.slice(3)));
+    if (/[RC]/.test(entry.slice(0, 2)) && !entries[++i]) throw new Error("Missing git status source");
+  }
+  return paths;
+}
+
+export interface GitReadOptions {
+  /** The output as it is, one character per byte (latin1), instead of trimmed text. */
+  raw?: boolean;
+  /** The `performance.now()` time at which this read must be over. */
+  deadline?: number;
+}
+
+/** Output past this limit ends a Git read. A snapshot has a lower limit of its own, so it reports its size first. */
+const GIT_OUTPUT_LIMIT = 16 * MAX_STATE_FILE_BYTES;
+
+/** What both Git helpers pass to the process: bounded time and output, and messages in one language for `gitFailure`. */
+function gitProcessOptions({ raw, deadline }: GitReadOptions) {
+  const timeout = deadline === undefined ? 5000 : Math.min(5000, Math.floor(deadline - performance.now()));
+  if (timeout <= 0) throw new Error("Git deadline expired");
+  return {
+    encoding: raw ? "latin1" as const : "utf-8" as const,
+    timeout,
+    maxBuffer: GIT_OUTPUT_LIMIT,
     // BE-L3 #619: force-kill a git process that ignores SIGTERM on timeout
-    killSignal: "SIGKILL",
-    env: gitSafeEnv(),
-  });
-  return stdout.trim();
+    killSignal: "SIGKILL" as const,
+    env: { ...gitSafeEnv(), LC_ALL: "C" },
+  };
+}
+
+export type GitFailure = { kind: "no-repository" | "too-large" | "other" } | { kind: "no-commits"; branch: string };
+
+/** Why a `gitOutput` or `gitOutputSync` call failed, for the failures that say something about the directory. */
+export function gitFailure(error: unknown): GitFailure {
+  const { code, status, stderr } = error as { code?: unknown; status?: unknown; stderr?: unknown };
+  if (code === "ENOBUFS" || code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return { kind: "too-large" };
+  // Exit 128: the sync helper reports it as `status`, the async one as `code`.
+  if ((status ?? code) !== 128 || typeof stderr !== "string") return { kind: "other" };
+  // Other "not a git repository" texts name a broken link to a repository.
+  if (/^fatal: not a git repository \(or any (?:of the parent directories\): \.git|parent up to mount point )/m.test(stderr)) return { kind: "no-repository" };
+  const branch = /^fatal: your current branch '(.+)' does not have any commits yet$/m.exec(stderr)?.[1];
+  return branch === undefined ? { kind: "other" } : { kind: "no-commits", branch };
+}
+
+/** The options of `git rev-parse` whose answer `hasWorkingTree` reads. */
+export const WORKING_TREE_QUERY = ["--is-inside-git-dir", "--absolute-git-dir"] as const;
+
+/**
+ * Whether a directory whose repository Git calls bare has a working tree all the same. A wrong `core.bare` setting gives
+ * the answer of a bare repository, and then the changed files are not known. A bare repository for dotfiles also has an
+ * index, but the directory is then the repository itself.
+ */
+export function hasWorkingTree(answer: string): boolean {
+  const [inside, ...gitDir] = answer.split("\n");
+  return inside === "false" && existsSync(join(gitDir.join("\n"), "index"));
+}
+
+export async function gitOutput(dir: string, args: string[], options: GitReadOptions = {}): Promise<string> {
+  const execFileAsync = await getGitExecFileAsync();
+  const { stdout } = await execFileAsync("git", ["-C", dir, ...args], gitProcessOptions(options));
+  return options.raw ? stdout : stdout.trim();
 }
 
 /** @internal — exported for testing only (AR-M1 #603) */
@@ -450,20 +522,10 @@ export function resetGitOutputCache(): void {
   _gitExecFileAsyncInitPromise = undefined;
 }
 
-/**
- * AR-M1 #603: Shared sync git helper used by snapshot.ts.
- * Runs `git -C <dir> <args>` synchronously and returns trimmed stdout.
- * Throws on non-zero exit (callers catch and map to null / []).
- */
-export function gitOutputSync(dir: string, args: string[]): string {
-  return execFileSync("git", ["-C", dir, ...args], {
-    encoding: "utf-8",
-    timeout: 5000,
-    // BE-L3 #619: force-kill a git process that ignores SIGTERM on timeout
-    killSignal: "SIGKILL",
-    stdio: ["ignore", "pipe", "ignore"],
-    env: gitSafeEnv(),
-  }).trim();
+/** AR-M1 #603: Shared sync git helper used by snapshot.ts. stderr is captured, not shown: `gitFailure` reads it. */
+export function gitOutputSync(dir: string, args: string[], options: GitReadOptions = {}): string {
+  const stdout = execFileSync("git", ["-C", dir, ...args], { ...gitProcessOptions(options), stdio: ["ignore", "pipe", "pipe"] });
+  return options.raw ? stdout : stdout.trim();
 }
 
 /**

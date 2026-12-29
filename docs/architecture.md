@@ -34,7 +34,7 @@ Technical reference for contributors.
 | `backends/workspace.ts` | `workspaceBackendFor`, `allWorkspaceBackends` — the record-side backend for a stored `backend` field (absent means Ghostty), for the workspace commands | yes | backends/ghostty/workspace, backends/rex/workspace |
 | `backends/read.ts` | `recordReaderFor` — the read half of the record port (`resolve`, late adoption) for a stored `backend` field; a status read loads it and none of the workspace commands | yes | backends/ghostty/read, backends/rex/read |
 | `backends/ghostty/read.ts` | `resolveGhosttyStatus` — a Ghostty record's state from its per-launch sidecars (P12) | yes | status-record |
-| `backends/ghostty/backend.ts` | `GhosttyBackend`, the Ghostty `TerminalBackend` — `ensureGhostty`/`ensureAccessibility` guards, command resolution, AppleScript launch, `executeScript`, spinner, rollback, `probePaneCount`, `decideCleanRestoredPanes`, the dry-run body (the AppleScript, then the setup file content as comment lines) and command notes; writes the root pane's per-launch setup file and removes it on a failed launch or when SIGINT, SIGTERM or SIGHUP ends the script run (`holdInterrupts`); `prepareLaunch` builds the script and the setup file for both the launch and the dry run | yes | script, pane-inventory, tree, launch-guards, launch-identity, config-resolve, command-spec, command-install, errors, shell-escape, ui/progress, ui/output, utils |
+| `backends/ghostty/backend.ts` | `GhosttyBackend`, the Ghostty `TerminalBackend` — `ensureGhostty`/`ensureAccessibility` guards, command resolution, AppleScript launch, `executeScript`, spinner, rollback, `countSelectedTab` (the terminal IDs of the selected tab), `decideLaunchTab` (reads that tab before everything that can wait, so the launch stays in it), `oneAtATime` (one launch script at a time across processes, lock `status/.ghostty.launch.lock`), the dry-run body (the AppleScript, then the setup file content as comment lines) and command notes; writes the root pane's per-launch setup file and removes it on a failed launch or when SIGINT, SIGTERM or SIGHUP ends the script run (`holdInterrupts`); `prepareLaunch` builds the script and the setup file for both the launch and the dry run | yes | script, pane-inventory, tree, launch-guards, launch-identity, config-resolve, command-spec, command-install, errors, shell-escape, ui/progress, ui/output, utils |
 | `backends/ghostty/workspace.ts` | `GhosttyWorkspace` record port — focus, inspect and title through the native identity, `sweepDeadGhosttyLaunches` (also removes unread root setup files older than ten minutes, the current launch's included) | yes | native, status (types), status-record, launch-identity, validation, ui/sanitize, ui/output |
 | `backends/ghostty/script.ts` | AppleScript generator — builds script string from LayoutPlan or TreeLayoutPlan; positional arguments | **pure** | tree, layout, shell-escape, launch-identity, pane-inventory, native, utils |
 | `backends/ghostty/native.ts` | Native Ghostty scripting with exact terminal ids: `readNativeInventory`, `focusTerminal`, `titleTerminal` and their script generators | yes | probe, pane-inventory, shell-escape, ui/sanitize, backends/port (types) |
@@ -56,7 +56,7 @@ Technical reference for contributors.
 | `backends/rex/ports-reply.ts` | Ports reply parser and `summarizePortReplies`, the one rule `summon ports` and `summon inspect` share; `failedReply` (one failed pane call, read alike by both); `PORTS_DESCRIBE_ARGV` | **pure** | types |
 | `backends/rex/doctor.ts` | The Rex section of `summon doctor`: CLI, version, server, app clients | yes | cli, app, ui/sanitize |
 | `backends/rex/status-batch.ts` | `batchStatus`: the combined read of a local server's recorded workspaces (`summon status --once`, the monitor, `summon ports`, `summon briefing`). One fixed Lua script per read, the identities on stdin, a deadline of one second; a read past it lists the server once (the ordinary reader's own listing), and when that listing takes a second or more the server is slow for every call and the reads get one second for each two calls they replace (one to eight seconds); a listing that takes that longer deadline or more gives no retry (and in slow mode a later read whose deadline is not above it is not sent), and a retry drops the listing, so the ordinary reader lists the server again after it. A server's rows go out in reads of at most 64 sessions and 128 earlier roots each; a row whose earlier roots fit in no read with another row, a read that fails (it is not followed by another) and a row without a trusted answer go to the ordinary reader. An identity that is not in its full form ends the combined read for the whole server | yes | cli, status, types |
-| `backends/rex/reconcile.ts` | The writing steps of a reconciling status read: `adoptOnce` (late adoption, once per read), `refreshUnverifiedPanes`, `reconcileStoppedLaunch`, `endRexLaunch` (snapshot, `endedAt`, file removal under the lock; also called by `summon clean`) | yes | launch, status, status-record, launch-identity, snapshot, utils |
+| `backends/rex/reconcile.ts` | The writing steps of a reconciling status read: `adoptOnce` (late adoption, once per read), `refreshUnverifiedPanes`, `reconcileStoppedLaunch`, `endRexLaunch` (snapshot, `endedAt`, file removal under the lock; also called by `summon clean`). `EndBudget` is the Git time one read shares across the workspaces it ends | yes | launch, status, status-record, launch-identity, shell-escape, snapshot, ui/sanitize, utils, validation |
 | `backends/rex/backend.ts` | `createRexBackend` — the Rex `TerminalBackend`: `beforeLaunch` (D1 watch, late adoption, P2 switch), `exclusiveLaunch` (the per-project launch lock and the decision under it, BE-L1), P8 notices, the launch, the dry run, D1 hooks, `showAgain` | yes | layout, launch, status, launcher-tab, cli, app, status-record, ui/output, ui/symbols |
 | `status-record.ts` | Record layer — `WorkspaceStatus` (in memory a union per backend: a Ghostty record with an optional `native`, a Rex record with its `rex` identity, a Rex record whose identity was discarded; the JSON on disk is unchanged, AR-L2), `readStatusRecord`, `withOwnedRecord` (locked, ownership-checked writes), `writeStatus`, `publishStatus`, artifact removal, Ghostty liveness, `recordUnreadable` and `registryLookup` (one read of the project registry per status read, without config.ts, for the registered-directory fix), `namesakeConflict` (a name that reaches another project's record through letter case), `launchOwner` and `launchOwnership` (the project a launch in a shared launches directory belongs to; `summon clean --orphans` decides the rule once, before it adopts or removes) | yes | paths, file-lock, launch-identity, project-directory, backend-detect, backends/rex/types, backends/ghostty/pane-inventory, shell-escape, ui/sanitize, utils |
 | `launch-identity.ts` | Per-launch ids and artifact paths, bootstrap/trap shell fragments, the Ghostty root setup file (`writeRootSetup`, `ghosttyRootSetup`, `rootSetupLine`, `removeRootSetup`), the launch files of a Rex root pane that keeps its program (`writeResumedRoot`, `processStartedAt`), `resolveLoginShell`, launch manifests | yes | paths, shell-escape, self, backend-detect, tree, validation, utils |
@@ -91,13 +91,13 @@ Technical reference for contributors.
 | `starship.ts` | Starship detection, preset listing, TOML config caching (the preset is captured from `starship preset` stdout and written with `atomicWrite`; a cached file that is empty or lacks its final newline is regenerated) | yes | paths, utils |
 | `tree.ts` | Tree data model, DSL parser, plan builder (pure — no side effects) | **pure** | layout, ui/output |
 | `status.ts` | Status reader over both backends: `readStatus`/`readProjectStatus`/`readProjectStatuses`/`readAllStatuses`, `resolveRecordStatus`, `compareStatuses` (`active`/`restored`/`partial`/`stopped`/`unknown`), each record resolved by `recordReaderFor(record.backend).resolve`, `readMaySpawn` and `statusesMaySpawn`, git branch lookup; re-exports the Rex binary memo for the monitor's child read (PE-H1). A read runs the steps of `backends/rex/reconcile.ts` by default, as every status command needs; one that passes `{ reconcile: false }` writes nothing. No re-export of `status-record.ts` | yes | status-record, launch-identity, backends/read, backends/rex/read, paths, utils |
-| `briefing.ts` | Morning project briefing — overnight commits, dirty files, recommendations | yes | config, status, status-record, ui/ansi, ui/sanitize, ui/symbols, utils |
+| `briefing.ts` | Morning project briefing — overnight commits, dirty files, recommendations; wraps to the width of the terminal | yes | config, status, status-record, ui/ansi, ui/sanitize, ui/symbols, ui/width, utils |
 | `monitor.ts` | Interactive TUI dashboard — real-time workspace status with keyboard navigation | yes | status, status-record, monitor-read, monitor-input, monitor-visibility, config, self, ui/ansi, ui/sanitize, ui/symbols, ui/width, utils; workspace-focus, launcher and trust (dynamic, on Enter) |
 | `monitor-input.ts` | `createMonitorInputDecoder` — terminal replies and user keys share one byte stream; CSI payloads are never dispatched as keys | **pure** | none |
 | `monitor-visibility.ts` | `createMonitorVisibility` — the monitor's visibility protocol policy; the TUI owns IO and schedules the single deadline it returns | **pure** | monitor-input (types) |
 | `monitor-read.ts` | The monitor's child status read (PE-H1): the hidden `MONITOR_READ_ARG`, `writeMonitorRead`; a leaf module that loads the status code only when it reads | yes | status (dynamic) |
-| `ports.ts` | Port detection — scans `.summon` env vars, `package.json`, framework configs for port assignments; a refused `.summon` gets one note on stderr | yes | config, status, trust, utils, ui/output, ui/sanitize |
-| `snapshot.ts` | Context snapshot save/restore — git branch, dirty files, recent commits, layout | yes | paths, ui/ansi, ui/output, ui/sanitize, utils |
+| `ports.ts` | Static port claims from trusted `.summon` files, bounded `package.json` reads and framework configs. Each scan loads trust once on demand. `claimNotes` and live `notes` track omissions separately. Launch checks trust independently. | yes | config, status, trust, utils, ui/output, ui/sanitize |
+| `snapshot.ts` | Context snapshot save and restore with Git branch, changed paths, recent commits and layout | yes | errors, paths, ui/ansi, ui/output, ui/sanitize, utils |
 | `keybindings.ts` | Ghostty key table config generator (pure function) | **pure** | none |
 | `project-directory.ts` | Directory identity for projects: `sameProjectDirectory`, `canonicalDirectory`, `registeredProjectName`, `workspaceDirectoryConflict`, `recordedDirectoryConflict` (a path typed in another letter case or through a symlink is the same project) | yes | ui/sanitize |
 | `commands/subcommand-names.ts` | `SUBCOMMAND_NAMES`: the dispatch registry's names for code that must not load `index.ts` (`summon add` warns on a project named like a subcommand) | **pure** | none |
@@ -298,6 +298,7 @@ graph TD
     rexreconcile --> rex
     rexreconcile --> launchidentity
     rexreconcile --> snapshot
+    rexreconcile --> uisanitize
     rexreconcile --> statusrecord
     rexreconcile --> utils
 
@@ -413,6 +414,7 @@ graph TD
     %% edges added in the 2026-12 remediation
     ghosttybk --> launchidentity
     briefing --> uisanitize
+    briefing --> uiwidth
     completions --> validation
     configresolve --> uisanitize
     config --> uioutput
@@ -885,7 +887,9 @@ implemented by `emitVerifiedKeystroke` in `backends/ghostty/script.ts`:
    before the rollback step: `summon-newtab-failed` maps to `TabOpenError`
    (recoverable — `session --all` skips and continues); `summon-newwindow-failed`
    maps to a plain `Error`. Neither triggers `closeCreatedContainer()` because no
-   new surface was created.
+   new surface was created. `summon-tab-changed` (the tab read before the launch
+   is gone or no longer has the panes it needs) maps to `SummonError`: nothing was
+   closed or typed.
 
 `count of tabs` was empirically validated as a working Ghostty AppleScript query
 (2026-06-10). Worst case: 2 × (0.15 + 0.6) ≈ 1.5s, only when a keystroke is

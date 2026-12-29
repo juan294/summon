@@ -242,9 +242,9 @@ function markClosed(cli: RexCli, sessionId: string, pane: RestoredPane): Restore
   return viewed.ok && !viewBlockIds(viewed.view).has(pane.block.blockId) ? { block: pane.block, closed: true, shell: false, fish: false } : pane;
 }
 
-/** Rex, or the session, is no longer there. A slow answer says neither. */
+/** Rex, or the session, is no longer there. A Rex that stops can also end the connection of a question that it already took (`failed` with exit 1, measured on 1.0.1). A slow answer says neither. */
 function isGone(failure: RexFailure): boolean {
-  return failure.kind === "not-found" || (failure.kind === "unreachable" && !ranOutOfTime(failure));
+  return failure.kind === "not-found" || (failure.kind === "failed" && failure.raw.code === 1) || (failure.kind === "unreachable" && !ranOutOfTime(failure));
 }
 
 /** What a pane that is left as is does, for the preview; `unread` when nothing is known. */
@@ -470,7 +470,9 @@ async function restartRoot(cli: RexCli, manifest: LaunchManifest, sessionId: str
 export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, input: SessionCreateInput, panes: string[], receiptWait: PollOptions = { clock: realClock, intervalMs: 100, timeoutMs: 8000 }, onShellWait: () => void = () => {}): Promise<RelaunchResult> {
   const { project, launchId } = input;
   const identity = target.record.rex;
-  const { typed, left, notes } = restartPanes(target, input);
+  const plan = restartPanes(target, input);
+  const { typed, notes } = plan;
+  let { left } = plan;
   const restoredNames = new Set(identity.blocks.map((block) => block.name));
   // A pane the restored session lacks is not recorded: it would stay unverified and keep the launch from ending.
   const recorded = panes.filter((name) => restoredNames.has(name));
@@ -492,6 +494,7 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
     backend: "rex",
     server: identity.server,
     startedAt: new Date().toISOString(),
+    launcherPid: process.pid,
     restarts: identity.sessionId,
     ...(neverTyped.length > 0 ? { notRestarted: neverTyped } : {}),
   };
@@ -559,13 +562,16 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
   // returned, not thrown: only a published record keeps the panes that did not restart for the next run (E1 on c5f5a0e).
   // With every line sent, only a Rex or a session that is gone counts, not a slow answer (F1 on d3bc8df).
   const viewed = viewSession(cli, identity.sessionId);
+  // What a pane was seen to run instead of its line ended with the session, and can have been a helper of its startup files whose end came before the question for its age (the v2.3.13 gate).
+  if (!viewed.ok && isGone(viewed)) left = left.filter(({ block }) => !unsent.includes(block.name));
   const missed = [...unsent, ...unrun.map(({ name }) => name)].filter((name) => !leftRunning(name) && !restarted.has(name));
+  const silent = left.filter((pane) => pane.program === undefined);
+  const lost = [...new Set([...missed, ...silent.map(({ block }) => block.name)])];
   const failure = !viewed.ok && (missed.length > 0 || isGone(viewed))
-    ? `could not finish the restart of [${project}] in its restored Rex session: ${viewed.reason}.${missed.length > 0 ? ` Not restarted: ${missed.join(", ")}.` : ""} Run summon ${project} again; if the workspace still runs, summon ${project} --new-window starts the full layout`
+    ? `could not finish the restart of [${project}] in its restored Rex session: ${viewed.reason}.${lost.length > 0 ? ` Not restarted: ${lost.join(", ")}.` : ""} Run summon ${project} again; if the workspace still runs, summon ${project} --new-window starts the full layout`
     : undefined;
   const present = viewed.ok ? viewBlockIds(viewed.view) : undefined;
   const isClosed = (block: RexBlockIdentity): boolean => present !== undefined && !present.has(block.blockId);
-  const silent = left.filter((pane) => pane.program === undefined);
   const closed = [...silent.map((pane) => pane.block), ...unwritten.map(({ block }) => block), ...unrun].filter((block) => isClosed(block) && !restarted.has(block.name));
   if (closed.length > 0) notices.push(`closed during the restart: ${closed.map((block) => block.name).join(", ")}; summon ${project} --new-window starts the full layout`);
   // The failure names the panes that did not answer.

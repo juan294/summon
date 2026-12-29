@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { STATUS_DIR } from "./paths.js";
-import { atomicWrite, debugLog, confinedPath, matchesProjectEntry, readRegularFile, CONTROL_CHARS_RE, SUMMON_WORKSPACE_ENV } from "./utils.js";
+import { atomicWrite, debugLog, confinedPath, getErrorMessage, matchesProjectEntry, readRegularFile, CONTROL_CHARS_RE, SUMMON_WORKSPACE_ENV } from "./utils.js";
 import { shellDoubleQuote, shellQuote } from "./shell-escape.js";
 import { selfInvocation } from "./self.js";
 
@@ -503,6 +503,10 @@ export interface LaunchManifest {
   restarts?: string;
   /** The panes a relaunch types no line into although the layout has them (closed, or their program could not be read). Advisory like `keeps`. */
   notRestarted?: string[];
+  /** The Summon process that works on this launch: while it lives (a suspended one too) the session can still be created. Gone once it gave up. */
+  launcherPid?: number;
+  /** The session that Rex answered with. With it a later read can tell that a workspace ended whose root pane never reported, also without its record. */
+  session?: string;
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -554,6 +558,8 @@ export function parseLaunchManifest(raw: unknown): LaunchManifest | null {
     ...minimizeOf(d["minimize"], d["paneOrder"]),
     ...(typeof d["restarts"] === "string" ? { restarts: d["restarts"] } : {}),
     ...(isPaneNameList(d["notRestarted"]) ? { notRestarted: d["notRestarted"] } : {}),
+    ...(Number.isSafeInteger(d["launcherPid"]) && (d["launcherPid"] as number) > 1 ? { launcherPid: d["launcherPid"] as number } : {}),
+    ...(typeof d["session"] === "string" ? { session: d["session"] } : {}),
   };
 }
 
@@ -563,30 +569,129 @@ export function writeLaunchManifest(manifest: LaunchManifest): void {
   atomicWrite(paths.manifest, JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 });
 }
 
-function readManifestFile(file: string, project: string, launchId: string): LaunchManifest | null {
+/**
+ * The launcher that wrote the manifest, while it lives and is another process. After a reboot its PID can name another
+ * process, which then started after the manifest was written; a start time that cannot be read proves nothing.
+ */
+export function livingLauncher(manifest: Pick<LaunchManifest, "launcherPid" | "startedAt">, startOf: (pid: number) => string | undefined = processStartedAt): number | undefined {
+  const pid = manifest.launcherPid;
+  if (pid === undefined || pid === process.pid) return undefined;
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return undefined;
+  }
+  return Date.parse(`${startOf(pid) ?? ""} UTC`) > Date.parse(manifest.startedAt) ? undefined : pid;
+}
+
+/** Write a launch's manifest again with a change; `change` gives undefined when there is none. Best effort. */
+function amendManifest(project: string, launchId: string, change: (manifest: LaunchManifest) => LaunchManifest | undefined): void {
+  try {
+    const manifest = readLaunchManifest(project, launchId);
+    const next = manifest && change(manifest);
+    if (next) writeLaunchManifest(next);
+  } catch (error) {
+    debugLog(`the manifest of ${launchId} could not be changed`, error);
+  }
+}
+
+/** The launcher gave the launch up but lives on (the monitor, a session of several projects): nothing more comes from it. */
+export function forgetLauncher(project: string, launchId: string): void {
+  amendManifest(project, launchId, ({ launcherPid, ...rest }) => launcherPid === undefined ? undefined : rest);
+}
+
+/** Note the session of a launch (`LaunchManifest.session`). */
+export function noteSession(project: string, launchId: string, session: string): void {
+  amendManifest(project, launchId, (manifest) => ({ ...manifest, session }));
+}
+
+/** Why a file in the place of a launch manifest cannot be used, in words that follow its path. */
+interface ManifestProblem {
+  problem: string;
+  /** What makes the file usable again, when Summon knows it. */
+  fix?: string;
+}
+
+/**
+ * A manifest file as a reader finds it. Null: there is none, or it is none of this project's (Summon writes each one
+ * under its own launch id, as a regular file and in one step).
+ */
+function loadManifestFile(file: string, project: string, launchId: string): LaunchManifest | ManifestProblem | null {
   let raw: string;
   try {
+    if (!statSync(file).isFile()) return null;
     raw = readRegularFile(file);
-  } catch {
-    return null;
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    return code === "ENOENT" ? null : { problem: `cannot be read (${code ?? getErrorMessage(error)})`, fix: "Make it readable" };
   }
   let data: unknown;
   try {
     data = JSON.parse(raw);
   } catch {
-    debugLog(`launch manifest ${file} is not valid JSON`);
-    return null;
+    return { problem: "is not valid JSON" };
   }
+  const { version, launchId: named, project: owner } = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
+  if (typeof owner === "string" && !matchesLaunchProject(project, owner)) return null;
+  if (isLaunchId(named) && named !== launchId) return null;
   const manifest = parseLaunchManifest(data);
-  if (!manifest || manifest.launchId !== launchId || !matchesLaunchProject(project, manifest.project)) {
-    debugLog(`launch manifest ${file} is invalid or names another launch`);
-    return null;
-  }
-  return manifest;
+  if (manifest) return manifest;
+  if (typeof version === "number" && version !== 1) return { problem: `has version ${version}, which this Summon does not know`, fix: "Use the Summon that wrote it" };
+  return version === 1 || named === launchId ? { problem: "is not a launch file that Summon can use" } : null;
+}
+
+function readManifestFile(file: string, project: string, launchId: string): LaunchManifest | null {
+  const found = loadManifestFile(file, project, launchId);
+  if (found === null || !("problem" in found)) return found;
+  debugLog(`launch manifest ${file} ${found.problem}`);
+  return null;
 }
 
 export function readLaunchManifest(project: string, launchId: string): LaunchManifest | null {
   return readManifestFile(launchArtifactPaths(project, launchId).manifest, project, launchId);
+}
+
+/** A launch whose manifest is there but cannot be used: nobody can tell whether it has a session. */
+export interface UnusableManifest extends ManifestProblem {
+  launchId: string;
+  file: string;
+}
+
+/** The launches of a project that `listLaunchManifests` leaves out because their manifest cannot be used. */
+export function listUnusableManifests(project: string): UnusableManifest[] {
+  const dir = launchesDir(project);
+  return launchIdsOf(launchDirNames(dir), ".json").flatMap((launchId) => {
+    const file = join(dir, `${launchId}.json`);
+    const found = loadManifestFile(file, project, launchId);
+    return found !== null && "problem" in found ? [{ launchId, file, ...found }] : [];
+  });
+}
+
+/** Every file of one launch, for a launch whose manifest cannot name its panes. */
+export function launchFilesOf(project: string, launchId: string): string[] {
+  const dir = launchesDir(project);
+  return launchDirNames(dir).filter((name) => name.startsWith(`${launchId}.`)).sort().map((name) => join(dir, name));
+}
+
+/** Why the launches of a project cannot be listed, for a reader that would otherwise find none. */
+export function launchesHidden(project: string): string | undefined {
+  const dir = launchesDir(project);
+  try {
+    readdirSync(dir);
+    return undefined;
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    return code === "EACCES" || code === "EPERM" ? `the launch files of [${project}] in ${escapeControlChars(dir)} cannot be listed (${code}). Fix its permissions, then retry.` : undefined;
+  }
+}
+
+/** The names in a launches directory; none when it cannot be listed (`statusObstacle` refuses the launch then). */
+function launchDirNames(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
 }
 
 /** The launch ids in launch-directory file names (launchesDir) that end in `suffix`, such as `.json` or `.pid`, in the given order. */
@@ -600,14 +705,8 @@ export function launchIdsOf(names: readonly string[], suffix: string): string[] 
 /** Every valid manifest of a project, oldest first. */
 export function listLaunchManifests(project: string): LaunchManifest[] {
   const dir = launchesDir(project);
-  let names: string[];
-  try {
-    names = readdirSync(dir);
-  } catch {
-    return [];
-  }
   const manifests: LaunchManifest[] = [];
-  for (const launchId of launchIdsOf(names, ".json")) {
+  for (const launchId of launchIdsOf(launchDirNames(dir), ".json")) {
     const manifest = readManifestFile(join(dir, `${launchId}.json`), project, launchId);
     if (manifest) manifests.push(manifest);
   }

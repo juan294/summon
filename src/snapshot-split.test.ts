@@ -40,13 +40,9 @@ describe("collectSnapshot / writeSnapshotFile (plan Phase 1 deliverable 3)", () 
     expect(existsSync(TEST_SNAPSHOTS_DIR)).toBe(false);
   });
 
-  it("collectSnapshot returns null for a missing directory", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      expect(collectSnapshot("demo", join(REPO, "missing"), "full")).toBeNull();
-    } finally {
-      warn.mockRestore();
-    }
+  it("distinguishes a missing directory from a non-repository", () => {
+    expect(() => collectSnapshot("demo", join(REPO, "missing"), "full")).toThrow("Git branch");
+    expect(collectSnapshot("demo", tmpdir(), "full")).toBeNull();
   });
 
   it("writeSnapshotFile writes exactly what collectSnapshot returned", () => {

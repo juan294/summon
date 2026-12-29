@@ -50,6 +50,7 @@ vi.mock("../workspace-focus.js", async (original) => ({
 }));
 vi.mock("../launcher.js", () => ({
   prepareLaunch: (...args: unknown[]) => () => mockLaunch(...args),
+  selectedLaunchPlace: async () => undefined,
 }));
 
 // PromptCancelled must be exported from the utils mock because project.ts uses instanceof.
@@ -74,7 +75,7 @@ vi.mock("../monitor.js", async (original) => {
   return {
     loadProjectRows: (...args: unknown[]) => mockLoadProjectRows(...args),
     loadProjectRow: (...args: unknown[]) => mockLoadProjectRow(...args),
-    renderRow: (...args: unknown[]) => mockRenderRow(...args),
+    printedRows: (rows: unknown[], width: number, options: unknown) => rows.map((row) => ({ line: mockRenderRow(row, width, false, options) })),
     isLiveState,
     isRunningState,
   };
@@ -417,7 +418,7 @@ describe("handleOpenCommand", () => {
 
     const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join("\n");
     expect(allWrites).toContain("Invalid selection. Enter a number between 1 and 2.");
-    expect(mockFocusWorkspace).toHaveBeenCalledWith("api", undefined, "/tmp/api");
+    expect(mockFocusWorkspace).toHaveBeenCalledWith("api", undefined, "/tmp/api", expect.any(Function));
     expect(logSpy).toHaveBeenCalledWith("Switched to [api]");
     writeSpy.mockRestore();
   });
@@ -468,6 +469,35 @@ describe("handleOpenCommand", () => {
     } finally {
       resetAttentionForTests();
       mockLoadProjectRow.mockReset();
+      errSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ["the chosen project", "2", false, [["web", expect.anything()]]],
+    ["another project", "1", true, []],
+  ])("a snapshot that waits for %s: only another project's notice keeps the launcher tab (recheck G8 of v2.3.13)", async (_case, choice, kept, reads) => {
+    const { needsAttention, resetAttentionForTests } = await import("../ui/attention.js");
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockLoadProjectRows.mockImplementation((read: { onChange: (text: string, options?: { waits?: string }) => void }) => {
+      read.onChange("web: its snapshot waits", { waits: "web" });
+      return ["api", "web"].map((name) => ({ name, directory: `/tmp/${name}`, state: "stopped", uptime: "1h", gitBranch: "main" }));
+    });
+    mockPromptUser.mockImplementationOnce(() => {
+      expect(errSpy).toHaveBeenCalledWith("summon: note: web: its snapshot waits\n");
+      return Promise.resolve(choice);
+    });
+    mockReadProjectStatus.mockClear();
+    resetAttentionForTests();
+    try {
+      await handleOpenCommand(makeContext());
+      expect(needsAttention()).toBe(kept);
+      expect(mockReadProjectStatus.mock.calls).toEqual(reads);
+    } finally {
+      resetAttentionForTests();
+      mockLoadProjectRows.mockReset();
       errSpy.mockRestore();
       logSpy.mockRestore();
     }
@@ -771,7 +801,7 @@ describe("handleOpenCommand under the four-state table (plan P10, Phase 4)", () 
     mockFocusWorkspace.mockReturnValue({ kind: "focused", terminalId: "block:1" });
     mockPromptUser.mockResolvedValueOnce("1");
     await handleOpenCommand(makeContext());
-    expect(mockFocusWorkspace).toHaveBeenCalledWith("api", undefined, "/tmp/api");
+    expect(mockFocusWorkspace).toHaveBeenCalledWith("api", undefined, "/tmp/api", expect.any(Function));
     expect(logSpy).toHaveBeenCalledWith("Switched to [api]");
     expect(logSpy.mock.calls.some((c) => String(c[0]).includes("1 active / 2 total"))).toBe(true);
 
@@ -802,7 +832,7 @@ describe("summon open <project> (guide F1: the documented direct form)", () => {
     mockFocusWorkspace.mockReturnValue({ kind: "focused", terminalId: "block:1" });
     await handleOpenCommand(makeContext({ args: ["api"] }));
     expect(mockLoadProjectRow).toHaveBeenCalledWith("api", { onChange: expect.any(Function) });
-    expect(mockFocusWorkspace).toHaveBeenCalledWith("api", undefined, "/tmp/api");
+    expect(mockFocusWorkspace).toHaveBeenCalledWith("api", undefined, "/tmp/api", expect.any(Function));
     expect(logSpy).toHaveBeenCalledWith("Switched to [api]");
     expect(mockLoadProjectRows).not.toHaveBeenCalled();
     expect(mockPromptUser).not.toHaveBeenCalled();
@@ -883,7 +913,9 @@ describe("summon open <project> (guide F1: the documented direct form)", () => {
 });
 
 describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
-  const live = { name: "gamma", directory: "/src/gamma", state: "active", recordedStatus: { directory: "/src/gamma" }, uptime: "1h", gitBranch: "\u2026" };
+  const id = "550e8400-e29b-41d4-a716-446655440000";
+  const native = { rootTerminalId: id, panes: [{ name: "editor", terminalId: id }] };
+  const live = { name: "gamma", directory: "/src/gamma", state: "active", recordedStatus: { directory: "/src/gamma", native }, uptime: "1h", gitBranch: "\u2026" };
   const stopped = { name: "alpha-one", directory: "/src/one/alpha", state: "stopped", uptime: "\u2014", gitBranch: "\u2014" };
   const unknown = { name: "web", directory: "/src/web", state: "unknown", uptime: "\u2014", gitBranch: "\u2014", reason: "unverified launch" };
   beforeEach(() => {
@@ -912,7 +944,7 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
 
   it("lists the real picker's rows in its order, rendered as it renders them, without a reconciling read", async () => {
     const { out, errText } = await run({ overrides: { dryRun: true } }, "2");
-    expect(mockLoadProjectRows).toHaveBeenCalledExactlyOnceWith({ reconcile: false, onChange: expect.any(Function) });
+    expect(mockLoadProjectRows).toHaveBeenCalledExactlyOnceWith({ batch: "preview", reconcile: false, onChange: expect.any(Function) });
     expect(mockRenderRow.mock.calls.map((call) => call[0])).toEqual([live, stopped, unknown]);
     expect(mockRenderRow).toHaveBeenCalledWith(live, 75, false, { leadingPad: false });
     expect(out).toContain("1 active / 3 total");
@@ -952,7 +984,7 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
   });
 
   it("refuses a running workspace recorded from another checkout, as the real focus does (v2.2.0 F2, review D1)", async () => {
-    mockLoadProjectRow.mockReturnValue({ ...live, recordedStatus: { directory: "/src/other/gamma" } });
+    mockLoadProjectRow.mockReturnValue({ ...live, recordedStatus: { directory: "/src/other/gamma", native } });
     const { out, exit } = await run({ args: ["gamma"], overrides: { dryRun: true } });
     expect(mockLoadProjectRow).toHaveBeenCalledExactlyOnceWith("gamma", { reconcile: false, onChange: expect.any(Function) });
     expect(mockReadProjectStatus).not.toHaveBeenCalled();
@@ -963,7 +995,7 @@ describe("handleOpenCommand --dry-run predicts the real open (UX-M1)", () => {
   });
 
   it("still predicts the switch when the record is from the registered directory", async () => {
-    mockLoadProjectRow.mockReturnValue({ ...live, recordedStatus: { directory: "/src/gamma" } });
+    mockLoadProjectRow.mockReturnValue(live);
     const { out, exit } = await run({ args: ["gamma"], overrides: { dryRun: true } });
     expect(mockLoadProjectRow).toHaveBeenCalledExactlyOnceWith("gamma", { reconcile: false, onChange: expect.any(Function) });
     expect(mockReadProjectStatus).not.toHaveBeenCalled();

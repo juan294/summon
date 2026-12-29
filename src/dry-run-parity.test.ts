@@ -75,6 +75,38 @@ function normalize(text: string, target: string): Normalized {
   return { lines: collapsedLines, collapsed, headers, setupPreview };
 }
 
+it("keeps an explicit new tab for the first project of a group", () => {
+  const home = join(tempRoot, "session");
+  const config = join(home, ".config", "summon");
+  mkdirSync(join(config, "sessions"), { recursive: true });
+  for (const name of ["api", "web"]) mkdirSync(join(home, name));
+  writeFileSync(join(config, "projects"), ["api", "web"].map(name => name + "=" + join(home, name)).join("\n"));
+  writeFileSync(join(config, "sessions", "group"), "api\nweb\n");
+  const result = spawnSync(process.execPath, [cli, "session", "group", "--dry-run", "--clean", "--new-tab", "--editor", "vim"], {
+    env: { ...process.env, HOME: home }, encoding: "utf8", timeout: 30_000,
+  });
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout.match(/-- Open a new tab/g)).toHaveLength(2);
+  expect(result.stdout).not.toContain("close last terminal of targetTab");
+});
+
+it.each(["minimal", "reviewtree"])("never closes the caller's panes for a separate tab with layout %s", (layout) => {
+  const home = join(tempRoot, layout);
+  const layouts = join(home, ".config", "summon", "layouts");
+  mkdirSync(layouts, { recursive: true });
+  writeFileSync(join(layouts, "reviewtree"), "tree=editor | side\npane.editor=vim\npane.side=top\n");
+  const target = join(tempRoot, "summon-dryrun-fixture");
+  for (const args of [[], ["--new-tab"]]) {
+    const result = spawnSync(process.execPath, [cli, target, "--dry-run", "--clean", "--layout", layout, "--editor", "vim", ...args], {
+      env: { ...process.env, HOME: home }, encoding: "utf8", timeout: 30_000,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.includes("summon-newtab-failed")).toBe(args.length > 0);
+    expect(result.stdout.includes("close last terminal of targetTab")).toBe(args.length === 0);
+    expect(result.stderr.includes("closes only those, by their IDs")).toBe(args.length === 0);
+  }
+});
+
 describe("dry-run parity with develop (plan D8)", () => {
   it("differs only by the backend/launch header lines and the root pane setup", () => {
     const target = join(tempRoot, "summon-dryrun-fixture");

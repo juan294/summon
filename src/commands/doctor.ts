@@ -23,7 +23,7 @@ import { GHOSTTY_ONLY_CONFIG_KEYS, resolveBackendForLaunch } from "../backend.js
 import { lockStaleBound, statusProblems } from "../status-record.js";
 import { discoverRex, printRexChecks } from "../backends/rex/doctor.js";
 import { escapeControlChars } from "../ui/sanitize.js";
-import { detectAllPorts, heldLine, liveNoteLines } from "../ports.js";
+import { detectAllPorts, heldLine, liveNoteLines, claimNoteLines } from "../ports.js";
 import type { PortsReport } from "../ports.js";
 import type { CommandContext } from "./types.js";
 
@@ -62,12 +62,13 @@ export function livePortsCheck(report: PortsReport): LivePortsCheck {
   if (report.readWorkspaces === 0) return { counted: false, issues: 0, lines: notes };
   if (report.held.length > 0) return { counted: true, issues: report.held.length, lines: [...report.held.map((held) => ({ level: "FAIL" as const, text: heldLine(held) })), ...notes] };
   const read = `${report.live.length} live port${report.live.length === 1 ? "" : "s"} read`;
-  // With a note, a workspace or a pane was not read: the line speaks only for the ports that were.
-  const holder = notes.length > 0 ? "None of the live ports that could be read is one another project claims" : "No running workspace holds a port another project claims";
-  return { counted: true, issues: 0, lines: [{ level: "PASS", text: `${holder} (${read})` }, ...notes] };
+  if (report.claimNotes?.length || notes.length) {
+    return { counted: false, issues: 0, lines: [{ level: "INFO", text: `Held port check incomplete (${read})` }, ...notes] };
+  }
+  return { counted: true, issues: 0, lines: [{ level: "PASS", text: `No running workspace holds a port another project claims (${read})` }] };
 }
 
-/** The locks Summon takes, per directory: config, projects and the trust database; a status record and a Rex launch. Another name is not Summon's. */
+/** The locks Summon takes, per directory: config, projects and the trust database; a status record, a Rex launch and the Ghostty launch script. Another name is not Summon's. */
 const LOCK_PLACES: ReadonlyArray<readonly [string, RegExp]> = [
   [CONFIG_DIR, /^(?:config|projects|trust\.json)\.lock$/],
   [STATUS_DIR, /.\.(?:json|launch)\.lock$/],
@@ -459,14 +460,18 @@ export async function handleDoctorCommand({
     console.log(`  ${FAIL}  Could not check port conflicts: ${escapeControlChars(getErrorMessage(error))}`);
   });
   if (ports) {
-    const { conflicts } = ports;
-    totalChecks++;
-    if (conflicts.size === 0) {
+    const { conflicts, claimNotes } = ports;
+    for (const line of claimNoteLines(claimNotes)) console.log(`  INFO  ${line}`);
+    if (conflicts.size === 0 && claimNotes?.length) {
+      console.log("  INFO  Port claim check incomplete");
+    } else if (conflicts.size === 0) {
+      totalChecks++;
       passedChecks++;
       console.log(
         `  ${PASS}  No port conflicts (${ports.projectCount} projects checked)`,
       );
     } else {
+      totalChecks++;
       allGood = false;
       for (const [port, projects] of conflicts) {
         totalIssues++;
@@ -492,9 +497,10 @@ export async function handleDoctorCommand({
 
   // Pass/fail summary (UX-M4, UX-M9)
   if (totalIssues === 0) {
-    console.log(
-      green(`${sym.ok} ${passedChecks}/${totalChecks} checks passed.`),
-    );
+    const summary = `${passedChecks}/${totalChecks} checks passed.`;
+    console.log(ports && (ports.claimNotes?.length || ports.notes.length)
+      ? `${summary} Port checks incomplete.`
+      : green(`${sym.ok} ${summary}`));
   } else {
     const failedChecks = totalChecks - passedChecks;
     const fixablePart =

@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.13] - 2026-12-29
+
+This patch prevents duplicate Rex sessions after a failed launch and keeps Ghostty launches in the tab they started from. It also protects your last saved snapshot and speeds up session previews and the Rex project picker.
+
+### Fixed
+
+- If Rex creates a workspace but loses the reply, an ordinary retry now looks for the original session. If Summon cannot verify the result, it stops, names the Rex sessions that can belong to that launch, also renamed ones, and gives the command that clears the attempt. When Rex had already answered, it names exactly the one session, and closing that session is enough. It gives no such command while the process that started the launch, or the `rex` process that it started, is alive. Two simultaneous launches can still both run `on-start`. Each `rex kill` command that Summon prints names the server when it is not the one of your terminal.
+- A Rex launch that ends before Rex receives the request leaves nothing behind, so the next launch starts normally. This covers Ctrl+C before Summon asks for the session, a server that does not answer the connection and a `rex` that cannot start. The same is true when Rex answers with an error of its own, such as no free terminals, and made no session.
+- A `rex` that crashes while it creates a workspace, a launch file that Summon cannot read, or a launch folder that it cannot list no longer leads to a second session. The next launch stops and says what to do. `summon clean <project> --orphans` lists such a launch file and says what makes it usable again when Summon knows it. `summon focus`, `summon inspect` and `summon title` point to that review.
+- `summon open` and `summon switch` name `summon clean <project> --orphans` for a launch that Summon cannot verify.
+- If Rex stops while Summon restarts a restored workspace, the error now also names a pane that Summon could not read or whose startup files still ran a program. Summon no longer reports a finished restart when Rex ends the connection during its last question.
+- A damaged pane file that names the Rex session of another workspace no longer makes Summon take over that session or offer the command that closes it.
+- `summon inspect` keeps the details it has already read when a Rex pane times out. It skips only that kind of read on later panes and tells you how to retry. An unreadable port list no longer looks empty.
+- In Ghostty, `--clean` closes only the panes that Summon counted, and stops before it closes or types anything if that tab is gone or changed.
+- A Ghostty launch into the current tab builds in the tab that was selected when it started. Before, it could type into another tab that you selected during a prompt, an `on-start` command or an install.
+- Ghostty launches that start at the same time run one after the other, so two launches from different tabs, or with `--new-tab`, no longer mix their panes. Two launches from the same tab still share it.
+- A failed Ghostty launch prints one readable error and closes the tab or window that it opened. An error about a missing window no longer asks for the Accessibility permission.
+- In Ghostty, `--new-tab` leaves the original tab's panes alone even with `--clean`. The first project in a session now honors `--new-tab` too. `--new-tab` and `--new-window` override the opposite setting, and `new-window=true` in the config applies to the first project of a session.
+- A layout can set `clean`, as the manual says, and `summon freeze` saves it. A project that opens in a new tab no longer asks the nested-workspace question.
+- Saved sessions accept registered project names such as `api.v2` and `2demo`. If a project is skipped or a tab fails to open, the summary names the affected projects. These partial runs still exit 0. A session that stops says where it stopped, what was launched, skipped or failed, and what was not started.
+- `summon session` refuses words that it does not use, so `summon session work --all` no longer launches every project. `summon session add` says when it replaces a session and shows the old list.
+- Git snapshots preserve filenames, including leading spaces. A failed or oversized save leaves the previous snapshot intact. A delayed exit from a closed workspace can no longer overwrite a newer snapshot. Snapshots do not depend on your Git settings for color, decoration, signatures, quoting and log encoding, and file names that are not valid UTF-8 stay distinct.
+- If Git is unavailable when a Rex workspace ends, cleanup can finish without a new snapshot. Summon cannot reconstruct the missed state. The notice gives the time of the last snapshot. Once Git responds, run `summon snapshot save <project> --dir <directory>` to save the current state. `summon open`, `summon inspect`, `summon focus` and `summon title` now print this notice too.
+- `summon snapshot save` without `--layout` keeps the layout name of the workspace or of the last snapshot. `summon snapshot clear` exits 1 when it cannot remove a snapshot.
+- A warning about a damaged status record is printed once in each command, not once for each time that the record is read.
+- `summon ports` and `summon doctor` report incomplete checks when a source cannot be read. `summon ports --json` includes `claimNotes` for missing claims. `summon trust` refuses a change that would make its file too large to read, gives one instruction for each problem and prints the hash that it stored.
+- A launch stops with exit 1 when it cannot read the `.summon` file of the project, and says so. Before, it ignored the project settings without a word when the directory of that file was closed or its volume did not answer.
+- `summon <path>` refuses a file (`Not a directory`) instead of building a workspace in which no pane can start. `summon add` warns about such a path.
+- The project picker, the dashboard and `summon ports` tell apart projects whose names differ only at the end. When a row of the dashboard cuts a name, the line above the keys names the selected project in full, or by its end when the terminal is too narrow.
+
+### Changed
+
+- `summon session --all --dry-run` skips the pause between launches. In a local eight-project test, the median preview took 146 ms, down from 1.57 seconds. Live launches keep their pacing.
+- `summon open` and `summon switch` without a project name share a Rex status request across eligible workspaces. In a local test with 16 active workspaces on one server, the picker used one Rex process instead of 33. Selecting a project still checks its identity again.
+- `summon ports` reads the trust file at most once per scan.
+- After reading workspace status, `summon briefing` gives Git five seconds across all projects. It marks missing details as unavailable. Run it again when Git responds. It fits a 40-column terminal.
+- When several Rex workspaces ended, a status read no longer waits up to five seconds for each. The next read continues with the rest. A notice names each workspace that waits and the command to run before you launch it again.
+
+### Known issues
+
+- With ksh as the login shell, a program started by a shell function or a sourced file in a restored Rex pane can receive the restart command (G4, S4). Summon cannot reliably distinguish that program from a slow shell startup command. Exit the program before running `summon <project>`, or use `--new-window`.
+
 ## [2.3.12] - 2026-12-23
 
 This patch fixes the restart of a Rex workspace after a Rex server restart, when Rex has started Claude Code again in its root pane. Install it before you restart the Rex server for an update.
@@ -1360,7 +1402,8 @@ Found by the release charters on this candidate. None loses data or blocks norma
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.12...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.3.13...develop
+[2.3.13]: https://github.com/juan294/summon/compare/v2.3.12...v2.3.13
 [2.3.12]: https://github.com/juan294/summon/compare/v2.3.11...v2.3.12
 [2.3.11]: https://github.com/juan294/summon/compare/v2.3.10...v2.3.11
 [2.3.10]: https://github.com/juan294/summon/compare/v2.3.9...v2.3.10

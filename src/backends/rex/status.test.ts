@@ -275,7 +275,7 @@ describe("focusRex", async () => {
   });
 
   it("reports the listing error when the focused pane cannot be shown", () => {
-    const cli = fakeCli({ focus: () => ({ ok: true, op: "focus", stdout: "" }), "client-ls": () => failure("client-ls", "failed", "Error: boom") });
+    const cli = fakeCli({ focus: () => ({ ok: true, op: "focus", stdout: "" }), "client-ls": () => failure("client-ls", "failed", "boom") });
     expect(focusRex(cli, IDENTITY, PANES, "chapa", live(["editor"]))).toEqual({ kind: "failed", code: "unavailable", reason: "the Rex app clients cannot be listed (boom); run summon doctor" });
   });
 
@@ -289,7 +289,7 @@ describe("focusRex", async () => {
     const noApp = fakeCli({ focus: () => ({ ok: true, op: "focus", stdout: "" }), "client-ls": () => ({ ok: true, op: "client-ls", stdout: "", json: { clients: [] } }) });
     expect(focusRex(noApp, IDENTITY, PANES, "chapa", live(["editor"]))).toEqual({ kind: "failed", code: "unavailable", reason: "no Rex app is connected; open Rex and pick [chapa]" });
     expect(noApp.calls.map((call) => call.op)).toEqual(["client-ls"]);
-    const listingFails = fakeCli({ focus: () => ({ ok: true, op: "focus", stdout: "" }), "client-ls": () => failure("client-ls", "failed", "Error: boom") });
+    const listingFails = fakeCli({ focus: () => ({ ok: true, op: "focus", stdout: "" }), "client-ls": () => failure("client-ls", "failed", "boom") });
     expect(focusRex(listingFails, IDENTITY, PANES, "chapa", live(["editor"]))).toMatchObject({ kind: "failed", code: "unavailable" });
     expect(listingFails.calls.map((call) => call.op)).toEqual(["client-ls"]);
   });
@@ -321,7 +321,7 @@ describe("inspectRex", async () => {
   });
 
   it("marks closed blocks (absent from the reader's live set) and degrades availability without any block call for them", () => {
-    const cli = fakeCli({ "block-call": () => ({ ok: true, op: "block-call", stdout: "", json: {} }) });
+    const cli = fakeCli({ "block-call": () => ({ ok: true, op: "block-call", stdout: "", json: { foreground: null, title: "" } }) });
     const result = inspectRex(cli, IDENTITY, ["editor", "sidebar", "shell"], "chapa", ["editor"]);
     expect(result.availability).toBe("unavailable");
     expect(result.reason).toBe("2 recorded panes are closed in Rex (sidebar, shell)");
@@ -347,6 +347,19 @@ describe("inspectRex live ports (plan 2026-11-19-rex-live-ports)", async () => {
     return cli;
   }
   const describes = (cli: ReturnType<typeof cliWith>) => cli.calls.filter((c) => c.op === "api-describe");
+
+  it("distinguishes an unreadable ports reply from an empty list and keeps other listeners", () => {
+    const names = IDENTITY.blocks.map((block) => block.name);
+    const cli = cliWith((id) => ({
+      ok: true, op: "block-call", stdout: "",
+      json: id === IDENTITY.rootBlockId ? {} : id === IDENTITY.blocks[1]!.blockId ? { status: "ok", ports: [] } : PORTS,
+    }));
+    const result = inspectRex(cli, IDENTITY, names, "chapa", names);
+    expect(result.panes[0]).not.toHaveProperty("ports");
+    expect(result.panes[1]!.ports).toEqual([]);
+    expect(result.panes[2]!.ports?.[0]?.port).toBe(3000);
+    expect(result.portsReason).toBe("pane editor did not answer (unreadable ports reply)");
+  });
 
   it("lists each available pane's live ports, every one including the ephemeral range, and makes no call for other panes", () => {
     const cli = cliWith((blockId) => ({ ok: true, op: "block-call", stdout: "", json: blockId === IDENTITY.rootBlockId ? PORTS : { status: "ok", ports: [], processes: [] } }));
@@ -386,7 +399,7 @@ describe("inspectRex live ports (plan 2026-11-19-rex-live-ports)", async () => {
     const portCalls = cli.calls.filter((c) => c.argv.at(-1) === "ports");
     expect(portCalls).toHaveLength(1);
     expect(portCalls[0]!.timeoutMs).toBe(2000);
-    expect(result).toMatchObject({ availability: "available", portsStatus: "partial", portsReason: "timed out; 1 later pane was not asked" });
+    expect(result).toMatchObject({ availability: "available", portsStatus: "partial", portsReason: "pane editor timed out; 1 later pane was not asked" });
   });
 
   // WB I4: one slow pane among panes that answered is named in the words summon ports uses; a pane without live ports is named.
@@ -470,12 +483,12 @@ describe("inspectRex on a slow server (PE-M1)", async () => {
   const NAMES = ["editor", "sidebar", "shell", "logs"];
   const timeout: RexResult = { ok: false, op: "block-call", kind: "timeout", outcome: "unknown", reason: "rex did not answer in time", raw: { code: null, signal: null, timedOut: true, enoent: false, stdout: "", stderr: "" } };
 
-  function slowCli(slow: (method: string, blockId: string) => boolean) {
+  function slowCli(slow: (method: string, blockId: string) => boolean, reply: RexResult = timeout) {
     const cli = fakeCli({});
     cli.call = ((op, argv, opts) => {
       cli.calls.push({ op, argv, ...opts });
       const method = String(argv.at(-1));
-      if (slow(method, String(argv[5]))) return timeout;
+      if (slow(method, String(argv[5]))) return reply;
       if (method === "process") return { ok: true, op, stdout: "", json: { foreground: { pid: 7, cwd: "/w" } } };
       if (method === "title") return { ok: true, op, stdout: "", json: { title: "t" } };
       if (method === "ports") return { ok: true, op, stdout: "", json: { status: "ok", ports: [], processes: [] } };
@@ -484,6 +497,43 @@ describe("inspectRex on a slow server (PE-M1)", async () => {
     return cli;
   }
   const methods = (cli: ReturnType<typeof slowCli>, method: string) => cli.calls.filter((c) => c.argv.at(-1) === method).map((c) => c.argv[5]);
+
+  it.each(["process", "title", "ports"])("stops only %s after Rex's own connection deadline", method => {
+    const message = "Error: connecting to Rex server tcp://example.invalid:7070 timed out after 1s";
+    const cli = slowCli(m => m === method, {
+      ok: false, op: "block-call", kind: "unreachable", reason: "connection failed", outcome: "none",
+      raw: { code: 4, signal: null, timedOut: false, enoent: false, stdout: "", stderr: message },
+    });
+    const result = inspectRex(cli, FOUR, NAMES, "chapa", NAMES);
+    expect(methods(cli, method)).toEqual([IDENTITY.rootBlockId]);
+    for (const other of ["process", "title", "ports"].filter(m => m !== method)) expect(methods(cli, other)).toHaveLength(4);
+    expect(result.availability).toBe("available");
+    const why = method === "ports" ? result.portsReason : result.reason;
+    expect(why).toContain("editor");
+    expect(why).toContain("3 later panes were not asked");
+  });
+
+  it.each(["process", "title"])("keeps reading %s after a non-timeout failure or malformed detail", method => {
+    for (const reply of [failure("block-call", "unreachable", "socket refused"), { ok: true, op: "block-call", stdout: "", json: { title: 12, foreground: 9 } } as const]) {
+      const cli = slowCli((m, id) => m === method && id === IDENTITY.rootBlockId, reply);
+      const result = inspectRex(cli, FOUR, NAMES, "chapa", NAMES);
+      expect(methods(cli, method)).toHaveLength(4);
+      expect(result.availability).toBe("available");
+      expect(result.reason).toContain("editor");
+      expect(result.reason).toContain(method);
+      expect(result.reason).toContain(reply.ok ? "invalid" : "socket refused");
+      expect(result.panes[1]).toMatchObject({ title: "t", pid: 7, ports: [] });
+    }
+  });
+
+  it("keeps child PIDs and normal absence of a foreground process without a warning", () => {
+    for (const child of [null, { pid: 91 }]) {
+      const cli = slowCli(m => m === "process", { ok: true, op: "block-call", stdout: "", json: { foreground: null, child } });
+      const result = inspectRex(cli, FOUR, NAMES, "chapa", NAMES);
+      expect(result.reason).toBeUndefined();
+      expect(result.panes[0]).toMatchObject({ pid: child?.pid ?? null, directory: null });
+    }
+  });
 
   it("a healthy server gets exactly today's calls: process, title, ports per pane in order, then the root's program status", () => {
     const cli = slowCli(() => false);
@@ -523,7 +573,7 @@ describe("inspectRex on a slow server (PE-M1)", async () => {
     const cli = slowCli((method) => method === "ports");
     const result = inspectRex(cli, FOUR, NAMES, "chapa", NAMES);
     expect(methods(cli, "ports")).toEqual([IDENTITY.rootBlockId]);
-    expect(result).toMatchObject({ availability: "available", portsStatus: "partial", portsReason: "timed out; 3 later panes were not asked" });
+    expect(result).toMatchObject({ availability: "available", portsStatus: "partial", portsReason: "pane editor timed out; 3 later panes were not asked" });
     expect(result.reason).toBeUndefined();
   });
 });

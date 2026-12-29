@@ -35,19 +35,21 @@ vi.mock("../monitor.js", () => ({
 }));
 
 const mockCollectSnapshot = vi.fn();
-const mockWriteSnapshotFile = vi.fn();
+const mockWriteLaunchSnapshot = vi.fn();
 const mockWithOwnedRecord = vi.fn();
 
 vi.mock("../status-record.js", async (original) => ({
   // The real rule (D6 added `restored`), so this mock cannot drift from it.
   isLiveState: ((await original()) as typeof import("../status-record.js")).isLiveState,
+  readStatusRecord: () => null,
   withOwnedRecord: (...args: unknown[]) => mockWithOwnedRecord(...args),
 }));
 
 vi.mock("../snapshot.js", () => ({
   saveSnapshot: (...args: unknown[]) => mockSaveSnapshot(...args),
   collectSnapshot: (...args: unknown[]) => mockCollectSnapshot(...args),
-  writeSnapshotFile: (...args: unknown[]) => mockWriteSnapshotFile(...args),
+  storedSnapshot: () => undefined,
+  writeLaunchSnapshot: (...args: unknown[]) => mockWriteLaunchSnapshot(...args),
   readSnapshot: (...args: unknown[]) => mockReadSnapshot(...args),
   clearSnapshot: (...args: unknown[]) => mockClearSnapshot(...args),
   formatRestorationBanner: (...args: unknown[]) => mockFormatRestorationBanner(...args),
@@ -192,7 +194,7 @@ describe("handleSnapshotCommand", () => {
 
     await handleSnapshotCommand(makeContext({ args: ["show", "api"] }));
 
-    expect(mockReadSnapshot).toHaveBeenCalledWith("api");
+    expect(mockReadSnapshot).toHaveBeenCalledWith("api", { strict: true });
     expect(mockFormatRestorationBanner).toHaveBeenCalled();
     expect(logSpy).toHaveBeenCalledWith("banner");
   });
@@ -362,6 +364,25 @@ describe("handlePortsCommand with live ports (plan 2026-11-19-rex-live-ports)", 
     return spy.mock.calls.map((call: unknown[]) => String(call[0]));
   }
 
+  it("explains an incomplete empty scan and groups a failed trust read without hiding conflicts", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const claimNotes = ["web", "docs"].map(project => ({ project, source: "trust.json", reason: "trust database unavailable" }));
+    const empty = { assignments: [], conflicts: new Map(), projectCount: 2, claimNotes };
+    mockDetectAllPorts.mockReturnValue(empty);
+    await handlePortsCommand();
+    expect(lines(log).join("\n")).toContain("Port scan incomplete");
+    expect(lines(log).join("\n")).toContain(".summon claims skipped for web, docs");
+    log.mockClear();
+    const assignments = ["web", "docs"].map(project => ({ project, port: 3000, source: "package.json", state: "stopped" }));
+    mockDetectAllPorts.mockReturnValue({ ...empty, assignments, conflicts: new Map([[3000, ["web", "docs"]]]) });
+    await handlePortsCommand();
+    expect(lines(log).filter(line => line.includes(".summon claims skipped"))).toHaveLength(1);
+    expect(lines(log).join("\n")).toContain("Port 3000");
+    log.mockClear();
+    await handlePortsCommand({ values: { json: true } });
+    expect(JSON.parse(lines(log)[0]!)).toMatchObject({ claimNotes, claims: assignments, notes: [] });
+  });
+
   it("adds a DETAIL column: listening for a claim its own workspace holds, held by for one another workspace holds", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     mockDetectAllPorts.mockReturnValue({
@@ -514,11 +535,11 @@ describe("handleSnapshotCommand save --launch <id> (plan P12)", () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     const snapshot = { project: "api" };
     mockCollectSnapshot.mockReturnValue(snapshot);
-    mockWithOwnedRecord.mockImplementation((_project: string, _expectation: unknown, action: (current: null) => unknown) => {
+    mockWithOwnedRecord.mockImplementation((_project: string, _expectation: unknown, action: (current: { launchId: string }) => unknown) => {
       expect(mockCollectSnapshot).toHaveBeenCalledTimes(1);
-      expect(mockWriteSnapshotFile).not.toHaveBeenCalled();
-      expect(action(null)).toBeNull();
-      expect(mockWriteSnapshotFile).toHaveBeenCalledWith(snapshot);
+      expect(mockWriteLaunchSnapshot).not.toHaveBeenCalled();
+      expect(action({ launchId: LAUNCH })).toBeNull();
+      expect(mockWriteLaunchSnapshot).toHaveBeenCalledWith(snapshot, LAUNCH, undefined);
       return { outcome: "unchanged", afterErrors: [] };
     });
 
@@ -541,7 +562,7 @@ describe("handleSnapshotCommand save --launch <id> (plan P12)", () => {
 
     await handleSnapshotCommand(makeContext({ args: ["save", "api"], values: { launch: LAUNCH } }));
 
-    expect(mockWriteSnapshotFile).not.toHaveBeenCalled();
+    expect(mockWriteLaunchSnapshot).not.toHaveBeenCalled();
     expect(logSpy).not.toHaveBeenCalled();
     logSpy.mockRestore();
   });
@@ -549,14 +570,14 @@ describe("handleSnapshotCommand save --launch <id> (plan P12)", () => {
   it("reports a missing git repo without writing when collectSnapshot returns null", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     mockCollectSnapshot.mockReturnValue(null);
-    mockWithOwnedRecord.mockImplementation((_project: string, _expectation: unknown, action: (current: null) => unknown) => {
-      action(null);
+    mockWithOwnedRecord.mockImplementation((_project: string, _expectation: unknown, action: (current: { launchId: string }) => unknown) => {
+      action({ launchId: LAUNCH });
       return { outcome: "unchanged", afterErrors: [] };
     });
 
     await handleSnapshotCommand(makeContext({ args: ["save", "api"], values: { dir: "/tmp/demo", launch: LAUNCH } }));
 
-    expect(mockWriteSnapshotFile).not.toHaveBeenCalled();
+    expect(mockWriteLaunchSnapshot).not.toHaveBeenCalled();
     expect(logSpy).toHaveBeenCalledWith("No git repo found in /tmp/demo");
     logSpy.mockRestore();
   });

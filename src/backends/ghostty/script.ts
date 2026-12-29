@@ -1,10 +1,10 @@
 import { basename, resolve } from "node:path";
-import type { LayoutPlan } from "../../layout.js";
+import type { LaunchTab, LayoutPlan } from "../../layout.js";
 import type { TreeLayoutPlan, LayoutNode } from "../../tree.js";
 import { firstLeaf, walkLeaves } from "../../tree.js";
 import { GHOSTTY_APP_NAME } from "../../utils.js";
 import { escapeAppleScript, shellQuote } from "../../shell-escape.js";
-import { traditionalInventory, treeInventory } from "./pane-inventory.js";
+import { TAB_CHANGED, traditionalInventory, treeInventory } from "./pane-inventory.js";
 import { formatTitle } from "../../layout.js";
 import type { PaneDescriptor } from "./pane-inventory.js";
 import { buildEnvVarsList, exportLine, isFishShell, resolveLoginShell, rootSetupLine, typedPath } from "../../launch-identity.js";
@@ -214,17 +214,34 @@ function emitNativeCapture(sb: ScriptBuilder, inventory: PaneDescriptor[]): void
 }
 
 /**
- * Close all panes in the selected tab except the first, clearing restored session panes.
- *
- * BE-L2 #496: The prelude is scoped to `selected tab of front window`, which is the tab
- * summon will reuse in default mode (no --new-window). When --new-window is set, summon
- * opens a fresh Ghostty window via Cmd+N — there are no stale panes to clean in a new
- * window, and running the prelude would incorrectly close panes in the PREVIOUS front
- * window (an unrelated session). The `newWindow` guard below prevents this.
+ * Build in the tab that was read before the launch, whichever tab is selected now. The tab is known by its terminal
+ * UUIDs. With `clean` only the counted panes are closed, and a tab whose panes are no longer exactly those (closed, split
+ * by the user, or already used by another launch) stops the script here. Without it only the first pane must still be
+ * there. The early focus brings the tab forward, so the resize below measures its window.
+ */
+function emitLaunchTab({ add }: ScriptBuilder, rootPaneVar: string, { panes: read, clean }: LaunchTab): void {
+  const panes = (clean ? read : read.slice(0, 1)).map((id) => `"${escapeAppleScript(id)}"`);
+  add(1, `-- Use the tab that was read before the launch and close ${clean ? "only its counted panes" : "nothing"}`);
+  add(1, `set summonPanes to {${panes.join(", ")}}`);
+  add(1, "set summonTabFound to false");
+  add(1, "repeat with w in windows");
+  add(2, "repeat with t in tabs of w");
+  add(3, "set liveIds to id of every terminal of t");
+  add(3, `if liveIds ${clean ? "is equal to" : "contains"} summonPanes then set summonTabFound to true`);
+  add(2, "end repeat");
+  add(1, "end repeat");
+  add(1, `if not summonTabFound then error "${TAB_CHANGED}"`);
+  for (const pane of panes.slice(1).reverse()) add(1, `close terminal id ${pane}`);
+  if (panes.length > 1) add(1, "delay 0.1");
+  add(1, `set ${rootPaneVar} to terminal id ${panes[0]!}`);
+  add(1, `focus ${rootPaneVar}`);
+}
+
+/**
+ * The dry run of --clean, which counts no panes: close all panes in the selected tab except the first. A real launch
+ * uses emitLaunchTab. A new window has no panes to close (BE-L2 #496).
  */
 function emitClosePrelude(sb: ScriptBuilder, cleanRestoredPanes: boolean, newWindow?: boolean): void {
-  // Skip when disabled or when --new-window is active (fresh window has no stale panes,
-  // and running would close panes in the previous unrelated front window — BE-L2 #496).
   if (!cleanRestoredPanes || newWindow) return;
   const { add, blank } = sb;
   add(1, "-- Clear restored panes from previous Ghostty session");
@@ -344,6 +361,22 @@ function emitNewTab(sb: ScriptBuilder): void {
     "count of tabs of summonWin", "summon-newtab-failed",
   );
   emitRollbackMark(sb, "tab", "summonTabsBefore", "selected tab of summonWin");
+}
+
+/** Emit where the workspace goes and its root pane: the tab read before the launch, a new tab, a new window or the front window's selected tab. */
+function emitRootPane(sb: ScriptBuilder, rootPaneVar: string, plan: Pick<LayoutPlan, "newTab" | "newWindow" | "cleanRestoredPanes" | "launchTab">): void {
+  if (plan.launchTab && !plan.newTab && !plan.newWindow) {
+    emitLaunchTab(sb, rootPaneVar, plan.launchTab);
+    return;
+  }
+  emitClosePrelude(sb, plan.cleanRestoredPanes, plan.newWindow);
+  if (plan.newTab) {
+    emitNewTab(sb);
+    sb.add(1, `set ${rootPaneVar} to terminal 1 of selected tab of summonWin`);
+  } else {
+    emitNewWindow(sb, plan.newWindow);
+    sb.add(1, `set ${rootPaneVar} to terminal 1 of selected tab of win`);
+  }
 }
 
 /** Emit right column pane splits (first right pane + additional editors + optional shell). */
@@ -517,14 +550,7 @@ export function generateAppleScript(plan: LayoutPlan, targetDir: string, starshi
   const allEnvVars = buildEnvVarsList(starshipConfigPath, envVars, projectName);
 
   emitSurfaceConfig(sb, targetDir, plan.fontSize, allEnvVars);
-  emitClosePrelude(sb, plan.cleanRestoredPanes, plan.newWindow);
-  if (plan.newTab) {
-    emitNewTab(sb);
-    sb.add(1, "set paneRoot to terminal 1 of selected tab of summonWin");
-  } else {
-    emitNewWindow(sb, plan.newWindow);
-    sb.add(1, "set paneRoot to terminal 1 of selected tab of win");
-  }
+  emitRootPane(sb, "paneRoot", plan);
   sb.blank();
 
   titles.push(["paneRoot", formatTitle("editor", plan.editor || null)]);
@@ -587,14 +613,7 @@ export function generateTreeAppleScript(
   const rootPaneVar = paneVar(rootLeaf.name, inventory);
 
   emitSurfaceConfig(sb, targetDir, plan.fontSize, allEnvVars);
-  emitClosePrelude(sb, plan.cleanRestoredPanes, plan.newWindow);
-  if (plan.newTab) {
-    emitNewTab(sb);
-    sb.add(1, `set ${rootPaneVar} to terminal 1 of selected tab of summonWin`);
-  } else {
-    emitNewWindow(sb, plan.newWindow);
-    sb.add(1, `set ${rootPaneVar} to terminal 1 of selected tab of win`);
-  }
+  emitRootPane(sb, rootPaneVar, plan);
   sb.blank();
 
   emitTreeTraversal(sb, plan.tree, rootPaneVar, plan, targetDir, inventory);

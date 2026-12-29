@@ -31,8 +31,8 @@ vi.mock("node:child_process", async (original) => ({
   execFileSync: vi.fn(),
 }));
 
-it("previews a Ghostty switch without invoking osascript", () => {
-  expect(GhosttyWorkspace.previewFocus("chapa", null)).toEqual({ kind: "focused" });
+it("refuses a missing target before invoking osascript", () => {
+  expect(GhosttyWorkspace.previewFocus("chapa", null)).toMatchObject({ kind: "unavailable", code: "missing" });
   expect(execFileSync).not.toHaveBeenCalled();
 });
 

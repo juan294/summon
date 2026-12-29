@@ -598,19 +598,31 @@ describe("SE-L3 #610: assertTrusted and assertTrustedContent consistency", () =>
 });
 
 describe("assertTrusted fail-closed", () => {
-  it("throws when isTrusted throws a non-ENOENT error (e.g. EACCES on .summon file)", () => {
+  it.each([
+    ["EIO", "EIO: i/o error, read", /^\/some\/dir\/\.summon cannot be read \(EIO: i\/o error\)\. Restore access to it, then retry\.$/],
+    [undefined, "out of memory", /^out of memory$/],
+    ["EACCES", "EACCES: permission denied, open '/some/dir/.summon'", /^\/some\/dir\/\.summon cannot be read \(EACCES: permission denied\)\. Restore access to it, then retry\.$/],
+  ])("throws when .summon cannot be read (%s)", (code, message, said) => {
     mockExistsSync.mockImplementation((p: string) => {
       if (p.endsWith(".summon")) return true;
       return false; // trust.json doesn't exist
     });
 
-    // Simulate a permission error when reading the .summon file itself
-    const permError = Object.assign(new Error("Permission denied"), { code: "EACCES" });
+    const permError = Object.assign(new Error(message), { code });
     mockReadFileSync.mockImplementation((_p: string) => {
       throw permError;
     });
 
-    expect(() => assertTrusted("/some/dir")).toThrow(/Cannot verify trust/);
+    expect(() => assertTrusted("/some/dir")).toThrow(said);
+  });
+
+  // Review of v2.3.13: a network volume that does not answer made the launch go on without the project settings.
+  it.each([["EIO", true], ["ESTALE", true], ["ETIMEDOUT", true], ["ENOENT", false], ["ENOTDIR", false], ["ELOOP", false]])("when the check for .summon fails with %s: refused %s", (code, refused) => {
+    mockExistsSync.mockReturnValue(false);
+    mockStatSync.mockImplementation(() => { throw Object.assign(new Error(`${code}: why, stat '/some/dir/.summon'`), { code }); });
+    const check = () => assertTrusted("/some/dir");
+    if (refused) expect(check).toThrow(new SummonError(`/some/dir/.summon cannot be read (${code}: why). Restore access to it, then retry.`));
+    else expect(check).not.toThrow();
   });
 });
 

@@ -80,6 +80,20 @@ describe("config resolution", () => {
     expect(opts.editor).toBe("nano");
   });
 
+  // The layout comes last; it is tested with the built CLI (sessions-tabs F12).
+  it.each([
+    [undefined, undefined, undefined, undefined],
+    [undefined, undefined, "true", true],
+    [undefined, "false", "true", false],
+    ["true", "false", undefined, true],
+    ["false", "true", "true", false],
+  ])("clean: flag %s, .summon %s, machine config %s", (flag, project, machine, expected) => {
+    const file = (value: string | undefined) => new Map(value === undefined ? [] : [["clean", value]] as Array<[string, string]>);
+    vi.mocked(listConfig).mockReturnValue(file(machine));
+    mockReadKVFile.mockReturnValue(file(project));
+    expect(resolveConfigWithMockedSummon("/tmp/workspace", flag === undefined ? {} : { clean: flag }).opts.clean).toBe(expected);
+  });
+
   it("preset expansion with individual key overrides", () => {
     mockReadKVFile.mockReturnValue(
       new Map([
@@ -997,17 +1011,16 @@ describe("readTrustedSummonFile", () => {
     vi.mocked(assertTrustedContent).mockReset();
   });
 
-  it("reads once, with no existence check: a missing or unreadable file is checked as no file", async () => {
+  it("reads once, with no existence check: a missing file is checked as no file, an unreadable one stops the launch", async () => {
     const fs = await import("node:fs");
     vi.mocked(fs.existsSync).mockClear();
-    for (const code of ["ENOENT", "EISDIR"]) {
-      vi.mocked(assertTrusted).mockClear();
-      vi.mocked(assertTrustedContent).mockClear();
-      vi.mocked(fs.readFileSync).mockImplementationOnce(() => { throw Object.assign(new Error(code), { code }); });
-      expect(readTrustedSummonFile("/tmp/workspace", {})).toBe("");
-      expect(assertTrusted).toHaveBeenCalledWith("/tmp/workspace");
-      expect(assertTrustedContent).not.toHaveBeenCalled();
-    }
+    const fails = (code: string) => vi.mocked(fs.readFileSync).mockImplementationOnce(() => { throw Object.assign(new Error(code), { code }); });
+    fails("ENOENT");
+    expect(readTrustedSummonFile("/tmp/workspace", {})).toBe("");
+    expect(assertTrusted).toHaveBeenCalledWith("/tmp/workspace");
+    fails("EIO");
+    expect(() => readTrustedSummonFile("/tmp/workspace", {})).toThrow("EIO");
+    expect(assertTrustedContent).not.toHaveBeenCalled();
     expect(vi.mocked(fs.existsSync)).not.toHaveBeenCalledWith(SUMMON);
   });
 

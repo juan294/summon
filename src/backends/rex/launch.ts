@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync } from "node:fs";
-import { join } from "node:path";
-import { launchArtifactFiles, launchArtifactPaths, listLaunchManifests, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
-import type { LaunchArtifactPaths, LaunchFileSet, LaunchManifest } from "../../launch-identity.js";
-import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, launchRestored, ownDirectory, pendingSetupFiles, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { basename, join } from "node:path";
+import { launchArtifactFiles, launchArtifactPaths, launchFileList, launchFilesOf, launchIdsOf, listLaunchManifests, listUnusableManifests, livingLauncher, noteSession, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
+import type { LaunchArtifactPaths, LaunchFileSet, LaunchManifest, UnusableManifest } from "../../launch-identity.js";
+import { STATUS_DIR } from "../../paths.js";
+import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, launchRestored, listStatusDir, ownDirectory, pendingSetupFiles, readBatchRecord, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import { deliverPendingSignals, inspectLock } from "../../file-lock.js";
 import { awakeMsSince, lastSystemSleep, parseSleepStamp, totalSleepMs, type SystemSleep } from "../../system-sleep.js";
 import type { ConditionalRecordExpectation, LaunchOwnership, LaunchRemoval, OwnedLaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
@@ -13,7 +14,9 @@ import { sameProjectDirectory, workspaceDirectoryConflict } from "../../project-
 import { shellQuote } from "../../shell-escape.js";
 import { getErrorMessage, readRegularFile } from "../../utils.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
-import { createRexCli, resolveBlockSession, whoamiOf } from "./cli.js";
+import { truncate } from "../../ui/width.js";
+import { PROJECT_NAME_RE } from "../../validation.js";
+import { createRexCli, resolveBlockSession, rexKill, whoamiOf } from "./cli.js";
 import type { RexCli } from "./cli.js";
 import { appUnavailable, multipleAppsNotice, pickAppClient, pollUntil, realClock, showInApp, waitForAppClient } from "./app.js";
 import type { PollOptions } from "./app.js";
@@ -90,6 +93,45 @@ export function readPaneMapping(manifest: LaunchManifest, root: PaneFile, lookup
   return mapping;
 }
 
+export interface UnusablePanes {
+  /** Panes whose file names no block. */
+  unreadable: string[];
+  /** Panes whose file leads to a session that is not this launch's. */
+  foreign: string[];
+  /** The root pane is one of `foreign`: its session is never adopted, ended or offered for closing. */
+  strayRoot: boolean;
+  /** The root pane's file, with the session from `rootLookup` when it names only a block. */
+  root: PaneFileRead;
+}
+
+/**
+ * The panes whose own file cannot confirm the launch. The launch file says which session is the launch's; without that,
+ * the root pane's file does, unless another workspace owns that session. A root file without a session line names only a
+ * block: `rootLookup` says in which session that is now.
+ */
+export function unusablePanes(project: string, manifest: LaunchManifest, rootLookup?: BlockSessionLookup): UnusablePanes {
+  const paths = launchArtifactPaths(project, manifest.launchId);
+  const panes = manifest.paneOrder.map((name, i) => ({ name, file: readPaneFile(paths.pane(name).file, i === 0 ? rootLookup : undefined) }));
+  const known = launchSession(manifest);
+  let others: Set<string> | undefined;
+  const ofAnother = (sessionId: string): boolean => (others ??= claimedSessions({ project }).sessions).has(sessionId);
+  const root = panes[0]?.file ?? "malformed";
+  const own = known ?? (typeof root === "object" && !ofAnother(root.sessionId) ? root.sessionId : undefined);
+  const foreign = panes.filter(({ file }) => typeof file === "object" && (own === undefined ? ofAnother(file.sessionId) : file.sessionId !== own)).map(({ name }) => name);
+  return { unreadable: panes.filter(({ file }) => file === "malformed").map(({ name }) => name), foreign, strayRoot: foreign[0] !== undefined && foreign[0] === panes[0]?.name, root };
+}
+
+/**
+ * Rex shows that the session belongs to another workspace, although no file says so: a window has the name that Summon
+ * gives the workspace of another project it knows, and none has this project's. The word of the launch file goes first.
+ */
+export function leadsAstray(project: string, manifest: LaunchManifest, view: SessionView): boolean {
+  if (launchSession(manifest) !== undefined) return false;
+  const named = view.windows.flatMap(({ label }) => /^\[(.+)\]$/.exec(label)?.[1] ?? []).filter((name) => PROJECT_NAME_RE.test(name));
+  return !named.some((name) => name.toLowerCase() === project.toLowerCase())
+    && named.some((name) => ["json", "launches"].some((kind) => existsSync(join(STATUS_DIR, `${name}.${kind}`))));
+}
+
 /** Wait for the root pane's file (the ownership token). */
 export async function waitForToken(paths: LaunchArtifactPaths, rootName: string, options: PollOptions, lookup?: BlockSessionLookup): Promise<PaneFileRead> {
   let lastRead: PaneFileRead = "absent";
@@ -132,6 +174,8 @@ export interface CreateContext {
   /** `--new-window`: a fresh session (the P2 switch is skipped) shown in the current window, with a notice (P9 fallback). */
   newWindow: boolean;
   app: { discover: () => string | null; open: (bundlePath: string) => boolean };
+  /** Throws when this launch has lost the project's launch lock; asked right before the create is sent. */
+  confirmLock?: () => void;
   /** Replaces the transient progress line (UX-M1); never a notice. */
   progress?: (label: string) => void;
   clock?: PollOptions["clock"];
@@ -211,6 +255,19 @@ function removeFailedLaunch(manifest: LaunchManifest): string | undefined {
   return failures.length > 0 ? `could not remove the files of failed launch ${manifest.launchId}: ${failures[0]}; ${cleanHint(manifest.project)}` : undefined;
 }
 
+/**
+ * After a create that Rex answered with an error of its own (no free pty, for example): two listings in a row, one is
+ * never enough, show no session of the project's name that was not there before. The server ended the request, so none
+ * can come later.
+ */
+function madeNoSession(cli: RexCli, project: string, before: ReadonlySet<string> | null): boolean {
+  const none = (): boolean => {
+    const listed = listSessions(cli);
+    return listed.ok && !listed.sessions.some((s) => s.label === project && !before?.has(s.sessionId));
+  };
+  return none() && none();
+}
+
 export async function createWorkspace(manifest: LaunchManifest, request: SessionCreateRequest, ctx: CreateContext): Promise<LaunchOutcome> {
   const clock = ctx.clock ?? realClock;
   const intervalMs = ctx.intervalMs ?? 250;
@@ -220,27 +277,41 @@ export async function createWorkspace(manifest: LaunchManifest, request: Session
   const project = manifest.project;
   const notices: string[] = [];
 
-  // 0. Manifest before any mutation (P13): only this launch knows its id.
-  writeLaunchManifest(manifest);
   const paths = launchArtifactPaths(project, manifest.launchId);
   const rootName = manifest.paneOrder[0];
   if (rootName === undefined) throw new Error("Rex launch: the manifest has no panes");
 
-  // 1. BEFORE: sessions that exist now; failure tolerated.
+  // 0. BEFORE: sessions that exist now; failure tolerated.
   const before = listSessions(cli);
   const ids0 = before.ok ? new Set(before.sessions.map((s) => s.sessionId)) : null;
 
   // Both CLI calls block Node. Honor an interrupt from the listing before creating
   // anything, and one from creation before changing or showing the new session.
   await deliverPendingSignals();
+  // 1. Manifest before any mutation (P13): only this launch knows its id. Not earlier: a manifest without a sent create
+  // makes each later launch refuse until it is cleared.
+  writeLaunchManifest(manifest);
+  try {
+    ctx.confirmLock?.();
+  } catch (error) {
+    // Another launch took the lock over meanwhile: nothing was sent, so nothing may tell it to wait for this one.
+    removeFailedLaunch(manifest);
+    throw error;
+  }
   const created = cli.call("session-create", ["api", "call", "session.create", "-"], { input: JSON.stringify(request), timeoutMs: 10_000, autostart: true, env: { [CREATE_MARK]: manifest.launchId } });
+  const answer = created.ok ? parseCreateAnswer(created.json) : undefined;
+  // Noted at once: a workspace can be closed before its root pane reports, and its record can be missing or replaced by then.
+  if (answer) noteSession(project, manifest.launchId, answer.sessionId);
+  // BE-M1: no session exists (`none`, `rolled-back`), so the manifest would only report this launch forever and make the
+  // next one refuse. Removed before a pending interrupt ends this process.
+  const nothingMade = !created.ok && (created.outcome !== "unknown" || (created.kind === "rejected" && madeNoSession(cli, project, ids0)));
+  const leftover = nothingMade ? removeFailedLaunch(manifest) : undefined;
   await deliverPendingSignals();
   let ids: CreatedIds | undefined;
   /** Block id per pane name, from the create answer or else the panes' own files and the fresh layout's block order (for the background panes). */
   let paneBlocks: ReadonlyMap<string, string> | undefined;
   let unknownReason: string;
   if (created.ok) {
-    const answer = parseCreateAnswer(created.json);
     if (answer && answer.blockIds.length === manifest.paneOrder.length) {
       const blocks = new Map(manifest.paneOrder.map((name, i) => [name, answer.blockIds[i]!]));
       paneBlocks = blocks;
@@ -249,9 +320,7 @@ export async function createWorkspace(manifest: LaunchManifest, request: Session
     unknownReason = answer
       ? `session.create answered with ${answer.blockIds.length} blocks for ${manifest.paneOrder.length} panes`
       : "session.create answered with an unexpected shape";
-  } else if (created.outcome !== "unknown") {
-    // BE-M1: no session exists (`none`, `rolled-back`), so the manifest would only report this launch forever.
-    const leftover = removeFailedLaunch(manifest);
+  } else if (nothingMade) {
     if (leftover) notices.push(leftover);
     return { kind: "failed", reason: created.reason, failure: created, notices };
   } else {
@@ -546,8 +615,8 @@ export type EarlierSessionFate =
   | { kind: "present"; view: SessionView };
 
 /**
- * BE-M1: the session is gone only when a listing taken after the pane-file read lacks it (or `session.view` says
- * not-found) and no launch of the project holds its lock; a launch in progress may own it, so its files stay.
+ * BE-M1: the session is gone only when a listing taken after the pane-file read lacks it (or a missing view is
+ * confirmed by a fresh listing) and no launch of the project holds its lock; a launch in progress may own it, so its files stay.
  */
 export function earlierSessionFate(project: string, listings: SessionListings, cli: RexCli, sessionId: string, lock: () => LaunchLockHold = () => launchLockHold(project)): EarlierSessionFate {
   const listed = listingAfterRead(listings, cli, sessionId);
@@ -558,7 +627,14 @@ export function earlierSessionFate(project: string, listings: SessionListings, c
   };
   if (!listed.sessions.some((s) => s.sessionId === sessionId)) return gone();
   const viewed = viewSession(cli, sessionId);
-  if (!viewed.ok) return viewed.kind === "not-found" ? gone() : { kind: "unreadable", reason: viewed.reason };
+  if (!viewed.ok) {
+    if (viewed.kind === "not-found") {
+      const again = listings.refresh(cli);
+      if (!again.ok) return { kind: "unlisted", reason: again.reason };
+      if (!again.sessions.some(s => s.sessionId === sessionId)) return gone();
+    }
+    return { kind: "unreadable", reason: viewed.reason };
+  }
   return { kind: "present", view: viewed.view };
 }
 
@@ -590,14 +666,14 @@ function launcherAlive(project: string): boolean {
  * read reported until the user removed it by hand. The caller has read the launch lock free and the root pane's file
  * absent. When the launch is also old (a root pane writes its file within seconds), no launcher lives, and Rex lists,
  * twice in a row, no session that may be this launch's, there is nothing to adopt or to close. A session may be its own
- * under the project's name, or, renamed since, by the time it was created; the launch is then reported as before. A
- * relaunch (`restarts`) has its own rules.
+ * because the manifest names it, under the project's name, or, renamed since, by the time it was created; the launch is
+ * then reported as before. A relaunch (`restarts`) has its own rules.
  */
 function neverCreated(project: string, manifest: LaunchManifest, recordedSession: string | undefined, listings: SessionListings, cliOf: () => RexCli): boolean {
-  if (manifest.restarts !== undefined || !(manifestAgeMs(manifest) > LAUNCH_LOCK_STALE_MS) || launcherAlive(project)) return false;
+  if (manifest.restarts !== undefined || !(manifestAgeMs(manifest) > LAUNCH_LOCK_STALE_MS) || launcherAlive(project) || livingLauncher(manifest) !== undefined) return false;
   const startedAt = Date.parse(manifest.startedAt);
   const mayBeItsOwn = (s: { sessionId: string; label: string }): boolean =>
-    s.sessionId !== recordedSession && (s.label === manifest.project || Math.abs(sessionCreatedAt(s.sessionId) - startedAt) < CREATED_WITHIN_MS);
+    s.sessionId === manifest.session || s.sessionId !== recordedSession && (s.label === manifest.project || Math.abs(sessionCreatedAt(s.sessionId) - startedAt) < CREATED_WITHIN_MS);
   // An empty listing proves nothing here: a server that is up with no session at all may still be restoring them.
   const noneOfIts = (listed: SessionListing): boolean => listed.ok && listed.sessions.length > 0 && !listed.sessions.some(mayBeItsOwn);
   const cli = cliOf();
@@ -825,6 +901,200 @@ export function withRecoveryCommand(text: string, command: string): string {
   return `${text} Remove it with:\n  ${command}`;
 }
 
+/** A launch without a confirmed session: its manifest, or the file in that place that Summon cannot use. */
+export type UnverifiedLaunch = LaunchManifest | UnusableManifest;
+
+/** The launches whose manifest cannot be used, without the recorded workspace's own: the record tells what became of that one. */
+export function unusableLaunches(project: string): UnusableManifest[] {
+  const unusable = listUnusableManifests(project);
+  if (unusable.length === 0) return [];
+  const record = readStatusRecord(project);
+  const predecessor = record?.rex && record.pendingPredecessor?.launchId;
+  return unusable.filter(({ launchId }) => launchId !== record?.launchId && launchId !== predecessor);
+}
+
+/**
+ * After a launch replaced the record of a workspace that had ended: its files go when its manifest cannot be used (only
+ * that record told that it ended, and the next launch would refuse) or its root pane never reported (it was closed
+ * before). A workspace that still has its session (`--new-window` beside it) keeps them,
+ * and so does one that can still have a pane that its record does not know.
+ */
+export function forgetEndedLaunch(project: string, launchId: string, replaced: WorkspaceStatus, cliFor: AdoptDeps["cliFor"]): void {
+  const id = replaced.launchId;
+  if (!replaced.rex || id === undefined || id === launchId) return;
+  const rootName = readLaunchManifest(project, id)?.paneOrder[0];
+  if (rootName !== undefined ? existsSync(launchArtifactPaths(project, id).pane(rootName).file) : !listUnusableManifests(project).some((unusable) => unusable.launchId === id)) return;
+  const { state, reason } = recordedSessionState(cliFor(replaced.rex.server), { rex: replaced.rex, launchId: id }, project);
+  if (state !== "stopped" || hasUnverifiedLiveBlocks(replaced, reason)) return;
+  const removal = removeOwnedLaunchFiles(project, { launchId }, { liveness: launchFilesOf(project, id), panes: [] });
+  if (removal.outcome === "removed" && removal.failures[0]) note(`could not remove the files of ended launch ${id}: ${removal.failures[0]}`);
+}
+
+/** The process that can still create the session of a launch: its launcher, or when the launch names none (2.3.12 or older) the holder of the launch lock. */
+function possibleLauncher(project: string, launch: UnverifiedLaunch): { pid: number; named: boolean } | undefined {
+  if (!("problem" in launch)) {
+    // Its root pane named the session, so it is there (or was): a launcher that lives on, such as the monitor, makes no other.
+    const [rootName] = launch.paneOrder;
+    if (launch.restarts === undefined && rootName !== undefined && existsSync(launchArtifactPaths(project, launch.launchId).pane(rootName).file)) return undefined;
+    if (launch.launcherPid !== undefined) {
+      const pid = livingLauncher(launch);
+      return pid === undefined ? undefined : { pid, named: true };
+    }
+  }
+  try {
+    const state = inspectLock(`${launchLockFile(project, { readOnly: true })}.lock`, LAUNCH_LOCK_STALE_MS);
+    if (state.kind !== "live" && state.kind !== "expired") return undefined;
+    const pid = livingLauncher({ launcherPid: state.pid, startedAt: new Date(state.renewedAt).toISOString() });
+    return pid === undefined ? undefined : { pid, named: false };
+  } catch {
+    return undefined; // the launch refuses such a lock itself
+  }
+}
+
+/** The session of a launch as its launch file names it: the one that Rex made for it, or the one that it restarts. */
+const launchSession = (manifest: LaunchManifest): string | undefined => manifest.session ?? manifest.restarts;
+
+/**
+ * The sessions that the status records and the launch files name, without those of one project (in any letter case) or
+ * of one launch. `paneFiles`: the pane files of launches whose launch file names no session.
+ */
+function claimedSessions(without: { project?: string; launchId?: string }): { sessions: Set<string>; paneFiles: string[] } {
+  const sessions = new Set<string>();
+  const paneFiles: string[] = [];
+  for (const { name: entry } of listStatusDir()) {
+    const [, project, kind] = /^(.+)\.(json|launches)$/.exec(entry) ?? [];
+    if (project === undefined || project.toLowerCase() === without.project?.toLowerCase()) continue;
+    if (kind === "json") {
+      const record = recordOf(readBatchRecord(project, "prepare").file);
+      if (record?.rex) sessions.add(record.rex.sessionId);
+      continue;
+    }
+    let names: string[] = [];
+    try { names = readdirSync(join(STATUS_DIR, entry)); } catch { /* it names none */ }
+    const settled = without.launchId === undefined ? [] : [without.launchId];
+    for (const id of launchIdsOf(names, ".json")) {
+      const manifest = id === without.launchId ? null : readLaunchManifest(project, id);
+      const session = manifest ? launchSession(manifest) : undefined;
+      if (session !== undefined) { sessions.add(session); settled.push(id); }
+    }
+    paneFiles.push(...names.filter((name) => name.includes(".pane.") && !name.endsWith(".tmp") && !settled.some((id) => name.startsWith(id))).map((name) => join(STATUS_DIR, entry, name)));
+  }
+  return { sessions, paneFiles };
+}
+
+/** The sessions that a status record, or a file of another launch, names: each belongs to a workspace that Summon knows. */
+function ownedSessions(launchId: string): Set<string> {
+  const { sessions, paneFiles } = claimedSessions({ launchId });
+  for (const file of paneFiles) {
+    const pane = readPaneFile(file);
+    if (typeof pane !== "string") sessions.add(pane.sessionId);
+  }
+  return sessions;
+}
+
+const sessionName = ({ sessionId, label }: { sessionId: string; label: string }): string => `${sessionId} "${truncate(escapeControlChars(label), 60)}"`;
+
+/** The most sessions a message names. */
+const NAMED_SESSIONS = 5;
+
+/**
+ * The listed sessions that can be the workspace of a launch without a confirmed one, the nearest to its start first: no
+ * other workspace owns them, and they have the project's name, or were created after the launch started (its session can
+ * have another name since). A server that is not on this Mac has another clock, so its times exclude none. A file that
+ * cannot be used has no start time: the time it was made stands for it, less the minute in which a launch that lost its
+ * answer writes it again (`forgetLauncher`). It can have been written much later, so the sessions that the launch's own
+ * pane files name are possible at any time.
+ */
+function possibleSessions(project: string, launch: UnverifiedLaunch, sessions: readonly { sessionId: string; label: string }[], server: string): string[] {
+  const owned = ownedSessions(launch.launchId);
+  const unusable = "problem" in launch;
+  const made = unusable ? lstatSync(launch.file, { throwIfNoEntry: false }) : undefined;
+  const startedAt = unusable ? Math.min(made?.birthtimeMs ?? NaN, made?.mtimeMs ?? NaN) : Date.parse(launch.startedAt);
+  const after = (sessionId: string): number => sessionCreatedAt(sessionId) - startedAt;
+  const reported = new Set(unusable ? launchFilesOf(project, launch.launchId).filter((file) => basename(file).includes(".pane.")).flatMap((file) => {
+    const pane = readPaneFile(file);
+    return typeof pane === "string" ? [] : [pane.sessionId];
+  }) : []);
+  const possible = sessions.filter(({ sessionId, label }) => !owned.has(sessionId)
+    && (reported.has(sessionId) || !server.startsWith("unix://") || after(sessionId) >= (unusable ? -60_000 : -1000) || label === (unusable ? project : launch.project)));
+  // A session of an id without a time sorts last.
+  const distance = (sessionId: string): number => { const ms = reported.has(sessionId) ? -1 : Math.abs(after(sessionId)); return Number.isNaN(ms) ? Infinity : ms; };
+  possible.sort((a, b) => distance(a.sessionId) < distance(b.sessionId) ? -1 : 1);
+  const named = possible.slice(0, NAMED_SESSIONS).map(sessionName);
+  return possible.length > named.length ? [...named, `${possible.length - named.length} more`] : named;
+}
+
+/** How to go on from a launch without a confirmed session: what to look at first, and the command that ends it when that can be advised. */
+export interface UnverifiedAdvice {
+  text: string;
+  command?: string;
+}
+
+/**
+ * Charter launch-retry F4 and F5 of v2.3.13: removing the files of a launch removes the only trace of its session. So
+ * no command is given while its launcher lives, or the `rex` process that a killed launcher left (`orphanedCreate`), and
+ * none without the sessions that can be its own. No command either while Rex lists the session that the launch file
+ * names: once it is closed, the next read removes the files. `cli` is the launch's server; `needed`: the caller cannot go on without
+ * that server anyway, so it waits for one that does not answer. Another server can be gone for good, and must not block
+ * the project for ever.
+ */
+export function unverifiedAdvice(project: string, launch: UnverifiedLaunch, cli: RexCli | undefined, needed: boolean, again: string, unusable = (): string | undefined => unusablePane(project, launch, cli)): UnverifiedAdvice {
+  const launcher = possibleLauncher(project, launch);
+  if (launcher) {
+    const who = launcher.named ? `The Summon process that started it (PID ${launcher.pid}) still runs or is suspended, and can still create its session.`
+      : `A Summon process that launches [${project}] (PID ${launcher.pid}) still runs or is suspended. It can be the one that started this launch, and still create its session.`;
+    return { text: `${who} Let it finish (fg continues it) or end it with kill -9 ${launcher.pid}, then ${again}.` };
+  }
+  const left = orphanedCreate(project);
+  if (left?.launchId === launch.launchId) return { text: `The rex process that it started (PID ${left.pid}) still runs and can still create its session. Wait a few seconds until it ends, then ${again}.` };
+  const files = "problem" in launch ? launchFilesOf(project, launch.launchId) : launchFileList(launchArtifactFiles(project, launch.launchId, launch.paneOrder)).filter((file) => existsSync(file));
+  const command = `rm -f ${files.map((file) => shellQuote(file)).join(" ")}`;
+  if (!cli) return { text: "It names no server, so its sessions could not be listed.", command };
+  const listed = listSessions(cli);
+  if (!listed.ok) {
+    const text = `The sessions on ${escapeControlChars(cli.server)} could not be listed (${listed.reason}).`;
+    return needed ? { text: `${text} Open the Rex app, then ${again}.` } : { text, command };
+  }
+  const own = "problem" in launch ? undefined : listed.sessions.find(({ sessionId }) => sessionId === launch.session);
+  if (own && !ownedSessions(launch.launchId).has(own.sessionId)) {
+    const kill = rexKill(cli.server, own.sessionId);
+    const how = unusable() === undefined ? `Wait until its panes have started, or close it with ${kill}` : `Close it with ${kill}`;
+    return { text: `Its session in Rex is ${sessionName(own)}. ${how}, then ${again}.` };
+  }
+  // The launch file names a session that Rex no longer lists: no other one is the workspace.
+  const sessions = "problem" in launch || launch.session === undefined || own ? possibleSessions(project, launch, listed.sessions, cli.server) : [];
+  return { text: sessions.length > 0 ? `Sessions in Rex that can be its workspace: ${sessions.join(", ")}. If one of them is, close it first with ${rexKill(cli.server, "<session>")}.` : "", command };
+}
+
+/** A pane file that cannot confirm the launch, however long its panes run. */
+function unusablePane(project: string, launch: UnverifiedLaunch, cli: RexCli | undefined): string | undefined {
+  if ("problem" in launch) return undefined;
+  const { unreadable, foreign, strayRoot, root } = unusablePanes(project, launch, (blockId) => cli && resolveBlockSession(cli, blockId));
+  let name = unreadable[0] ?? foreign[0];
+  // The other panes are measured by the root's file, so Rex is asked about that one first.
+  if (unreadable.length === 0 && !strayRoot && cli && typeof root === "object" && launchSession(launch) === undefined) {
+    const viewed = viewSession(cli, root.sessionId);
+    if (viewed.ok && leadsAstray(project, launch, viewed.view)) name = launch.paneOrder[0];
+  }
+  return name === undefined ? undefined : launchArtifactPaths(project, launch.launchId).pane(name).file;
+}
+
+/** What a launch says when an earlier one may have a session that nothing confirms; the command, when there is one, comes last. */
+export function unverifiedLaunchRefusal(project: string, launch: UnverifiedLaunch, server: string, cliFor: AdoptDeps["cliFor"]): string {
+  const at = "problem" in launch ? server : launch.server;
+  const cli = at === undefined ? undefined : cliFor(at);
+  const unusable = unusablePane(project, launch, cli);
+  const advice = unverifiedAdvice(project, launch, cli, at === server, "retry", () => unusable);
+  return [
+    "problem" in launch
+      ? `Earlier Rex launch ${launch.launchId} of [${project}] cannot be verified: ${escapeControlChars(launch.file)} ${launch.problem}.${launch.fix ? ` ${launch.fix} and retry.` : ""}`
+      : `Earlier Rex launch ${launch.launchId} of [${project}] is unconfirmed on ${escapeControlChars(at ?? "an unknown Rex server")}. ${unusable === undefined ? "Wait for startup, run summon status --once and retry after confirmation." : `Summon cannot use its pane file ${escapeControlChars(unusable)}.`}`,
+    `Only use summon ${project} --new-window if you accept a possible duplicate.`,
+    ...(advice.text ? [advice.text] : []),
+    ...(advice.command ? [`If Rex shows no session for it, remove its files and retry: ${advice.command}`] : []),
+  ].join(" ");
+}
+
 function strandedLine(removal: LaunchRemoval): string | undefined {
   const stranded = strandedTokenNotice(removal);
   return stranded && withRecoveryCommand(`${stranded.sentence}.`, stranded.command);
@@ -837,8 +1107,8 @@ function hostIdOf(view: SessionView, cli: RexCli): string | undefined {
   return who.answers ? who.hostId : undefined;
 }
 
-function extraSessionNotice(project: string, sessionId: string, launchId: string): string {
-  return `extra Rex session [${project}] ${sessionId} from earlier launch ${launchId}; rex kill ${sessionId} closes it`;
+function extraSessionNotice(project: string, sessionId: string, { launchId, server }: { launchId: string; server?: string | undefined }): string {
+  return `extra Rex session [${project}] ${sessionId} from earlier launch ${launchId}; ${server === undefined ? `rex kill ${sessionId}` : rexKill(server, sessionId)} closes it`;
 }
 
 /**
@@ -867,7 +1137,12 @@ export interface LaunchNotice {
   done?: true;
 }
 
-interface AdoptionResult {
+interface LaunchEvidence {
+  /** A prior create without a verified outcome may still start its panes. */
+  pendingCreate?: LaunchManifest;
+}
+
+interface AdoptionResult extends LaunchEvidence {
   notices: LaunchNotice[];
   /** A verified workspace of another checkout prevents recovery of an unreadable record. */
   refusal?: string;
@@ -885,7 +1160,9 @@ function plain(texts: string[]): LaunchNotice[] {
 
 function adoptNotices(project: string, deps: AdoptDeps, options: AdoptOptions): AdoptionResult {
   const plan = planAdoption(project, deps, options);
-  return plan.kind === "settled" ? { notices: plan.notices } : applyAdoption(project, plan, deps, options);
+  if (plan.kind === "settled") return plan;
+  const result = applyAdoption(project, plan, deps, options);
+  return plan.pendingCreate ? { ...result, pendingCreate: plan.pendingCreate } : result;
 }
 
 interface AdoptOptions {
@@ -905,9 +1182,9 @@ interface AdoptOptions {
  * a call that adopts and removes nothing (an older record, a launch that could not be verified, nothing to do); a
  * `plan` holds the decisions PASS 2 (`applyAdoption`) carries out under the lock, against the generation read here.
  */
-export type AdoptionPlan =
+export type AdoptionPlan = LaunchEvidence & (
   | { kind: "settled"; notices: LaunchNotice[] }
-  | { kind: "plan"; file: RecordFile; gen: string | null; decisions: Decision[] };
+  | { kind: "plan"; file: RecordFile; gen: string | null; decisions: Decision[] });
 
 /**
  * PASS 1 (R2 K1): verify every orphan and decide its fate. It reads the record, the manifests, the pane files, the
@@ -916,11 +1193,10 @@ export type AdoptionPlan =
  * write can call it alone and use `adoptionPreview` on the result.
  */
 export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOptions = {}): AdoptionPlan {
-  const settled = (notices: LaunchNotice[]): AdoptionPlan => ({ kind: "settled", notices });
   const reportLeftovers = options.reportLeftovers ?? true;
   const file = readRecordFile(project);
   const current = recordOf(file);
-  if (current && !current.launchId) return settled(options.forLaunch ? [] : plain([`${project} has a record from an older Summon; run summon ${project} to replace it`]));
+  if (current && !current.launchId && !options.forLaunch) return { kind: "settled", notices: plain([`${project} has a record from an older Summon; run summon ${project} to replace it`]) };
   const gen = current?.launchId ?? null;
   // One `ls` per server for the whole call, the current record included (PE-L1).
   const listings = deps.listings ?? sessionListings();
@@ -932,7 +1208,16 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
   let directory: { path: string | undefined } | undefined;
   const directoryOf = (): string | undefined => (directory ??= { path: options.targetDir ?? ownDirectory(project, current) }).path;
   const considered = options.owns ? allManifests.filter(options.owns) : allManifests;
-  const manifests = considered.filter((m): m is LaunchManifest & { server: string } => m.launchId !== gen && m.launchId !== pendingPrevious?.launchId && m.backend === "rex" && m.server !== undefined);
+  const earlier = considered.filter(m => m.launchId !== gen && m.launchId !== pendingPrevious?.launchId && m.backend === "rex");
+  const manifests = earlier.filter((m): m is LaunchManifest & { server: string } => m.server !== undefined);
+  // Only a launch needs this evidence. A failed PASS 1 can suppress even a verified adoption.
+  const pending = options.forLaunch ? new Set(earlier.filter(m => !m.restarts && earlierLaunchOwner(project, m, directoryOf) === project)) : undefined;
+  const evidence = (): LaunchEvidence => {
+    const pendingCreate = pending?.values().next().value;
+    return pendingCreate ? { pendingCreate } : {};
+  };
+  const settled = (notices: LaunchNotice[]): AdoptionPlan => ({ kind: "settled", notices, ...evidence() });
+  if (current && !current.launchId) return settled([]);
   // Retry any private setup files that the adoption of an interrupted restart left. Before v2.3.12 its record had no block for those panes.
   const unmapped = identity && current && unverifiedPanes(current) > 0 && currentManifest?.backend === "rex"
     && currentManifest.restarts === identity.sessionId && currentManifest.server === identity.server
@@ -987,26 +1272,35 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     // Charter finding apps-names F1 (v2.3.7): another command removed this launch after its manifest was listed here. A
     // removal takes the manifest before the root pane's file (`removeLaunchFileSet`), so a root file that is gone
     // together with the manifest is a removed launch, never one that did not confirm its session: nothing to say.
-    if (root === "absent" && !existsSync(paths.manifest)) continue;
+    if (root === "absent" && !existsSync(paths.manifest)) { pending?.delete(manifest); continue; }
     const mapping = typeof root === "string" ? undefined : readPaneMapping(manifest, root, lookup);
     // WB L2: while a launch of the project holds its lock, a launch without a confirmed session may be that one.
     const restartingRecorded = recorded?.restored && manifest.restarts === recorded.sessionId && manifest.server === recorded.server;
     if (root === "absent" && restartingRecorded && options.forLaunch) continue;
-    const sessionUnconfirmed = mapping === undefined || mapping.malformed.length > 0;
+    const unusable = unusablePanes(project, manifest, () => typeof root === "object" ? root.sessionId : undefined);
+    const sessionUnconfirmed = mapping === undefined || mapping.malformed.length > 0 || unusable.strayRoot;
     const hold = sessionUnconfirmed || restartingRecorded ? lock() : undefined;
     if (hold && hold.kind !== "free") { report(`earlier launch ${id} of ${ownerName}: ${leftForLock(project, hold)}`); continue; }
+    // The launch file names the session: once that is gone, a root pane that never answered, or whose block closed with it, has nothing left.
+    const named = launchSession(manifest);
+    if ((root === "absent" || root === "block-gone") && isKindId(named, "session") && earlierSessionFate(project, listings, deps.cliFor(manifest.server), named, lock).kind === "gone") { pending?.delete(manifest); decisions.push({ kind: "remove", manifest }); continue; }
     if (root === "block-gone") { report(closedRootNotice(ownerName, id)); continue; }
-    if (root === "absent" && neverCreated(project, manifest, recorded?.sessionId, listings, () => deps.cliFor(manifest.server))) { decisions.push({ kind: "remove", manifest, uncreated: true }); continue; }
+    if (root === "absent" && neverCreated(project, manifest, recorded?.sessionId, listings, () => deps.cliFor(manifest.server))) { pending?.delete(manifest); decisions.push({ kind: "remove", manifest, uncreated: true }); continue; }
     if (root === "absent") { report(`earlier launch ${id} of ${ownerName} never confirmed its session; ${cleanHint(ownerName)}`); continue; }
-    if (root === "malformed" || mapping === undefined) { report(`earlier launch ${id} of ${ownerName} left an unreadable pane file (${rootName ?? "root"}); ${cleanHint(ownerName)}`); continue; }
-    if (mapping.malformed.length > 0) { report(`earlier launch ${id} of ${ownerName} left an unreadable pane file (${mapping.malformed.join(", ")}); ${cleanHint(ownerName)}`); continue; }
+    if (root === "malformed" || mapping === undefined || mapping.malformed.length > 0) { report(`earlier launch ${id} of ${ownerName} left an unreadable pane file (${unusable.unreadable.join(", ") || "root"}); ${cleanHint(ownerName)}`); continue; }
+    if (unusable.strayRoot) { report(`earlier launch ${id} of ${ownerName} has pane files that do not belong to its session (${unusable.foreign.join(", ")}); ${cleanHint(ownerName)}`); continue; }
     const cli = deps.cliFor(manifest.server);
     const fate = earlierSessionFate(project, listings, cli, root.sessionId, lock);
     if (fate.kind === "unlisted" || fate.kind === "unreadable") { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: ${fate.reason}; nothing adopted or removed`); continue; }
     // A launch in progress may own the session: its files stay until a later read (BE-M1). An unreadable lock keeps
     // them too, and says so: no later read removes them until the lock is fixed (R2 K5).
     if (fate.kind === "in-progress") { if (fate.hold.kind === "unreadable") report(`earlier launch ${id} of ${ownerName}: ${leftForLock(project, fate.hold)}`); continue; }
-    if (fate.kind === "gone") { decisions.push({ kind: "remove", manifest }); continue; }
+    if (fate.kind === "gone") { pending?.delete(manifest); decisions.push({ kind: "remove", manifest }); continue; }
+    if (rootName !== undefined && leadsAstray(project, manifest, fate.view)) {
+      const owner = lock();
+      report(owner.kind === "free" ? `earlier launch ${id} of ${ownerName} has pane files that do not belong to its session (${rootName}); ${cleanHint(ownerName)}` : `earlier launch ${id} of ${ownerName}: ${leftForLock(project, owner)}`);
+      continue;
+    }
     if (mapping.foreign.length > 0) { report(`earlier launch ${id} of ${ownerName} has pane files that do not belong to its session (${mapping.foreign.join(", ")}); ${cleanHint(ownerName)}`, false); continue; }
     // D6 (R3): a launch of the recorded session itself is a relaunch of it. Interrupted before it published (the
     // record still reads restored), it is adopted; once a later launch of that session is the record, its files are left over.
@@ -1016,17 +1310,18 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     // adoption would record only the panes that have a receipt; the current record names them all and still reads restored.
     if (sameSession && rootName !== undefined && launchRestored(project, id, rootName)) { decisions.push({ kind: "remove", manifest, unfinished: true }); continue; }
     if (!sameSession && live) {
+      pending?.delete(manifest);
       if (announced.has(id)) continue;
       // Charter F1 (v2.3.5): a --new-window launch owns a live session before it publishes its record, and holds the
       // launch lock until then. While the lock is held, or the record moved since it was read, `rex kill` could end the
       // workspace being started: say nothing; the next read decides. An unreadable lock is named, as elsewhere (R2 K5).
       const owner = lock();
       if (owner.kind === "unreadable") report(`earlier launch ${id} of ${ownerName}: ${leftForLock(project, owner)}`);
-      else if (owner.kind === "free" && !publishedSinceRead()) report(extraSessionNotice(ownerName, root.sessionId, id));
+      else if (owner.kind === "free" && !publishedSinceRead()) report(extraSessionNotice(ownerName, root.sessionId, manifest));
       continue;
     }
     const window = windowFor(fate.view, project, root.blockId);
-    if (!window) { report(`earlier launch ${id} of ${ownerName} left an empty Rex session ${root.sessionId}; rex kill ${root.sessionId} closes it`); continue; }
+    if (!window) { report(`earlier launch ${id} of ${ownerName} left an empty Rex session ${root.sessionId}; ${rexKill(manifest.server, root.sessionId)} closes it`); continue; }
     const hostId = hostIdOf(fate.view, cli);
     if (!hostId) { unknowns.push(`earlier launch ${id} could not be verified on ${manifest.server}: no host id; nothing adopted or removed`); continue; }
     // An interrupted relaunch: the record it replaces names the block of each pane that did not restart, and without
@@ -1062,12 +1357,14 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     if (previous && !previousManifest) record.pendingPredecessor = previous;
     if (notRestarted.length > 0) record.pendingSetups = notRestarted;
     const owner = lock();
+    // Its session is proven: a launch that is not comes first when a refusal names one.
+    if (pending?.delete(manifest)) pending.add(manifest);
     decisions.push({ kind: "adopt", manifest, record, ...(previous ? { previous } : {}), sessionId: root.sessionId, server: manifest.server, minimize, unconfirmed, ...(notRestarted.length > 0 ? { notRestarted } : {}), ...(owner.kind !== "free" ? { hold: owner } : {}) });
   }
 
   const reports = decisions.filter((d): d is Extract<Decision, { kind: "report" }> => d.kind === "report").map((d) => d.notice);
   if (unknowns.length > 0) return settled(plain([...unknowns, ...reports]));
-  return { kind: "plan", file, gen, decisions };
+  return { kind: "plan", file, gen, decisions, ...evidence() };
 }
 
 /** Prefer the oldest live orphan of the requested checkout. A launch may repair an unreadable record only for that checkout. */
@@ -1180,7 +1477,7 @@ function walkAdoption(project: string, plan: Extract<AdoptionPlan, { kind: "plan
       // Charter F1: while a launch may own the session (the lock was not free), no `rex kill` advice.
       if (!reportLeftovers) continue;
       if (decision.hold?.kind === "unreadable") notices.push({ text: `earlier launch ${decision.manifest.launchId} of ${decision.record.project}: ${leftForLock(project, decision.hold)}` });
-      else if (!decision.hold) notices.push({ text: extraSessionNotice(decision.record.project, decision.sessionId, decision.manifest.launchId) });
+      else if (!decision.hold) notices.push({ text: extraSessionNotice(decision.record.project, decision.sessionId, decision.manifest) });
       continue;
     }
     if (steps.publish(decision.record, expected) === "superseded") { notices.push(superseded()); return { notices }; }
@@ -1250,7 +1547,7 @@ export interface SwitchDeps {
 }
 
 /** What a launch's late adoption would report and publish (R2-S2), decided without a write. */
-export interface AdoptionForecast {
+export interface AdoptionForecast extends LaunchEvidence {
   refusal?: string;
   /** The texts `adoptOrphansForLaunch` would print, in its order. */
   notices: string[];
@@ -1277,7 +1574,7 @@ export function previewAdoptionForLaunch(project: string, deps: AdoptDeps, targe
 
 /** PASS 2 of a plan without its writes: what a reconciling read or a launch would say and publish. */
 export function forecastAdoption(project: string, plan: AdoptionPlan, options: AdoptOptions = {}): Omit<AdoptionForecast, "notices"> & { notices: LaunchNotice[] } {
-  if (plan.kind === "settled") return { notices: plan.notices };
+  if (plan.kind === "settled") return { notices: plan.notices, ...(plan.pendingCreate ? { pendingCreate: plan.pendingCreate } : {}) };
   let record: WorkspaceStatus | null = null;
   const result = walkAdoption(project, plan, options, {
     remove: () => ({ outcome: "removed", failures: [] }),
@@ -1287,7 +1584,7 @@ export function forecastAdoption(project: string, plan: AdoptionPlan, options: A
     },
     minimize: () => [],
   });
-  return { ...result, ...(record ? { record } : {}) };
+  return { ...result, ...(plan.pendingCreate ? { pendingCreate: plan.pendingCreate } : {}), ...(record ? { record } : {}) };
 }
 
 /**
@@ -1382,7 +1679,7 @@ export function keptSession(project: string, cliFor: (server: string) => RexCli,
   if (!isLiveState(recordedSessionState(cli, record, project, listings && listingAfterRead(listings, cli, record.rex.sessionId)).state)) return;
   const id = record.rex.sessionId;
   const keeps = record.launchId ? [record.launchId, ...(readLaunchManifest(project, record.launchId)?.keeps ?? [])] : [];
-  return { notice: `the earlier [${project}] session ${id} stays open; summon ${project} now switches to this one, and rex kill ${id} closes the earlier one`, keeps };
+  return { notice: `the earlier [${project}] session ${id} stays open; summon ${project} now switches to this one, and ${rexKill(cli.server, id)} closes the earlier one`, keeps };
 }
 
 /** Show a project's recorded Rex workspace (used by `summon session` to return to the first project). */

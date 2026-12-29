@@ -16,11 +16,11 @@ const fixture = vi.hoisted(() => ({
   failStatusWrite: false,
 }));
 vi.mock("node:os", async (original) => ({
-  ...(await original<typeof import("node:os")>()),
+  ...((await original()) as typeof import("node:os")),
   homedir: () => fixture.home,
 }));
 vi.mock("node:fs", async (original) => {
-  const actual = await original<typeof import("node:fs")>();
+  const actual = (await original()) as typeof import("node:fs");
   return {
     ...actual,
     renameSync: (
@@ -55,12 +55,12 @@ vi.mock("node:child_process", async (original) => {
 // once and resolves that record, so the spy records the project and any read options).
 const readStatusSpy = vi.hoisted(() => ({ calls: [] as unknown[][] }));
 vi.mock("../status.js", async (original) => {
-  const actual = await original<typeof import("../status.js")>();
+  const actual = (await original()) as typeof import("../status.js");
   return { ...actual, resolveRecordStatus: (...args: Parameters<typeof actual.resolveRecordStatus>) => { readStatusSpy.calls.push([args[0], ...args.slice(2)]); return actual.resolveRecordStatus(...args); } };
 });
 // The Rex binary is pinned; every rex call goes through fixture.exec like osascript does.
 vi.mock("../backends/rex/cli.js", async (original) => ({
-  ...(await original<typeof import("../backends/rex/cli.js")>()),
+  ...((await original()) as typeof import("../backends/rex/cli.js")),
   discoverRex: () => ({ path: "/mock/rex", searched: ["PATH"] }),
 }));
 fixture.home = mkdtempSync(join(tmpdir(), "summon-workspace-test-"));
@@ -148,7 +148,7 @@ describe("workspace commands with real status fixtures", () => {
     readStatusSpy.calls.length = 0;
     await handleInspectCommand(context(["demo"], { json: true }));
     // AR-M3: inspect reads with reconciliation, as every status read did before the reader split.
-    expect(readStatusSpy.calls).toEqual([["demo"]]);
+    expect(readStatusSpy.calls).toEqual([["demo", { onChange: expect.any(Function) }]]);
     const result = JSON.parse(String(out.mock.calls[0]![0]));
     expect(result.state).toBe("active");
     expect(result.panes[0]).toMatchObject({
@@ -333,24 +333,21 @@ describe("workspace commands with real status fixtures", () => {
   // W3-S C: focus, inspect and title read the record file once, so a record from a newer Summon warns once, not twice.
   it("with a record from a newer Summon, focus, inspect and title warn once and give the unreadable reason", async () => {
     mkdirSync(STATUS_DIR, { recursive: true });
-    const file = join(STATUS_DIR, "future.json");
-    writeFileSync(file, JSON.stringify({ ...base, project: "future", directory: "/tmp/future", version: 2 }));
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const out = vi.spyOn(console, "log").mockImplementation(() => {});
     const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
       throw new Error(`exit:${code}`);
     }) as never);
     try {
-      for (const run of [
-        () => handleFocusCommand(context(["future"])),
-        () => handleInspectCommand(context(["future"])),
-        () => handleTitleCommand(context(["future"])),
-      ]) {
+      // A project each: a warning is printed once in a process, and each command is a process of its own.
+      for (const [project, run] of [["focused", handleFocusCommand], ["inspected", handleInspectCommand], ["titled", handleTitleCommand]] as const) {
+        const file = join(STATUS_DIR, `${project}.json`);
+        writeFileSync(file, JSON.stringify({ ...base, project, directory: "/tmp/future", version: 2 }));
         stderr.mockClear();
-        await expect(run()).rejects.toThrow("exit:2");
+        await expect(run(context([project]))).rejects.toThrow("exit:2");
         expect(stderr.mock.calls.map((c) => String(c[0])).join("")).toBe(
           `summon: warning: ${file} was written by a newer summon; upgrade to read it\n` +
-          "summon: error: [future] could not be verified: record unreadable; run summon '/tmp/future' to replace it.\n",
+          `summon: error: [${project}] could not be verified: record unreadable; run summon '/tmp/future' to replace it.\n`,
         );
       }
     } finally {
@@ -443,7 +440,7 @@ describe("P4 title handler real status fixtures", () => {
     readStatusSpy.calls.length = 0;
     await handleTitleCommand(context(["demo"]));
     // AR-M3: title reads with reconciliation, as every status read did before the reader split.
-    expect(readStatusSpy.calls).toEqual([["demo"]]);
+    expect(readStatusSpy.calls).toEqual([["demo", { onChange: expect.any(Function) }]]);
     expect(fixture.exec.mock.calls[0]![2].input).not.toMatch(
       /\bactivate\b|set name override/,
     );
@@ -577,7 +574,7 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     writeFileSync(paths.pid, `${process.pid}\n`);
     writeFileSync(paths.active, `${launchId}\n`);
   }
-  type RexAnswers = { present?: boolean; live?: string[]; unreachable?: boolean; windowLabel?: string; program?: Array<Record<string, unknown>>; ports?: (blockId: string) => unknown };
+  type RexAnswers = { present?: boolean; live?: string[]; unreachable?: boolean; windowLabel?: string; program?: Array<Record<string, unknown>> | null; ports?: (blockId: string) => unknown };
   function rexExec(answers: RexAnswers = {}) {
     const live = (answers.live ?? BLOCKS.map((b) => b.name)).map((name) => BLOCKS.find((b) => b.name === name)!.blockId);
     const calls: string[][] = [];
@@ -592,7 +589,7 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
       if (sub.includes("client.list")) return JSON.stringify({ clients: [{ client_id: "client:app", connected_at: "2026-10-29T08:00:00Z", connection_state: "connected", info: { kind: "app" } }] });
       if (sub.includes("session.select")) return "{}";
       if (sub[0] === "block" && sub[1] === "ls") return JSON.stringify({ blocks: live.map((id) => ({ block_id: id, label: BLOCKS.find((b) => b.blockId === id)!.label, window_id: WINDOW })) });
-      if (sub[0] === "block" && sub[1] === "call" && sub.at(-1) === "program_status") return JSON.stringify({ records: answers.program ?? [] });
+      if (sub[0] === "block" && sub[1] === "call" && sub.at(-1) === "program_status") return JSON.stringify({ records: answers.program === null ? null : answers.program ?? [] });
       if (sub[0] === "block" && sub[1] === "call" && sub.at(-1) === "ports") return JSON.stringify(answers.ports?.(sub[5]!) ?? { status: "ok", ports: [], processes: [] });
       if (sub[0] === "block" && sub[1] === "call") return sub.at(-1) === "title" ? JSON.stringify({ title: "vim ~/x" }) : JSON.stringify({ foreground: { pid: 4242, cwd: "/tmp/demo" }, child: { pid: 4000 } });
       if (sub.includes("session.set_block_label") || sub.includes("session.set_window_label")) return JSON.stringify({ revision: 4 });
@@ -677,7 +674,7 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
       expect(focusWorkspace("demo").kind).toBe("focused");
-      expect(errSpy.mock.calls.map((c) => String(c[0]))).toEqual(["summon: note: Several Rex apps are connected; using Mac (client:old), not client:new (Error: Rex.app is not accepting actions.)\n"]);
+      expect(errSpy.mock.calls.map((c) => String(c[0]))).toEqual(["summon: note: Several Rex apps are connected; using Mac (client:old), not client:new (Rex.app is not accepting actions)\n"]);
     } finally { errSpy.mockRestore(); }
   });
 
@@ -699,7 +696,7 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     try {
       expect(focusWorkspace("demo").kind).toBe("focused");
       expect(selected).toEqual(["client:mine", "client:other"]);
-      expect(errSpy.mock.calls.map((c) => String(c[0]))).toEqual(["summon: note: Several Rex apps are connected; using Mac (client:other), not client:mine (Error: Rex.app is not accepting actions.)\n"]);
+      expect(errSpy.mock.calls.map((c) => String(c[0]))).toEqual(["summon: note: Several Rex apps are connected; using Mac (client:other), not client:mine (Rex.app is not accepting actions)\n"]);
       // The attached app takes it: no other app is asked and nothing is noted.
       selected.length = 0;
       errSpy.mockClear();
@@ -753,6 +750,21 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     expect(result).toMatchObject({ project: "demo", state: "restored", backend: "rex", availability: "available", reason: "restored by Rex after a server restart; run summon demo to restart its commands" });
   });
 
+  it("keeps restored guidance alongside unavailable activity and the inspect retry", async () => {
+    seedRex(BLOCKS, { running: false });
+    rexExec({ program: null });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await handleInspectCommand(context(["demo"], { json: true }));
+      const row = JSON.parse(String(log.mock.calls[0]![0]));
+      expect(row).toMatchObject({ state: "restored", programUnavailable: true, availability: "available" });
+      expect(row.reason).toContain("restart its commands");
+      expect(row.reason).toContain("summon inspect demo");
+      await handleInspectCommand(context(["demo"]));
+      expect(log.mock.calls.at(-1)?.[0]).toBe(row.reason);
+    } finally { log.mockRestore(); }
+  });
+
   it("inspect prints block ids, pids and titles with the tty UNAVAILABLE and exit 0 when every recorded block is present", async () => {
     seedRex();
     rexExec();
@@ -792,6 +804,23 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     expect(text).toContain("live ports: some processes could not be read; a port may be missing");
     expect(text.split("\n").filter((l) => l.startsWith("    ports:"))).toHaveLength(1);
     logSpy.mockRestore();
+  });
+
+  it("keeps the inspect retry for a failed live read when another pane is closed", async () => {
+    seedRex();
+    rexExec({ live: ["editor", "shell"], ports: (id) => {
+      if (id === block(1)) throw Object.assign(new Error("exit 4"), { status: 4, stderr: "Error: connecting to Rex server unix:///mock/server.sock timed out after 1s" });
+    } });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await expect(handleInspectCommand(context(["demo"], { json: true }))).rejects.toThrow("exit:2");
+      const row = JSON.parse(String(log.mock.calls[0]![0]));
+      expect(row.portsReason).toContain("editor");
+      expect(row.reason).toContain("closed in Rex");
+      expect(row.reason).toContain("retry with summon inspect demo");
+      await expect(handleInspectCommand(context(["demo"]))).rejects.toThrow("exit:2");
+      expect(log.mock.calls.at(-1)?.[0]).toBe(row.reason);
+    } finally { log.mockRestore(); }
   });
 
   it("inspect on a partial or unknown session is unavailable with the reason and exit 2", async () => {
@@ -843,6 +872,19 @@ describe("workspace commands under Rex (plan P10, Phase 4)", () => {
     expect(calls.some((c) => c.includes("block"))).toBe(false);
     errSpy.mockRestore();
     logSpy.mockRestore();
+  });
+
+  it("reports an unreadable program reply without losing a verified root", async () => {
+    seedRex();
+    rexExec({ program: null });
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await handleInspectCommand(context(["demo"]));
+      expect(output.mock.calls.flat()).toContain("  program: ? (unavailable)");
+      output.mockClear();
+      await handleInspectCommand(context(["demo"], { json: true }));
+      expect(JSON.parse(String(output.mock.calls[0]![0]))).toMatchObject({ programUnavailable: true, availability: "available" });
+    } finally { output.mockRestore(); }
   });
 
   it("inspect prints the root pane's program status when its programs report one", async () => {

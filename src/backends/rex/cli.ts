@@ -2,8 +2,9 @@ import { existsSync } from "node:fs";
 import { execFile, execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { shellQuote } from "../../shell-escape.js";
 import { resolveCommand } from "../../utils.js";
-import { isDisplaySafe } from "../../ui/sanitize.js";
+import { escapeControlChars, isDisplaySafe } from "../../ui/sanitize.js";
 import type { RexDiscovery } from "../../backend-detect.js";
 import { classifyRexFailure } from "./errors.js";
 import { asRecord, isKindId, rexOpTraits } from "./types.js";
@@ -15,6 +16,12 @@ export const BUNDLE_NAMES = ["Rex Beta.app", "Rex.app"] as const;
 /** Rex's default local API socket (`unix://` + percent-encoded path), as the app reports it. */
 export function defaultRexServer(home: string = homedir()): string {
   return `unix://${encodeURI(join(home, "Library", "Application Support", "rex", "server.sock"))}`;
+}
+
+/** The command that closes a session, for a message: `rex` in this terminal uses REX_SERVER or the default server, so another one needs `-S`. */
+export function rexKill(server: string, session: string): string {
+  const own = process.env["REX_SERVER"] || defaultRexServer();
+  return `rex ${server === own ? "" : `-S ${shellQuote(escapeControlChars(server))} `}kill ${session}`;
 }
 
 /** Candidate `rex` binaries after PATH, in search order. */
@@ -118,7 +125,7 @@ export function runRex(op: RexOp, argv: readonly string[], opts: RunRexOptions, 
       stdio: [hasInput ? "pipe" : "ignore", "pipe", "pipe"],
     }));
   } catch (caught) {
-    const error = caught as NodeJS.ErrnoException & { status?: number | null; signal?: string | null; stdout?: unknown; stderr?: unknown };
+    const error = caught as NodeJS.ErrnoException & { pid?: number; status?: number | null; signal?: string | null; stdout?: unknown; stderr?: unknown };
     return classifyRexFailure(op, rawResult({
       code: typeof error.status === "number" ? error.status : null,
       signal: error.signal ?? null,
@@ -127,6 +134,8 @@ export function runRex(op: RexOp, argv: readonly string[], opts: RunRexOptions, 
       stdout: text(error.stdout),
       stderr: text(error.stderr),
       ...(error.code === "ENOBUFS" ? { malformed: true } : {}),
+      // Node reports PID 0 for a process that never started; a timeout or a full buffer has the PID of the one that ran.
+      ...(error.pid === 0 && error.code !== undefined ? { startError: error.code } : {}),
     }));
   }
   return completed(op, stdout, expectJson);

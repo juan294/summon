@@ -5,8 +5,7 @@
  * reconciles by default; one that passes `{ reconcile: false }` writes nothing. The writing Rex steps (adoption, pane
  * refresh, end of a launch) live in backends/rex/reconcile.ts. The record layer is status-record.ts, imported directly.
  */
-import { existsSync, readdirSync } from "node:fs";
-import type { Dirent } from "node:fs";
+import { existsSync } from "node:fs";
 import { STATUS_DIR } from "./paths.js";
 import { gitOutput, isDebug } from "./utils.js";
 import { listLaunchManifests, matchesLaunchProject } from "./launch-identity.js";
@@ -15,7 +14,7 @@ import type { BackendId } from "./backend-detect.js";
 import type { ProgramStatus } from "./backends/rex/status.js";
 import type { RecordReader, StatusCandidate, StatusRead } from "./backends/port.js";
 import { recordReaderFor } from "./backends/read.js";
-import { assertStatusDir, readBatchRecord, readRecordFile, readStatusRecord, recordUnreadable, registryLookup, unknownRow } from "./status-record.js";
+import { assertStatusDir, listStatusDir, readBatchRecord, readRecordFile, readStatusRecord, recordUnreadable, registryLookup, unknownRow } from "./status-record.js";
 import type { RecordFile, UnknownCause, WorkspaceState, WorkspaceStatus } from "./status-record.js";
 
 // The monitor passes the `rex` binary its parent resolved to its child read (PE-H1); the memo is the Rex reader's.
@@ -42,6 +41,7 @@ interface ResolvedFields {
   liveBlocks?: string[];
   /** Rex only: the root pane's program status (OSC 7501), when its programs report one. */
   programStatus?: ProgramStatus;
+  programUnavailable?: true;
   /**
    * Set on every `unknown` row when it is built: what can settle it (BE-L1), so each consumer's advice fits. An
    * unreadable record's rows say `record-unreadable`: their reason names the launch that fixes it.
@@ -62,8 +62,9 @@ export interface ReadOptions {
   /**
    * Told of each change the read made (a launch adopted, ended or removed), for a command that prints no row notices;
    * a read that writes nothing tells what a reconciling one would change. `routine`: nothing the user must read (D1).
+   * `waits`: the project that this read left for the next one, for lack of Git time.
    */
-  onChange?: (text: string, options?: { routine?: boolean }) => void;
+  onChange?: (text: string, options?: { routine?: boolean; waits?: string }) => void;
 }
 
 /** One read: its options, each backend's per-read state, and dispatch of every record to its own backend. */
@@ -122,7 +123,7 @@ function manifestRows(manifests: readonly LaunchManifest[], reasonOf: (manifest:
       launchId: manifest.launchId,
     };
     // The backend is the last key, as before; each branch is one member of the row union.
-    return unknownRow(manifest.backend === "rex" ? { ...row, backend: "rex" } : { ...row, backend: "ghostty" }, reasonOf(manifest), i === 0 ? notices : []);
+    return unknownRow(manifest.backend === "rex" ? { ...row, backend: "rex" } : { ...row, backend: "ghostty" }, reasonOf(manifest), i === 0 ? notices : [], "unverified-launch");
   });
 }
 
@@ -206,16 +207,6 @@ export function readProjectStatus(projectName: string, options: ReadOptions = {}
   return rows[0] ?? null;
 }
 
-function listStatusDir(): Dirent[] {
-  try {
-    return readdirSync(STATUS_DIR, { withFileTypes: true });
-  } catch (error) {
-    const { code } = error as NodeJS.ErrnoException;
-    if (code !== "EACCES" && code !== "EPERM") throw error;
-    throw new Error(`the status directory ${STATUS_DIR} cannot be read (${code}). Fix its permissions, then retry.`, { cause: error });
-  }
-}
-
 /** The projects with a record and the projects with a launches directory, from one listing of STATUS_DIR. */
 function scanStatusDir(): { recorded: string[]; launchDirProjects: string[] } {
   assertStatusDir();
@@ -284,13 +275,14 @@ function prepareReads(names: string[], read: StatusRead) {
 }
 
 /** Every recorded workspace and unverified launch, live rows first; reconciles as `readStatus` does. */
-export function readAllStatuses(options: ReadOptions & { batch?: boolean } = {}): ResolvedStatus[] {
+export function readAllStatuses(options: ReadOptions & { batch?: boolean | "preview" } = {}): ResolvedStatus[] {
   const { recorded, launchDirProjects } = scanStatusDir();
   const statuses: ResolvedStatus[] = [];
   const read = newStatusRead(options);
   const registered = registryLookup();
 
-  const prepared = options.batch && read.options.reconcile && recorded.length > 1 && !isDebug()
+  const batch = read.options.reconcile ? options.batch === true : options.batch === "preview";
+  const prepared = batch && recorded.length > 1 && !isDebug()
     ? prepareReads(recorded, read) : undefined;
   const exactNames = new Set<string>();
   const namesByCase = new Map<string, string>();
@@ -327,10 +319,10 @@ export function compareStatuses(a: Pick<ResolvedStatus, "state" | "startedAt">, 
 
 // --- Git ---
 
-export async function getGitBranch(directory: string): Promise<string | null> {
+export async function getGitBranch(directory: string, deadline?: number): Promise<string | null> {
   // AR-M1 #603: use shared gitOutput helper from utils.ts
   try {
-    return (await gitOutput(directory, ["rev-parse", "--abbrev-ref", "HEAD"])) || null;
+    return (await gitOutput(directory, ["rev-parse", "--abbrev-ref", "HEAD"], { deadline })) || null;
   } catch {
     return null;
   }

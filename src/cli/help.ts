@@ -80,7 +80,7 @@ async function buildHelp(): Promise<string> {
     ["SESSIONS", [
       ["summon session <name>", `Launch a saved multi-project session`],
       ["summon session --all", `Launch every registered project`],
-      ["summon session add <name> ...", `Save a session`],
+      ["summon session add <name> ...", `Save a session (replaces one of that name)`],
       ["summon session remove <name>", `Delete a session`],
       ["summon session list", `List saved sessions`],
       ["summon session show <name>", `Print the project list for a session`],
@@ -272,14 +272,17 @@ Legacy records require an explicit relaunch to capture native identity. Unavaila
   clean: `Usage: summon clean <project> [--orphans]
 
 Close the project's Rex session when Summon's own check shows it empty (no blocks), then
-save a snapshot, mark the record ended and remove this launch's files. Refuses (exit 2) when
+try to save a snapshot, mark the record ended and remove this launch's files.
+If Git data is unavailable, that capture is skipped. Storage failures are retried
+on the next status read. Refuses (exit 2) when
 the session cannot be verified or still has panes, naming them. Rex has no conditional destroy:
 anything added to the session between the check and the close is closed with it.
 
 Options:
   --orphans  Review launches other than the current one: adopt or remove what the server
-             confirms, close empty sessions, print the exact command for anything left (never
-             deletes an unreadable or unconfirmed launch file).`,
+             confirms, close empty sessions, name what is left with the exact command that
+             ends it, unless its launcher is still alive (never deletes an unreadable or
+             unconfirmed launch file).`,
 
   focus: `Usage: summon focus <project> [pane]
 
@@ -316,8 +319,10 @@ Manage workspace context snapshots.
 
 Actions:
   save [--dir <path>] [--project <name>] [--layout <name>] [--launch <id>]
-        Save a snapshot of the current project state. --launch <id> (used by the
-        workspace cleanup trap) saves only while that launch still owns the record.
+        Save a snapshot of the current project state. Without --layout it keeps the
+        layout name of the workspace, else that of the last snapshot. --launch <id>
+        (used by the workspace cleanup trap) saves only for the same open launch, and
+        never over a snapshot that was saved after its Git reads began.
   show <project>    Display a saved snapshot
   clear <project>   Remove a saved snapshot`,
 
@@ -410,7 +415,7 @@ Launch a saved multi-project session. Each project opens in its own terminal tab
 Actions:
   <name>              Launch the named session
   --all               Launch every registered project
-  add <name> ...      Save a new session
+  add <name> ...      Save a session; replaces one of that name and prints its old projects
   remove <name>       Delete a saved session
   list                List all saved sessions
   show <name>         Print the project list for a session

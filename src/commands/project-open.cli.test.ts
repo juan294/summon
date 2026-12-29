@@ -46,6 +46,8 @@ function fakeRexBody(server: RexServer, mutated: string, calls: string): string 
     "const a = process.argv.slice(2);",
     `fs.appendFileSync(${JSON.stringify(calls)}, a.join(' ') + '\\n');`,
     "let input = ''; try { input = fs.readFileSync(0, 'utf8'); } catch {}",
+    // This older CLI does not support combined status reads. The picker must fall back to individual calls.
+    "if (a.includes('do') && a[a.indexOf('-e') + 1]?.includes('program_status')) process.exit(2);",
     "if (a.includes('ls')) { console.log(JSON.stringify({ sessions: Object.keys(server).map((id) => ({ session_id: id, label: 'x' })) })); process.exit(0); }",
     "if (a.includes('session.view')) {",
     "  const id = JSON.parse(input || '{}').session_id;",
@@ -54,7 +56,7 @@ function fakeRexBody(server: RexServer, mutated: string, calls: string): string 
     "  process.exit(0);",
     "}",
     "if (a.slice(-4).join(' ') === 'api call client.list -') { console.log(JSON.stringify({ clients: [{ client_id: 'client:app', connected_at: '2026-10-29T08:00:00Z', info: { kind: 'app' } }] })); process.exit(0); }",
-    "if (a.includes('program_status')) { console.log(JSON.stringify({})); process.exit(0); }",
+    "if (a.includes('program_status')) { console.log(JSON.stringify({ records: [] })); process.exit(0); }",
     `fs.writeFileSync(${JSON.stringify(mutated)}, a.join(' '));`,
     "process.exit(1);",
   ].join("\n") + "\n";
@@ -147,6 +149,31 @@ function runOpen(args: string[], answer: string, seed: (sandbox: Sandbox) => voi
 }
 
 describe("summon open --dry-run (UX-M1)", () => {
+  it.each([true, false])("checks the exact Ghostty target for named and numbered selections (identity %s)", (exact) => {
+    const seed = ({ root, status, register }: Sandbox) => {
+      const project = "api";
+      const directory = join(root, project);
+      mkdirSync(directory);
+      register([[project, directory]]);
+      const launchId = "00000000-0000-4000-8000-000000000001";
+      const id = "550e8400-e29b-41d4-a716-446655440000";
+      const native = exact ? { rootTerminalId: id, panes: [{ name: "editor", terminalId: id }] } : undefined;
+      const startedAt = new Date().toISOString();
+      manifest(status, project, launchId, directory, "ghostty", startedAt);
+      const prefix = join(status, "api.launches", launchId);
+      writeFileSync(prefix + ".pid", String(process.pid));
+      writeFileSync(prefix + ".active", launchId);
+      writeFileSync(join(status, "api.json"), record(project, directory, startedAt, { launchId, backend: "ghostty", native }));
+    };
+    for (const names of [[], ["api"]]) {
+      const run = runOpen([...names, "--dry-run"], "1", seed);
+      expect(run.status, run.stderr + run.stdout).toBe(exact ? 0 : 2);
+      expect(run.stdout).toContain(exact ? "switches to [api]" : "Exact native identity is unavailable");
+      expect(run.wrote).toBe(false);
+      expect(run.rexCalls).toEqual([]);
+    }
+  });
+
   it("lists live rows first, as the real picker does, and predicts the switch reading Rex without changing it or writing", () => {
     const run = runOpen(["--dry-run"], "1");
     expect(run.status, run.stderr).toBe(0);
@@ -317,13 +344,13 @@ describe("summon open --dry-run lists the rows summon open lists (review D2, D4)
     }
   });
 
-  it("keeps the Rex advice for a refused Rex unverified launch", () => {
+  it("names the review for a refused Rex unverified launch", () => {
     const run = runOpen(["--dry-run"], "1", ({ root, status }) => {
       mkdirSync(join(root, "lost"));
       manifest(status, "lost", "00000000-0000-4000-8000-0000000000b1", join(root, "lost"), "rex", new Date().toISOString());
     });
     expect(run.status, run.stderr).toBe(2);
-    expect(run.stdout).toContain("-- summon dry-run: a real run refuses: [lost] could not be verified: unverified launch. Open the Rex app and retry, or run summon doctor.");
+    expect(run.stdout).toContain("-- summon dry-run: a real run refuses: [lost] could not be verified: unverified launch. Wait for startup and retry. If it stays, run summon clean lost --orphans to see what is left of it.");
   });
 
   // BE-L1 follow-up: an unregistered project whose only trace is an unreadable record is a row of the real picker; the

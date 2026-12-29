@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -21,7 +21,7 @@ vi.mock("./paths.js", async (original) => ({ ...(await original<typeof import(".
 
 const { readStatus, readAllStatuses, readProjectStatus, resetRexBinaryMemo } = await import("./status.js");
 const { readStatusRecord, statusTestHooks, writeStatus } = await import("./status-record.js");
-const { readSnapshot } = await import("./snapshot.js");
+const { readSnapshot, saveSnapshot } = await import("./snapshot.js");
 const { NO_LIVE_PANES, SESSION_GONE } = await import("./backends/rex/status.js");
 const { writeLaunchManifest, launchArtifactPaths } = await import("./launch-identity.js");
 const { gitSafeEnv } = await import("./utils.js");
@@ -43,6 +43,8 @@ const snapshotFile = join(SNAPSHOTS_DIR, `${PROJECT}.json`);
 /** Every call the fake `rex` receives, one line each (reset before each test). */
 const callLog = join(tmpHome, "rex-calls.log");
 const rexCalls = (): string[] => (existsSync(callLog) ? readFileSync(callLog, "utf-8").split("\n").filter(Boolean) : []);
+/** A shell script that runs before each `git` of Summon, with its arguments (removed before each test). */
+const gitHook = join(tmpHome, "git-hook");
 const savedEnv = { PATH: process.env["PATH"], REX_BIN_DIR: process.env["REX_BIN_DIR"] };
 
 /** What the fake server answers: the listed sessions and the one view it serves. */
@@ -85,6 +87,8 @@ beforeAll(() => {
     "else if (d.layers && a.includes('session.set_layer_state')) console.log(JSON.stringify({ revision: 3 }));",
     "else { console.error('unexpected fake rex operation', a); process.exit(2); }",
   ].join("\n") + "\n");
+  const git = execFileSync("/usr/bin/which", ["git"], { encoding: "utf-8" }).trim();
+  writeFileSync(join(binDir, "git"), `#!/bin/sh\n[ -f '${gitHook}' ] && . '${gitHook}'\nexec '${git}' "$@"\n`, { mode: 0o755 });
   process.env["PATH"] = `${binDir}:${savedEnv.PATH ?? ""}`;
   process.env["REX_BIN_DIR"] = binDir;
 
@@ -107,6 +111,7 @@ afterAll(() => {
 
 beforeEach(() => {
   rmSync(callLog, { force: true });
+  rmSync(gitHook, { force: true });
   rmSync(STATUS_DIR, { recursive: true, force: true });
   rmSync(SNAPSHOTS_DIR, { recursive: true, force: true });
   mkdirSync(paths.dir, { recursive: true });
@@ -128,6 +133,74 @@ describe("stopped reader with the real snapshot writer and a real repository", (
     expect(snapshot.git.recentCommits[0]).toMatch(/initial$/);
     expect(readStatusRecord(PROJECT)!.endedAt).toBeDefined();
     expect(files()).toEqual({ pid: false, active: false, manifest: false, pane: false });
+  });
+
+  it.each(["single", "batch"])("ends after missed Git capture and preserves the old bytes on the %s reader", { timeout: 15000 }, (mode) => {
+    seed(["editor"], [["editor", EDITOR]]);
+    if (mode === "batch") seedControls();
+    else server([], []);
+    saveSnapshot(PROJECT, repoDir, "prior");
+    const old = readFileSync(snapshotFile);
+    const read = mode === "batch" ? () => readBatch(SESSION, 2) : () => readStatus(PROJECT, { reconcile: true })!;
+    chmodSync(repoDir, 0);
+    try {
+      const row = read();
+      expect(row.notices?.join(" ")).toContain("summon snapshot save repo --dir");
+      expect(row.notices?.join(" ")).not.toContain("will retry");
+      expect(readStatusRecord(PROJECT)?.endedAt).toBeDefined();
+      expect(files()).toEqual({ pid: false, active: false, manifest: false, pane: false });
+    } finally {
+      chmodSync(repoDir, 0o700);
+    }
+    readStatus(PROJECT, { reconcile: true });
+    expect(readFileSync(snapshotFile)).toEqual(old);
+  });
+
+  it.each([["odd name", "/absent"], ["normal", "/absent\nexample"]])("omits unrepresentable recovery commands for %s", (project, directory) => {
+    const record = { ...singlePane(project), directory };
+    writeStatus(record);
+    server([], []);
+    const row = readAllStatuses().find(s => s.project === project);
+    expect(row?.endedAt).toBeDefined();
+    expect(row?.notices?.join(" ")).toContain("Snapshot not saved");
+    expect(row?.notices?.join(" ")).not.toContain("summon snapshot save");
+  });
+
+  it.each(["saved", "missed", "trap failed"])("keeps an explicit recovery when the same generation ends during trap collection (%s)", async mode => {
+    const { handleSnapshotCommand } = await import("./commands/runtime.js");
+    const { endRexLaunch } = await import("./backends/rex/reconcile.js");
+    seed(["editor"], [["editor", EDITOR]]);
+    const record = readStatusRecord(PROJECT)!;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const tracked = join(repoDir, "tracked.txt");
+    let after: Map<string, string> | undefined;
+    statusTestHooks.beforeLock = () => {
+      delete statusTestHooks.beforeLock;
+      if (mode === "missed") chmodSync(repoDir, 0);
+      const notice = endRexLaunch(PROJECT, record, { confirmedGone: true });
+      chmodSync(repoDir, 0o700);
+      expect(notice).toContain(mode === "missed" ? "summon snapshot save" : "snapshot saved");
+      writeFileSync(tracked, "recovery\n");
+      expect(saveSnapshot(PROJECT, repoDir, "recovery")?.git.dirty).toEqual(["tracked.txt"]);
+      after = configTree();
+    };
+    try {
+      const args = ["save", PROJECT];
+      const values = { launch: GEN, dir: mode === "trap failed" ? join(repoDir, "missing") : repoDir };
+      await handleSnapshotCommand({ subcommand: "snapshot", args, values, overrides: {}, parsed: { args, positionals: [], values } });
+      expect(after).toBeDefined();
+      expect(readStatusRecord(PROJECT)?.endedAt).toBeDefined();
+      expect(configTree()).toEqual(after);
+      expect(log).not.toHaveBeenCalled();
+      expect(stderr).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+      stderr.mockRestore();
+      delete statusTestHooks.beforeLock;
+      chmodSync(repoDir, 0o700);
+      writeFileSync(tracked, "clean\n");
+    }
   });
 
   it.each(["single", "batch"])("preserves the launch after a snapshot write failure and retries on the next %s read", { timeout: 15_000 }, (mode) => {
@@ -345,6 +418,164 @@ describe("reconciliation after a batched Rex read", () => {
     expect(recovered).toMatchObject({ ...latest, state: "active", liveBlocks: ["editor"] });
     expect(recovered.notices).toBeUndefined();
     expect(configTree()).toEqual(published);
+  });
+});
+
+/** `summon snapshot save` as the cleanup trap of the launch runs it; returns what it printed. */
+async function trapSave(directory = repoDir): Promise<string> {
+  const { handleSnapshotCommand } = await import("./commands/runtime.js");
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    const args = ["save"];
+    const values = { launch: GEN, dir: directory, project: PROJECT, layout: "pair" };
+    await handleSnapshotCommand({ subcommand: "snapshot", args, values, overrides: {}, parsed: { args, positionals: [], values } });
+    return log.mock.calls.flat().join("\n");
+  } finally {
+    log.mockRestore();
+  }
+}
+
+const stored = () => JSON.parse(readFileSync(snapshotFile, "utf-8")) as { timestamp: string; git: { dirty: string[] } };
+
+describe("a snapshot saved while a launch that ended is captured (charter snapshot-git F2)", () => {
+  const later = join(tmpHome, "later.json");
+  /** The stored file changes to `bytes` while Git reads the history for the capture. */
+  function duringCapture(bytes: string): void {
+    writeFileSync(later, bytes);
+    writeFileSync(gitHook, `case " $* " in *" log "*) cp '${later}' '${snapshotFile}' ;; esac\n`);
+  }
+  const manual = (changes: object) => JSON.stringify({ project: PROJECT, directory: repoDir, timestamp: new Date().toISOString(), layout: "pair", git: { branch: "main", dirty: ["newer.txt"], recentCommits: [] }, version: 1, ...changes });
+
+  beforeEach(() => {
+    seed(["editor"], [["editor", EDITOR]]);
+    server([], []);
+    saveSnapshot(PROJECT, repoDir, "pair");
+  });
+
+  it.each([
+    ["with a later time", {}],
+    ["with the time of the snapshot it replaced", "same"],
+    ["under a clock that was set back", { timestamp: "2020-01-01T00:00:00.000Z" }],
+    ["by a newer Summon", { version: 2, git: "another shape" }],
+  ])("stays: %s", async (_name, changes) => {
+    const newer = manual(changes === "same" ? { timestamp: stored().timestamp } : changes as object);
+    duringCapture(newer);
+    expect(await trapSave()).toBe("");
+    expect(readFileSync(snapshotFile, "utf-8")).toBe(newer);
+
+    saveSnapshot(PROJECT, repoDir, "pair");
+    duringCapture(newer);
+    const row = readStatus(PROJECT)!;
+    expect(readFileSync(snapshotFile, "utf-8")).toBe(newer);
+    expect(row.notices).toEqual([`workspace ended outside Summon; kept the newer snapshot saved ${stored().timestamp}`]);
+    expect(readStatusRecord(PROJECT)!.endedAt).toBeDefined();
+  });
+
+  it("is replaced when it cannot be read", async () => {
+    duringCapture("{ damaged");
+    expect(await trapSave()).toBe(`Snapshot saved for ${PROJECT}`);
+    expect(stored().git.dirty).toEqual([]);
+    const row = readStatus(PROJECT)!;
+    expect(row.notices![0]).toMatch(/snapshot saved /);
+    expect(stored().git.dirty).toEqual([]);
+  });
+
+  it("an earlier snapshot is replaced, also when its time lies in the future", async () => {
+    writeFileSync(snapshotFile, manual({ timestamp: "2099-01-01T00:00:00.000Z" }));
+    expect(await trapSave()).toBe(`Snapshot saved for ${PROJECT}`);
+    expect(stored().git.dirty).toEqual([]);
+    writeFileSync(snapshotFile, manual({ timestamp: "2099-01-01T00:00:00.000Z" }));
+    expect(readStatus(PROJECT)!.notices![0]).toMatch(/snapshot saved /);
+    expect(stored().git.dirty).toEqual([]);
+  });
+});
+
+describe("the notice of an end whose state could not be read (charter snapshot-git F6, F11)", () => {
+  const gone = join(tmpHome, "gone");
+  const endNotice = (directory: string, project = PROJECT) => {
+    writeStatus({ ...singlePane(project), directory, ...(project === PROJECT ? { launchId: GEN } : {}) });
+    server([], []);
+    const row = readAllStatuses().find((s) => s.project === project)!;
+    expect(row.endedAt).toBeDefined();
+    return row.notices!.join(" ");
+  };
+
+  it.each(["Git fails", "directory gone"])("says that the snapshot of the launch itself stays: %s", async (mode) => {
+    cpSync(repoDir, gone, { recursive: true });
+    seed(["editor"], [["editor", EDITOR]]);
+    expect(await trapSave(gone)).toBe(`Snapshot saved for ${PROJECT}`);
+    const bytes = readFileSync(snapshotFile, "utf-8");
+    if (mode === "directory gone") rmSync(gone, { recursive: true });
+    else writeFileSync(gitHook, "echo 'fatal: cannot read' >&2; exit 128\n");
+    const notice = endNotice(gone);
+    rmSync(gone, { recursive: true, force: true });
+    expect(notice).toContain(`kept the snapshot that this launch saved ${stored().timestamp}`);
+    expect(notice).not.toMatch(/not saved|summon snapshot save/);
+    expect(readFileSync(snapshotFile, "utf-8")).toBe(bytes);
+  });
+
+  it("advises no command for a directory that is gone, and dates the last snapshot", () => {
+    expect(endNotice(gone)).toBe(`workspace ended outside Summon; Snapshot not saved. ${gone} no longer exists.`);
+    saveSnapshot(PROJECT, repoDir, "pair");
+    expect(endNotice(gone)).toBe(`workspace ended outside Summon; Snapshot not saved. ${gone} no longer exists. The last snapshot is from ${stored().timestamp}.`);
+  });
+
+  it("dates the last snapshot next to the command that replaces it", () => {
+    saveSnapshot(PROJECT, repoDir, "pair");
+    writeFileSync(gitHook, "echo 'fatal: cannot read' >&2; exit 128\n");
+    const notice = endNotice(repoDir);
+    expect(notice).toContain(`The last snapshot is from ${stored().timestamp}.`);
+    expect(notice).toContain(`run summon snapshot save repo --dir '${repoDir}'`);
+  });
+
+  it("gives the command for a long path, and names what keeps it from giving one", () => {
+    const long = join(tmpHome, "l".repeat(200), "m".repeat(200));
+    mkdirSync(long, { recursive: true });
+    writeFileSync(gitHook, "echo 'fatal: cannot read' >&2; exit 128\n");
+    expect(endNotice(long)).toContain(`run summon snapshot save repo --dir '${long}'`);
+    const unprintable = join(tmpHome, "a\nb");
+    mkdirSync(unprintable);
+    const notice = endNotice(unprintable);
+    expect(notice).toContain("run summon snapshot save repo in the project directory");
+    expect(notice).not.toContain("valid project name");
+    expect(endNotice(repoDir, "odd name")).toContain("with a valid project name");
+  });
+});
+
+describe("one read spends one bounded Git time on ended workspaces (charter snapshot-git F12)", () => {
+  it("leaves the workspaces it has no time for to the next read", { timeout: 40_000 }, () => {
+    const names = ["a-fast", "b-slow", "c-slow", "d-fast"];
+    for (const name of names) {
+      const directory = join(tmpHome, name);
+      cpSync(repoDir, directory, { recursive: true });
+      writeStatus({ ...singlePane(name), directory });
+    }
+    server([], []);
+    writeFileSync(gitHook, `case "$2" in *slow) exec sleep 30 ;; esac\n`);
+    const read = () => {
+      const changes: string[] = [];
+      const start = performance.now();
+      const rows = readAllStatuses({ onChange: (text) => changes.push(text) });
+      const ended = names.map((name) => readStatusRecord(name)!.endedAt !== undefined);
+      return { ms: performance.now() - start, ended, notices: names.map((name) => rows.find((r) => r.project === name)!.notices?.join(" ")), changes };
+    };
+    const waits = (name: string) => `workspace ended outside Summon; its snapshot waits for the next status read, because Git was slow in this one. Run summon inspect ${name} before you launch it again.`;
+
+    const first = read();
+    expect(first.ms).toBeLessThan(8000);
+    expect(first.ended).toEqual([true, false, false, false]);
+    expect(first.notices).toEqual([expect.stringContaining("snapshot saved"), ...names.slice(1).map(waits)]);
+    expect(first.changes).toEqual([expect.stringContaining("a-fast: workspace ended outside Summon; snapshot saved"), ...names.slice(1).map((name) => `${name}: ${waits(name)}`)]);
+
+    const second = read();
+    expect(second.ms).toBeLessThan(8000);
+    expect(second.ended).toEqual([true, true, false, false]);
+    expect(second.notices).toEqual([undefined, expect.stringContaining("Snapshot not saved. Could not read the Git branch"), ...names.slice(2).map(waits)]);
+
+    rmSync(gitHook);
+    const third = read();
+    expect(third.ended).toEqual([true, true, true, true]);
+    expect(third.notices.slice(2)).toEqual([expect.stringContaining("snapshot saved"), expect.stringContaining("snapshot saved")]);
   });
 });
 

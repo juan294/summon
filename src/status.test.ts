@@ -53,16 +53,16 @@ vi.mock("./paths.js", () => ({
 // Snapshots are collected from git; here the collector is faked and the writer writes a plain file.
 const snapshotMocks = vi.hoisted(() => ({
   collectSnapshot: vi.fn((..._args: unknown[]): unknown => null),
-  writeSnapshotFile: vi.fn((_snapshot: unknown): void => {}),
+  writeLaunchSnapshot: vi.fn((_snapshot: unknown): void => {}),
 }));
 vi.mock("./snapshot.js", async (original) => ({
   ...(await original<typeof import("./snapshot.js")>()),
   collectSnapshot: (...args: unknown[]) => snapshotMocks.collectSnapshot(...args),
-  writeSnapshotFile: (snapshot: unknown) => snapshotMocks.writeSnapshotFile(snapshot),
+  writeLaunchSnapshot: (snapshot: unknown) => snapshotMocks.writeLaunchSnapshot(snapshot),
 }));
 
 const { compareStatuses, readMaySpawn, statusesMaySpawn, readStatus, readAllStatuses, readProjectStatus, getGitBranch, resetRexBinaryMemo } = await import("./status.js");
-const { writeStatus, publishStatus, parseWorkspaceStatus, readStatusRecord, withOwnedRecord, statusTestHooks, removeLaunchFileSet, launchLiveness, launchRestored, RESTART_GRACE_MS } = await import("./status-record.js");
+const { writeStatus, publishStatus, parseWorkspaceStatus, readBatchRecord, readStatusRecord, withOwnedRecord, statusTestHooks, removeLaunchFileSet, launchLiveness, launchRestored, RESTART_GRACE_MS } = await import("./status-record.js");
 const { NO_LIVE_PANES } = await import("./backends/rex/status.js");
 const { launchArtifactFiles, processStartedAt } = await import("./launch-identity.js");
 const { writeLaunchManifest } = await import("./launch-identity.js");
@@ -1167,6 +1167,25 @@ describe("optional identity fields (plan P16)", () => {
     }
   });
 
+  it("prints one warning once in a run, however often the record is read, and a new problem when it appears", () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      mkdirSync(TEST_STATUS_DIR, { recursive: true });
+      const file = join(TEST_STATUS_DIR, "repeated.json");
+      const lines = () => stderr.mock.calls.map(([text]) => String(text).replace(`summon: warning: ${file}: `, ""));
+      writeFileSync(file, JSON.stringify({ ...makeStatus({ project: "repeated" }), backend: "zsh" }));
+      for (let i = 0; i < 3; i++) expect(readStatusRecord("repeated")?.project).toBe("repeated");
+      expect(readBatchRecord("repeated", "resolve").warned).toBe(true);
+      const backend = 'unknown backend "zsh" discarded; treating the workspace as Ghostty.\n';
+      expect(lines()).toEqual([backend]);
+      writeFileSync(file, JSON.stringify({ ...makeStatus({ project: "repeated" }), launchId: "NOT-A-UUID" }));
+      readStatusRecord("repeated");
+      expect(lines()).toEqual([backend, "invalid launch id discarded; liveness falls back to the legacy markers.\n"]);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   it("names the record file, not the project text inside it, when a newer summon wrote it (escaped)", () => {
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
@@ -1541,8 +1560,8 @@ describe("readAllStatuses discovery of unverified launches (plan P13 §6)", () =
     mkdirSync(TEST_STATUS_DIR, { recursive: true });
     writeLaunchManifest(manifest("orphan", GEN_A));
     expect(readProjectStatus("orphan", RECONCILE)).toMatchObject({ project: "orphan", launchId: GEN_A, state: "unknown", uptime: null, reason: "unverified launch" });
-    // W3-S D: the cause is set when the row is built; a Rex launch is settled in Rex.
-    expect(readProjectStatus("orphan", RECONCILE)).toHaveProperty("cause", "rex");
+    // W3-S D: the cause is set when the row is built; the review of the launch settles it (launch-retry charter F3 of v2.3.13).
+    expect(readProjectStatus("orphan", RECONCILE)).toHaveProperty("cause", "unverified-launch");
     expect(readProjectStatus("nothing", RECONCILE)).toBeNull();
   });
 

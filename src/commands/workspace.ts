@@ -8,7 +8,7 @@ import { projectArgOrExit } from "../validation.js";
 import { escapeControlChars } from "../ui/sanitize.js";
 import { workspaceBackendFor } from "../backends/workspace.js";
 import { exitWithUsageHint } from "../utils.js";
-import { fail } from "../ui/output.js";
+import { fail, noteChange } from "../ui/output.js";
 import { printProjectSuggestions } from "../cli/resolve-target.js";
 
 const projectArg = projectArgOrExit;
@@ -38,7 +38,7 @@ export async function handleFocusCommand({
   const project = projectArg(args, 2, "Usage: summon focus <project> [pane]");
   // UX-M3: a name Summon has never launched may be a typo of a registered project (requireRecord suggests names).
   const record = requireRecord(project);
-  const result = focusRecorded(record.project, record, args[1]);
+  const result = focusRecorded(record.project, record, args[1], undefined, noteChange);
   if (result.kind !== "focused") {
     fail(result.reason);
     process.exit(2);
@@ -57,7 +57,7 @@ export async function handleInspectCommand({
     "Usage: summon inspect <project> [--json]",
   );
   const record = requireRecord(project, values.json === true);
-  const status = resolveRecordStatus(record.project, record);
+  const status = resolveRecordStatus(record.project, record, { onChange: noteChange });
   workspaceBackendFor(status.backend).inspect(record.project, status, values.json === true);
 }
 
@@ -84,7 +84,7 @@ export async function handleTitleCommand({
         : { kind: "read" as const };
   const scope = args[1] === undefined ? "tab" : "pane";
   const record = requireRecord(project);
-  const status = resolveRecordStatus(record.project, record);
+  const status = resolveRecordStatus(record.project, record, { onChange: noteChange });
   const result = workspaceBackendFor(status.backend).title(record.project, status, scope, operation, args[1]);
   if (result.kind !== "title") {
     fail(result.reason);

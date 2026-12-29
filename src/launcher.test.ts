@@ -80,6 +80,8 @@ vi.mock("./backends/rex/launch.js", () => ({
   awaitDiedLauncher: async () => undefined,
   adoptOrphansForLaunch: (project: string, _deps: unknown) => ({ notices: mockAdoptOrphansForLaunch(project) }),
   adoptDeps: (...args: unknown[]) => mockAdoptDeps(...args),
+  unusableLaunches: () => [],
+  forgetEndedLaunch: () => {},
   maybeSwitchToExisting: (...args: unknown[]) => mockMaybeSwitch(...args),
   previewAdoptionForLaunch: (project: string, ...rest: unknown[]) => mockPreviewAdoption(project, ...rest),
   realRunReports: (text: string) => mockRealRunReports(text),
@@ -101,7 +103,8 @@ const mockMarkAttention = vi.fn();
 vi.mock("./backends/rex/launcher-tab.js", () => ({ closeLauncherTabAfterRexLaunch: (...args: unknown[]) => mockCloseLauncherTab(...args), startLauncherTabWatch: (...args: unknown[]) => mockStartLauncherTabWatch(...args) }));
 // The D1 attention flag moved to ui/attention.ts (AR-M1); the on-start hook and the installer still mark it.
 vi.mock("./ui/attention.js", () => ({ markAttention: () => mockMarkAttention() }));
-vi.mock("./backends/rex/cli.js", () => ({
+vi.mock("./backends/rex/cli.js", async (original) => ({
+  rexKill: ((await original()) as typeof import("./backends/rex/cli.js")).rexKill,
   createRexCli: vi.fn((binary: string, server: string) => ({ binary, server, call: vi.fn() })),
   discoverRex: vi.fn(() => ({ path: "/usr/local/bin/rex", searched: ["PATH"] })),
 }));
@@ -119,6 +122,7 @@ vi.mock("./status-record.js", async (original) => ({
   isLiveState: ((await original()) as typeof import("./status-record.js")).isLiveState,
   // Read when the Rex backend module loads (its waiter timeout); the lock itself is replaced by mockLaunchLock.
   LAUNCH_LOCK_STALE_MS: 5 * 60_000,
+  GHOSTTY_LAUNCHES: ".ghostty",
 }));
 
 // Mock starship
@@ -149,6 +153,9 @@ vi.mock("node:fs", () => ({
   writeFileSync: vi.fn(),
   renameSync: vi.fn(),
   rmSync: vi.fn(),
+  // It releases the lock of its script.
+  unlinkSync: vi.fn(),
+  rmdirSync: vi.fn(),
   readFileSync: vi.fn((path: string) => {
     if (path.endsWith("Ghostty.sdef")) return '<class name="terminal"><property name="id"/><property name="pid"/><property name="tty"/></class>';
     // A project's .summon is the content mockReadKVFile describes: the launcher reads it once and parses those bytes (SE-M1).
@@ -199,6 +206,7 @@ vi.mock("./trust.js", () => ({
   hashSummonFile: vi.fn(() => null),
   isTrusted: vi.fn(() => true),
   SummonFileRefusedError: class SummonFileRefusedError extends Error {},
+  UntrustedSummonError: class UntrustedSummonError extends Error {},
   readSummonFile: (dir: string) => mockReadSummonFile(dir),
   trustProject: vi.fn(),
   handleTrustCommand: vi.fn(),
@@ -218,7 +226,7 @@ vi.mock("./backends/ghostty/script.js", () => ({
 // Import after mocks are set up
 const mockedFs = await import("node:fs");
 const { launch, prepareLaunch, resolveProjectName, layoutOptsToTreePlanOpts } = await import("./launcher.js");
-const { probePaneCount, decideCleanRestoredPanes } = await import("./backends/ghostty/backend.js");
+const { countSelectedTab, decideLaunchTab } = await import("./backends/ghostty/backend.js");
 const { readTrustedSummonFile, resolveConfig } = await import("./config-resolve.js");
 const { closeCreatedContainer, withLaunchSpinner, GhosttyBackend, ghosttyCommandEntries } = await import("./backends/ghostty/backend.js");
 const { isStaticLaunchSpinner } = await import("./ui/progress.js");
@@ -783,6 +791,18 @@ describe("command name validation", () => {
 });
 
 describe("osascript error handling", () => {
+  /** The error of a failed launch, which the caller prints; the launch itself prints only its progress (sessions-tabs F10). */
+  async function launchError(): Promise<string> {
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const error = await launch("/tmp/workspace").then(() => undefined, (caught: Error) => caught);
+      expect(writeSpy.mock.calls.map((c) => String(c[0]))).toEqual(["Summoning workspace\u2026\n"]);
+      return error!.message;
+    } finally {
+      writeSpy.mockRestore();
+    }
+  }
+
   it("shows generic error with Ghostty hint for non-accessibility errors", async () => {
     vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"]]));
     mockExecFileSync.mockImplementation((bin: string, args?: string[], opts?: Record<string, unknown>) => {
@@ -794,16 +814,12 @@ describe("osascript error handling", () => {
       return "";
     });
 
-    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-
-    await expect(launch("/tmp/workspace")).rejects.toThrow();
-    const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join(" ");
-    expect(allWrites).toContain("connection is invalid (-609)");
-    expect(allWrites).toContain("Is Ghostty running?");
-    expect(allWrites).toMatch(/Accessibility/);
-    expect(allWrites).toMatch(/Automation/);
-    expect(allWrites).toContain("summon doctor");
-    writeSpy.mockRestore();
+    const message = await launchError();
+    expect(message).toContain("connection is invalid (-609)");
+    expect(message).toContain("Check that Ghostty is running");
+    expect(message).toMatch(/Accessibility/);
+    expect(message).toMatch(/Automation/);
+    expect(message).toContain("summon doctor");
   });
 
   it("shows accessibility-specific error when osascript reports assistive access", async () => {
@@ -817,35 +833,27 @@ describe("osascript error handling", () => {
       return "";
     });
 
-    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-
-    await expect(launch("/tmp/workspace")).rejects.toThrow();
-    const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join(" ");
-    expect(allWrites).toContain("Accessibility permission");
-    expect(allWrites).not.toContain("Is Ghostty running?");
-    expect(allWrites).toContain("summon doctor");
-    writeSpy.mockRestore();
+    const message = await launchError();
+    expect(message).toContain("Accessibility permission");
+    expect(message).not.toContain("Check that Ghostty is running");
+    expect(message).toContain("summon doctor");
   });
 
-  it("shows accessibility-specific error when osascript reports error code -1719", async () => {
+  it("shows accessibility-specific error when osascript reports error code -25211", async () => {
     vi.mocked(listConfig).mockReturnValue(new Map([["editor", "vim"]]));
     mockExecFileSync.mockImplementation((bin: string, args?: string[], opts?: Record<string, unknown>) => {
       if (bin === "osascript" && opts?.input) {
-        throw new Error("execution error: System Events got an error: (-1719)");
+        throw new Error("execution error: System Events got an error: (-25211)");
       }
       if (bin === "/usr/bin/which")
         return "/usr/bin/stub\n";
       return "";
     });
 
-    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-
-    await expect(launch("/tmp/workspace")).rejects.toThrow();
-    const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join(" ");
-    expect(allWrites).toContain("Accessibility permission");
-    expect(allWrites).not.toContain("Is Ghostty running?");
-    expect(allWrites).toContain("summon doctor");
-    writeSpy.mockRestore();
+    const message = await launchError();
+    expect(message).toContain("Accessibility permission");
+    expect(message).not.toContain("Check that Ghostty is running");
+    expect(message).toContain("summon doctor");
   });
 
   it("handles non-Error thrown values gracefully", async () => {
@@ -859,12 +867,8 @@ describe("osascript error handling", () => {
       return "";
     });
 
-    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-
-    await expect(launch("/tmp/workspace")).rejects.toThrow();
-    const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join(" ");
-    expect(allWrites).toContain("string error");
-    writeSpy.mockRestore();
+    const message = await launchError();
+    expect(message).toContain("string error");
   });
 });
 
@@ -887,11 +891,9 @@ describe("pre-flight accessibility check", () => {
 
     const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
-    await expect(launch("/tmp/workspace")).rejects.toThrow("Accessibility permission");
-    const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join(" ");
-    expect(allWrites).toContain("Accessibility permission is required");
-    expect(allWrites).toContain("System Events");
-    expect(allWrites).toContain("summon doctor");
+    await expect(launch("/tmp/workspace")).rejects.toThrow(/^Accessibility permission is required .*System Settings.*summon doctor/);
+    // The caller prints the error; the check itself adds nothing (sessions-tabs F10).
+    expect(writeSpy).not.toHaveBeenCalled();
     writeSpy.mockRestore();
   });
 
@@ -914,8 +916,7 @@ describe("pre-flight accessibility check", () => {
 
     writeSpy.mockClear();
     mainScript = "denied";
-    await expect(launch("/tmp/workspace")).rejects.toThrow("Failed to execute workspace script");
-    expect(writeSpy.mock.calls.map((c) => String(c[0])).join(" ")).toContain("Ghostty needs Accessibility permission");
+    await expect(launch("/tmp/workspace")).rejects.toThrow("Accessibility permission is required");
     writeSpy.mockRestore();
   });
 
@@ -950,12 +951,7 @@ describe("pre-flight accessibility check", () => {
     vi.mocked(listConfig).mockReturnValue(new Map([["layout", "mytree"]]));
     mockAccessibilityDenied();
 
-    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-
-    await expect(launch("/tmp/workspace", { layout: "mytree" })).rejects.toThrow("Accessibility permission");
-    const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join(" ");
-    expect(allWrites).toContain("Accessibility permission is required");
-    writeSpy.mockRestore();
+    await expect(launch("/tmp/workspace", { layout: "mytree" })).rejects.toThrow("Accessibility permission is required");
   });
 });
 
@@ -2254,7 +2250,7 @@ describe("custom tree layout integration (Phase 4)", () => {
       expect(warnSpy.mock.calls.map((c) => c[0]).slice(0, 3)).toEqual([
         "summon: warning: You're inside an existing summon workspace.\n",
         "Launching here will nest splits inside this pane, which can get messy.\n",
-        "Tip: Use --new-window to open in a separate window instead.\n\n",
+        "Tip: Use --new-tab or --new-window to open in a separate tab or window instead.\n\n",
       ]);
       expect(mockExecFileSync).toHaveBeenCalled();
       warnSpy.mockRestore();
@@ -2881,41 +2877,41 @@ describe("resolveProjectName — basename sanitization", () => {
   });
 });
 
-describe("probePaneCount", () => {
-  it("returns parsed integer when osascript succeeds", () => {
+const COUNTED_IDS = ["1", "2", "3", "4", "5"].map((n) => `AAAAAAAA-0000-4000-8000-00000000000${n}`);
+const countAnswer = (ids: string[]): string => ["SUMMON_TAB_V1", ...ids].join("\n") + "\n";
+
+describe("countSelectedTab", () => {
+  function answer(text: string | Error): void {
     mockExecFileSync.mockImplementation((bin: string) => {
-      if (bin === "osascript") return "5\n";
-      return "";
+      if (bin !== "osascript") return "";
+      if (text instanceof Error) throw text;
+      return text;
     });
-    expect(probePaneCount()).toBe(5);
+  }
+
+  it("returns the terminal IDs of the selected tab in order", () => {
+    answer(countAnswer(COUNTED_IDS));
+    expect(countSelectedTab({ start: false })).toEqual(COUNTED_IDS);
   });
 
-  it("returns null when osascript throws", () => {
-    mockExecFileSync.mockImplementation((bin: string) => {
-      if (bin === "osascript") throw new Error("Ghostty not running");
-      return "";
-    });
-    expect(probePaneCount()).toBeNull();
+  it.each([
+    ["osascript throws", new Error("Ghostty not running")],
+    ["the answer has no frame", "garbage\n"],
+    ["one answer is not a terminal ID", countAnswer([COUNTED_IDS[0]!, "missing value"])],
+    ["an ID is there twice", countAnswer([COUNTED_IDS[0]!, COUNTED_IDS[0]!])],
+  ])("returns null when %s", (_name, text) => {
+    answer(text);
+    expect(countSelectedTab({ start: false })).toBeNull();
   });
 
-  it("returns null when output is non-numeric", () => {
-    mockExecFileSync.mockImplementation((bin: string) => {
-      if (bin === "osascript") return "garbage\n";
-      return "";
-    });
-    expect(probePaneCount()).toBeNull();
-  });
-
-  it("returns null on negative output", () => {
-    mockExecFileSync.mockImplementation((bin: string) => {
-      if (bin === "osascript") return "-1\n";
-      return "";
-    });
-    expect(probePaneCount()).toBeNull();
+  it("tells a Ghostty that does not run from one that gives no terminal", () => {
+    answer(countAnswer([]));
+    expect(countSelectedTab({ start: false })).toBeUndefined();
+    expect(countSelectedTab({ start: true })).toBeNull();
   });
 });
 
-describe("decideCleanRestoredPanes", () => {
+describe("decideLaunchTab", () => {
   let warnSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
@@ -2931,19 +2927,18 @@ describe("decideCleanRestoredPanes", () => {
     mockExecFileSync.mockImplementation((bin: string) => {
       if (bin === "osascript") {
         if (n === null) throw new Error("probe error");
-        return `${n}\n`;
+        return countAnswer(COUNTED_IDS.slice(0, n));
       }
       return "";
     });
   }
 
-  it("sets cleanRestoredPanes=true and notifies when probe > 1 and SUMMON_WORKSPACE unset", () => {
+  it("passes the counted panes on and notifies when there is more than one and SUMMON_WORKSPACE is unset", () => {
     mockProbe(5);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-    const opts: Record<string, unknown> = { newWindow: false };
-    // clean must be explicitly enabled (BE-H1 #362)
-    decideCleanRestoredPanes(opts, { clean: "true" }, new Map(), new Map(), false);
-    expect(opts["cleanRestoredPanes"]).toBe(true);
+    const opts: Record<string, unknown> = { newWindow: false, clean: true };
+    decideLaunchTab(opts, {}, false);
+    expect(opts["launchTab"]).toEqual({ panes: COUNTED_IDS, clean: true });
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Clearing 4 stale panes"));
     logSpy.mockRestore();
   });
@@ -2951,34 +2946,48 @@ describe("decideCleanRestoredPanes", () => {
   it("uses singular 'pane' when stale count is 1", () => {
     mockProbe(2);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-    const opts: Record<string, unknown> = { newWindow: false };
-    // clean must be explicitly enabled (BE-H1 #362)
-    decideCleanRestoredPanes(opts, { clean: "true" }, new Map(), new Map(), false);
+    const opts: Record<string, unknown> = { newWindow: false, clean: true };
+    decideLaunchTab(opts, {}, false);
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Clearing 1 stale pane "));
     logSpy.mockRestore();
   });
 
-  it("no-op when SUMMON_WORKSPACE is set", () => {
-    process.env.SUMMON_WORKSPACE = "1";
+  it.each([
+    ["clean is off", {}, undefined],
+    ["the launch is made inside a workspace", { clean: true }, "1"],
+  ])("keeps the tab and closes none of its panes when %s", (_name, options, workspace) => {
+    if (workspace) process.env.SUMMON_WORKSPACE = workspace;
     mockProbe(5);
-    const opts: Record<string, unknown> = {};
-    decideCleanRestoredPanes(opts, {}, new Map(), new Map(), false);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const opts: Record<string, unknown> = { ...options };
+    decideLaunchTab(opts, {}, false);
+    expect(opts).toEqual({ ...options, launchTab: { panes: COUNTED_IDS, clean: false } });
+    expect(logSpy).not.toHaveBeenCalled();
+    logSpy.mockRestore();
+  });
+
+  it("skips the pane count even with configured cleanup for a new tab", () => {
+    const opts: Record<string, unknown> = { newTab: true, clean: true };
+    decideLaunchTab(opts, {}, false);
     expect(opts["cleanRestoredPanes"]).toBeUndefined();
-    expect(warnSpy).not.toHaveBeenCalled();
+    expect(opts["launchTab"]).toBeUndefined();
+    expect(mockExecFileSync.mock.calls.some(call => call[0] === "osascript")).toBe(false);
   });
 
   it("no-op when newWindow=true", () => {
     mockProbe(5);
     const opts: Record<string, unknown> = { newWindow: true };
-    decideCleanRestoredPanes(opts, {}, new Map(), new Map(), false);
+    decideLaunchTab(opts, {}, false);
     expect(opts["cleanRestoredPanes"]).toBeUndefined();
+    expect(opts["launchTab"]).toBeUndefined();
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it("no-op in dry-run mode without explicit --clean (probe not called)", () => {
     const opts: Record<string, unknown> = {};
-    decideCleanRestoredPanes(opts, {}, new Map(), new Map(), true);
+    decideLaunchTab(opts, {}, true);
     expect(opts["cleanRestoredPanes"]).toBeUndefined();
+    expect(opts["launchTab"]).toBeUndefined();
     expect(warnSpy).not.toHaveBeenCalled();
     // execFileSync should not have been called for osascript
     const osascriptCalls = mockExecFileSync.mock.calls.filter(
@@ -2988,8 +2997,8 @@ describe("decideCleanRestoredPanes", () => {
   });
 
   it("sets cleanRestoredPanes=true in dry-run when --clean explicitly passed", () => {
-    const opts: Record<string, unknown> = {};
-    decideCleanRestoredPanes(opts, { clean: "true" }, new Map(), new Map(), true);
+    const opts: Record<string, unknown> = { clean: true };
+    decideLaunchTab(opts, { clean: "true" }, true);
     expect(opts["cleanRestoredPanes"]).toBe(true);
     // No probe called in dry-run
     const osascriptCalls = mockExecFileSync.mock.calls.filter(
@@ -2998,48 +3007,24 @@ describe("decideCleanRestoredPanes", () => {
     expect(osascriptCalls).toHaveLength(0);
   });
 
-  it("no-op when count <= 1", () => {
+  it("a tab with one pane is counted too, so the workspace stays in it, but nothing is announced", () => {
     mockProbe(1);
-    const opts: Record<string, unknown> = {};
-    decideCleanRestoredPanes(opts, {}, new Map(), new Map(), false);
-    expect(opts["cleanRestoredPanes"]).toBeUndefined();
-    expect(warnSpy).not.toHaveBeenCalled();
-  });
-
-  it("no-op when probe returns null (osascript errors)", () => {
-    mockProbe(null);
-    const opts: Record<string, unknown> = {};
-    decideCleanRestoredPanes(opts, {}, new Map(), new Map(), false);
-    expect(opts["cleanRestoredPanes"]).toBeUndefined();
-    expect(warnSpy).not.toHaveBeenCalled();
-  });
-
-  it("no-op when CLI override clean=false", () => {
-    mockProbe(5);
-    const opts: Record<string, unknown> = {};
-    decideCleanRestoredPanes(opts, { clean: "false" }, new Map(), new Map(), false);
-    expect(opts["cleanRestoredPanes"]).toBeUndefined();
-    expect(warnSpy).not.toHaveBeenCalled();
-  });
-
-  it("respects project config clean=false when no CLI override", () => {
-    mockProbe(5);
-    const project = new Map([["clean", "false"]]);
-    const opts: Record<string, unknown> = {};
-    decideCleanRestoredPanes(opts, {}, project, new Map(), false);
-    expect(opts["cleanRestoredPanes"]).toBeUndefined();
-    expect(warnSpy).not.toHaveBeenCalled();
-  });
-
-  it("CLI clean=true overrides project clean=false", () => {
-    mockProbe(5);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-    const project = new Map([["clean", "false"]]);
-    const opts: Record<string, unknown> = {};
-    decideCleanRestoredPanes(opts, { clean: "true" }, project, new Map(), false);
-    expect(opts["cleanRestoredPanes"]).toBe(true);
-    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Clearing"));
+    const opts: Record<string, unknown> = { clean: true };
+    decideLaunchTab(opts, {}, false);
+    expect(opts["launchTab"]).toEqual({ panes: [COUNTED_IDS[0]], clean: true });
+    expect(logSpy).not.toHaveBeenCalled();
     logSpy.mockRestore();
+  });
+
+  it("closes nothing and says so when the panes cannot be read (osascript errors)", () => {
+    mockProbe(null);
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const opts: Record<string, unknown> = { clean: true };
+    decideLaunchTab(opts, {}, false);
+    expect(opts).toEqual({ clean: true });
+    expect(writeSpy.mock.calls.map((c) => String(c[0])).join("")).toBe("summon: note: the panes of the selected Ghostty tab could not be read, so clean closes none.\n");
+    writeSpy.mockRestore();
   });
 });
 
@@ -3053,14 +3038,7 @@ describe("BE-M12: osascript 30-second timeout (#302)", () => {
       return "";
     });
 
-    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-
-    await expect(launch("/tmp/workspace")).rejects.toThrow("Ghostty did not respond within 30 seconds");
-    const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join(" ");
-    expect(allWrites).toContain("Ghostty did not respond within 30 seconds");
-    expect(allWrites).toContain("Is Ghostty running?");
-
-    writeSpy.mockRestore();
+    await expect(launch("/tmp/workspace")).rejects.toThrow("Ghostty did not respond within 30 seconds. Is Ghostty running?");
   });
 
   it("passes timeout: 30_000 to execFileSync for main script execution", async () => {
@@ -3293,13 +3271,13 @@ describe("skip-pane integration in launch() (UX-S2 #340)", () => {
 });
 
 describe("newWindow and newTab mutual exclusion", () => {
-  it("throws with a descriptive error when both new-window and new-tab are set", async () => {
-    vi.mocked(listConfig).mockReturnValue(new Map());
+  it("throws with a descriptive error when both new-window and new-tab are set in the config", async () => {
+    vi.mocked(listConfig).mockReturnValue(new Map([["new-window", "true"], ["new-tab", "true"]]));
     mockReadKVFile.mockReturnValue(new Map());
 
     await expect(
-      launch("/tmp/workspace", { editor: "vim", "new-window": "true", "new-tab": "true", dryRun: true }),
-    ).rejects.toThrow("--new-window and --new-tab are mutually exclusive");
+      launch("/tmp/workspace", { editor: "vim", dryRun: true }),
+    ).rejects.toThrow("new-window and new-tab are both true in the config. Set one of them to false, or pass --new-window or --new-tab.");
   });
 });
 
@@ -3569,7 +3547,7 @@ describe("AR-L1 #318 #604: layoutOptsToTreePlanOpts adapter — all LayoutOption
 });
 
 describe("AR-L1 #318: layoutOptsToTreePlanOpts adapter unit tests", () => {
-  it("maps all 9 LayoutOptions plan fields when all are set", () => {
+  it("maps all 10 LayoutOptions plan fields when all are set", () => {
     const opts = {
       autoResize: false,
       editorSize: 80,
@@ -3580,6 +3558,7 @@ describe("AR-L1 #318: layoutOptsToTreePlanOpts adapter unit tests", () => {
       maximize: false,
       float: true,
       cleanRestoredPanes: true,
+      launchTab: { panes: COUNTED_IDS, clean: true },
     };
     const result = layoutOptsToTreePlanOpts(opts);
     expect(result).toEqual(opts);
@@ -3628,9 +3607,9 @@ describe("#604 / #437 / #450 (#563): pipeline unification — adapter uses expor
   //   expression in layoutOptsToTreePlanOpts will fail tsc until the new field is added.
   //   This is verified by the typecheck step in CI.
   //
-  // Runtime proof: the adapter returns exactly the 9 TreePlanOptions fields.
+  // Runtime proof: the adapter returns exactly the 10 TreePlanOptions fields.
 
-  it("returns exactly the 9 TreePlanOptions fields — no more, no less", () => {
+  it("returns exactly the 10 TreePlanOptions fields — no more, no less", () => {
     const result = layoutOptsToTreePlanOpts({
       autoResize: true,
       editorSize: 80,
@@ -3652,13 +3631,14 @@ describe("#604 / #437 / #450 (#563): pipeline unification — adapter uses expor
       "float",
       "fontSize",
       "fullscreen",
+      "launchTab",
       "maximize",
       "newTab",
       "newWindow",
     ]);
   });
 
-  it("forwards all 9 fields with correct values (exhaustiveness at runtime)", () => {
+  it("forwards every field with correct values (exhaustiveness at runtime)", () => {
     const result = layoutOptsToTreePlanOpts({
       autoResize: false,
       editorSize: 65,
@@ -4594,7 +4574,7 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
     mockReadStatusRecord.mockReturnValue({ project: "workspace", backend: "rex", rex: REX_IDENTITY });
     mockSessionState.mockReturnValue({ state: "partial", reason: "root pane closed", liveBlocks: ["editor-2"] });
     await launch("/tmp/workspace");
-    expect(stderrText).toContain("summon: note: Rex session [workspace] session:0000aaaa-0000-0000-0000-000000000001 is still running; rex kill session:0000aaaa-0000-0000-0000-000000000001 closes it");
+    expect(stderrText).toContain(`summon: note: Rex session [workspace] session:0000aaaa-0000-0000-0000-000000000001 is still running; rex -S '${REX_IDENTITY.server}' kill session:0000aaaa-0000-0000-0000-000000000001 closes it`);
     expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
     expect(statusModule.publishStatus).toHaveBeenCalledWith(expect.objectContaining({ backend: "ghostty" }));
     mockSessionState.mockReturnValue({ state: "stopped", liveBlocks: [] });
@@ -4608,7 +4588,7 @@ describe("Rex launch (plan P2, P8, P13, P15; Phase 3)", () => {
     mockReadStatusRecord.mockReturnValue({ project: "workspace", backend: "rex", rex: REX_IDENTITY });
     mockSessionState.mockReturnValue({ state: "restored", reason: "restored by Rex after a server restart; run summon workspace to restart its commands", liveBlocks: ["editor"] });
     await launch("/tmp/workspace");
-    expect(stderrText).toContain("summon: note: Rex session [workspace] session:0000aaaa-0000-0000-0000-000000000001 is still open (restored by Rex after a server restart); rex kill session:0000aaaa-0000-0000-0000-000000000001 closes it");
+    expect(stderrText).toContain(`summon: note: Rex session [workspace] session:0000aaaa-0000-0000-0000-000000000001 is still open (restored by Rex after a server restart); rex -S '${REX_IDENTITY.server}' kill session:0000aaaa-0000-0000-0000-000000000001 closes it`);
   });
 });
 
@@ -4628,7 +4608,7 @@ describe("AR-M1: launches dispatch through the backend port", () => {
     mockExecSync.mockImplementation(() => { order.push("on-start"); return ""; });
     const previous = mockExecFileSync.getMockImplementation();
     mockExecFileSync.mockImplementation((bin: string, args?: string[], opts?: { input?: string }) => {
-      if (bin === "osascript" && args?.[0] === "-e" && String(args[1]).includes("count of terminals")) { order.push("probe"); return "1\n"; }
+      if (bin === "osascript" && args?.[0] === "-e" && String(args[1]).includes("SUMMON_TAB_V1")) { order.push("probe"); return countAnswer(COUNTED_IDS.slice(0, 1)); }
       if (bin === "osascript" && opts?.input) order.push("script");
       return previous?.(bin, args, opts);
     });
@@ -4639,13 +4619,13 @@ describe("AR-M1: launches dispatch through the backend port", () => {
     try {
       await expect(launch("/tmp/workspace", { "on-start": "echo hi", clean: "true" })).resolves.toBe("launched");
       const stderr = errSpy.mock.calls.map((c) => String(c[0])).join("");
-      expect(stderr).toContain("summon: note: Rex session [workspace] session:0123 is still running; rex kill session:0123 closes it");
+      expect(stderr).toContain(`summon: note: Rex session [workspace] session:0123 is still running; rex -S '${REX_IDENTITY.server}' kill session:0123 closes it`);
     } finally {
       Object.defineProperty(process.stdin, "isTTY", { value: origIsTTY, configurable: true });
       Object.defineProperty(process.stdout, "isTTY", { value: ORIG_STDOUT_IS_TTY, configurable: true });
       errSpy.mockRestore();
     }
-    expect(order).toEqual(["detect", "trust", "config", "rex-state", "setup", "trust", "probe", "on-start", "script"]);
+    expect(order).toEqual(["detect", "trust", "config", "rex-state", "probe", "setup", "trust", "on-start", "script"]);
     expect(mockRunSetup).toHaveBeenCalledWith({ backend: "ghostty" });
     expect(mockCreateRexBackend).not.toHaveBeenCalled();
     expect(mockAdoptOrphansForLaunch).not.toHaveBeenCalled();
@@ -4757,7 +4737,7 @@ describe("BE-L1: one Rex launch at a time per project", () => {
     expect(statusModule.publishStatus).not.toHaveBeenCalled();
   });
 
-  it("a Ghostty launch takes no launch lock, and a dry run neither", async () => {
+  it("a Ghostty launch takes no launch lock of its project, and a dry run neither", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
       await launch("/tmp/workspace", { dryRun: true });
@@ -4923,7 +4903,7 @@ describe("absolute command paths and fix hints", () => {
 
       expect(stdout).toContain("-- Backend: rex");
       expect(notes).toEqual([]);
-      expect(mockStatSync).not.toHaveBeenCalled();
+      expect(mockStatSync.mock.calls.flat()).not.toContain("/opt/homebrew/bin/nope");
     });
 
     it("prints no note when every command resolves (T2.4)", async () => {

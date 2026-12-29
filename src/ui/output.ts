@@ -37,7 +37,7 @@ export interface StderrOptions {
   routine?: boolean;
 }
 
-/** `ReadOptions.onChange` of a command that prints no row notices (`open`, `ports`, `briefing`): what the read changed goes to stderr. */
+/** `ReadOptions.onChange` of a command that prints no row notices (`open`, `ports`, `briefing`, `focus`, `inspect`, `title`): what the read changed goes to stderr. */
 export function noteChange(text: string, options?: StderrOptions): void {
   note(escapeControlChars(text), options);
 }

@@ -380,11 +380,17 @@ describe("root pane setup script (SE-M2)", () => {
     await settled();
     const before = counts();
     const run = hangingScript([]); // the stop request is not what ends it: the group signal is
+    const lock = join(TEST_HOME, "status", ".ghostty.launch.lock");
+    const lockAtKill: boolean[] = [];
+    kill.mockImplementation((_pid, name) => { if (name === "SIGINT") lockAtKill.push(existsSync(lock)); return true; });
     const outcome = GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx).then(() => "resolved", (error: Error) => error);
     await run.started;
+    expect(existsSync(lock)).toBe(true);
     process.emit("SIGINT", "SIGINT");
     run.child!.emit("exit", null, "SIGINT");
     expect(String(await outcome)).toMatch(/interrupted/);
+    // The process ends without leaving the lock that keeps launch scripts apart (sessions-tabs F1).
+    expect(lockAtKill).toEqual([false]);
     expect(kill.mock.calls).toEqual([[process.pid, "SIGINT"]]);
     expect(existsSync(setupFile())).toBe(false);
     expect(stderrText()).not.toContain("Is Ghostty running?");
@@ -449,7 +455,6 @@ describe("root pane setup script (SE-M2)", () => {
     mockExecFile.mockImplementation((_file: string, _args: string[], _opts: Record<string, unknown>, callback: Callback) =>
       fakeChild(() => setImmediate(() => callback(Object.assign(new Error("Command failed: osascript"), { code: null, killed: true, signal: "SIGTERM" }), "", ""))));
     await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout() }, envCtx)).rejects.toThrow("Ghostty did not respond within 30 seconds");
-    expect(stderrText()).toContain("Is Ghostty running?");
     expect(existsSync(setupFile())).toBe(false);
     expect(kill).not.toHaveBeenCalled();
     await settled();
@@ -511,7 +516,7 @@ describe("Ghostty failure rollback (BE-M2)", () => {
   it("closes exactly the window a --new-window launch created, with a bounded osascript", async () => {
     failLaunchWith("execution error: Ghostty got an error: Can't split. [summon-rollback window:W-1234] (-1728)");
     const rejection = GhosttyBackend.launch({ kind: "traditional", plan: planLayout({ newWindow: true }) }, ctx);
-    await expect(rejection).rejects.toThrow("Failed to execute workspace script: Command failed: osascript\nexecution error: Ghostty got an error: Can't split. (-1728)");
+    await expect(rejection).rejects.toThrow("Failed to execute workspace script: Ghostty got an error: Can't split. (-1728). Check that");
     const calls = rollbackCalls();
     expect(calls).toHaveLength(1);
     const [bin, args, opts] = calls[0]!;
@@ -539,12 +544,18 @@ describe("Ghostty failure rollback (BE-M2)", () => {
   it.each([
     ["no container was recorded (open not verified)", "execution error: boom [summon-rollback ] (-2700)"],
     ["the recorded id has unexpected characters", 'execution error: boom [summon-rollback window:a"b] (-2700)'],
-    ["the error is an accessibility denial", "execution error: System Events got an error: osascript is not allowed assistive access. [summon-rollback window:W-1] (-1719)"],
+    ["access was denied before the container opened", "execution error: System Events got an error: osascript is not allowed assistive access. (-25211)"],
     ["the error carries no mark (failure before the container opened)", "execution error: System Events got an error: boom (-2700)"],
   ])("skips the rollback when %s", async (_label, stderr) => {
     failLaunchWith(stderr);
     await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout({ newWindow: true }) }, ctx)).rejects.toThrow("Failed to execute workspace script");
     expect(rollbackCalls()).toEqual([]);
+  });
+
+  it("access that is denied after the window opened closes the window and still names the permission", async () => {
+    failLaunchWith("execution error: System Events got an error: osascript is not allowed assistive access. [summon-rollback window:W-1] (-25211)");
+    await expect(GhosttyBackend.launch({ kind: "traditional", plan: planLayout({ newWindow: true }) }, ctx)).rejects.toThrow("Accessibility permission is required");
+    expect(rollbackCalls()).toHaveLength(1);
   });
 
   it("the tree launch path rolls back the same way", async () => {

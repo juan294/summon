@@ -41,7 +41,7 @@ export type AppPick =
   | { kind: "failed"; reason: string };
 
 export function appUnavailable(pick: Exclude<AppPick, { kind: "chosen" }>, project: string): string {
-  if (pick.kind === "failed") return `the Rex app clients cannot be listed (${pick.reason.replace(/^Error: /, "")}); run summon doctor`;
+  if (pick.kind === "failed") return `the Rex app clients cannot be listed (${pick.reason}); run summon doctor`;
   return `no Rex app is connected; open Rex and pick [${project}]`;
 }
 

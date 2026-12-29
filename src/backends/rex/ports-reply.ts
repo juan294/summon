@@ -17,7 +17,7 @@ export const PANE_PORTS_UNSUPPORTED = "this pane does not support live ports";
 export const PORTS_TIMED_OUT = "timed out";
 const PARTIAL_PROCESSES = "some processes could not be read; a port may be missing";
 const TRUNCATED = "more ports than one reply holds; some are not shown";
-const UNREADABLE = "unreadable ports reply";
+export const PORTS_UNREADABLE = "unreadable ports reply";
 /** The capability probe: one `api describe` of the method per server (`summon ports`, `doctor`) or per `inspect` that met a "no method" answer. */
 export const PORTS_DESCRIBE_ARGV: readonly string[] = ["api", "describe", PORTS_METHOD];
 
@@ -50,7 +50,7 @@ function processLabel(entry: Record<string, unknown> | undefined): string | null
 export function parsePortsReply(json: unknown): ParsedPorts {
   const reply = asRecord(json);
   const rawPorts = reply?.["ports"];
-  if (!reply || !Array.isArray(rawPorts)) return { status: "partial", ports: [], reason: UNREADABLE };
+  if (!reply || !Array.isArray(rawPorts)) return { status: "partial", ports: [], reason: PORTS_UNREADABLE };
   const processes = new Map<number, Record<string, unknown>>();
   if (Array.isArray(reply["processes"])) {
     for (const item of reply["processes"] as unknown[]) {

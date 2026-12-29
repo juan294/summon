@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { createRexBackend, unknownOutcomeMessage, unreachableMessage } from "./backend.js";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import * as records from "../../status-record.js";
 import * as launchModule from "./launch.js";
 import * as launcherTab from "./launcher-tab.js";
 import { STATUS_DIR } from "../../paths.js";
+import * as launchIdentity from "../../launch-identity.js";
 import { launchArtifactPaths, writeLaunchManifest } from "../../launch-identity.js";
 import { writingRoutine } from "../../ui/output.js";
 import { recoverStaleLock, withFileLockAsync } from "../../file-lock.js";
@@ -142,7 +143,7 @@ describe("createRexBackend", () => {
     expect(context).toMatchObject({ cli, hostId: "host-1", callerSession: "session:caller", newWindow: false, app: d.app });
     expect(result).toEqual({ backend: "rex", rex: { server: "unix:///tmp/rex.sock", hostId: "host-1", sessionId: IDS.sessionId, windowId: IDS.windowId, rootBlockId: IDS.rootBlockId, blocks: IDS.blocks } });
     expect(errSpy.mock.calls.map((c) => String(c[0])).join("")).toContain("summon: note: Several Rex apps are connected");
-    expect(outSpy.mock.calls.map((c) => String(c[0])).join("")).toContain("Workspace [x] ready in Rex.");
+    expect(outSpy.mock.calls.map((c) => String(c[0])).join("")).toContain("Workspace [x] created in Rex.");
     errSpy.mockRestore();
     outSpy.mockRestore();
   });
@@ -246,7 +247,7 @@ describe("createRexBackend", () => {
       } finally {
         io.restore();
       }
-      expect(io.out).toEqual(["⠋ Summoning x…", "\r\x1b[K⠋ Summoning x… opening the Rex app", "\r\x1b[K", "✓ Workspace [x] ready in Rex.\n"]);
+      expect(io.out).toEqual(["⠋ Summoning x…", "\r\x1b[K⠋ Summoning x… opening the Rex app", "\r\x1b[K", "✓ Workspace [x] created in Rex.\n"]);
       expect(io.errs.join("")).not.toContain("Summoning");
       expect(io.errs.join("")).toContain("summon: note: Several Rex apps are connected");
     });
@@ -273,7 +274,7 @@ describe("createRexBackend", () => {
       } finally {
         io.restore();
       }
-      expect(io.out).toEqual(["✓ Workspace [x] ready in Rex.\n"]);
+      expect(io.out).toEqual(["✓ Workspace [x] created in Rex.\n"]);
       expect(io.errs).toEqual([]);
     });
   });
@@ -310,9 +311,9 @@ describe("createRexBackend", () => {
     await expect(createRexBackend(CONTEXT, d).launch({ kind: "traditional", plan: planLayout({ editor: "vim" }) }, ctx())).rejects.toThrow("bad_request: nope. fix it");
 
     const { d: d2 } = deps({ kind: "unknown", reason: "rex did not answer in time; no pane file", candidates: ["session:1"], notices: [] });
-    await expect(createRexBackend(CONTEXT, d2).launch({ kind: "traditional", plan: planLayout({ editor: "vim" }) }, ctx())).rejects.toThrow(unknownOutcomeMessage("x", ["session:1"], "rex did not answer in time; no pane file"));
-    expect(unknownOutcomeMessage("x", "unlisted", "r")).toContain("unknown (the session list could not be read)");
-    expect(unknownOutcomeMessage("x", [], "r")).toContain("Sessions that appeared meanwhile: none.");
+    await expect(createRexBackend(CONTEXT, d2).launch({ kind: "traditional", plan: planLayout({ editor: "vim" }) }, ctx())).rejects.toThrow(unknownOutcomeMessage("x", CONTEXT.server, ID, ["session:1"], "rex did not answer in time; no pane file"));
+    expect(unknownOutcomeMessage("x", CONTEXT.server, ID, "unlisted", "r")).toContain("unknown (the session list could not be read)");
+    expect(unknownOutcomeMessage("x", CONTEXT.server, ID, [], "r")).toContain("Sessions that appeared meanwhile: none.");
   });
 
   describe("background panes (plan D1, D4, D5, S9, S10)", () => {
@@ -375,7 +376,7 @@ describe("createRexBackend", () => {
       } finally {
         io.restore();
       }
-      expect(io.out()).toBe("✓ Workspace [x] ready in Rex (minimized: b, c; summon focus x b shows one).\n");
+      expect(io.out()).toBe("✓ Workspace [x] created in Rex (minimized: b, c; summon focus x b shows one).\n");
       const plain = deps({ kind: "created", ids: IDS, clientId: "client:app", notices: [] });
       io = spies();
       try {
@@ -383,7 +384,7 @@ describe("createRexBackend", () => {
       } finally {
         io.restore();
       }
-      expect(io.out()).toBe("✓ Workspace [x] ready in Rex.\n");
+      expect(io.out()).toBe("✓ Workspace [x] created in Rex.\n");
     });
 
     it("S9: a background=true that cannot apply (the first pane, a pane without a command) is said once per pane and the launch goes on", async () => {
@@ -462,6 +463,7 @@ describe("createRexBackend", () => {
             const ids = Array.isArray(block) ? block : [block];
             return ok(op, { session_id: id, label: "chapa", revision: 3, windows: [{ window_id: WINDOW, label: "[chapa]", layers: [{ layer_id: "layer:1", kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks: ids.map((block_id) => ({ block_id, host_id: "host-1" })) }] }] });
           }
+          if (op === "block-inspect") return { ok: false, op, kind: "not-found", outcome: "none", reason: "session scope: no open block has ID", raw: { code: 1, signal: null, timedOut: false, enoent: false, stdout: "", stderr: "" } };
           if (op === "client-ls") return ok(op, { clients: [CLIENT] });
           if (op === "focus" || op === "do-select") return ok(op, {});
           throw new Error(`unexpected rex op ${op}`);
@@ -757,6 +759,128 @@ describe("createRexBackend", () => {
       expect(existsSync(lockDir())).toBe(false);
     });
 
+    // Review of 2026-12-27: suspended between its manifest and its create, a launch sent nothing but left a manifest that made the next ones refuse.
+    it("a launch that loses its lock after its manifest sends no create and leaves nothing; meanwhile no other launch gets an rm", async () => {
+      const base = server({});
+      const { backend: other } = backendWith(base);
+      const sent: string[] = [];
+      const cli: RexCli = { ...base, call(op, argv, opts) { sent.push(op); return base.call(op, argv, opts); } };
+      const backend = createRexBackend(CONTEXT, { cliFor: () => cli, probeWhoami: () => ({ answers: true, hostId: "host-1" }), keptSession: () => undefined });
+      const paths = launchArtifactPaths("chapa", ID);
+      // The launcher is this process, which its own launches never take for another one: a child stands in for it.
+      const launcher = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+      let meanwhile: ReturnType<NonNullable<typeof other.beforeLaunch>> | undefined;
+      const write = launchIdentity.writeLaunchManifest;
+      vi.spyOn(launchIdentity, "writeLaunchManifest").mockImplementation((manifest) => {
+        write({ ...manifest, launcherPid: launcher.pid! });
+        // Suspended here for longer than the stale bound: another launch recovers the lock and decides.
+        const [token] = readdirSync(lockDir());
+        const renewed = Date.now() / 1000 - 2 * records.LAUNCH_LOCK_STALE_MS / 1000;
+        utimesSync(join(lockDir(), token!), renewed, renewed);
+        expect(recoverStaleLock(lockDir(), records.LAUNCH_LOCK_STALE_MS)).toMatchObject({ removed: true });
+        meanwhile = other.beforeLaunch!("chapa", TARGET);
+      });
+      try {
+        const plan = planLayout({ editor: "vim", ...getPreset("minimal") });
+        await expect(backend.exclusiveLaunch!("chapa", TARGET, async () => {
+          await backend.launch({ kind: "traditional", plan }, ctx({ projectName: "chapa", targetDir: TARGET }));
+        }, ID)).rejects.toThrow("expired during the operation");
+      } finally {
+        launcher.kill("SIGKILL");
+      }
+      expect(sent).not.toContain("session-create");
+      expect(meanwhile).toMatchObject({ kind: "refused", reason: expect.stringContaining(`(PID ${launcher.pid})`) });
+      expect((meanwhile as { reason: string }).reason).not.toContain("rm -f");
+      expect(existsSync(paths.manifest)).toBe(false);
+      vi.mocked(launchIdentity.writeLaunchManifest).mockRestore();
+      expect(other.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "proceed" });
+    });
+
+    it("a launch that failed takes its launcher out of its manifest, so a monitor that lives on does not keep the project blocked", async () => {
+      const launcher = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+      try {
+        const { backend } = backendWith(server({}));
+        earlier({ launcherPid: launcher.pid!, startedAt: new Date().toISOString() });
+        const refusal = () => (backend.beforeLaunch!("chapa", TARGET) as { reason: string }).reason;
+        expect(refusal()).toContain(`(PID ${launcher.pid})`);
+        // After a reboot the PID can name a process that started later than the launch.
+        earlier({ launcherPid: launcher.pid! });
+        expect(refusal()).toContain("remove its files and retry: rm -f ");
+        rmSync(launchArtifactPaths("chapa", ID2).manifest);
+        await expect(backend.exclusiveLaunch!("chapa", TARGET, async () => {
+          earlier({ launcherPid: launcher.pid!, startedAt: new Date().toISOString() });
+          throw new Error("Rex did not confirm the workspace");
+        }, ID2)).rejects.toThrow("did not confirm");
+        expect(refusal()).toContain("remove its files and retry: rm -f ");
+      } finally {
+        launcher.kill("SIGKILL");
+      }
+    });
+
+    it("a launch file that became unusable while this launch waited for the lock stops the create", async () => {
+      const { backend } = backendWith(server({ [SESSION]: blockId(1) }));
+      expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "proceed" });
+      const { manifest } = earlier();
+      writeFileSync(manifest, "{");
+      const create = vi.fn(async () => {});
+      expect(await backend.exclusiveLaunch!("chapa", TARGET, create, ID)).toMatchObject({ kind: "refused", reason: expect.stringContaining(`${manifest} is not valid JSON`) });
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it("a launch without its launcher's PID (2.3.12) goes by the holder of the launch lock", () => {
+      earlier();
+      const { backend } = backendWith(server({}));
+      const launcher = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+      try {
+        mkdirSync(lockDir(), { recursive: true });
+        const token = join(lockDir(), `${launcher.pid}-${randomUUID()}.owner`);
+        writeFileSync(token, "");
+        const refusalAfter = (minutes: number): string => {
+          const renewed = Date.now() / 1000 - minutes * 60;
+          utimesSync(token, renewed, renewed);
+          const refused = backend.beforeLaunch!("chapa", TARGET, { dryRun: true }) as { kind: string; reason: string };
+          expect(refused.kind).toBe("refused");
+          return refused.reason;
+        };
+        // A clock that was set back: the token is past its bound, and its holder is older than it.
+        // The holder can be another launch of the project.
+        expect(refusalAfter(-60)).toContain(`A Summon process that launches [chapa] (PID ${launcher.pid}) still runs or is suspended. It can be the one that started this launch`);
+        expect(refusalAfter(-60)).not.toContain("rm -f");
+        // This holder started after the lock was last renewed: another process has the PID now, and must not be ended.
+        expect(refusalAfter(60)).not.toContain("kill -9");
+        expect(refusalAfter(60)).toContain("remove its files and retry: rm -f ");
+      } finally {
+        launcher.kill("SIGKILL");
+      }
+    });
+
+    it("a launch whose root pane reported its session has nothing left to create, although its launcher lives on", () => {
+      const launcher = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+      try {
+        const { backend } = backendWith(server({ [SESSION]: blockId(2) }));
+        const paths = earlier({ launcherPid: launcher.pid!, startedAt: new Date().toISOString() });
+        writeFileSync(paths.pane("editor").file, `\n${blockId(1)}\n`); // a block that is closed
+        const refused = backend.beforeLaunch!("chapa", TARGET) as { kind: string; reason: string };
+        expect(refused.kind).toBe("refused");
+        expect(refused.reason).not.toContain("kill -9");
+        expect(refused.reason).toContain("remove its files and retry: rm -f ");
+      } finally {
+        launcher.kill("SIGKILL");
+      }
+    });
+
+    it("gives the command for a server that does not answer only when the launch can do without that server", () => {
+      const down = { ok: false, op: "ls", kind: "unreachable", outcome: "none", reason: "no Rex server is running", raw: { code: 4, signal: null, timedOut: false, enoent: false, stdout: "", stderr: "" } } as const;
+      const base = server({});
+      const { backend } = backendWith({ ...base, call: (op, argv, opts) => op === "ls" ? down : base.call(op, argv, opts) });
+      const refusal = () => (backend.beforeLaunch!("chapa", TARGET) as { reason: string }).reason;
+      earlier();
+      expect(refusal()).toContain("could not be listed (no Rex server is running). Open the Rex app, then retry.");
+      expect(refusal()).not.toContain("rm -f");
+      earlier({ server: "tcp://gone.example:7070" });
+      expect(refusal()).toMatch(/The sessions on .* could not be listed .*remove its files and retry: rm -f '/);
+    });
+
     // Known issue S4 of v2.3.8: three sleeps during one Rex call. The launch wrote the Mac's total sleep into its token,
     // so a reader counts all three; the kernel's last sleep alone holds only the third.
     it("a launch stamps its lock with the Mac's total sleep, so a read after several sleeps finds it held", async () => {
@@ -840,7 +964,7 @@ describe("createRexBackend", () => {
       mkdirSync(lockDir());
       writeFileSync(join(lockDir(), `${process.pid}-${randomUUID()}.owner`), "");
       expect(backend.beforeLaunch!("chapa", TARGET, { dryRun: true })).toEqual({ kind: "proceed" });
-      expect(stderrText).toBe("summon: note: a real run waits for the launch of chapa in progress, then switches to it or launches\n");
+      expect(stderrText).toBe("summon: note: a real run waits for the launch of chapa in progress, then checks whether it can safely launch\n");
     });
 
     // Review of 4b91269: a status read counts the age of this lock in awake time and takes it as held. A real run
@@ -929,6 +1053,144 @@ describe("createRexBackend", () => {
       expect(stderrText).toContain(`adopted earlier launch ${ID2} of chapa (Rex session ${SESSION})`);
     });
 
+    it.each(["absent", "unreadable"])("refuses a second create after a lost reply with %s status until the receipt arrives", (state) => {
+      const { backend } = backendWith(server({ [SESSION]: blockId(1) }));
+      if (state === "unreadable") writeFileSync(join(STATUS_DIR, "chapa.json"), "{");
+      const paths = earlier();
+      for (const dryRun of [true, false]) {
+        expect(backend.beforeLaunch!("chapa", TARGET, { dryRun })).toMatchObject({ kind: "refused", reason: expect.stringContaining(ID2) });
+      }
+      expect(existsSync(paths.manifest)).toBe(true);
+      publishReceipt(paths);
+      expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "switched" });
+      expect(records.readStatusRecord("chapa")?.launchId).toBe(ID2);
+    });
+
+    function earlier(extra: Partial<Parameters<typeof writeLaunchManifest>[0]> = {}) {
+      writeLaunchManifest({ version: 1, launchId: ID2, project: "chapa", directory: TARGET, layout: "minimal", panes: ["editor"], paneOrder: ["editor"], blockLabels: { editor: "editor" }, backend: "rex", server: SERVER, startedAt: "2026-01-01T00:00:00Z", ...extra });
+      return launchArtifactPaths("chapa", ID2);
+    }
+
+    function publishReceipt(paths: ReturnType<typeof earlier>) {
+      writeFileSync(paths.pid, `${process.pid}\n`);
+      writeFileSync(paths.active, `${ID2}\n`);
+      writeFileSync(paths.pane("editor").file, `${SESSION}\n${blockId(1)}\n`);
+    }
+
+    it.each(["closed root", "missing endpoint"])("a %s cannot prove the whole session ended", (scenario) => {
+      const paths = earlier();
+      if (scenario === "missing endpoint") {
+        const { server: _server, ...manifest } = JSON.parse(readFileSync(paths.manifest, "utf8"));
+        writeFileSync(paths.manifest, JSON.stringify(manifest));
+      } else {
+        writeFileSync(paths.pane("editor").file, `\n${blockId(1)}\n`);
+      }
+      const cli = server({ [SESSION]: blockId(2) });
+      const { backend } = backendWith(cli);
+      for (const dryRun of [true, false]) {
+        const refused = backend.beforeLaunch!("chapa", TARGET, { dryRun });
+        expect(refused).toMatchObject({ kind: "refused", reason: expect.stringContaining(ID2) });
+        // The command has every file that is there, and no other.
+        const files = [...(scenario === "closed root" ? [paths.pane("editor").file] : []), paths.manifest];
+        const command = (refused as { reason: string }).reason.split("retry: ")[1]!;
+        expect([...command.matchAll(/'([^']+)'/g)].map(([, file]) => file).sort()).toEqual(files.sort());
+        expect(existsSync(paths.manifest)).toBe(true);
+      }
+    });
+
+    it("names the launch that cannot be verified, never the live one beside it", () => {
+      const live = earlier();
+      publishReceipt(live);
+      const lost = "eeeeeeee-0000-4000-8000-000000000009";
+      earlier({ launchId: lost, startedAt: "2026-01-02T00:00:00Z" });
+      writeFileSync(launchArtifactPaths("chapa", lost).pane("editor").file, `\n${blockId(7)}\n`);
+      const base = server({ [SESSION]: blockId(1) });
+      const { backend } = backendWith({ ...base, call: (op, argv, opts) => argv.includes(blockId(7))
+        ? { ok: false, op, kind: "timeout", outcome: "none", reason: "rex did not answer in time", raw: { code: null, signal: "SIGKILL", timedOut: true, enoent: false, stdout: "", stderr: "" } }
+        : base.call(op, argv, opts) });
+      const refused = backend.beforeLaunch!("chapa", TARGET);
+      expect(refused).toMatchObject({ kind: "refused", reason: expect.stringContaining(`Earlier Rex launch ${lost}`) });
+      expect((refused as { reason: string }).reason).not.toContain(ID2);
+    });
+
+    it("a dry run during another launch's hold leaves an unconfirmed launch to that run, as the real run does", () => {
+      earlier();
+      const { backend } = backendWith(server({}));
+      mkdirSync(lockDir(), { recursive: true });
+      writeFileSync(join(lockDir(), `${process.pid}-${randomUUID()}.owner`), "");
+      expect(backend.beforeLaunch!("chapa", TARGET, { dryRun: true })).toEqual({ kind: "proceed" });
+      expect(stderrText).toContain("a real run waits for the launch of chapa in progress, then checks whether it can safely launch");
+      expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "proceed" });
+      // A lock that expired while the Mac slept is one that the real run takes over: it then refuses, and so does the forecast.
+      const [token] = readdirSync(lockDir());
+      const renewed = Date.now() - 60 * 60_000;
+      utimesSync(join(lockDir(), token!), renewed / 1000, renewed / 1000);
+      kernelSleep.last = { sleptAt: renewed + 10_000, wokeAt: Date.now() - 20_000 };
+      try {
+        expect(launchModule.launchLockHold("chapa")).toEqual({ kind: "held" });
+        expect(backend.beforeLaunch!("chapa", TARGET, { dryRun: true })).toMatchObject({ kind: "refused", reason: expect.stringContaining(ID2) });
+      } finally {
+        kernelSleep.last = undefined;
+      }
+      rmSync(lockDir(), { recursive: true });
+      expect(backend.beforeLaunch!("chapa", TARGET, { dryRun: true })).toMatchObject({ kind: "refused", reason: expect.stringContaining(ID2) });
+    });
+
+    it.each([true, false])("a lock released during the read still leaves the launch to the decision under the lock (dry run: %s)", (dryRun) => {
+      // The read of the record's session is the first call to Rex: the other launcher ends then.
+      writeFileSync(join(STATUS_DIR, "chapa.json"), JSON.stringify({ ...newerRecord(), launchId: "eeeeeeee-0000-4000-8000-000000000009" }));
+      earlier();
+      mkdirSync(lockDir(), { recursive: true });
+      writeFileSync(join(lockDir(), `${process.pid}-${randomUUID()}.owner`), "");
+      const base = server({});
+      const { backend } = backendWith({ ...base, call: (op, argv, opts) => { rmSync(lockDir(), { recursive: true, force: true }); return base.call(op, argv, opts); } });
+      expect(backend.beforeLaunch!("chapa", TARGET, { dryRun })).toEqual({ kind: "proceed" });
+      expect(existsSync(lockDir())).toBe(false);
+    });
+
+    it("rechecks a previously decided restart ID when a receipt lands during prompts", async () => {
+      const paths = earlier({ restarts: SESSION });
+      const { backend, create } = backendWith(server({ [SESSION]: blockId(1) }));
+      expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "proceed" });
+      publishReceipt(paths);
+      expect(await backend.exclusiveLaunch!("chapa", TARGET, async () => { await create(); })).toEqual({ kind: "switched" });
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it.each(["present", "unreadable", "absent"])("confirms a contradictory missing view before removal (%s)", (refresh) => {
+      const paths = earlier();
+      publishReceipt(paths);
+      const cli = server({ [SESSION]: blockId(1) });
+      const empty = server({});
+      const { backend } = backendWith(cli);
+      const good = cli.call.bind(cli);
+      let listed = 0;
+      cli.call = (op, argv, opts) => {
+        if (op === "session-view") return empty.call(op, argv, opts);
+        if (op === "ls" && ++listed === 2) {
+          if (refresh === "absent") return empty.call(op, argv, opts);
+          if (refresh === "unreadable") return ok("ls", {});
+        }
+        return good(op, argv, opts);
+      };
+      const expected = refresh === "absent" ? "proceed" : "refused";
+      expect(backend.beforeLaunch!("chapa", TARGET, { dryRun: true }).kind).toBe(expected);
+      expect(existsSync(paths.manifest)).toBe(true);
+      listed = 0;
+      if (refresh !== "absent") {
+        launchModule.adoptOrphans("chapa", launchModule.adoptDeps(cli.binary));
+        expect(existsSync(paths.manifest)).toBe(true);
+        listed = 0;
+      }
+      expect(backend.beforeLaunch!("chapa", TARGET).kind).toBe(expected);
+      expect(existsSync(paths.manifest)).toBe(refresh !== "absent");
+      expect(existsSync(paths.pane("editor").file)).toBe(refresh !== "absent");
+      if (refresh !== "absent") {
+        cli.call = good;
+        expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "switched" });
+      }
+    });
+
     it("an old launch that was named before the wait for the lock is not named again after it (review N3 of v2.3.11)", async () => {
       const { backend } = backendWith(server({ "session:0000dddd-0000-0000-0000-000000000001": blockId(4) }));
       mkdirSync(lockDir(), { recursive: true });
@@ -936,7 +1198,7 @@ describe("createRexBackend", () => {
       writeLaunchManifest({ version: 1, launchId: ID2, project: "chapa", directory: TARGET, layout: "minimal", panes: ["editor"], paneOrder: ["editor"], blockLabels: { editor: "editor" }, backend: "rex", server: SERVER, startedAt: new Date(Date.now() - 15 * 60_000).toISOString() });
       expect(backend.beforeLaunch!("chapa", TARGET)).toEqual({ kind: "proceed" });
       rmSync(lockDir(), { recursive: true });
-      expect(await backend.exclusiveLaunch!("chapa", TARGET, async () => {})).toEqual({ kind: "proceed" });
+      expect(await backend.exclusiveLaunch!("chapa", TARGET, async () => { throw new Error("duplicate"); })).toMatchObject({ kind: "refused", reason: expect.stringContaining(ID2) });
       expect(stderrText.split(ID2)).toHaveLength(2);
     });
 
@@ -945,7 +1207,8 @@ describe("createRexBackend", () => {
       const own = `session:${Date.now().toString(16).padStart(12, "0").replace(/^(.{8})(.{4})$/, "$1-$2")}-7000-8000-000000000001`;
       const cli = server({ [own]: blockId(4) });
       writeLaunchManifest({ version: 1, launchId: ID2, project: "chapa", directory: TARGET, layout: "minimal", panes: ["editor"], paneOrder: ["editor"], blockLabels: { editor: "editor" }, backend: "rex", server: SERVER, startedAt });
-      backendWith(cli).backend.beforeLaunch!("chapa", TARGET, { dryRun: true });
+      // Nor does it judge that launch: the refusal's command would remove the evidence of a session that is starting.
+      expect(backendWith(cli).backend.beforeLaunch!("chapa", TARGET, { dryRun: true })).toEqual({ kind: "proceed" });
       expect(stderrText).toContain("a real run first waits for the interrupted launch of chapa");
       expect(stderrText).not.toContain("never confirmed its session");
     });

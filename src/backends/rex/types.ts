@@ -128,6 +128,8 @@ export interface RexRawResult {
   timedOut: boolean;
   /** The binary does not exist. */
   enoent: boolean;
+  /** The system's code when it refused to start the process (`EACCES`, `EAGAIN`): nothing ran. */
+  startError?: string;
   stdout: string;
   stderr: string;
   /** Expected JSON output could not be parsed, or the output exceeded the buffer. */

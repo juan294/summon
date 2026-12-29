@@ -14,7 +14,7 @@ import { listConfig, readKVFromString, readCustomLayout, isCustomLayout, layoutO
 import { parseTreeDSL, extractPaneDefinitions, extractPaneCwds, extractPaneBackground, assertPaneCwdContained } from "./tree.js";
 import type { LayoutNode } from "./tree.js";
 import { warn } from "./ui/output.js";
-import { assertTrusted, assertTrustedContent, readSummonFile, SummonFileRefusedError, UnprintableValueError } from "./trust.js";
+import { assertTrusted, assertTrustedContent, readSummonFile, UnprintableValueError } from "./trust.js";
 import { parseIntInRange, parsePositiveFloat, ENV_KEY_RE } from "./validation.js";
 
 /** Convert resolved layout options to a key-value config map suitable for saving as a custom layout. */
@@ -33,6 +33,7 @@ export function optsToConfigMap(opts: Partial<LayoutOptions>): Map<string, strin
   if (opts.fullscreen) entries.set("fullscreen", "true");
   if (opts.maximize) entries.set("maximize", "true");
   if (opts.float) entries.set("float", "true");
+  if (opts.clean) entries.set("clean", "true");
   return entries;
 }
 
@@ -61,7 +62,6 @@ export interface CLIOverrides {
 export interface ResolvedConfig {
   opts: Partial<LayoutOptions>;
   projectOverrides: Map<string, string>;
-  machineConfig: Map<string, string>;
   starshipPreset?: string;
   onStart?: string;
   onStop?: string;
@@ -309,6 +309,7 @@ function resolveLayoutBase(
     if (customData.has("fullscreen")) base.fullscreen = customData.get("fullscreen") === "true";
     if (customData.has("maximize")) base.maximize = customData.get("maximize") === "true";
     if (customData.has("float")) base.float = customData.get("float") === "true";
+    if (customData.has("clean")) base.clean = customData.get("clean") === "true";
 
     const backgroundWarnings: string[] = [];
     const paneBackground = extractPaneBackground(customData, `custom layout "${layoutKey}"`, backgroundWarnings);
@@ -409,11 +410,16 @@ function layerConfigValues(
   const fullscreen = pick(cliOverrides.fullscreen, "fullscreen");
   const maximize = pick(cliOverrides.maximize, "maximize");
   const float = pick(cliOverrides.float, "float");
+  const clean = pick(cliOverrides.clean, "clean");
   if (newWindow !== undefined) result.newWindow = newWindow === "true";
   if (newTab !== undefined) result.newTab = newTab === "true";
+  // sessions-tabs F2: a flag also overrides the opposite key, whichever layer set it.
+  if (cliOverrides["new-tab"] === "true") result.newWindow = false;
+  else if (cliOverrides["new-window"] === "true") result.newTab = false;
   if (fullscreen !== undefined) result.fullscreen = fullscreen === "true";
   if (maximize !== undefined) result.maximize = maximize === "true";
   if (float !== undefined) result.float = float === "true";
+  if (clean !== undefined) result.clean = clean === "true";
 
   return result;
 }
@@ -465,7 +471,7 @@ export function resolveConfig(targetDir: string, cliOverrides: CLIOverrides, sum
   const backgroundWarnings = [...layoutWarnings];
   const mergedBackground = new Map([...(layoutBackground ?? []), ...extractPaneBackground(project, ".summon", backgroundWarnings)]);
 
-  return { opts, projectOverrides: project, machineConfig, starshipPreset, onStart, onStop, envVars, treeLayout: mergedTreeLayout, ...(mergedBackground.size > 0 ? { paneBackground: mergedBackground } : {}), ...(backgroundWarnings.length > 0 ? { paneBackgroundWarnings: backgroundWarnings } : {}) };
+  return { opts, projectOverrides: project, starshipPreset, onStart, onStop, envVars, treeLayout: mergedTreeLayout, ...(mergedBackground.size > 0 ? { paneBackground: mergedBackground } : {}), ...(backgroundWarnings.length > 0 ? { paneBackgroundWarnings: backgroundWarnings } : {}) };
 }
 
 /**
@@ -475,15 +481,7 @@ export function resolveConfig(targetDir: string, cliOverrides: CLIOverrides, sum
  */
 export function readTrustedSummonFile(targetDir: string, cliOverrides: CLIOverrides): string | undefined {
   if (cliOverrides["no-project-config"] === "true") return undefined;
-  let content: string | null;
-  try {
-    content = readSummonFile(targetDir);
-  } catch (error) {
-    // SE-L1: a FIFO, device or oversized file is refused as such.
-    if (error instanceof SummonFileRefusedError) throw error;
-    // A file that cannot be read (EACCES): the check below is the one for a directory without content, and fails closed.
-    content = null;
-  }
+  const content = readSummonFile(targetDir);
   if (content !== null) assertTrustedContent(targetDir, content);
   else assertTrusted(targetDir);
   // No file at check time is an empty project config, never a later read of whatever appears meanwhile.

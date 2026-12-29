@@ -23,7 +23,7 @@ vi.mock("node:readline", () => ({
 }));
 
 // Import after mocks
-const { ensureGhostty, ensureAccessibility, confirmDangerousCommands, printAccessibilityHint } =
+const { ensureGhostty, ensureAccessibility, confirmDangerousCommands } =
   await import("./launch-guards.js");
 const { existsSync } = await import("node:fs");
 
@@ -48,9 +48,6 @@ describe("launch-guards — module extraction (AR-S1 #316)", () => {
     expect(typeof confirmDangerousCommands).toBe("function");
   });
 
-  it("exports printAccessibilityHint as a function", () => {
-    expect(typeof printAccessibilityHint).toBe("function");
-  });
 });
 
 // ─── ensureGhostty ────────────────────────────────────────────────────────────
@@ -61,9 +58,8 @@ describe("ensureGhostty", () => {
     const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
     expect(() => ensureGhostty()).toThrow("Ghostty.app not found");
-    const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join("\n");
-    expect(allWrites).toContain("Ghostty.app not found");
-    expect(allWrites).toContain("summon: error:");
+    // The caller prints the error once (sessions-tabs F10).
+    expect(writeSpy).not.toHaveBeenCalled();
 
     writeSpy.mockRestore();
   });
@@ -89,10 +85,8 @@ describe("ensureAccessibility", () => {
     });
     const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
-    expect(() => ensureAccessibility()).toThrow("Accessibility permission is required");
-    const allWrites = writeSpy.mock.calls.map((c) => String(c[0])).join("\n");
-    expect(allWrites).toContain("Accessibility permission is required");
-    expect(allWrites).toContain("summon: error:");
+    expect(() => ensureAccessibility()).toThrow(/^Accessibility permission is required .*summon doctor/);
+    expect(writeSpy).not.toHaveBeenCalled();
 
     writeSpy.mockRestore();
   });

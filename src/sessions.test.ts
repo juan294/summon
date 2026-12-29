@@ -39,8 +39,17 @@ import {
   deleteSession,
 } from "./sessions.js";
 
+const { statSync: realStatSync } = await vi.importActual<typeof import("node:fs")>("node:fs");
+
+/** What the path check of session `name` sees; every other path is read for real. */
+function pathCheckSees(name: string, stat: { isFile(): boolean; size: number }): void {
+  const path = sessionPath(name);
+  vi.mocked(fs.statSync).mockImplementation(((at: string, options: undefined) => at === path ? stat : realStatSync(at, options)) as unknown as typeof fs.statSync);
+}
+
 beforeEach(() => {
   vi.mocked(fs.renameSync).mockReset();
+  vi.mocked(fs.statSync).mockReset();
   fs.rmSync(TEST_SESSIONS_DIR, { recursive: true, force: true });
   fs.mkdirSync(TEST_SESSIONS_DIR);
 });
@@ -174,8 +183,24 @@ describe("writeSession validation", () => {
     expect(() => writeSession("s", ["valid", "bad name"])).toThrow("Invalid project name");
   });
 
-  it("rejects project names starting with a digit", () => {
-    expect(() => writeSession("s", ["1invalid"])).toThrow("Invalid project name");
+  it("round trips valid project names and rejects an invalid leading hyphen", () => {
+    const names = ["api.v2", "2demo", "_tools"];
+    writeSession("s", names);
+    expect(readSession("s")).toEqual(names);
+    expect(() => writeSession("s", ["-invalid"])).toThrow("Invalid project name");
+    expect(readSession("s")).toEqual(names);
+  });
+
+  it("reports an unlink failure without losing the saved group", () => {
+    writeSession("group", ["api"]);
+    fs.chmodSync(TEST_SESSIONS_DIR, 0o500);
+    try {
+      expect(() => deleteSession("group")).toThrow();
+      expect(readSession("group")).toEqual(["api"]);
+    } finally {
+      fs.chmodSync(TEST_SESSIONS_DIR, 0o700);
+    }
+    expect(deleteSession("group")).toBe(true);
   });
 
   it("creates SESSIONS_DIR with mode 0o700 and file with mode 0o600", () => {
@@ -192,7 +217,7 @@ describe("writeSession validation", () => {
     try {
       expect(listSessions()).toContain("linked");
       expect(readSession("linked")).toEqual(["api", "web"]);
-      expect(() => writeSession("linked", ["worker"])).toThrow("Refusing to replace a session symlink: linked");
+      expect(() => writeSession("linked", ["worker"])).toThrow(`${sessionPath("linked")} is a symbolic link, so Summon does not replace it. Edit the file it leads to or remove the link, then retry.`);
       expect(fs.readFileSync(target, "utf8")).toBe("api\nweb\n");
     } finally {
       fs.rmSync(sessionPath("linked"), { force: true });
@@ -294,7 +319,7 @@ describe("readSession refuses what is not a session file (SE-L3, #741)", () => {
     execFileSync("mkfifo", [fifo]);
     fs.symlinkSync(fifo, sessionPath("swapped"));
     // The path check saw a regular file; the FIFO is what the open reaches (the swap race).
-    vi.mocked(fs.statSync).mockImplementationOnce((() => ({ isFile: () => true, size: 4 })) as unknown as typeof fs.statSync);
+    pathCheckSees("swapped", { isFile: () => true, size: 4 });
     const writer = spawnFifoWriter(fifo, "api\n");
     try {
       expect(() => readSession("swapped")).toThrow(`Session file ${sessionPath("swapped")} is not a regular file`);
@@ -319,9 +344,9 @@ describe("readSession refuses what is not a session file (SE-L3, #741)", () => {
   it("refuses a file that grew past 1 MiB after the checks, reading at most 1 MiB + 1 byte", () => {
     fs.writeFileSync(sessionPath("grown"), "api\n".repeat(300_000));
     // Both checks saw a 4-byte file; the file holds 1.2 MB when it is read.
-    const small = (() => ({ isFile: () => true, size: 4 })) as unknown as typeof fs.statSync;
-    vi.mocked(fs.statSync).mockImplementationOnce(small);
-    vi.mocked(fs.fstatSync).mockImplementationOnce(small as unknown as typeof fs.fstatSync);
+    const small = { isFile: () => true, size: 4 };
+    pathCheckSees("grown", small);
+    vi.mocked(fs.fstatSync).mockImplementationOnce((() => small) as unknown as typeof fs.fstatSync);
     vi.mocked(fs.readSync).mockClear();
     expect(() => readSession("grown")).toThrow(`Session file ${sessionPath("grown")} is larger than 1 MiB`);
     // readSync(fd, buffer, offset, length, position): the fourth argument is the byte count asked for.
@@ -375,9 +400,9 @@ describe("readSession refuses what is not a session file (SE-L3, #741)", () => {
 
 // QA-L2 #555: readSession non-ENOENT rethrow (lines 32-34 of sessions.ts)
 // When readFileSync throws something other than ENOENT (e.g. EACCES permission denied),
-// readSession must rethrow — it must not swallow the error or return null.
+// readSession must throw it, in words (sessions-tabs F9) — it must not swallow the error or return null.
 describe("readSession non-ENOENT rethrow (QA-L2 #555)", () => {
-  it("rethrows EACCES permission denied error", () => {
+  it("throws an EACCES permission denied error with the path and what to do", () => {
     // SE-L3: the file exists (readSession checks it before reading); the read itself fails.
     fs.writeFileSync(sessionPath("mysession"), "api\n");
     const permError = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
@@ -385,7 +410,7 @@ describe("readSession non-ENOENT rethrow (QA-L2 #555)", () => {
       throw permError;
     });
 
-    expect(() => readSession("mysession")).toThrow(permError);
+    expect(() => readSession("mysession")).toThrow(`Session file ${sessionPath("mysession")} cannot be read (EACCES: permission denied). Fix the permissions of ${sessionPath("mysession")}, then retry.`);
   });
 
   it("rethrows a generic Error with no .code property", () => {

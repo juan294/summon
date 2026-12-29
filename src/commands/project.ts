@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { PROGRAM_UNAVAILABLE_HINT } from "../monitor-read.js";
 import {
   addProject,
   removeProject,
@@ -8,7 +9,9 @@ import { withTrustPrompt } from "../trust.js";
 import { promptUser, exitWithUsageHint, PromptCancelled, CANCELLED_EXIT_CODE } from "../utils.js";
 import { fail, warn, forecastChange, noteChange } from "../ui/output.js";
 import { unverifiedMessage } from "../status-record.js";
+import { isNoDirectory } from "../project-directory.js";
 import { parseMenuNumber, projectArgOrExit } from "../validation.js";
+import type { LaunchPlace } from "../backends/port.js";
 import type { ProjectRow } from "../monitor.js";
 import { validateProjectNameOrExit } from "../validation.js";
 // PE-H1 (#473): Re-export from new leaf module for backward compatibility with callers.
@@ -37,18 +40,16 @@ export async function handleAddCommand({ args }: CommandContext): Promise<void> 
     warn(`'${name}' is also a summon command, so 'summon ${name}' runs the command; launch this project with 'summon open ${name}'.`);
   }
   const resolved = expandHome(path);
-  const pathExists = existsSync(resolved);
+  const problem = !existsSync(resolved) ? "path does not exist" : isNoDirectory(resolved) ? "path is not a directory" : undefined;
   // WB M1: the directory is printed with its controls and bidi overrides escaped; the registry keeps it as given.
   const shown = escapeControlChars(resolved);
-  if (!pathExists) {
-    warn(`path does not exist: ${shown}`);
-  }
+  if (problem) warn(`${problem}: ${shown}`);
   addProject(name, resolved);
   // UX-M1 (#395): distinguish between clean registration and registration with a warning
-  if (pathExists) {
-    console.log(`${sym.ok} Registered: ${name} → ${shown}`);
+  if (problem) {
+    console.log(`${sym.warn} Registered with warning: ${name} → ${shown} (${problem})`);
   } else {
-    console.log(`${sym.warn} Registered with warning: ${name} → ${shown} (path does not exist)`);
+    console.log(`${sym.ok} Registered: ${name} → ${shown}`);
   }
 }
 
@@ -118,7 +119,7 @@ async function watchSwitch(project: string): Promise<() => void> {
  * A launch offers to trust a new or changed `.summon` on a terminal, as a direct launch does (UX-M4).
  * UX-M1: a dry run reports the same focus, launch or refusal decision using read-only checks.
  */
-async function openRow(row: ProjectRow, overrides: CommandContext["overrides"]): Promise<void> {
+async function openRow(row: ProjectRow, overrides: CommandContext["overrides"], place?: LaunchPlace): Promise<void> {
   const { isRunningState } = await import("../monitor.js");
   const dryRun = overrides.dryRun === true;
   const name = escapeControlChars(row.name);
@@ -137,14 +138,14 @@ async function openRow(row: ProjectRow, overrides: CommandContext["overrides"]):
     // Loaded here so `list`, `add` and `remove` never load the status reader or the record backends (PE-L2).
     const { focusWorkspace } = await import("../workspace-focus.js");
     const armClose = await watchSwitch(row.name);
-    const result = focusWorkspace(row.name, undefined, row.directory);
+    const result = focusWorkspace(row.name, undefined, row.directory, noteChange);
     if (result.kind !== "focused") { fail(escapeControlChars(result.reason)); process.exit(2); }
     console.log(`Switched to [${name}]`);
     armClose();
     return;
   }
   // UX-M1: an unregistered recorded row launches under its recorded name (a registered directory keeps its own).
-  await launchProject(row.directory, overrides, row.name);
+  await launchProject(row.directory, overrides, row.name, place);
 }
 
 /** The prefix of what a dry run of `summon open` says instead of focusing or refusing. */
@@ -157,10 +158,10 @@ function refuse(message: string, dryRun: boolean): never {
   process.exit(2);
 }
 
-async function launchProject(directory: string, overrides: CommandContext["overrides"], projectName: string): Promise<void> {
+async function launchProject(directory: string, overrides: CommandContext["overrides"], projectName: string, place?: LaunchPlace): Promise<void> {
   // AR-M2: only a launch loads the launcher; `list`, `add`, `remove` and a focus do not.
   const { prepareLaunch } = await import("../launcher.js");
-  await withTrustPrompt(prepareLaunch(directory, overrides, { projectName }));
+  await withTrustPrompt(prepareLaunch(directory, overrides, { projectName, place }));
 }
 
 /**
@@ -174,7 +175,7 @@ const PREVIEW_READ = { reconcile: false, onChange: forecastChange } as const;
 
 /** What the read of a real run changed; anything but housekeeping keeps the launcher tab, whose watch starts later (D1). */
 const REAL_READ = {
-  onChange: (text: string, options?: { routine?: boolean }): void => {
+  onChange: (text: string, options?: { routine?: boolean; waits?: string }): void => {
     noteChange(text, options);
     if (!options?.routine) markEarlierAttention();
   },
@@ -193,25 +194,45 @@ export async function handleOpenCommand({ args, overrides }: CommandContext): Pr
     process.exit(1);
   }
 
-  const { loadProjectRows, renderRow, isRunningState } = await import("../monitor.js");
+  const { loadProjectRows, printedRows, isRunningState } = await import("../monitor.js");
 
-  const rows = dryRun ? loadProjectRows(PREVIEW_READ) : loadProjectRows(REAL_READ);
+  const waiting = new Set<string>();
+  const onChange: typeof REAL_READ.onChange = (text, options) => {
+    if (options?.waits === undefined) return REAL_READ.onChange(text, options);
+    waiting.add(options.waits);
+    noteChange(text); // now, because the prompt can be cancelled
+  };
+  const rows = dryRun ? loadProjectRows({ ...PREVIEW_READ, batch: "preview" }) : loadProjectRows({ onChange, batch: true });
   if (rows.length === 0) noProjects();
 
   const activeCount = rows.filter((row) => isRunningState(row.state)).length;
   const { nameWidth } = computeColumnWidths(rows);
-  const colPad = " ".repeat(Math.max(0, nameWidth - "name".length));
-  console.log(`  summon — select a project${dryRun ? " to preview" : ""}${colPad}  ${activeCount} active / ${rows.length} total\n`);
   const width = process.stdout.columns || 80;
+  const title = `  summon — select a project${dryRun ? " to preview" : ""}`;
+  const counts = `  ${activeCount} active / ${rows.length} total`;
+  const spare = width - title.length - counts.length;
+  // The counts stand over the columns after the names while the terminal has room, and below the title when it has none.
+  console.log(`${title}${spare < 0 ? "\n" : " ".repeat(Math.min(spare, Math.max(0, nameWidth - "name".length)))}${counts}\n`);
   const numWidth = String(rows.length).length;
   const prefixWidth = 2 + numWidth + 2; // "  N  "
-  for (const [index, row] of rows.entries()) {
-    const num = String(index + 1).padStart(numWidth);
-    console.log(`  ${num}  ${renderRow(row, width - prefixWidth, false, { leadingPad: false })}`);
+  for (const [index, { line, fullName }] of printedRows(rows, width - prefixWidth, { leadingPad: false }).entries()) {
+    console.log(`  ${String(index + 1).padStart(numWidth)}  ${line}`);
+    if (fullName) console.log(fullName);
   }
+  if (rows.some(row => row.programUnavailable)) console.log(PROGRAM_UNAVAILABLE_HINT);
   console.log(`(↑↓/jk in 'summon status' for interactive mode)`);
 
-  await openRow(rows[await pickProjectIndex(rows.length)]!, overrides);
+  const place = dryRun ? undefined : await (await import("../launcher.js")).selectedLaunchPlace();
+  const row = rows[await pickProjectIndex(rows.length)]!;
+  const chosenWaits = waiting.delete(row.name);
+  // What was said about another project must not go with the launcher tab.
+  if (waiting.size > 0) markEarlierAttention();
+  if (chosenWaits) {
+    // The list shares one Git time among the workspaces it ends (`EndBudget`). This one has its own before a launch replaces its record.
+    const { readProjectStatus } = await import("../status.js");
+    readProjectStatus(row.name, REAL_READ);
+  }
+  await openRow(row, overrides, place);
 }
 
 function noProjects(): never {

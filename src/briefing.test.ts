@@ -100,6 +100,7 @@ import type { ProjectBriefing, BriefingSummary, CommitSummary } from "./briefing
 // AR-M1 #603: import resetGitOutputCache to reset the lazy execFileAsync in utils.ts
 // so that each test gets a fresh promisified function from the current mock.
 const { resetGitOutputCache } = await import("./utils.js");
+const { getDisplayWidth } = await import("./ui/width.js");
 
 const { listProjects } = await import("./config.js") as unknown as {
   listProjects: ReturnType<typeof vi.fn>;
@@ -338,11 +339,38 @@ describe("collectGitData", () => {
     expect(result.dirty).toBeNull();
   });
 
+  it("consumes copy and rename sources and retries a truncated status", async () => {
+    getGitBranch.mockReturnValue("main");
+    const dir = "/tmp/retry-status";
+    for (const bad of [" M cut", "R  destination\0", "?? \0", "bad data\0"]) {
+      execFileSync.mockReturnValueOnce("").mockReturnValueOnce(bad);
+      expect((await collectGitData(dir)).dirty).toBeNull();
+    }
+    execFileSync.mockReturnValueOnce("").mockReturnValueOnce("C  copy\0from\0R  renamed\0to\0 M spaced \0");
+    expect((await collectGitData(dir)).dirty).toEqual(["copy", "renamed", "spaced "]);
+  });
+
+  it("retries a missing branch even when both other reads completed", async () => {
+    getGitBranch.mockReturnValueOnce(null).mockReturnValue("main");
+    execFileSync.mockReturnValue("");
+    expect((await collectGitData("/tmp/branch-retry")).branch).toBeNull();
+    expect((await collectGitData("/tmp/branch-retry")).branch).toBe("main");
+  });
+
+  it("does not start a child after the briefing deadline or cache an expired result", async () => {
+    getGitBranch.mockReturnValue(null);
+    const before = _execFileCustomCalls.length;
+    expect(await collectGitData("/tmp/expired", performance.now() - 1)).toEqual({ branch: null, commits: null, dirty: null });
+    expect(_execFileCustomCalls).toHaveLength(before);
+    getGitBranch.mockReturnValue("main");
+    expect(await collectGitData("/tmp/expired")).toEqual({ branch: "main", commits: [], dirty: [] });
+  });
+
   it("parses dirty files from git status --porcelain", async () => {
     getGitBranch.mockReturnValue("main");
     execFileSync
       .mockReturnValueOnce("") // git log
-      .mockReturnValueOnce("M  src/index.ts\n?? new-file.ts");
+      .mockReturnValueOnce("M  src/index.ts\0?? new-file.ts\0");
 
     const result = await collectGitData("/tmp/myapp");
     expect(result.dirty).toEqual(["src/index.ts", "new-file.ts"]);
@@ -360,7 +388,7 @@ describe("collectGitData", () => {
     getGitBranch.mockReturnValue("develop");
     execFileSync
       .mockReturnValueOnce(logLines(["abc123", "Juan", "feat: add auth"]))
-      .mockReturnValueOnce(" M src/index.ts");
+      .mockReturnValueOnce(" M src/index.ts\0");
 
     const first = await collectGitData("/tmp/cached-project");
     const callsAfterFirst = getGitBranch.mock.calls.length;
@@ -423,7 +451,7 @@ describe("collectBriefingData", () => {
     listProjects.mockReturnValue([["app", "/tmp/app"]]);
     const failure = new Error("Git read failed");
     execFileSync.mockReturnValueOnce(failed === "history" ? failure : logLines(["abc", "Juan", "Reviewed commit"]))
-      .mockReturnValueOnce(failed === "status" ? failure : "?? local.txt");
+      .mockReturnValueOnce(failed === "status" ? failure : "?? local.txt\0");
 
     const { projects, summary } = await collectBriefingData();
     const output = formatFullBriefing(projects, summary);
@@ -489,7 +517,7 @@ describe("collectBriefingData", () => {
     getGitBranch.mockReturnValue("main");
     execFileSync
       .mockReturnValueOnce("")
-      .mockReturnValueOnce(" M dirty-file.ts");
+      .mockReturnValueOnce(" M dirty-file.ts\0");
 
     const { summary } = await collectBriefingData();
     expect(summary.recommendation).toBe("dirtyapp (uncommitted changes)");
@@ -652,6 +680,11 @@ describe("formatBriefingSummary", () => {
     expect(output).toContain("3 projects");
     expect(output).toContain("1 active");
     expect(output).toContain("5 overnight commits");
+  });
+
+  it("counts one project and one commit in the singular", () => {
+    const output = formatBriefingSummary(makeSummary({ totalProjects: 1, activeCount: 1, totalOvernightCommits: 1 }));
+    expect(output.split("\n")).toContain("  1 project \u00B7 1 active \u00B7 1 overnight commit");
   });
 
   it("shows recommendation when present", () => {
@@ -902,3 +935,79 @@ describe("four-state rows (plan P10, Phase 4)", () => {
   });
 });
 
+
+describe("the briefing fits its terminal", () => {
+  beforeEach(() => {
+    vi.stubEnv("NO_COLOR", "1");
+    resetGitDataCache();
+    resetGitOutputCache();
+  });
+  const REASON = "restored by Rex after a server restart; run summon back to restart its commands";
+  const projects = [
+    makeBriefing({ name: "a-project-with-quite-a-long-name", state: "stopped", uptime: null }),
+    makeBriefing({ name: "back", state: "restored", uptime: null, reason: REASON, gitBranch: null, overnightCommits: null, dirtyFiles: null }),
+    makeBriefing({ name: "web", uptime: 12 * 3600000, dirtyFiles: ["a", "b"], overnightCommits: [
+      makeCommit({ subject: "feat(search): keep the last query while the index is built again", isAgent: true }),
+      makeCommit({ subject: "docs: 日本語の説明を追加して、 例を新しくしました" }),
+    ] }),
+  ];
+  const summary = makeSummary({ unverifiedCount: 12, totalOvernightCommits: 120, historyIncomplete: true, recommendation: "web (long-running, uncommitted changes)" });
+  const words = (text: string) => text.replace(/[\u2500-\u257f]+/g, " ").split(/\s+/).filter(Boolean).join(" ");
+
+  it.each([40, 60, 80])("at %i columns no line is wider, and no word is lost", (width) => {
+    const output = formatFullBriefing(projects, summary, width);
+    expect(output.split("\n").filter((line) => getDisplayWidth(line) > width)).toEqual([]);
+    const body = (text: string) => words(text.split("\n").slice(3).join("\n"));
+    expect(body(output)).toBe(body(formatFullBriefing(projects, summary)));
+    expect(output).not.toMatch(/ $/m);
+  });
+
+  it("does not cut a word that is longer than a line, so a branch can be copied", () => {
+    const branch = "feature/a-branch-name-that-is-longer-than-forty-columns";
+    expect(formatProjectBriefing(makeBriefing({ gitBranch: branch }), 40).split("\n").slice(1, 3)).toEqual(["  \u251C\u2500 Branch:", `  \u2502  ${branch}`]);
+  });
+
+  it("keeps the tree and the aligned states at 40 columns", () => {
+    expect(formatProjectBriefing(projects[2]!, 40)).toBe([
+      "  \u25CF web                       active",
+      "  \u251C\u2500 Branch: main",
+      "  \u251C\u2500 2 commits since yesterday",
+      "  \u2502   \u2022 feat(search): keep the last",
+      "  \u2502     query while the index is built",
+      "  \u2502     again (agent)",
+      "  \u2502   \u2022 docs: 日本語の説明を追加して、",
+      "  \u2502     例を新しくしました (you)",
+      "  \u251C\u2500 \u26A0 2 modified files (uncommitted)",
+      "  \u2514\u2500 Workspace running for 12h",
+    ].join("\n"));
+    expect(formatProjectBriefing(projects[1]!, 40).split("\n").slice(0, 4)).toEqual([
+      "  \u25D0 back                      restored",
+      "    (restored by Rex after a server",
+      "    restart; run summon back to restart",
+      "    its commands)",
+    ]);
+    expect(formatProjectBriefing(projects[0]!, 40).split("\n").slice(0, 2)).toEqual(["  \u25CB a-project-with-quite-a-long-name", "    stopped"]);
+  });
+
+  it("uses the columns of the terminal, and its full layout when the output is no terminal", async () => {
+    listProjects.mockReturnValue([["web", "/tmp/web"]]);
+    readAllStatuses.mockReturnValue([]);
+    getGitBranch.mockReturnValue("main");
+    execFileSync.mockReturnValue("");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const columns = Object.getOwnPropertyDescriptor(process.stdout, "columns");
+    const longest = async (value: number | undefined) => {
+      Object.defineProperty(process.stdout, "columns", { value, configurable: true });
+      log.mockClear();
+      await runBriefing();
+      return Math.max(...log.mock.calls.flat().join("\n").split("\n").map((line) => getDisplayWidth(line)));
+    };
+    try {
+      expect(await longest(40)).toBe(40);
+      expect(await longest(undefined)).toBe(51);
+    } finally {
+      if (columns) Object.defineProperty(process.stdout, "columns", columns); else delete (process.stdout as { columns?: number }).columns;
+      log.mockRestore();
+    }
+  });
+});

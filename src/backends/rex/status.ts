@@ -8,7 +8,7 @@ import { isDisplaySafe } from "../../ui/sanitize.js";
 import type { RexFailure, RexIdentity, RexResult } from "./types.js";
 // The workspace commands print one way for both backends (the port's result types).
 import type { FocusResult, LivePortsStatus, NativeFailure, TitleOperation, TitleResult, TitleScope } from "../port.js";
-import { NO_PORTS_METHOD_RE, PORTS_CALL_TIMEOUT_MS, PORTS_DESCRIBE_ARGV, PORTS_UNSUPPORTED, failedReply, parsePortsReply, summarizePortReplies } from "./ports-reply.js";
+import { NO_PORTS_METHOD_RE, PORTS_CALL_TIMEOUT_MS, PORTS_DESCRIBE_ARGV, PORTS_TIMED_OUT, PORTS_UNREADABLE, PORTS_UNSUPPORTED, failedReply, parsePortsReply, summarizePortReplies } from "./ports-reply.js";
 import type { PaneReply, ReplyPort } from "./ports-reply.js";
 
 /**
@@ -386,10 +386,15 @@ export interface RexInspectResult {
   availability: "available" | "unavailable";
   reason?: string;
   panes: RexInspectPane[];
+  /** A process or title read failed independently of pane presence. */
+  detailsUnavailable?: true;
   /** The root pane's most severe program status, when its programs report one. */
   programStatus?: ProgramStatus;
+  programUnavailable?: true;
   /** Set when the live ports are not complete: some missing, or no such read on this server. */
   portsStatus?: Exclude<LivePortsStatus, "ok" | "unavailable">;
+  /** A ports read failed or was not made: another one can tell more. Not set when Rex answered and says itself that it cannot see everything. */
+  portsUnread?: true;
   portsReason?: string;
 }
 
@@ -430,16 +435,26 @@ interface ReadTimeout {
 /** `block call <read>` for one pane, or undefined once a call of that read timed out (the pane is counted as skipped). */
 function paneReads(cli: RexCli, sessionId: string) {
   const timeouts = new Map<PaneRead, ReadTimeout>();
+  const problems: string[] = [];
   return {
+    problems,
     timeouts: timeouts as ReadonlyMap<PaneRead, ReadTimeout>,
     call(read: PaneRead, pane: string, blockId: string, timeoutMs?: number): RexResult | undefined {
       const stop = timeouts.get(read);
       if (stop) { stop.skipped += 1; return undefined; }
       const result = blockCall(cli, sessionId, blockId, read, timeoutMs);
-      if (!result.ok && result.kind === "timeout") timeouts.set(read, { pane, reason: result.reason, skipped: 0 });
+      if (!result.ok) {
+        if (ranOutOfTime(result)) timeouts.set(read, { pane, reason: result.reason, skipped: 0 });
+        else if (read !== "ports") problems.push(`pane ${pane} did not answer the ${read} read (${result.reason})`);
+      }
       return result;
     },
   };
+}
+
+function processId(info: Record<string, unknown> | undefined): number | null {
+  const pid = info?.["pid"];
+  return typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 ? pid : null;
 }
 
 function notAsked(timeout: ReadTimeout | undefined): string | undefined {
@@ -473,13 +488,24 @@ export function inspectRex(cli: RexCli, identity: RexIdentity, panes: readonly s
       rows.push({ name, blockId: block.blockId, pid: null, tty: null, title: null, directory: null, availability: "closed" });
       continue;
     }
-    const process = answer(reads.call("process", name, block.blockId));
+    const processRead = reads.call("process", name, block.blockId);
+    const process = answer(processRead);
     const foreground = asRecord(process?.["foreground"]);
     const child = asRecord(process?.["child"]);
-    const pid = typeof foreground?.["pid"] === "number" ? foreground["pid"] : typeof child?.["pid"] === "number" ? child["pid"] : null;
+    const foregroundPid = processId(foreground);
+    const childPid = processId(child);
+    const pid = foregroundPid ?? childPid;
     const directory = typeof foreground?.["cwd"] === "string" ? foreground["cwd"] : null;
-    const titled = answer(reads.call("title", name, block.blockId));
+    if (processRead?.ok && (!process || !("foreground" in process || "child" in process)
+      || (process["foreground"] != null && foregroundPid === null)
+      || (process["child"] != null && childPid === null)
+      || (foreground?.["cwd"] != null && directory === null))) {
+      reads.problems.push(`pane ${name} returned an invalid process reply`);
+    }
+    const titleRead = reads.call("title", name, block.blockId);
+    const titled = answer(titleRead);
     const title = typeof titled?.["title"] === "string" ? titled["title"] : null;
+    if (titleRead?.ok && title === null) reads.problems.push(`pane ${name} returned an invalid title reply`);
     const portsAnswer = serverPorts === "lacks" ? undefined : reads.call("ports", name, block.blockId, PORTS_CALL_TIMEOUT_MS);
     const ports = panePorts(portsAnswer, name, portReplies);
     if (serverPorts === "unknown" && portsAnswer && !portsAnswer.ok && NO_PORTS_METHOD_RE.test(portsAnswer.reason)) serverPorts = serverHasPorts(cli);
@@ -491,11 +517,19 @@ export function inspectRex(cli: RexCli, identity: RexIdentity, panes: readonly s
   if (unverified.length > 0) problems.push(`${unverified.length} ${unverified.length === 1 ? "pane" : "panes"} could not be verified after recovery (${unverified.join(", ")}); run summon ${project} --new-window to relaunch`);
   for (const read of ["process", "title"] as const) {
     const timeout = reads.timeouts.get(read);
-    if (timeout) problems.push([`pane ${timeout.pane} did not answer the ${read} read (${timeout.reason})`, notAsked(timeout)].filter(Boolean).join("; "));
+    if (timeout) reads.problems.push([`pane ${timeout.pane} did not answer the ${read} read (${timeout.reason})`, notAsked(timeout)].filter(Boolean).join("; "));
   }
+  problems.push(...reads.problems);
   const root = rows.find((row) => row.blockId === identity.rootBlockId && row.availability === "available");
   const programStatus = root ? programStatusOf(cli, identity.sessionId, identity.rootBlockId) : undefined;
-  return { availability: closed.length > 0 ? "unavailable" : "available", ...(problems.length > 0 ? { reason: problems.join("; ") } : {}), panes: rows, ...(programStatus ? { programStatus } : {}), ...portsNote(serverPorts === "lacks", portReplies, notAsked(reads.timeouts.get("ports"))) };
+  return {
+    availability: closed.length > 0 ? "unavailable" : "available",
+    ...(problems.length > 0 ? { reason: problems.join("; ") } : {}),
+    ...(reads.problems.length > 0 ? { detailsUnavailable: true } : {}),
+    panes: rows,
+    ...programFields(programStatus),
+    ...portsNote(serverPorts === "lacks", portReplies, reads.timeouts.get("ports")),
+  };
 }
 
 /** One `api describe` of the ports method (2 s): only a server that does not know it (`not-found`) lacks it; a failed probe decides nothing. */
@@ -513,17 +547,23 @@ function panePorts(result: RexResult | undefined, pane: string, replies: PaneRep
     return undefined;
   }
   const parsed = parsePortsReply(result.json);
+  if (parsed.reason === PORTS_UNREADABLE) {
+    replies.push({ pane, failed: parsed.reason });
+    return undefined;
+  }
   replies.push({ pane, parsed });
   return parsed.status === "unsupported" ? undefined : parsed.ports;
 }
 
 /** The live-ports note of `inspect`: unsupported when the server lacks the method, else the shared summary (AR-M1), in inspect's two JSON values, plus the panes not asked. */
-function portsNote(serverLacksPorts: boolean, replies: readonly PaneReply[], skipped: string | undefined): Pick<RexInspectResult, "portsStatus" | "portsReason"> {
+function portsNote(serverLacksPorts: boolean, replies: readonly PaneReply[], timeout: ReadTimeout | undefined): Pick<RexInspectResult, "portsStatus" | "portsReason" | "portsUnread"> {
   if (serverLacksPorts) return { portsStatus: "unsupported", portsReason: PORTS_UNSUPPORTED };
   const outcome = summarizePortReplies(replies);
   if (outcome.status === "unsupported") return { portsStatus: "unsupported", portsReason: outcome.reason ?? PORTS_UNSUPPORTED };
-  const reason = [outcome.reason, skipped].filter((part): part is string => Boolean(part)).join("; ");
-  return reason ? { portsStatus: "partial", portsReason: reason } : {};
+  const detail = timeout && outcome.reason === PORTS_TIMED_OUT ? `pane ${timeout.pane} timed out` : outcome.reason;
+  const reason = [detail, notAsked(timeout)].filter((part): part is string => Boolean(part)).join("; ");
+  const unread = timeout !== undefined || replies.some((reply) => "failed" in reply);
+  return reason ? { portsStatus: "partial", portsReason: reason, ...(unread ? { portsUnread: true } : {}) } : {};
 }
 
 /**
@@ -597,8 +637,19 @@ export function mostSevereProgramStatus(json: unknown): ProgramStatus | undefine
   return best;
 }
 
-/** `block call program_status` for one block (the root pane in the readers). */
-export function programStatusOf(cli: RexCli, sessionId: string, blockId: string): ProgramStatus | undefined {
-  return mostSevereProgramStatus(answer(blockCall(cli, sessionId, blockId, "program_status")));
+/** A valid empty list has no report. A failed or malformed read is unavailable for this observation. */
+export function parseProgramReport(reply: unknown): ProgramStatus | null | undefined {
+  const records = asRecord(reply)?.["records"];
+  if (!Array.isArray(records) || records.some(item => !asRecord(item))) return null;
+  return mostSevereProgramStatus(reply);
+}
+
+export function programFields(report: ProgramStatus | null | undefined) {
+  if (report === null) return { programUnavailable: true as const };
+  return report ? { programStatus: report } : {};
+}
+
+export function programStatusOf(cli: RexCli, sessionId: string, blockId: string): ProgramStatus | null | undefined {
+  return parseProgramReport(answer(blockCall(cli, sessionId, blockId, "program_status")));
 }
 

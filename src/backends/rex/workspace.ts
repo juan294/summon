@@ -3,20 +3,20 @@
  * (`backends/rex/read.ts`, reached through backends/read.ts); focus, inspect and title pass the shared pre-flight first (plan P10); `summon clean`
  * closes an empty session (P17) and reviews earlier launches (P13 in command form).
  */
-import { callerRexSession } from "../../backend.js";
+import { callerRexSession, resolveBackendForLaunch } from "../../backend.js";
 import { existsSync } from "node:fs";
-import { createRexCli, resolveBlockSession } from "./cli.js";
+import { createRexCli, defaultRexServer, resolveBlockSession, rexKill } from "./cli.js";
 import { SESSION_GONE, checkRestored, focusRex, inspectRex, recordedSessionState, sessionListings, stateFromView, titleRex, viewBlockIds, viewSession } from "./status.js";
 import type { SessionListings, SessionView } from "./status.js";
 import type { RexIdentity } from "./types.js";
-import { adoptDeps, adoptOrphans, earlierSessionFate, launchLockOnce, leftForLock, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, withRecoveryCommand } from "./launch.js";
-import type { LaunchLockHold } from "./launch.js";
+import { adoptDeps, adoptOrphans, earlierSessionFate, launchLockOnce, leadsAstray, leftForLock, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, unusableLaunches, unusablePanes, unverifiedAdvice, withRecoveryCommand } from "./launch.js";
+import type { LaunchLockHold, UnverifiedLaunch } from "./launch.js";
 import { endRexLaunch } from "./reconcile.js";
 import { requireRexBinary, rexBinaryPath, rexCommandGate } from "./read.js";
 import type { RexCommandGate } from "./read.js";
 import { isLiveState, readStatusRecord, unverifiedMessage } from "../../status-record.js";
 import type { WorkspaceStatus } from "../../status-record.js";
-import { launchArtifactFiles, launchArtifactPaths, launchFileList, listLaunchManifests } from "../../launch-identity.js";
+import { launchArtifactPaths, listLaunchManifests } from "../../launch-identity.js";
 import type { LaunchManifest } from "../../launch-identity.js";
 import type { ResolvedStatus } from "../../status.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
@@ -40,7 +40,13 @@ function inspectRexWorkspace(project: string, status: ResolvedStatus, json: bool
     : { availability: "unavailable" as const, reason: gate.failure.reason, panes: [] };
   const available = inspected.availability === "available";
   // D6: a restored workspace is inspectable; its hint says its commands are not running.
-  const reason = inspected.reason ?? (status.state === "restored" ? status.reason : undefined);
+  const reasons = [inspected.reason];
+  if (status.state === "restored") reasons.push(status.reason);
+  if (inspected.programUnavailable) reasons.push("root pane activity unavailable");
+  if (inspected.detailsUnavailable || inspected.programUnavailable || inspected.portsUnread) {
+    reasons.push(`retry with summon inspect ${project}`);
+  }
+  const reason = reasons.filter(Boolean).join("; ");
   const result = {
     project,
     state: status.state,
@@ -48,6 +54,7 @@ function inspectRexWorkspace(project: string, status: ResolvedStatus, json: bool
     availability: available ? "available" : "unavailable",
     ...(reason ? { reason } : {}),
     panes: inspected.panes,
+    ...(inspected.programUnavailable ? { programUnavailable: true } : {}),
     ...(inspected.programStatus ? { programStatus: inspected.programStatus } : {}),
     ...(inspected.portsStatus ? { portsStatus: inspected.portsStatus, portsReason: inspected.portsReason } : {}),
   };
@@ -55,11 +62,12 @@ function inspectRexWorkspace(project: string, status: ResolvedStatus, json: bool
   else {
     console.log(`${project}: ${result.state} (${result.availability}, Rex)`);
     for (const pane of inspected.panes) {
-      console.log(`  ${pane.name}  ${pane.blockId ?? "UNVERIFIED"}  PID ${pane.pid ?? "UNAVAILABLE"}  UNAVAILABLE  ${escapeControlChars(pane.title ?? "UNAVAILABLE")}`);
+      console.log(`  ${escapeControlChars(pane.name)}  ${pane.blockId ?? "UNVERIFIED"}  PID ${pane.pid ?? "UNAVAILABLE"}  UNAVAILABLE  ${escapeControlChars(pane.title ?? "UNAVAILABLE")}`);
       // Addresses and labels come from the pane's programs and the server: escaped.
       if (pane.ports && pane.ports.length > 0)
         console.log(`    ports: ${pane.ports.map((p) => escapeControlChars(`${p.port} ${p.address}${p.process ? ` (${p.process})` : ""}`)).join(", ")}`);
     }
+    if (inspected.programUnavailable) console.log("  program: ? (unavailable)");
     const program = inspected.programStatus;
     // Every program-status text comes from the pane's programs (OSC 7501): all of it is escaped.
     if (program) {
@@ -67,7 +75,7 @@ function inspectRexWorkspace(project: string, status: ResolvedStatus, json: bool
       console.log(`  program: ${[program.state, ...fields.map(escapeControlChars)].join(" ")}`);
     }
     if (inspected.portsReason) console.log(`  live ports: ${escapeControlChars(inspected.portsReason)}`);
-    if (reason) console.log(reason);
+    if (reason) console.log(escapeControlChars(reason));
   }
   if (!available) process.exit(2);
 }
@@ -78,11 +86,11 @@ function liveNames(identity: RexIdentity, view: SessionView): { recorded: string
   return { recorded, unrecorded: present.size - recorded.length };
 }
 
-function refuseLive(project: string, sessionId: string, names: { recorded: string[]; unrecorded: number }, hint?: string): never {
+function refuseLive(project: string, { server, sessionId }: RexIdentity, names: { recorded: string[]; unrecorded: number }, hint?: string): never {
   const parts: string[] = [];
   if (names.recorded.length > 0) parts.push(names.recorded.join(", "));
   if (names.unrecorded > 0) parts.push(`${names.unrecorded} unrecorded block${names.unrecorded === 1 ? "" : "s"}`);
-  fail(`[${project}] still has live panes (${parts.join("; ")}); not cleaned. Close them or run rex kill ${sessionId} yourself.${hint ? ` It was ${hint}.` : ""}`);
+  fail(`[${project}] still has live panes (${parts.join("; ")}); not cleaned. Close them or run ${rexKill(server, sessionId)} yourself.${hint ? ` It was ${hint}.` : ""}`);
   process.exit(2);
 }
 
@@ -92,9 +100,8 @@ function refuseLive(project: string, sessionId: string, names: { recorded: strin
  */
 function closeRex(project: string, record: Parameters<WorkspaceBackend["close"]>[1], sweptNote: string): void {
   if (!record.rex) {
-    // The record's Rex identity was discarded by the parser: there is no session to check (unchanged wording).
-    out(`[${project}] is a Ghostty workspace; nothing to close.${sweptNote}`);
-    return;
+    fail(`[${project}] has no valid Rex identity. Check the original workspace before relaunching.`);
+    process.exit(2);
   }
   const identity = record.rex;
   const cli = createRexCli(requireRexBinary(), identity.server);
@@ -117,7 +124,7 @@ function closeRex(project: string, record: Parameters<WorkspaceBackend["close"]>
     process.exit(2);
   }
   const names = liveNames(identity, recheck.view);
-  if (names.recorded.length > 0 || names.unrecorded > 0) refuseLive(project, identity.sessionId, names, state.state === "restored" ? state.reason : undefined);
+  if (names.recorded.length > 0 || names.unrecorded > 0) refuseLive(project, identity, names, state.state === "restored" ? state.reason : undefined);
   if (!state.reason?.startsWith("empty Rex session")) {
     // The probe saw panes that closed before the recheck: not cleaned on this run; the next run sees an empty session.
     fail(`[${project}] was not empty when checked (${state.reason ?? state.state}); run summon clean ${project} again.`);
@@ -137,6 +144,20 @@ function closeRex(project: string, record: Parameters<WorkspaceBackend["close"]>
 const orphanLabel = (project: string, manifest: LaunchManifest): string =>
   `launch ${manifest.launchId} of [${project}] (started ${manifest.startedAt}, server ${manifest.server ?? "none"})`;
 
+/** The line of a launch that stays: what is wrong with it, the sessions that can be its own and, when that is safe to advise, the command that ends it. */
+function leftInPlace(project: string, launch: UnverifiedLaunch, line: string, binary: string): string {
+  // The server that a launch from this terminal uses.
+  const detected = resolveBackendForLaunch();
+  const own = detected.ok && detected.backend === "rex" ? detected.server : defaultRexServer();
+  const server = "problem" in launch ? own : launch.server;
+  const { text, command } = unverifiedAdvice(project, launch, server === undefined ? undefined : createRexCli(binary, server), server === own, `run summon clean ${project} --orphans again`);
+  const fix = "problem" in launch && launch.fix ? ` ${launch.fix} and retry.` : "";
+  const said = `${line}; left in place as evidence.${fix}`;
+  if (command && !text && !fix) return withRecoveryCommand(said, command);
+  // After sessions or a fix were named, "it" would not say what the command removes.
+  return `${said}${text && ` ${text}`}${command ? ` ${fix ? "Otherwise, remove" : "Remove"} the files of this launch with:\n  ${command}` : ""}`;
+}
+
 /** `--orphans`: what to say and do about one launch other than `record`, the project's current one (one `ls` per server). */
 function reviewOrphan(project: string, manifest: LaunchManifest, record: WorkspaceStatus | null, binary: string, listings: SessionListings, lock: () => LaunchLockHold): string {
   const id = manifest.launchId;
@@ -153,14 +174,13 @@ function reviewOrphan(project: string, manifest: LaunchManifest, record: Workspa
   // (the rule of `planAdoption`, charter finding apps-names F1 of v2.3.7).
   if (root === "absent" && !existsSync(paths.manifest)) return `${where}: another command removed it during the review; nothing left to do.`;
   const mapping = typeof root === "string" ? undefined : readPaneMapping(manifest, root, lookup);
-  const leftInPlace = (reason: string): string => {
-    const present = launchFileList(launchArtifactFiles(project, id, manifest.paneOrder)).filter((file) => existsSync(file));
-    return withRecoveryCommand(`${where}: ${reason}; left in place as evidence.`, `rm -f ${present.map((file) => shellQuote(file)).join(" ")}`);
-  };
-  if (typeof root === "string" || mapping === undefined || mapping.malformed.length > 0) {
+  const unusable = unusablePanes(project, manifest, () => typeof root === "object" ? root.sessionId : undefined);
+  if (typeof root === "string" || mapping === undefined || mapping.malformed.length > 0 || unusable.strayRoot) {
     const reason = root === "absent" ? "never confirmed its session"
-      : root === "block-gone" ? "its root block closed before its session was recorded" : "has an unreadable pane file";
-    return leftInPlace(reason);
+      : root === "block-gone" ? "its root block closed before its session was recorded"
+      : root === "malformed" || unusable.unreadable.length > 0 ? `has an unreadable pane file (${unusable.unreadable.join(", ") || "root"})`
+      : `has pane files that do not belong to its session (${unusable.foreign.join(", ")})`;
+    return leftInPlace(project, manifest, `${where}: ${reason}`, binary);
   }
   if (!manifest.server || !cli) return `${where}: manifest names no server; left in place.`;
   // BE-M1: never decide "gone" from a listing taken before this launch's pane file was read, nor while a launch is in progress.
@@ -179,12 +199,15 @@ function reviewOrphan(project: string, manifest: LaunchManifest, record: Workspa
   if (fate.kind === "in-progress") return `${where}: ${leftForLock(`[${project}]`, fate.hold)}.`;
   if (fate.kind === "gone") return removed("its Rex session is gone");
   if (fate.kind === "unreadable") return `${where}: session could not be read (${fate.reason}); left in place.`;
+  if (rootName !== undefined && leadsAstray(project, manifest, fate.view)) {
+    return leftInPlace(project, manifest, `${where}: has pane files that do not belong to its session (${rootName})`, binary);
+  }
   // D6 (R3): the current record's session itself. While the record still reads restored, this launch is its restart that
   // adoption has yet to publish; otherwise a later launch restarted the session and this launch's files are left over.
   if (record?.rex && record.rex.sessionId === root.sessionId) {
     if (checkRestored(stateFromView(fate.view, record.rex, project), record, project).state === "restored") {
       // Adoption refuses such files and names this review: it must not send the user back (charter rex-launch-files of v2.3.5).
-      if (mapping.foreign.length > 0) return leftInPlace(`has pane files that do not belong to its session (${mapping.foreign.join(", ")}), so its restart cannot be adopted`);
+      if (mapping.foreign.length > 0) return leftInPlace(project, manifest, `${where}: has pane files that do not belong to its session (${mapping.foreign.join(", ")}), so its restart cannot be adopted`, binary);
       return `${where}: restarted Rex session ${root.sessionId} but is not adopted yet; left in place. Run summon status to adopt it or see why not.`;
     }
     return removed(`Summon restarted its Rex session ${root.sessionId} (now launch ${gen ?? "unknown"})`);
@@ -245,7 +268,7 @@ export const RexWorkspace: WorkspaceBackend = {
     if (!isLiveState(state.state)) return undefined;
     // D6: a restored session is still open, but its commands are not running.
     const what = state.state === "restored" ? "is still open (restored by Rex after a server restart)" : "is still running";
-    return `Rex session [${project}] ${record.rex.sessionId} ${what}; rex kill ${record.rex.sessionId} closes it`;
+    return `Rex session [${project}] ${record.rex.sessionId} ${what}; ${rexKill(record.rex.server, record.rex.sessionId)} closes it`;
   },
 
   close: closeRex,
@@ -264,12 +287,15 @@ export const RexWorkspace: WorkspaceBackend = {
     // a launch listed here still holds the lock, is already the record, or ended without publishing one.
     // The launches of a project whose name differs only in letter case are not this project's to review (`owns`).
     const manifests = listLaunchManifests(project).filter((manifest) => owns(manifest) && manifest.launchId !== current);
-    if (manifests.length === 0) return 0;
+    const unusable = unusableLaunches(project);
+    const found = manifests.length + unusable.length;
+    if (found === 0) return 0;
+    const unusableLabel = (launchId: string): string => `launch ${launchId} of [${project}]`;
     const lock = launchLockOnce(project);
     const hold = lock();
     if (hold.kind !== "free") {
-      for (const manifest of manifests) out(`${orphanLabel(project, manifest)}: ${leftForLock(`[${project}]`, hold)}.`);
-      return manifests.length;
+      for (const label of [...manifests.map((manifest) => orphanLabel(project, manifest)), ...unusable.map(({ launchId }) => unusableLabel(launchId))]) out(`${label}: ${leftForLock(`[${project}]`, hold)}.`);
+      return found;
     }
     const record = readStatusRecord(project);
     if ((record?.launchId ?? null) !== current) {
@@ -278,7 +304,8 @@ export const RexWorkspace: WorkspaceBackend = {
     }
     const listings = sessionListings();
     for (const manifest of manifests) out(reviewOrphan(project, manifest, record, binary, listings, lock));
-    return manifests.length;
+    for (const launch of unusable) out(leftInPlace(project, launch, `${unusableLabel(launch.launchId)}: ${escapeControlChars(launch.file)} ${launch.problem}`, binary));
+    return found;
   },
 };
 

@@ -3,24 +3,42 @@
 // process with a timeout: a regression fails the test instead of hanging the suite.
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { dirname, join } from "node:path";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { cliBuild } from "./fixtures/cli-builds.js";
 
 // Every path trust.ts opens, so a test can show that a refused `.summon` was never opened (the real fs does the work).
 const opened = vi.hoisted(() => [] as string[]);
+// Runs once when the path is opened next: what another program does at that moment.
+const atOpen = vi.hoisted(() => new Map<string, () => void>());
+// The next check of the path fails with this error, as on a volume that wakes up.
+const failsOnce = vi.hoisted(() => new Map<string, string>());
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
-  return { ...fs, openSync: (...args: Parameters<typeof fs.openSync>) => { opened.push(String(args[0])); return fs.openSync(...args); } };
+  return { ...fs, openSync: (...args: Parameters<typeof fs.openSync>) => {
+    const path = String(args[0]);
+    opened.push(path);
+    const change = atOpen.get(path);
+    atOpen.delete(path);
+    change?.();
+    return fs.openSync(...args);
+  }, statSync: (...args: Parameters<typeof fs.statSync>) => {
+    const code = failsOnce.get(String(args[0]));
+    failsOnce.delete(String(args[0]));
+    if (code) throw Object.assign(new Error(`${code}: why, stat '${String(args[0])}'`), { code });
+    return fs.statSync(...args);
+  } };
 });
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "summon-trust-file-")));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 // paths.ts reads the home directory when it loads: stub HOME before importing trust.ts.
 vi.stubEnv("HOME", home);
-const { hashSummonFile, isTrusted, assertTrusted, clearTrustCache, readSummonFile, trustProject } = await import("./trust.js");
+const { hashSummonFile, isTrusted, assertTrusted, clearTrustCache, readSummonFile, trustProject, withTrustPrompt, assertTrustedContent, handleTrustCommand, UntrustedSummonError } = await import("./trust.js");
+const { SummonError } = await import("./errors.js");
+const { readTrustedSummonFile } = await import("./config-resolve.js");
 
 const MIB = 1_048_576;
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -39,6 +57,7 @@ function trust(entries: Record<string, string>): void {
 
 describe("a trust database that cannot be used", () => {
   const file = join(home, ".config", "summon", "trust.json");
+  afterEach(() => rmSync(file, { recursive: true, force: true }));
   function warningsOf(): string {
     clearTrustCache();
     const spy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
@@ -49,6 +68,82 @@ describe("a trust database that cannot be used", () => {
       spy.mockRestore();
     }
   }
+
+  it("preserves the previous trust bytes on oversized direct and prompted grants", async () => {
+    const content = "env.PORT=4242\n";
+    const dir = project(path => writeFileSync(path, content));
+    const prior = project(path => writeFileSync(path, content));
+    const digest = sha256(content);
+    const db = { [prior]: digest, "é": digest };
+    const encode = () => JSON.stringify(db, null, 2) + "\n";
+    const increase = Buffer.byteLength(JSON.stringify({ ...db, [dir]: digest }, null, 2) + "\n") - Buffer.byteLength(encode());
+    const rest = MIB + 1 - increase - Buffer.byteLength(encode()) - 74;
+    const raw = JSON.stringify({ ...db, ["x".repeat(rest)]: digest }, null, 2) + "\n";
+    expect(Buffer.byteLength(raw) + increase).toBe(MIB + 1);
+    mkdirSync(join(home, ".config", "summon"), { recursive: true });
+    writeFileSync(file, raw);
+    expect.soft(() => trustProject(dir)).toThrow(/1048576/);
+    expect.soft(readFileSync(file, "utf8") === raw, "previous trust bytes preserved").toBe(true);
+    expect.soft(() => assertTrustedContent(prior, content)).not.toThrow();
+    const io = { interactive: true, confirm: async () => true, write: vi.fn() };
+    await expect(withTrustPrompt(async () => assertTrustedContent(dir, content), io)).rejects.toThrow(/1048576/);
+    expect(readFileSync(file, "utf8")).toBe(raw);
+    const oversized = raw + " ".repeat(increase);
+    writeFileSync(file, oversized);
+    expect(() => trustProject(dir)).toThrow(/1048576/);
+    expect(readFileSync(file, "utf8")).toBe(oversized);
+    trust({ [prior]: digest });
+    await withTrustPrompt(async () => assertTrustedContent(dir, content), io);
+    expect(() => assertTrustedContent(prior, content)).not.toThrow();
+    expect(() => assertTrustedContent(dir, content)).not.toThrow();
+  });
+
+  // reads-ports F2, F3: one instruction that fits the cause, the path of the file, one period.
+  it("a refused grant and the warning give the one instruction that fits", () => {
+    const dir = project((path) => writeFileSync(path, "editor = vim\n"));
+    const refusal = (): string => { try { trustProject(dir); return "granted"; } catch (error) { return (error as Error).message; } };
+    const cases: Array<[() => void, string]> = [
+      [() => mkdirSync(file, { recursive: true }), `${file} is a directory, not a file. Move it away, then retry.`],
+      [() => symlinkSync(home, file), `${file} is a symbolic link to a directory (${home}), not to a file. Replace the link, then retry.`],
+      [() => symlinkSync(join(home, "unmounted.json"), file), `${file} is a symbolic link that leads to no file. Restore that file or remove the link, then retry.`],
+      [() => symlinkSync(file, file), `${file} is a symbolic link that leads to no file. Restore that file or remove the link, then retry.`],
+      [() => { execFileSync("mkfifo", [file]); }, `${file} is not a regular file. Move it away, then retry.`],
+      [() => { writeFileSync(file, "{}"); chmodSync(file, 0o000); }, `${file} cannot be read (EACCES: permission denied). Restore access to it, then retry.`],
+      [() => writeFileSync(file, " ".repeat(MIB + 1)), `${file} is larger than 1048576 bytes. Back it up, remove the entries of projects that you no longer use, then retry.`],
+    ];
+    mkdirSync(join(home, ".config", "summon"), { recursive: true });
+    for (const [prepare, instruction] of cases) {
+      rmSync(file, { recursive: true, force: true });
+      prepare();
+      expect(refusal()).toBe(instruction);
+      expect(warningsOf()).toBe(`summon: warning: trust database: ${instruction} No project is trusted until then.\n`);
+    }
+    rmSync(file, { force: true });
+    trust({ ["x".repeat(MIB - 100)]: sha256("") });
+    expect(refusal()).toBe(`This grant would take ${file} over 1048576 bytes. Back it up, remove the entries of projects that you no longer use, then retry.`);
+  });
+
+  // reads-ports F5
+  it("summon trust prints the hash that it stored, also when .summon changes or goes away meanwhile", () => {
+    const [old, next] = ["editor = vim\n", "editor = nano\n"];
+    trust({});
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const dir = project((path) => writeFileSync(path, old));
+      atOpen.set(file, () => writeFileSync(join(dir, ".summon"), next)); // the grant has read the file by now
+      handleTrustCommand(dir);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ [dir]: sha256(old) });
+      expect(log.mock.calls.flat()).toEqual([`Trusted .summon file in: ${dir}`, `SHA-256: ${sha256(old)}`]);
+
+      log.mockClear();
+      const gone = project((path) => writeFileSync(path, old));
+      atOpen.set(file, () => rmSync(join(gone, ".summon")));
+      handleTrustCommand(gone);
+      expect(log.mock.calls.flat()).toEqual([`Trusted .summon file in: ${gone}`, `SHA-256: ${sha256(old)}`]);
+    } finally {
+      log.mockRestore();
+    }
+  });
 
   it("says to restore or remove a symbolic link to a missing file, and a grant never replaces it", () => {
     mkdirSync(join(home, ".config", "summon"), { recursive: true });
@@ -92,6 +187,26 @@ describe("SE-L1: reading .summon (in process)", () => {
     expect(isTrusted(dir)).toBe(true);
   });
 
+  // Review of v2.3.13: the second check worked, so the launch went on without the project settings.
+  it("refuses a .summon whose first check fails, also when the next one works", () => {
+    const dir = project((file) => writeFileSync(file, "editor = vim\n"));
+    trust({ [dir]: sha256("editor = vim\n") });
+    failsOnce.set(join(dir, ".summon"), "EIO");
+    expect(() => readTrustedSummonFile(dir, {})).toThrow(new SummonError(`${join(dir, ".summon")} cannot be read (EIO: why). Restore access to it, then retry.`));
+    expect(readTrustedSummonFile(dir, {})).toBe("editor = vim\n");
+  });
+
+  // Recheck finding of v2.3.13: `summon trust` printed the raw ELOOP.
+  it.each([
+    ["itself", (file: string) => symlinkSync(file, file)],
+    ["a name that no file can have", (file: string) => symlinkSync("n".repeat(300), file)],
+    ["a path below a file", (file: string) => { writeFileSync(`${file}.d`, ""); symlinkSync(`${file}.d/file`, file); }],
+  ])("a link that leads to %s is no project config, for a launch and for a grant", (_target, make) => {
+    const dir = project(make);
+    expect(() => assertTrusted(dir)).not.toThrow();
+    expect(trustProject(dir)).toBeNull();
+  });
+
   it("reads a file of exactly 1 MiB and refuses a larger one", () => {
     const full = "#".repeat(MIB - 1) + "\n";
     expect(hashSummonFile(project((file) => writeFileSync(file, full)))).toBe(sha256(full));
@@ -130,19 +245,30 @@ describe("SE-L1: reading .summon (in process)", () => {
     expect(() => assertTrusted(none)).not.toThrow();
   });
 
-  // W3-S review: assertTrusted's single read stays behind the existence check. A `.summon` the check cannot see (a
-  // symlink loop, ELOOP; a directory without search permission, EACCES) is no project config, as before, never the
-  // "Cannot verify trust" error whose `summon trust` hint answers "No .summon file found".
-  it("passes a .summon it cannot see: a symlink loop, or a project directory without search permission", () => {
-    const loop = project((file) => symlinkSync(file, file));
-    expect(() => assertTrusted(loop)).not.toThrow();
-    const closed = project((file) => writeFileSync(file, "editor = vim\n"));
+  it("passes a .summon without a file behind it: a link to itself, a link to nothing", () => {
+    for (const target of [".summon", "gone"]) expect(() => assertTrusted(project((file) => symlinkSync(target, file)))).not.toThrow();
+  });
+
+  // Third recheck of v2.3.13 (reads-ports N3): the launch went on without the project settings and said nothing.
+  it.each([
+    ["its project directory", (dir: string) => { writeFileSync(join(dir, ".summon"), "editor = vim\n"); return dir; }],
+    ["the directory that its link leads to", (dir: string) => {
+      const shared = join(dir, "shared");
+      mkdirSync(shared);
+      writeFileSync(join(shared, "file"), "editor = vim\n");
+      symlinkSync(join(shared, "file"), join(dir, ".summon"));
+      return shared;
+    }],
+  ])("refuses a .summon behind a closed directory: %s", (_name, make) => {
+    const dir = project();
+    const closed = make(dir);
     chmodSync(closed, 0o600);
     try {
-      expect(() => assertTrusted(closed)).not.toThrow();
+      expect(() => assertTrusted(dir)).toThrow(new SummonError(`${join(dir, ".summon")} cannot be read (EACCES: permission denied). Restore access to it, then retry.`));
     } finally {
       chmodSync(closed, 0o700);
     }
+    expect(() => assertTrusted(dir)).toThrow(UntrustedSummonError);
   });
 });
 
@@ -193,6 +319,53 @@ describe("SE-L1: a hostile .summon cannot hang the CLI (child processes)", () =>
       expect(result.status).toBe(1);
       expect(result.stderr).toBe(`summon: error: ${join(dir, ".summon")}: not a regular file. A .summon must be a regular file of at most 1 MiB (a symlink to one is fine).\n`);
     }
+  });
+
+  // Second recheck of v2.3.13: the launch advised `summon trust`, which then failed with the raw EACCES.
+  it.each<[string, (file: string) => string]>([
+    ["without read access", (file) => file],
+    ["in a directory without search access", (file) => dirname(file)],
+  ])("a .summon %s gives a launch and a grant the same advice, without the debug hint", (_name, closed) => {
+    const dir = project((file) => writeFileSync(file, "editor = vim\n"));
+    const target = closed(join(dir, ".summon"));
+    chmodSync(target, target === dir ? 0o600 : 0o000);
+    try {
+      for (const args of [[dir, "--dry-run"], ["trust", dir]]) {
+        const result = run(args);
+        expect([result.status, result.stderr]).toEqual([1, `summon: error: ${join(dir, ".summon")} cannot be read (EACCES: permission denied). Restore access to it, then retry.\n`]);
+      }
+    } finally {
+      chmodSync(target, 0o700);
+    }
+  });
+
+  // Recheck finding N2 of v2.3.13 (reads-ports): the notes held the raw ELOOP.
+  it.each([[".summon", "itself"], ["package.json", "itself"], [".summon", "a path below a file"], ["package.json", "a path below a file"]])("summon ports says that the target is missing when %s is a link to %s", (name, target) => {
+    const dir = project();
+    writeFileSync(join(dir, "file"), "");
+    symlinkSync(target === "itself" ? name : "file/below", join(dir, name));
+    const config = join(home, ".config", "summon");
+    mkdirSync(config, { recursive: true });
+    writeFileSync(join(config, "projects"), `loop=${dir}\n`);
+    const result = run(["ports", "--json"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect((JSON.parse(result.stdout) as { claimNotes: unknown }).claimNotes).toEqual([{ project: "loop", source: name, reason: "file or link target is missing" }]);
+  });
+
+  it("summon ports skips a package FIFO and keeps other sources", () => {
+    const bad = project();
+    fifo(join(bad, "package.json"));
+    const good = project();
+    writeFileSync(join(good, "package.json"), JSON.stringify({ scripts: { dev: "vite --port 4545" } }));
+    const config = join(home, ".config", "summon");
+    mkdirSync(config, { recursive: true });
+    writeFileSync(join(config, "projects"), `bad=${bad}\ngood=${good}\n`);
+    const result = run(["ports", "--json"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      claims: [{ project: "good", port: 4545 }],
+      claimNotes: [{ project: "bad", source: "package.json" }],
+    });
   });
 
   it("summon ports skips a FIFO project and still reports the others", () => {

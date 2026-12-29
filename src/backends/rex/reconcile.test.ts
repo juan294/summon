@@ -47,12 +47,12 @@ vi.mock("../../paths.js", () => ({
 }));
 const snapshotMocks = vi.hoisted(() => ({
   collectSnapshot: vi.fn((..._args: unknown[]): unknown => null),
-  writeSnapshotFile: vi.fn((_snapshot: unknown): void => {}),
+  writeLaunchSnapshot: vi.fn((_snapshot: unknown): void => {}),
 }));
 vi.mock("../../snapshot.js", async (original) => ({
   ...(await original<typeof import("../../snapshot.js")>()),
   collectSnapshot: (...args: unknown[]) => snapshotMocks.collectSnapshot(...args),
-  writeSnapshotFile: (snapshot: unknown) => snapshotMocks.writeSnapshotFile(snapshot),
+  writeLaunchSnapshot: (snapshot: unknown) => snapshotMocks.writeLaunchSnapshot(snapshot),
 }));
 
 const { readStatus, resetRexBinaryMemo } = await import("../../status.js");
@@ -143,7 +143,7 @@ describe("reconciliation of ended Rex launches (plan P12, Phase 5)", () => {
     rexMocks.refreshPaneMapping.mockReset().mockImplementation(() => ({ notices: [], changed: false }));
     rexMocks.discoverRex.mockReset().mockReturnValue({ path: "/mock/rex", searched: ["PATH"] });
     snapshotMocks.collectSnapshot.mockReset().mockImplementation((project: unknown, directory: unknown, layout: unknown) => ({ project, directory, layout, timestamp: "2026-10-29T12:00:00.000Z", git: { branch: "main", dirty: [], recentCommits: [] }, version: 1 }));
-    snapshotMocks.writeSnapshotFile.mockReset().mockImplementation((snapshot: unknown) => { writeFileSync(snapshotFile((snapshot as { project: string }).project), JSON.stringify(snapshot)); });
+    snapshotMocks.writeLaunchSnapshot.mockReset().mockImplementation((snapshot: unknown) => { writeFileSync(snapshotFile((snapshot as { project: string }).project), JSON.stringify(snapshot)); });
     delete statusTestHooks.beforeLock;
     delete statusTestHooks.beforeWrite;
     resetRexBinaryMemo();
@@ -158,7 +158,7 @@ describe("reconciliation of ended Rex launches (plan P12, Phase 5)", () => {
     let filesAtWrite: ReturnType<typeof files> | undefined;
     statusTestHooks.beforeWrite = () => { filesAtWrite = files(); };
     const row = readStatus("myapp", RECONCILE)!;
-    expect(snapshotMocks.collectSnapshot).toHaveBeenCalledWith("myapp", "/tmp/myapp", "minimal");
+    expect(snapshotMocks.collectSnapshot).toHaveBeenCalledWith("myapp", "/tmp/myapp", "minimal", undefined);
     expect(existsSync(snapshotFile("myapp"))).toBe(true);
     expect(filesAtWrite).toEqual({ pid: true, active: true, manifest: true, pane: true });
     expect(readStatusRecord("myapp")!.endedAt).toBeDefined();
@@ -198,7 +198,7 @@ describe("reconciliation of ended Rex launches (plan P12, Phase 5)", () => {
     rexMocks.sessionState.mockReturnValueOnce({ state: "stopped", reason: "Rex session no longer exists", liveBlocks: [] }).mockReturnValue({ state: "active", liveBlocks: ["editor"] });
     statusTestHooks.beforeLock = () => { delete statusTestHooks.beforeLock; writeFileSync(join(TEST_STATUS_DIR, "myapp.json"), JSON.stringify(rexRecord({ launchId: GEN_B }))); };
     const row = readStatus("myapp", RECONCILE)!;
-    expect(snapshotMocks.writeSnapshotFile).not.toHaveBeenCalled();
+    expect(snapshotMocks.writeLaunchSnapshot).not.toHaveBeenCalled();
     expect(readStatusRecord("myapp")!.endedAt).toBeUndefined();
     expect(files()).toEqual({ pid: true, active: true, manifest: true, pane: true });
     expect(row).toMatchObject({ launchId: GEN_B, state: "active" });

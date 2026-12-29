@@ -128,7 +128,7 @@ function runNativeScript(
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
     const timeout = (error as NodeJS.ErrnoException)?.code === "ETIMEDOUT";
-    const permission = /-1743|-1719|not authorized|assistive access/i.test(
+    const permission = /-1743|not authorized|assistive access/i.test(
       message,
     );
     return {

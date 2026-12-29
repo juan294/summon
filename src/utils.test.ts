@@ -554,8 +554,12 @@ describe("isAccessibilityError", () => {
     expect(isAccessibilityError("osascript is not allowed assistive access. (-1719)")).toBe(true);
   });
 
-  it("returns true for '-1719' error code", () => {
-    expect(isAccessibilityError("execution error: (-1719)")).toBe(true);
+  it("returns true for the code of a denial, whatever the language of the message", () => {
+    expect(isAccessibilityError("osascript no tiene permiso para el acceso de asistencia. (-25211)")).toBe(true);
+  });
+
+  it("returns false for an index that is not there, which has the code -1719 too", () => {
+    expect(isAccessibilityError("Can’t get window 1 of process \"Ghostty\". Invalid index. (-1719)")).toBe(false);
   });
 
   it("returns false for unrelated errors", () => {

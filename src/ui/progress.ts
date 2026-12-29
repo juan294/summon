@@ -64,6 +64,13 @@ export function holdProgress(): () => void {
   };
 }
 
+/** Write a line that stays (on either stream) where the spinner may have drawn a frame: the frame is erased first. */
+export function besideProgress(write: () => void): void {
+  const release = holdProgress();
+  write();
+  release();
+}
+
 /** Animate the session's current project until its launch settles. */
 export async function spinWhile<T>(label: string, fn: () => Promise<T>): Promise<T> {
   if (isStaticLaunchSpinner()) {

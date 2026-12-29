@@ -2,8 +2,8 @@
 
 import { realpathSync } from "node:fs";
 import { resolve, sep } from "node:path";
-import { EDITOR_SIZE_DEFAULT } from "./layout.js";
-import type { LayoutPlan } from "./layout.js";
+import { assertOnePlacement, EDITOR_SIZE_DEFAULT } from "./layout.js";
+import type { LaunchTab, LayoutPlan } from "./layout.js";
 import { warn } from "./ui/output.js";
 
 // ---------- Types ----------
@@ -73,6 +73,7 @@ export interface TreeLayoutPlan {
   maximize: boolean;
   float: boolean;
   cleanRestoredPanes: boolean;
+  launchTab?: LaunchTab;
 }
 
 // ---------- Parser internals ----------
@@ -415,6 +416,7 @@ export interface TreePlanOptions {
   maximize?: boolean;
   float?: boolean;
   cleanRestoredPanes?: boolean;
+  launchTab?: LaunchTab;
 }
 
 /** Build a TreeLayoutPlan from a resolved tree and optional settings. */
@@ -426,9 +428,7 @@ export function buildTreePlan(
   const focusPane = leaves[0]!;
   const newWindow = opts?.newWindow ?? false;
   const newTab = opts?.newTab ?? false;
-  if (newWindow && newTab) {
-    throw new Error("--new-window and --new-tab are mutually exclusive");
-  }
+  assertOnePlacement({ newWindow, newTab });
   return {
     tree,
     leaves,
@@ -442,6 +442,7 @@ export function buildTreePlan(
     maximize: opts?.maximize ?? false,
     float: opts?.float ?? false,
     cleanRestoredPanes: opts?.cleanRestoredPanes ?? false,
+    ...(opts?.launchTab ? { launchTab: opts.launchTab } : {}),
   };
 }
 

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { discoverRex, rexCandidatePaths, defaultRexServer, createRexCli, resolveBlockSession, runRex, runRexAsync, execRexAsync, REX_PROCESS_GRACE_MS } from "./cli.js";
+import { discoverRex, rexCandidatePaths, rexKill, defaultRexServer, createRexCli, resolveBlockSession, runRex, runRexAsync, execRexAsync, REX_PROCESS_GRACE_MS } from "./cli.js";
 import type { RexExec, RexExecAsync } from "./cli.js";
 
 let root: string;
@@ -71,6 +71,19 @@ describe("discoverRex", () => {
     const binDir = join(root, "rex-bin");
     fakeBinary(join(binDir, "rex"));
     expect(discoverRex({ REX_BIN_DIR: binDir }).path).toBe(join(binDir, "rex"));
+  });
+});
+
+describe("rexKill", () => {
+  it.each([
+    ["the default server", undefined, defaultRexServer(), "rex kill session:1"],
+    ["another server than the default", undefined, "unix:///tmp/it's.sock", String.raw`rex -S 'unix:///tmp/it'\''s.sock' kill session:1`],
+    ["a server whose address has a control character", undefined, "unix:///tmp/\x1b[2J.sock", "rex -S 'unix:///tmp/\\u001b[2J.sock' kill session:1"],
+    ["the server of this terminal", "unix:///tmp/a.sock", "unix:///tmp/a.sock", "rex kill session:1"],
+    ["the default server, from a terminal of another one", "unix:///tmp/a.sock", defaultRexServer(), `rex -S '${defaultRexServer()}' kill session:1`],
+  ])("for a session on %s", (_case, own, server, command) => {
+    vi.stubEnv("REX_SERVER", own);
+    try { expect(rexKill(server, "session:1")).toBe(command); } finally { vi.unstubAllEnvs(); }
   });
 });
 
@@ -157,6 +170,15 @@ describe("runRex", () => {
     expect(runRex("ls", ["ls"], opts, exec)).toMatchObject({ ok: false, kind: "missing-binary", outcome: "none", raw: { enoent: true, code: null } });
   });
 
+  it("a rex that the system refuses to start sent nothing: outcome none, with the code in the reason", () => {
+    // The real process boundary: a file without execute permission.
+    const result = runRex("session-create", ["api", "call", "session.create", "-"], { ...opts, binary: "/etc/hosts", input: "{}" });
+    expect(result).toMatchObject({ ok: false, kind: "failed", outcome: "none", reason: "rex could not be started (EACCES)" });
+    // A process that did start and was killed keeps its own failure.
+    const { exec } = fakeExec(() => { throw failure({ code: "ETIMEDOUT", signal: "SIGKILL", pid: 4242 }); });
+    expect(runRex("session-create", ["api", "call", "session.create", "-"], { ...opts, input: "{}" }, exec)).toMatchObject({ kind: "timeout", outcome: "unknown" });
+  });
+
   it("an exceeded output buffer is a malformed failure", () => {
     const { exec } = fakeExec(() => { throw failure({ code: "ENOBUFS", signal: "SIGKILL", stdout: "x".repeat(10) }); });
     expect(runRex("session-view", ["api", "call", "session.view"], opts, exec)).toMatchObject({ ok: false, kind: "malformed", raw: { malformed: true } });
@@ -170,12 +192,12 @@ describe("runRex", () => {
   it("a non-zero exit carries the status and both streams into the classifier", () => {
     const { exec } = fakeExec(() => { throw failure({ status: 3, stderr: 'Error: session target "x" not found\n', stdout: "" }); });
     const result = runRex("focus", ["focus", "x"], opts, exec);
-    expect(result).toMatchObject({ ok: false, kind: "not-found", outcome: "none", reason: 'Error: session target "x" not found', raw: { code: 3, signal: null } });
+    expect(result).toMatchObject({ ok: false, kind: "not-found", outcome: "none", reason: 'session target "x" not found', raw: { code: 3, signal: null } });
   });
 
   it("stream buffers are decoded when the error carries Buffers", () => {
     const { exec } = fakeExec(() => { throw failure({ status: 1, stderr: Buffer.from("Error: boom\n"), stdout: Buffer.from("") }); });
-    expect(runRex("ls", ["ls"], opts, exec)).toMatchObject({ ok: false, kind: "failed", reason: "Error: boom" });
+    expect(runRex("ls", ["ls"], opts, exec)).toMatchObject({ ok: false, kind: "failed", reason: "boom" });
   });
 
   it("rejects a timeout below one second so the Rex --timeout flag is never 0s", () => {
@@ -284,7 +306,7 @@ describe("createRexCli / probeWhoami (Phase 3)", () => {
   it("probeWhoami does not answer on failure or when the host id is missing", async () => {
     const { probeWhoami } = await import("./cli.js");
     const failing = vi.fn(() => { throw Object.assign(new Error("exit 4"), { status: 4, stderr: "Error: dial unix: connect: no such file\n" }); });
-    expect(probeWhoami("/mock/rex", "unix:///x", failing)).toEqual({ answers: false, reason: "Error: dial unix: connect: no such file" });
+    expect(probeWhoami("/mock/rex", "unix:///x", failing)).toEqual({ answers: false, reason: "dial unix: connect: no such file" });
     const noHost = vi.fn(() => JSON.stringify({ endpoint: "unix:///x" }));
     expect(probeWhoami("/mock/rex", "unix:///x", noHost)).toEqual({ answers: false, reason: "rex whoami returned no host id" });
   });

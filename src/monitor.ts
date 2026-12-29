@@ -9,13 +9,13 @@ import type { ProgramState } from "./backends/rex/status.js";
 import type { ReadOptions, ResolvedStatus } from "./status.js";
 import { listProjects } from "./config.js";
 import { bold, dim, green, red, yellow, cyan, invert } from "./ui/ansi.js";
-import { getDisplayWidth, truncate } from "./ui/width.js";
+import { getDisplayWidth, truncate, truncateStart } from "./ui/width.js";
 import { escapeControlChars } from "./ui/sanitize.js";
 import { getErrorMessage, runPool, IO_CONCURRENCY, PromptCancelled, debugLog, isDebug, isInteractiveTerminal, unlessTerminalGone, CANCELLED_EXIT_CODE } from "./utils.js";
 import { createMonitorInputDecoder, type MonitorInput } from "./monitor-input.js";
 import { createMonitorVisibility, type VisibilityEffects } from "./monitor-visibility.js";
 import { selfInvocation } from "./self.js";
-import { MONITOR_READ_ARG, MONITOR_READ_OPTIONS, MONITOR_REX_BINARY_ENV } from "./monitor-read.js";
+import { MONITOR_READ_ARG, MONITOR_READ_OPTIONS, MONITOR_REX_BINARY_ENV, PROGRAM_UNAVAILABLE_HINT } from "./monitor-read.js";
 
 export { MONITOR_READ_ARG } from "./monitor-read.js";
 
@@ -39,6 +39,7 @@ export interface ProjectRow {
   notices?: string[];
   /** Rex only: the root pane's program status (OSC 7501), shown as a glyph before the dot. */
   programStatus?: ProgramState;
+  programUnavailable?: true;
   /** An `unknown` row only: what can settle it, so a refusal gives advice that fits (BE-L1). */
   cause?: UnknownCause;
   /** Resolved by this row's read, including the record a read-only adoption forecasts. */
@@ -156,12 +157,42 @@ export function renderRow(row: ProjectRow, width: number, selected: boolean, { l
   const branchText = truncate(rawBranchText, branchWidth);
   const branch = isStopped || detail ? dim(branchText) : branchText;
 
-  const line = pad + rowPrefix(programGlyph(row.programStatus), dot, name, stateLabel + statePad, uptime) + branch;
+  const line = pad + rowPrefix(row.programUnavailable ? "?" : programGlyph(row.programStatus), dot, name, stateLabel + statePad, uptime) + branch;
 
   if (selected) {
     return invert(line);
   }
   return line;
+}
+
+/** The name column that fits the rows, so names that differ only in their last characters stay apart. The detail column keeps at least as many columns as a name has by default. */
+function nameColumn(rows: ProjectRow[], width: number, fixed: number): number {
+  const longest = Math.max(...rows.map((row) => getDisplayWidth(escapeControlChars(row.name))));
+  return Math.max(NAME_WIDTH, Math.min(longest, width - fixed));
+}
+
+/**
+ * The rows of a list that is printed once (`status --once`, the picker, whose rows have no leading pad), each with the
+ * lines to print below it when the row cuts its name or its reason, which often ends with the command to run (F16).
+ */
+export function printedRows(rows: ProjectRow[], width: number, { leadingPad = true } = {}): Array<{ line: string; fullName?: string; fullReason?: string }> {
+  const fixed = PREFIX_COLS + (leadingPad ? ROW_PAD.length : 0);
+  // Without room for the detail the name column gives up what the padding after the uptime does not.
+  const narrow = width <= fixed;
+  const padding = 2 + UPTIME_WIDTH - Math.max(...rows.map((row) => row.uptime.length));
+  const nameWidth = narrow ? Math.max(4, Math.min(NAME_WIDTH, NAME_WIDTH + padding + width - fixed)) : nameColumn(rows, width, fixed);
+  const detailWidth = Math.max(0, width - fixed - (nameWidth - NAME_WIDTH));
+  return rows.map((row) => {
+    // Without a detail the row ends in padding (and in styling around no text), which would wrap: the spaces go, the styling stays.
+    const line = renderRow(row, width, false, { leadingPad, nameWidth });
+    const name = escapeControlChars(row.name);
+    const detail = rowDetail(row);
+    return {
+      line: narrow ? line.replace(/(?: |\p{Cc}\[[0-9;]*m)+$/u, (end) => end.replaceAll(" ", "")) : line,
+      ...(getDisplayWidth(name) > nameWidth ? { fullName: `      ${dim(`name: ${name}`)}` } : {}),
+      ...(detail && getDisplayWidth(detail) > detailWidth ? { fullReason: `      ${dim(`reason: ${detail}`)}` } : {}),
+    };
+  });
 }
 
 /** `note`: how stale the rows are (a read still running, or the age after a failed one), shown dim before the count. */
@@ -209,14 +240,22 @@ export function renderScreen(rows: ProjectRow[], selectedIndex: number, width: n
 
   const visibleRows = rows.slice(scrollStart, scrollStart + availableRows);
   let renderedRows: string[];
+  let lowerSeparator = separator;
   if (rows.length === 0) {
     renderedRows = [
       "  No projects registered. Run `summon add <name> <path>` or `summon setup` to get started.",
     ];
   } else {
+    const nameWidth = nameColumn(rows, width, FIXED_COLS);
     renderedRows = visibleRows.map((row, i) =>
-      renderRow(row, width, scrollStart + i === selectedIndex),
+      renderRow(row, width, scrollStart + i === selectedIndex, { nameWidth }),
     );
+    // A cut row can equal another one, so the line above the keys names the selected project in full, or by its end.
+    const selected = escapeControlChars(rows[selectedIndex]?.name ?? "");
+    if (getDisplayWidth(selected) > nameWidth) {
+      const name = truncateStart(selected, width - 4);
+      lowerSeparator = `${dim("\u2500")} ${name} ${dim("\u2500".repeat(width - 3 - getDisplayWidth(name)))}`;
+    }
   }
 
   // Pad with empty lines if fewer rows than available space
@@ -228,7 +267,7 @@ export function renderScreen(rows: ProjectRow[], selectedIndex: number, width: n
   // CURSOR_HOME repaints never leave trailing characters from previously-longer lines.
   const clearedRows = renderedRows.map(r => `${r}\x1b[0K`);
 
-  const lines = [header, separator, ...clearedRows, separator, footer];
+  const lines = [header, separator, ...clearedRows, lowerSeparator, footer];
   return lines.join("\n");
 }
 
@@ -328,6 +367,7 @@ function statusToRow(name: string, directory: string, status: ResolvedStatus, no
     recordedStatus: status,
     ...(status.reason ? { reason: status.reason } : {}),
     ...(notices?.length ? { notices } : {}),
+    ...(status.programUnavailable ? { programUnavailable: true } : {}),
     ...(status.programStatus ? { programStatus: status.programStatus.state } : {}),
     ...(state === "unknown" && status.cause ? { cause: status.cause } : {}),
   };
@@ -359,7 +399,7 @@ function readMonitorStatuses(): ResolvedStatus[] {
  * Every row, read as the monitor reads them (the root pane's program status included). `summon open --dry-run`
  * (UX-M1) passes `{ reconcile: false }`: the same rows in the same order, read without writing.
  */
-export function loadProjectRows(options: ReadOptions = {}): ProjectRow[] {
+export function loadProjectRows(options: Parameters<typeof readAllStatuses>[0] = {}): ProjectRow[] {
   return rowsFromStatuses(readAllStatuses({ ...MONITOR_READ_OPTIONS, ...options }));
 }
 
@@ -477,24 +517,13 @@ export async function printStatusOnce(): Promise<void> {
   const activeCount = rows.filter(r => isRunningState(r.state)).length;
   console.log(`Workspace status (${activeCount} active / ${rows.length} total):\n`);
 
-  const width = process.stdout.columns || 80;
-  // Printed once, the name column can fit its rows: names that differ only in their last characters stay apart. The
-  // detail column keeps at least as many columns as a name has by default.
-  const longest = Math.max(...rows.map((row) => getDisplayWidth(escapeControlChars(row.name))));
-  // Below FIXED_COLS a row has no room for its detail: the name column gives up what the padding after the uptime does not.
-  const narrow = width <= FIXED_COLS;
-  const padding = 2 + UPTIME_WIDTH - Math.max(...rows.map((row) => row.uptime.length));
-  const nameWidth = narrow ? Math.max(4, Math.min(NAME_WIDTH, NAME_WIDTH + padding + width - FIXED_COLS)) : Math.max(NAME_WIDTH, Math.min(longest, width - FIXED_COLS));
-  const detailWidth = Math.max(0, width - FIXED_COLS - (nameWidth - NAME_WIDTH));
-  for (const row of rows) {
-    // Without a detail the row ends in padding (and in styling around no text), which would wrap: the spaces go, the styling stays.
-    const line = renderRow(row, width, false, { nameWidth });
-    console.log(narrow ? line.replace(/(?: |\p{Cc}\[[0-9;]*m)+$/u, (end) => end.replaceAll(" ", "")) : line);
-    // A reason the detail column cuts off is printed in full: it often ends with the command to run (F16).
-    const detail = rowDetail(row);
-    if (detail && getDisplayWidth(detail) > detailWidth) console.log(`      ${dim(`reason: ${detail}`)}`);
-    for (const line of row.notices ?? []) console.log(`      ${dim(`note: ${escapeControlChars(line)}`)}`);
+  for (const [index, { line, fullName, fullReason }] of printedRows(rows, process.stdout.columns || 80).entries()) {
+    console.log(line);
+    if (fullName) console.log(fullName);
+    if (fullReason) console.log(fullReason);
+    for (const notice of rows[index]!.notices ?? []) console.log(`      ${dim(`note: ${escapeControlChars(notice)}`)}`);
   }
+  if (rows.some(row => row.programUnavailable)) console.log(PROGRAM_UNAVAILABLE_HINT);
 }
 
 // --- TUI Monitor ---
@@ -584,7 +613,8 @@ export async function runMonitor(options: MonitorOptions = {}): Promise<void> {
           `  ${dim("dim = stopped or unknown")}`,
           "",
           `  ${bold("Program status (Rex, left of the dot):")}`,
-          `  ${programGlyph("blocked")} ${dim("blocked")}   ${programGlyph("error")} ${dim("error")}   ${programGlyph("working")} ${dim("working")}   ${programGlyph("done")} ${dim("done")}   ${dim("blank = idle")}`,
+          `  ${dim(`${PROGRAM_UNAVAILABLE_HINT}   blank = idle or no report`)}`,
+          `  ${programGlyph("blocked")} ${dim("blocked")}   ${programGlyph("error")} ${dim("error")}   ${programGlyph("working")} ${dim("working")}   ${programGlyph("done")} ${dim("done")}`,
           "",
           `  ${dim("Press any key to dismiss...")}`,
         ];

@@ -35,7 +35,7 @@ vi.mock("../backends/rex/cli.js", async (original) => ({
 }));
 vi.mock("../snapshot.js", async (original) => ({
   ...(await original<typeof import("../snapshot.js")>()),
-  collectSnapshot: () => null,
+  collectSnapshot: vi.fn(() => null),
 }));
 
 const { handleCleanCommand } = await import("./clean.js");
@@ -322,7 +322,7 @@ describe("summon clean <project> (plan P17)", () => {
     writeSidecars(GEN);
     server({ [SESSION]: [BLOCK, "block:0000aaaa-0000-0000-0000-000000000099"] });
     await expect(handleCleanCommand(context(["chapa"]))).rejects.toThrow("exit:2");
-    expect(stderr()).toContain("[chapa] still has live panes (editor; 1 unrecorded block); not cleaned.");
+    expect(stderr()).toContain(`[chapa] still has live panes (editor; 1 unrecorded block); not cleaned. Close them or run rex -S '${SERVER}' kill ${SESSION} yourself.`);
     expect(rex.calls.some((c) => c.op === "kill")).toBe(false);
     expect(existsSync(paths().pid)).toBe(true);
     expect(readStatusRecord("chapa")!.endedAt).toBeUndefined();
@@ -382,6 +382,23 @@ describe("summon clean <project> (plan P17)", () => {
     expect(stderr()).not.toContain("ended outside Summon");
   });
 
+  it.each(["gone", "closed"])("reports a missed Git capture without repeating cleanup (%s)", async mode => {
+    const { collectSnapshot, SnapshotUnavailable } = await import("../snapshot.js");
+    vi.mocked(collectSnapshot).mockImplementationOnce(() => { throw new SnapshotUnavailable("Git unavailable."); });
+    const directory = join(TEST_STATUS_DIR, "Jo's repo");
+    mkdirSync(directory, { recursive: true });
+    writeStatus(record({ directory }));
+    writeSidecars(GEN);
+    server(mode === "closed" ? { [SESSION]: [] } : {});
+    await handleCleanCommand(context(["chapa"]));
+    expect(stderr()).toContain("Git unavailable.");
+    expect(stderr()).toContain(`summon snapshot save chapa --dir '${join(TEST_STATUS_DIR, "Jo")}'\\''s repo'`);
+    expect(stderr()).not.toContain("will retry");
+    expect(readStatusRecord("chapa")!.endedAt).toBeDefined();
+    expect(existsSync(paths().pid)).toBe(false);
+    expect(rex.calls.filter(c => c.op === "kill")).toHaveLength(mode === "closed" ? 1 : 0);
+  });
+
   it("reports a step failure the same way as reconciliation and exits 0 (the session is closed)", async () => {
     writeStatus(record());
     writeSidecars(GEN);
@@ -395,6 +412,32 @@ describe("summon clean <project> (plan P17)", () => {
     expect(stdout()).toContain("Closed empty Rex session");
     expect(stderr()).toMatch(/launch files of \[chapa\] could not be removed: .*; will retry/);
     expect(readStatusRecord("chapa")!.endedAt).toBeDefined();
+  });
+
+  it("refuses a discarded Rex identity before sweeping any launch", async () => {
+    writeStatus({ ...record(), rex: undefined });
+    writeLaunchManifest(manifest(GEN2, { backend: "ghostty", server: undefined }));
+    writeSidecars(GEN2, 2147483647);
+    await expect(handleCleanCommand(context(["chapa"]))).rejects.toThrow("exit:2");
+    expect(stderr()).toContain("Rex");
+    expect(stdout()).not.toContain("Ghostty");
+    expect(existsSync(paths(GEN2).manifest)).toBe(true);
+    expect(rex.calls).toHaveLength(0);
+  });
+
+  it.each(["present", "failed", "absent"])("confirms a missing orphan view against a fresh listing (%s)", async (refresh) => {
+    writeLaunchManifest(manifest(GEN2));
+    writePane(GEN2, SESSION2);
+    let lists = 0;
+    server({}, { ls: () => {
+      lists++;
+      if (lists > 1 && refresh === "failed") return fail("ls", "unreachable", "offline");
+      return ok("ls", { sessions: lists > 1 && refresh === "absent" ? [] : [{ session_id: SESSION2, label: "chapa" }] });
+    } });
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(lists).toBeGreaterThan(1);
+    expect(existsSync(paths(GEN2).manifest)).toBe(refresh !== "absent");
+    expect(existsSync(paths(GEN2).pane("editor").file)).toBe(refresh !== "absent");
   });
 
   it("a session that is already gone is reconciled without a kill; a Ghostty record only sweeps dead launches", async () => {
@@ -440,6 +483,86 @@ describe("summon clean <project> (plan P17)", () => {
 });
 
 describe("summon clean --orphans <project>", () => {
+  // Fourth recheck of v2.3.13 (launch-retry N6): the review said how to close the session of the other workspace.
+  it("offers only the session of the launch file when a root pane file names the open session of another workspace", async () => {
+    const other = "session:0000aaaa-0000-0000-0000-000000000009";
+    writeStatus(record());
+    writeLaunchManifest(manifest(GEN3, { session: SESSION2 }));
+    writePane(GEN3, other);
+    server({ [SESSION]: [BLOCK], [SESSION2]: [BLOCK], [other]: [BLOCK] });
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stdout()).toContain("has pane files that do not belong to its session (editor); left in place as evidence.");
+    expect(stdout()).toMatch(new RegExp(`rex .*kill ${SESSION2}`));
+    expect(stdout() + stderr()).not.toContain(other);
+  });
+
+  // Review of v2.3.13 (X1): closing the session, as the review says, must end the launch also when its panes had started.
+  it("removes a launch whose root block closed together with the session of its launch file", async () => {
+    writeStatus(record());
+    writeLaunchManifest(manifest(GEN3, { session: SESSION2 }));
+    writePane(GEN3, "", `\n${BLOCK}\n`);
+    const gone = { "block-inspect": () => fail("block-inspect", "not-found", `session scope: no open block has ID ${BLOCK}`) };
+    server({ [SESSION]: [BLOCK], [SESSION2]: [] }, gone);
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stdout()).toMatch(new RegExp(`its root block closed before its session was recorded; left in place as evidence\\..*kill ${SESSION2}`));
+    expect(existsSync(launchArtifactPaths("chapa", GEN3).manifest)).toBe(true);
+    server({ [SESSION]: [BLOCK] }, gone);
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stderr()).toContain(`removed the files of earlier launch ${GEN3} (its Rex session is gone)`);
+    expect(existsSync(launchArtifactPaths("chapa", GEN3).manifest)).toBe(false);
+  });
+
+  // Fifth recheck of v2.3.13 (launch-retry N7): both launches lost their answer, so only the window says whose session it is.
+  it("offers no command for a session whose window has the name of another project", async () => {
+    const other = "session:0000aaaa-0000-0000-0000-000000000009";
+    writeStatus(record());
+    writeLaunchManifest(manifest(GEN3));
+    writePane(GEN3, other);
+    writeLaunchManifest(manifest(GEN2, { project: "other" }));
+    server({ [SESSION]: [BLOCK], [other]: [BLOCK] });
+    const answer = rex.answers["session-view"]!;
+    rex.answers["session-view"] = (argv, on, input) => {
+      const result = answer(argv, on, input);
+      return input?.includes(other) ? JSON.parse(JSON.stringify(result).replaceAll("[chapa]", "[other]")) : result;
+    };
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stdout()).toContain("has pane files that do not belong to its session (editor); left in place as evidence.");
+    expect(stdout() + stderr()).not.toContain(`kill ${other}`);
+  });
+
+  // Fifth recheck of v2.3.13 (launch-retry N8): the launch named its own session, the review the one of the user.
+  it("offers the session of the launch file, not the one that a root block is in, while both are open", async () => {
+    const other = "session:0000aaaa-0000-0000-0000-000000000009";
+    writeStatus(record());
+    writeLaunchManifest(manifest(GEN3, { session: SESSION2 }));
+    writePane(GEN3, "", `\n${BLOCK}\n`);
+    server({ [SESSION]: [BLOCK], [SESSION2]: [BLOCK], [other]: [BLOCK] }, { "block-inspect": () => ok("block-inspect", { session_id: other, block: { block_id: BLOCK } }) });
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stdout()).toContain("has pane files that do not belong to its session (editor); left in place as evidence.");
+    expect(stdout()).toMatch(new RegExp(`rex .*kill ${SESSION2}`));
+    expect(stdout() + stderr()).not.toContain(other);
+  });
+
+  it("names every pane whose file cannot be read, also when the root is one of them", async () => {
+    writeStatus(record());
+    writeLaunchManifest(manifest(GEN3, { panes: ["editor", "shell"], paneOrder: ["editor", "shell"], blockLabels: { editor: "editor", shell: "shell" } }));
+    writePane(GEN3, SESSION2, "half");
+    writeFileSync(paths(GEN3).pane("shell").file, "half");
+    server({ [SESSION]: [BLOCK] });
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stdout()).toContain("has an unreadable pane file (editor, shell); left in place as evidence.");
+  });
+
+  it("names the pane whose file cannot be read when it is not the root", async () => {
+    writeStatus(record());
+    writeLaunchManifest(manifest(GEN3, { panes: ["editor", "shell"], paneOrder: ["editor", "shell"], blockLabels: { editor: "editor", shell: "shell" } }));
+    writePane(GEN3, SESSION2);
+    writeFileSync(paths(GEN3).pane("shell").file, "half");
+    server({ [SESSION]: [BLOCK] });
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(stdout()).toContain("has an unreadable pane file (shell); left in place as evidence.");
+  });
+
   it("prints the rm command for an unconfirmed or unreadable launch and never deletes it", async () => {
     writeStatus(record());
     const startedAt = new Date().toISOString(); // recent: its root pane may still write its file
@@ -449,7 +572,7 @@ describe("summon clean --orphans <project>", () => {
     server({ [SESSION]: [BLOCK] });
     await handleCleanCommand(context(["chapa"], { orphans: true }));
     expect(stdout()).toContain(`launch ${GEN2} of [chapa] (started ${startedAt}, server ${SERVER}): never confirmed its session; left in place as evidence.`);
-    expect(stdout()).toContain(`launch ${GEN3} of [chapa] (started 2026-10-29T08:30:00.000Z, server ${SERVER}): has an unreadable pane file; left in place as evidence.`);
+    expect(stdout()).toContain(`launch ${GEN3} of [chapa] (started 2026-10-29T08:30:00.000Z, server ${SERVER}): has an unreadable pane file (editor); left in place as evidence.`);
     expect(stdout()).toContain(`Remove it with:\n  rm -f '${paths(GEN2).manifest}'`);
     expect(existsSync(paths(GEN2).manifest)).toBe(true);
     expect(existsSync(paths(GEN3).pane("editor").file)).toBe(true);

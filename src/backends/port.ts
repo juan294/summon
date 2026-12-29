@@ -75,8 +75,8 @@ export type BackendLaunchResult =
 
 export interface LaunchRefusal { kind: "refused"; reason: string }
 
-/** `unlessRunning`: it stops only a launch; a workspace found running is still shown. */
-export interface PreflightRefusal extends LaunchRefusal { unlessRunning?: true }
+/** `unlessRunning`: it stops only a launch; a workspace found running is still shown. `everyProject`: no other project can be launched either. */
+export interface PreflightRefusal extends LaunchRefusal { unlessRunning?: true; everyProject?: true }
 
 /**
  * What a backend decides before a launch creates anything: go on, show the running workspace instead (P2), or refuse (exit 2).
@@ -84,13 +84,16 @@ export interface PreflightRefusal extends LaunchRefusal { unlessRunning?: true }
  */
 export type LaunchDecision = { kind: "proceed" } | { kind: "switched"; preview?: string[] } | { kind: "unshown"; preview?: string[] } | LaunchRefusal;
 
+/** The panes of the tab to build in; null when they cannot be read, undefined while there is no tab or nothing was read. */
+export type LaunchPlace = string[] | null | undefined;
+
 /** The launch options a backend may adjust or comment on, after the nested-workspace check. */
 export interface LaunchOptionsInput {
   opts: Partial<LayoutOptions>;
   overrides: CLIOverrides;
-  projectConfig: Map<string, string>;
-  machineConfig: Map<string, string>;
   dryRun: boolean;
+  /** What `launchPlace` read before the launch asked its first question. */
+  place?: LaunchPlace;
 }
 
 /** What a backend's dry run prints: the body after the headers, and notes for stderr. */
@@ -122,6 +125,11 @@ export interface TerminalBackend {
   checkLayout?(paneNames: () => string[]): void;
   /** The backend itself says that on-stop will run: Rex decides a launch again after on-start, and a restart that keeps the program of its root pane has no cleanup trap to run the hook. Otherwise the launcher says it. */
   announcesOnStop?: true;
+  /**
+   * Real launches only, just before the first question (trust, wizard, nested workspace): the panes of the tab to build
+   * in. The user can select another tab while the question waits.
+   */
+  launchPlace?(): LaunchPlace;
   /** After the nested-workspace check: adjust or comment on the launch options. */
   applyLaunchOptions(input: LaunchOptionsInput): void;
   /**

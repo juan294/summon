@@ -79,9 +79,17 @@ summon set clean true        # every launch
 summon <project> --no-clean  # skip it once when enabled in config
 ```
 
-Clean is off by default. When enabled, Summon counts the panes in the front window's selected tab, prints `Clearing <n> stale panes from previous session...` and closes every pane except the first. It does nothing inside a running Summon workspace (`SUMMON_WORKSPACE` is set), with `--new-window`, or when the tab has one pane. A dry run skips the pane count and shows the close step only for an explicit `--clean`. Rex ignores clean.
+Clean is off by default. A layout can also set `clean`. When enabled, Summon counts the panes in the front window's selected tab, prints `Clearing <n> stale panes from previous session...`, builds the workspace in that tab and closes every counted pane except the first. It closes only the panes that it counted, by their terminal IDs, also when you select another tab before the workspace is built. When that tab was closed or its panes changed since, the launch stops with exit 1 before it closes or types anything. When the panes cannot be read, Summon says so and closes none. Clean does nothing inside a running Summon workspace (`SUMMON_WORKSPACE` is set), when opening a new tab or window, or when the tab has one pane. Later projects in a session open in separate tabs and leave the first tab intact. A dry run skips the pane count and shows a close step only for an explicit `--clean`, with a note that a real launch closes the counted panes by their IDs. Rex ignores clean.
 
 A program in a closed pane, such as LazyGit or vim, receives SIGHUP. Save your work before launching with clean from a restored tab.
+
+## The tab that a launch uses
+
+A launch into the current tab reads the selected tab when it starts and builds the workspace there, on the first pane of that tab. It stays there when you select another tab while it waits for a prompt, an `on-start` command, an install or another launch. This is true inside a Summon workspace too. Without clean it closes nothing, and other panes that you open or close in that tab do not matter. When the first pane was closed meanwhile, the launch stops with exit 1 before it splits or types anything. When the tab cannot be read, clean closes nothing and the launch uses the tab that is selected when it builds the workspace. When Ghostty does not run yet, a launch with clean starts it after the project, trust and setup questions, and before the command check, the `on-start` command and an install, because the panes that Ghostty restores are the ones to close. A launch without clean starts it after all its prompts. A dry run does not read the tab.
+
+## Several launches at once
+
+Summon runs one Ghostty launch script at a time. A second `summon` command that starts meanwhile prints `waiting for another summon launch in Ghostty to finish.` and continues when the first script has ended. Each launch builds in the tab from which it was started, or in its own new tab or window. Two launches from the same tab still build in the same tab: add `--new-tab` to one of them. `summon doctor` names a launch lock that a stopped process left behind. A lock that cannot be used stops a launch with exit 2 before any prompt and before `on-start`, and it stops a whole session, because no project can start.
 
 ## Optional detach binding
 

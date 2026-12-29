@@ -486,6 +486,34 @@ describe("renderFooter", () => {
 });
 
 describe("renderScreen", () => {
+  it.each([
+    [80, "platform-services-notification-gateway-eu-west-1", "platform-services-notification-gateway-eu-west-2"],
+    [60, "company-frontend-web", "company-frontend-admin"],
+  ])("names the selected row in full when %d columns cut its name", (width, first, second) => {
+    const rows = [makeRow({ name: first }), makeRow({ name: second })];
+    for (const [index, row] of rows.entries()) {
+      const lines = renderScreen(rows, index, width, 10).split("\n");
+      expect(lines).toHaveLength(10);
+      expect(lines.at(-2)).toContain(` ${row.name} `);
+      expect(getDisplayWidth(visibleText(lines.at(-2)!))).toBe(width);
+    }
+  });
+
+  // Review finding G4 of v2.3.13: the row shows the start of the name, so the line shows its end.
+  it.each([57, 64])("tells two names of %d characters apart that do not fit in 60 columns", (length) => {
+    const rows = ["1", "2"].map((last) => makeRow({ name: `start-${"x".repeat(length - 11)}-end${last}` }));
+    for (const [index, row] of rows.entries()) {
+      const line = visibleText(renderScreen(rows, index, 60, 10).split("\n").at(-2)!);
+      expect(line).toContain(`\u2026${row.name.slice(-55)} `);
+      expect(getDisplayWidth(line)).toBe(60);
+    }
+  });
+
+  it("keeps a plain line above the keys when the selected name is shown in full", () => {
+    const rows = [makeRow({ name: "short" }), makeRow({ name: "platform-services-notification-gateway-eu-west-1" })];
+    expect(visibleText(renderScreen(rows, 0, 80, 10).split("\n").at(-2)!)).toBe("\u2500".repeat(80));
+  });
+
   it("composes header + rows + footer", () => {
     const rows = [makeRow(), makeRow({ name: "api", state: "stopped" })];
     const screen = renderScreen(rows, 0, 80, 24);
@@ -1659,6 +1687,13 @@ describe("UX-L1 (#616): help overlay legend shows glyph/label mapping", () => {
   });
 });
 
+it("the dashboard keeps names apart that differ only in their last characters, and its rows within the width (reads-ports F1)", () => {
+  const rows = ["company-frontend-web", "company-frontend-admin"].map((name) => makeRow({ name }));
+  const shown = renderScreen(rows, 0, 80, 24).split("\n").map((line) => line.replace(/\p{Cc}\[[0-9;]*[A-Za-z]/gu, "")).filter((line) => line.includes("company"));
+  expect(shown.map((line) => /company-frontend-\w+/.exec(line)?.[0])).toEqual(rows.map((row) => row.name));
+  expect(shown.every((line) => line.length <= 80)).toBe(true);
+});
+
 describe("UX-L1 (#616): narrow terminal renders single-line guard message", () => {
   it("renderScreen returns narrow guard message when width < MIN_COLS (60)", () => {
     const rows = [makeRow()];
@@ -1904,6 +1939,7 @@ describe("program status glyph (Rex, Phase 5)", () => {
     expect(programGlyph("done")).toContain("\u2713");
     expect(programGlyph("idle")).toBe(" ");
     expect(programGlyph(undefined)).toBe(" ");
+    expect(renderRow(makeRow({ programUnavailable: true }), 80, false)).toContain("?");
     const row = renderRow(makeRow({ programStatus: "blocked" }), 80, false);
     expect(row).toContain("\u26A0");
     expect(renderRow(makeRow(), 80, false)).not.toContain("\u26A0");
@@ -2070,6 +2106,7 @@ describe("monitor interaction (FE-M1, FE-M2, UX-L1)", () => {
       expect(help).toMatch(new RegExp(`${glyph}.*${word}`));
     }
     expect(help).toContain("idle");
+    expect(help).toContain("? = program status unavailable   blank = idle or no report");
     // The help screen fits the narrowest supported terminal.
     for (const line of visibleText(help).split("\n")) {
       expect(getDisplayWidth(line)).toBeLessThanOrEqual(60);

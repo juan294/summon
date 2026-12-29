@@ -49,9 +49,9 @@ describe("focusWorkspace", () => {
     mockReadStatus.mockReturnValue({project:"api",native:{rootTerminalId:id,panes:[{name:"editor",terminalId:id}]}});
     mockExecFileSync.mockReturnValue(JSON.stringify({focused:true,terminalId:id}));
     expect(focusWorkspace("api")).toEqual({kind:"focused",terminalId:id});
-    // AR-M3: focus reads with reconciliation (no read options), as every status read did before the reader split.
+    // AR-M3: focus reads with reconciliation, as every status read did before the reader split.
     expect(mockReadStatus).toHaveBeenCalledWith("api");
-    expect(mockResolve.mock.calls).toEqual([["api", { project: "api", native: { rootTerminalId: id, panes: [{ name: "editor", terminalId: id }] } }]]);
+    expect(mockResolve.mock.calls).toEqual([["api", { project: "api", native: { rootTerminalId: id, panes: [{ name: "editor", terminalId: id }] } }, {}]]);
   });
   it("returns unavailable when native identity or permission fails", () => {
     expect(focusWorkspace("api").kind).toBe("unavailable");
