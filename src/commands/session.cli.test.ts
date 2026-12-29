@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import { ghosttySandbox, oneWindow, typed } from "../fixtures/ghostty-sandbox.js
 import type { GhosttySandbox } from "../fixtures/ghostty-sandbox.js";
 
 // `summon session` through the bundled CLI under a synthetic HOME, against a model of Ghostty behind a fake `osascript`.
+const HAS_CHFLAGS = spawnSync("/usr/bin/chflags", ["nouchg", "/nonexistent-summon-probe"], { stdio: "ignore" }).error === undefined;
 let tempRoot = "";
 let caseIndex = 0;
 let root = "";
@@ -303,7 +304,7 @@ describe("readable session errors", () => {
 
   it("a project removed while the session runs is named, with the way out (sessions-tabs F7)", async () => {
     const registry = join(sandbox.summonDir, "projects");
-    const hook = sandbox.executable("forget", `#!/bin/sh\n/usr/bin/sed -i '' '/^beta=/d' '${registry}'\n`);
+    const hook = sandbox.executable("forget", `#!/bin/sh\n/usr/bin/sed -i.bak '/^beta=/d' '${registry}'\n`);
     sandbox.config(`on-start=${hook}`);
     const result = await sandbox.run(["session", "--all"]);
     expect(result.status).toBe(1);
@@ -373,7 +374,7 @@ describe("readable session errors", () => {
     });
 
     // Recheck findings N2 and N3 of v2.3.13. "Locked" in the Finder is the flag uchg.
-    it("a locked file", async () => {
+    it.skipIf(!HAS_CHFLAGS)("a locked file", async () => {
       session("work", "alpha");
       execFileSync("/usr/bin/chflags", ["uchg", file()]);
       try {
@@ -386,7 +387,7 @@ describe("readable session errors", () => {
       expect(readFileSync(file(), "utf8")).toBe("alpha\n");
     });
 
-    it("a locked directory", async () => {
+    it.skipIf(!HAS_CHFLAGS)("a locked directory", async () => {
       execFileSync("/usr/bin/chflags", ["uchg", sessions()]);
       try {
         expect(await outcome("add")).toEqual([1, `summon: error: Session file ${file()} cannot be saved (EPERM: operation not permitted). If the directory is locked, unlock it with chflags nouchg '${sessions()}', then retry.\n`]);
