@@ -7,7 +7,7 @@ import { resolveCommand } from "../../utils.js";
 import { escapeControlChars, isDisplaySafe } from "../../ui/sanitize.js";
 import type { RexDiscovery } from "../../backend-detect.js";
 import { classifyRexFailure } from "./errors.js";
-import { asRecord, isKindId, rexOpTraits } from "./types.js";
+import { asRecord, isKindId, parseInstanceId, rexOpTraits } from "./types.js";
 import type { RexOp, RexRawResult, RexResult } from "./types.js";
 
 const BUNDLE_RELATIVE_CLI = join("Contents", "Helpers", "Rex Server.rex", "Contents", "MacOS", "rex");
@@ -263,22 +263,23 @@ export function resolveBlockSession(cli: RexCli, blockId: string): string | null
 }
 
 export type WhoamiProbe =
-  | { answers: true; hostId: string; sessionId?: string }
+  | { answers: true; hostId: string; sessionId?: string; instanceId?: string }
   | { answers: false; reason: string };
 
 /** Validation probes answer in milliseconds on a healthy server; a dead socket must not stall a Ghostty launch. */
 export const WHOAMI_TIMEOUT_MS = 1000;
 
-/** `whoami --json` on a bound CLI: the server's host id and, inside Rex, the caller's session. */
-export function whoamiOf(cli: RexCli): WhoamiProbe {
-  const result = cli.call("whoami", ["whoami", "--json"], { timeoutMs: WHOAMI_TIMEOUT_MS });
+/** `whoami --json` on a bound CLI returns the host, optional server instance and, inside Rex, the caller's session. */
+export function whoamiOf(cli: RexCli, options: { graceMs?: number } = {}): WhoamiProbe {
+  const result = cli.call("whoami", ["whoami", "--json"], { timeoutMs: WHOAMI_TIMEOUT_MS, ...options });
   if (!result.ok) return { answers: false, reason: result.reason };
-  const json = result.json as Record<string, unknown> | null;
-  const hostId = json && typeof json === "object" ? json["host_id"] : undefined;
-  if (typeof hostId !== "string" || hostId === "") return { answers: false, reason: "rex whoami returned no host id" };
+  const json = asRecord(result.json);
+  const hostId = json?.["host_id"];
+  if (!json || typeof hostId !== "string" || hostId === "") return { answers: false, reason: "rex whoami returned no host id" };
   if (!isDisplaySafe(hostId)) return { answers: false, reason: "rex whoami returned an unusable host id" };
-  const sessionId = json!["session_id"];
-  return { answers: true, hostId, ...(isDisplaySafe(sessionId) ? { sessionId } : {}) };
+  const sessionId = json["session_id"];
+  const instanceId = parseInstanceId(json["instance_id"]);
+  return { answers: true, hostId, ...(isDisplaySafe(sessionId) ? { sessionId } : {}), ...(instanceId ? { instanceId } : {}) };
 }
 
 /**

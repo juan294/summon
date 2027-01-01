@@ -3,17 +3,18 @@
  * sidecar), late adoption and the other reconciling steps when the read asks for them, and the shared pre-flight of
  * the Rex workspace commands. The generic reader (status.ts) reaches it through the record port.
  */
-import { lstatSync } from "node:fs";
+import { accessSync, constants, lstatSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
+import { MAX_STATE_FILE_BYTES } from "../../utils.js";
 import { launchArtifactPaths, listLaunchManifests } from "../../launch-identity.js";
 import type { LaunchManifest } from "../../launch-identity.js";
 import { batchStatus, batchable } from "./status-batch.js";
 import type { BatchObservation } from "./status-batch.js";
 import { createRexCli, discoverRex } from "./cli.js";
 import type { RexCli } from "./cli.js";
-import { checkRestored, SESSION_GONE, stateFromView, NO_LIVE_PANES, listingAfterRead, programFields, programStatusOf, recordedSessionState, sessionListings } from "./status.js";
+import { checkRestored, SESSION_GONE, NO_LIVE_PANES, listingAfterRead, programFields, programStatusOf, recordedSessionState, sessionListings } from "./status.js";
 import type { ProgramStatus, RexSessionState, SessionListings } from "./status.js";
-import type { RexIdentity } from "./types.js";
+import { rootOf, type RexIdentity } from "./types.js";
 import { ENDED_OUTSIDE, endsLaunch, needsReconciliation, adoptOnce, reconcileStoppedLaunch, refreshUnverifiedPanes } from "./reconcile.js";
 import type { EndBudget } from "./reconcile.js";
 import { launchLockHold, adoptDeps, adoptionPreview, adoptionRemovals, closedRootNotice, earlierLaunchOwner, forecastAdoption, planAdoption, readPaneFile } from "./launch.js";
@@ -61,11 +62,12 @@ export function resetRexBinaryMemo(): void {
 interface RexReadState {
   listings: SessionListings;
   adopted: Set<string>;
+  failedOrigins: Set<string>;
   ending: EndBudget;
 }
 
 function rexState(read: StatusRead): RexReadState {
-  return read.scratch<RexReadState>("rex", () => ({ listings: sessionListings(), adopted: new Set(), ending: {} }));
+  return read.scratch<RexReadState>("rex", () => ({ listings: sessionListings(), adopted: new Set(), failedOrigins: new Set(), ending: {} }));
 }
 
 interface Candidate {
@@ -112,15 +114,23 @@ function earlierRoots(record: RexWorkspaceStatus, manifests: LaunchManifest[]): 
 /** Detect replaced or edited receipts without opening a file that could be a FIFO.
  * The ordinary reader still decides what the markers mean. */
 function receiptStamp(record: RexWorkspaceStatus, history: EarlierRoot[]): string | undefined {
-  const root = record.rex.blocks.find(b => b.blockId === record.rex.rootBlockId);
+  const root = rootOf(record.rex);
   if (!record.launchId || !root) return;
   const paths = launchArtifactPaths(record.project, record.launchId);
+  const needsReceipt = record.rex.originInstanceId !== undefined ? paths.pane(root.name).file : undefined;
   const files = [paths.pid, paths.active, paths.paneSetup(root.name), ...record.panes.map(name => paths.pane(name).file), ...history.map(h => h.file)];
   const stamps: string[] = [];
   try {
+    if (needsReceipt && !lstatSync(paths.dir).isDirectory()) return;
     for (const path of files) {
       const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
       if (stat && !stat.isFile()) return;
+      // Check on entry and revalidation. Only the ordinary reader handles uncertain startup evidence.
+      if (needsReceipt) {
+        if (!stat && path === needsReceipt) return;
+        if (stat && stat.size > MAX_STATE_FILE_BYTES) return;
+        if (stat) accessSync(path, constants.R_OK);
+      }
       stamps.push(stat ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : "");
     }
   } catch { return; }
@@ -192,7 +202,7 @@ export function prepareRexStatuses(records: StatusCandidate[], read: StatusRead)
     if (launchLockHold(project).kind !== "free") return;
     const { view, program, programFailed } = saved.observation;
     const state = view
-      ? checkRestored(stateFromView(view, current.rex, project), current, project)
+      ? checkRestored(saved.cli, view, current, project, rexState(read))
       : { state: "stopped" as const, reason: SESSION_GONE, liveBlocks: [] };
     if (!read.options.reconcile && state.state !== "active") return;
     if (state.state === "stopped" && needsReconciliation(project, current, state.reason === SESSION_GONE)) return;
@@ -227,7 +237,7 @@ export function resolveRexStatus(projectName: string, record: WorkspaceStatus, r
     // A manifest-only project was already adopted by the discovery pass. Both
     // that record and one adopted below can postdate this read's first listing.
     const wasUnrecorded = state.adopted.has(projectName);
-    notices.push(...adoptOnce(projectName, binary, state.adopted, state.listings, read.options.onChange));
+    notices.push(...adoptOnce(projectName, binary, state, read.options.onChange));
     if (notices.length > carried.length) current = readStatusRecord(projectName) ?? record;
     if (current.rex && (wasUnrecorded || current.launchId !== record.launchId || current.rex.sessionId !== record.rex.sessionId)) {
       state.listings.forget(current.rex.server);
@@ -272,7 +282,13 @@ function resolveRexGeneration(projectName: string, record: WorkspaceStatus, bina
   // session that is live (charter slow-retry of v2.3.10). A session that is missing is listed once more.
   const listed = needsReconciliation(projectName, current, true)
     ? listingAfterRead(state.listings, cli, identity.sessionId) : state.listings.of(cli);
-  const probed = recordedSessionState(cli, { rex: identity, launchId: current.launchId }, projectName, listed);
+  const probed = recordedSessionState(cli, { rex: identity, launchId: current.launchId }, projectName, listed, state);
+  // A launch can publish while the instance probe waits. Forecast adoptions have no creation stamp.
+  if (identity.originInstanceId !== undefined) {
+    const latest = readStatusRecord(projectName);
+    if (!latest) return { kind: "resolved", status: unknownRow(current, "the record changed while it was read; retry", notices) };
+    if (!isDeepStrictEqual(latest, current)) return { kind: "superseded", record: latest };
+  }
   // Blocks remain and a recorded pane is unverified: one of them may be ours, so the launch is not ended here (P13 next-read recovery).
   const unverified = probed.reason === NO_LIVE_PANES ? unverifiedPanes(current) : 0;
   const reason = unverified > 0 ? `${probed.reason}; ${unverified} pane${unverified === 1 ? "" : "s"} unverified` : probed.reason;
@@ -312,7 +328,7 @@ export function adoptUnrecordedRex(projectName: string, read: StatusRead): { att
   const binary = rexBinaryPath();
   if (!binary) return { attempted: false, notices: [] };
   const state = rexState(read);
-  if (read.options.reconcile) return { attempted: true, notices: adoptOnce(projectName, binary, state.adopted, state.listings, read.options.onChange) };
+  if (read.options.reconcile) return { attempted: true, notices: adoptOnce(projectName, binary, state, read.options.onChange) };
   return { attempted: true, notices: [], ...previewOnce(projectName, binary, state, read.options.onChange) };
 }
 
@@ -323,7 +339,7 @@ export function adoptUnrecordedRex(projectName: string, read: StatusRead): { att
 function previewOnce(projectName: string, binary: string, state: RexReadState, onChange: StatusRead["options"]["onChange"]): { record?: WorkspaceStatus; removes?: string[] } {
   if (state.adopted.has(projectName)) return {};
   state.adopted.add(projectName);
-  const plan = planAdoption(projectName, adoptDeps(binary, state.listings));
+  const plan = planAdoption(projectName, adoptDeps(binary, state.listings, state.failedOrigins));
   if (onChange) for (const { text, done, routine } of forecastAdoption(projectName, plan).notices) if (done) onChange(text, { routine: routine === true });
   const record = adoptionPreview(plan);
   return { ...(record ? { record } : {}), removes: adoptionRemovals(plan) };

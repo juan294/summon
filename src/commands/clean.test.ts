@@ -339,6 +339,20 @@ describe("summon clean <project> (plan P17)", () => {
     expect(readStatusRecord("chapa")!.endedAt).toBeUndefined();
   });
 
+  it.each([true, false])("rejects a foreign view on the final empty-session recheck (empty %s)", async empty => {
+    writeStatus(record());
+    writeSidecars(GEN);
+    server({ [SESSION]: [] });
+    let views = 0;
+    rex.answers["session-view"] = () => ok("session-view", ++views === 3 ? view(SESSION2, empty ? [] : [BLOCK]) : view(SESSION, []));
+    await expect(handleCleanCommand(context(["chapa"]))).rejects.toThrow("exit:2");
+    expect(views).toBe(3);
+    expect(stderr()).toContain("could not be verified");
+    expect(rex.calls.some(c => c.op === "kill")).toBe(false);
+    expect(existsSync(paths().pid)).toBe(true);
+    expect(readStatusRecord("chapa")!.endedAt).toBeUndefined();
+  });
+
   it("refuses when the pre-destroy recheck finds a block that appeared after the first check", async () => {
     writeStatus(record());
     const sessions: Record<string, string[]> = { [SESSION]: [] };
@@ -595,6 +609,23 @@ describe("summon clean --orphans <project>", () => {
     expect(stderr()).not.toContain("in progress");
     expect(existsSync(paths(GEN2).manifest)).toBe(true);
     expect(existsSync(paths(GEN3).pane("editor").file)).toBe(true);
+  });
+
+  it.each([true, false])("rejects a foreign view on the orphan recheck (empty %s)", async empty => {
+    writeStatus(record());
+    writeLaunchManifest(manifest(GEN2));
+    writePane(GEN2, SESSION2);
+    server({ [SESSION]: [BLOCK], [SESSION2]: [] });
+    let views = 0;
+    const answer = rex.answers["session-view"]!;
+    // Adoption and the review have each seen an empty session. The last look precedes the kill.
+    rex.answers["session-view"] = (argv, on, input) => input?.includes(SESSION2) && ++views === 3
+      ? ok("session-view", view(SESSION, empty ? [] : [BLOCK])) : answer(argv, on, input);
+    await handleCleanCommand(context(["chapa"], { orphans: true }));
+    expect(views).toBe(3);
+    expect(stdout()).toContain("could not be checked again");
+    expect(rex.calls.some(c => c.op === "kill")).toBe(false);
+    expect(existsSync(paths(GEN2).manifest)).toBe(true);
   });
 
   it("closes an empty orphan session and removes its files; leaves one with blocks and prints the kill command", async () => {

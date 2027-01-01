@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliBuild } from "./fixtures/cli-builds.js";
@@ -48,7 +48,21 @@ function view(sid){
   const blocks=r.rex.blocks.slice(closed?1:0).map(b=>({block_id:b.blockId,host_id:"local"}));
   return {session_id:sid,revision:1,windows:[{window_id:r.rex.windowId,layers:[{blocks}]}]};
 }
-if(cmd==="do"){
+if(cmd==="whoami"){
+  fs.appendFileSync(HOME+"/probes",JSON.stringify(args)+"\n");
+  if(MODE==="publish-in-probe" || MODE==="publish-twice") {
+    const r=records.find(r=>r.project==="alpha");
+    const launchId=require("node:crypto").randomUUID();
+    const replacement={...r,launchId,rex:{...r.rex,originInstanceId:MODE==="publish-twice"?r.rex.originInstanceId:null}};
+    fs.writeFileSync(dir+"alpha.json",JSON.stringify(replacement));
+    fs.writeFileSync(HOME+"/published",JSON.stringify(replacement));
+  }
+  if(MODE==="timeout-origin" && args[6].endsWith("test-status.sock") && !fs.existsSync(HOME+"/delayed")){
+    fs.writeFileSync(HOME+"/delayed","");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5000);
+  }
+  answer({host_id:"local",instance_id:"11111111-2222-4333-8444-555555555555"});
+} else if(cmd==="do"){
   const req=input();
   if(["legacy","publish","adopt","blank","blank-all"].includes(MODE)) process.exit(2);
   if(MODE==="malformed") { console.log("{"); process.exit(); }
@@ -69,6 +83,13 @@ if(cmd==="do"){
   const first=records.find(r=>r.project==="alpha");
   const path=dir+"alpha.json";
   const row=rows.find(r=>r.sid===first?.rex.sessionId);
+  if(MODE==="removed-root") {
+    for (const suffix of [".pid",".active",".pane.editor"]) fs.unlinkSync(dir+"alpha.launches/"+first.launchId+suffix);
+  }
+  if(MODE==="replace-origin") {
+    const launchId=require("node:crypto").randomUUID();
+    fs.writeFileSync(path,JSON.stringify({...first,launchId,rex:{...first.rex,originInstanceId:null}}));
+  }
   if(MODE==="program" || MODE==="program-down") delete row.program;
   if(MODE==="empty") { delete row.program; row.emptyProgram=true; }
   if(MODE==="absent") { delete row.view; delete row.program; row.absent=true; }
@@ -324,6 +345,144 @@ function readChild(mode = "") {
   const rows = JSON.parse(stdout) as ResolvedStatus[];
   return { rows, stderr, calls, ops: calls.map(line => line.split(" ")[0]) };
 }
+
+const instance = "11111111-2222-4333-8444-555555555555";
+function stamped(project: string, originInstanceId: string | null, server = endpoint) {
+  const record = seed(project, server);
+  writeFileSync(join(dir, project + ".json"), JSON.stringify({ ...record, rex: { ...record.rex, originInstanceId } }));
+  return { prefix: manifest(record), record };
+}
+function healthy(project: string) {
+  const { prefix, record } = stamped(project, instance);
+  writeFileSync(prefix + ".pid", String(process.pid));
+  writeFileSync(prefix + ".active", record.launchId);
+  for (const pane of record.rex.blocks) writeFileSync(prefix + ".pane." + pane.name, record.rex.sessionId + "\n" + pane.blockId + "\n");
+  return prefix;
+}
+
+it("keeps a healthy stamped batch at one call and falls back only for a missing root receipt", () => {
+  const prefixes = Array.from({ length: 17 }, (_, i) => healthy("live-" + i));
+  for (const args of [[child], ["status", "--once"]]) expect(run(args).calls).toEqual(["do " + endpoint]);
+  for (const suffix of [".pid", ".active", ".pane.editor"]) rmSync(prefixes[0]! + suffix);
+  const mixed = readChild();
+  expect(mixed.rows.filter(row => row.state === "active")).toHaveLength(17);
+  expect(mixed.ops.filter(op => op === "do")).toHaveLength(1);
+  expect(mixed.ops.filter(op => op === "api")).toHaveLength(1);
+  expect(mixed.ops.filter(op => op === "whoami")).toHaveLength(1);
+});
+
+it("uses ordinary reads for a singleton next to a missing root and leaves questionable evidence alone", () => {
+  healthy("good");
+  const { prefix } = stamped("uncertain", null);
+  const first = readChild();
+  expect(first.ops).not.toContain("do");
+  expect(first.rows.find(row => row.project === "uncertain")).toMatchObject({ state: "unknown", uptime: null });
+  expect(first.rows.find(row => row.project === "good")?.state).toBe("active");
+  symlinkSync(prefix + ".json", prefix + ".pane.editor");
+  expect(readChild().rows.find(row => row.project === "uncertain")?.state).toBe("unknown");
+  expect(existsSync(prefix + ".json")).toBe(true);
+});
+
+it.each([".pane.editor", ".setup.editor"])("requires an ordinary read when a stamped %s is unreadable, then batches it after repair", suffix => {
+  const file = healthy("alpha") + suffix;
+  healthy("other");
+  if (!existsSync(file)) writeFileSync(file, "true\n");
+  chmodSync(file, 0);
+  const result = readChild();
+  expect(result.rows.find(row => row.project === "alpha")).toMatchObject({ state: "unknown", uptime: null });
+  expect(result.ops).not.toContain("do");
+  chmodSync(file, 0o600);
+  expect(readChild().ops).toEqual(["do"]);
+});
+
+it("rechecks a root that disappears during the batch, even when its side receipt remains", () => {
+  const prefix = healthy("alpha");
+  healthy("other");
+  const result = readChild("removed-root");
+  expect(result.rows.map(row => row.state)).toEqual(["active", "active"]);
+  expect(result.ops.filter(op => op === "do")).toHaveLength(1);
+  expect(result.ops.filter(op => op === "api")).toHaveLength(1);
+  expect(result.ops.filter(op => op === "whoami")).toHaveLength(1);
+  expect(existsSync(prefix + ".pane.shell")).toBe(true);
+});
+
+it("takes separate successful samples when all 17 root receipts are missing", () => {
+  for (let i = 0; i < 17; i++) stamped("slow-" + i, i % 2 ? instance : randomUUID());
+  const start = Date.now();
+  const result = readChild();
+  expect(result.ops).not.toContain("do");
+  expect(result.ops.filter(op => op === "whoami")).toHaveLength(17);
+  expect(result.rows.filter(row => row.state === "active")).toHaveLength(8);
+  expect(result.rows.filter(row => row.state === "restored")).toHaveLength(9);
+  console.log(`17 successful origin probes, ${Date.now() - start}ms for the full read`);
+});
+
+it("uses the current launch for the preview of a replacement published during a batch", () => {
+  const prefix = healthy("alpha");
+  healthy("other");
+  const preview = run(["open", "--dry-run"], "replace-origin", 130);
+  expect(preview.calls[0]).toBe("do " + endpoint);
+  expect(preview.stdout).toMatch(/alpha.*unknown/);
+  expect(preview.stdout).not.toMatch(/alpha.*active/);
+  expect(existsSync(prefix + ".json")).toBe(true);
+});
+
+it.each(["publish-in-probe", "publish-twice"])("rejects a stale generation when the launch changes inside the instance probe (%s)", mode => {
+  const { prefix } = stamped("alpha", instance);
+  const file = join(dir, "alpha.json");
+  const initial = readFileSync(file, "utf8");
+  for (const args of [["open", "--dry-run"], [child]]) {
+    writeFileSync(file, initial);
+    const result = run(args, mode, args[0] === child ? 0 : 130);
+    const fresh = readFileSync(join(home, "published"), "utf8");
+    expect(result.stdout).toContain("unknown");
+    expect(result.calls.filter(line => line === "whoami " + endpoint)).toHaveLength(mode === "publish-twice" ? 2 : 1);
+    expect(readFileSync(file, "utf8")).toEqual(fresh);
+    expect(existsSync(prefix + ".json")).toBe(true);
+    if (args[0] === child) expect(JSON.parse(result.stdout)).toMatchObject([{ launchId: JSON.parse(fresh).launchId, state: "unknown", uptime: null }]);
+  }
+});
+
+it("shares the timeout across preview and resolution, never into another preview", () => {
+  const { record } = stamped("alpha", instance);
+  const previous = history(record);
+  stamped("slow", instance);
+  const first = run(["open", "--dry-run"], "timeout-origin", 130);
+  expect(first.calls.filter(line => line === "whoami " + endpoint)).toHaveLength(1);
+  expect(first.stdout).toMatch(/alpha.*unknown/);
+  expect(first.stdout).toMatch(/slow.*unknown/);
+  const again = run(["open", "--dry-run"], "timeout-origin", 130);
+  expect(again.calls.filter(line => line === "whoami " + endpoint)).toHaveLength(3);
+  expect(again.stdout).toMatch(/alpha.*active/);
+  expect(existsSync(previous.prefix + ".json")).toBe(true);
+});
+
+it("limits a failed origin probe to one per endpoint through adoption, then probes every missing row again", () => {
+  const missing = Array.from({ length: 17 }, (_, i) => stamped("early" + i, instance));
+  const previous = history(missing[0]!.record);
+  const other = "unix:///private/tmp/other.sock";
+  stamped("second", randomUUID(), other);
+  healthy("ready-one");
+  healthy("ready-two");
+  const start = Date.now();
+  const first = readChild("timeout-origin");
+  const elapsed = Date.now() - start;
+  expect(first.calls.filter(line => line === "whoami " + endpoint)).toHaveLength(1);
+  expect(first.calls.filter(line => line === "whoami " + other)).toHaveLength(1);
+  expect(first.rows.filter(row => row.state === "unknown")).toHaveLength(17);
+  expect(first.rows.filter(row => row.state === "active")).toHaveLength(2);
+  expect(first.rows.find(row => row.project === "second")).toMatchObject({ state: "restored", uptime: null });
+  expect(first.rows.filter(row => row.state !== "active").every(row => !row.programStatus)).toBe(true);
+  expect(existsSync(previous.prefix + ".json")).toBe(true);
+  expect(readFileSync(join(home, "probes"), "utf8")).toContain('"--timeout","1s","--autostart=false","-S"');
+  const retryStart = Date.now();
+  const retry = readChild("timeout-origin");
+  const count = retry.calls.filter(line => line === "whoami " + endpoint).length;
+  console.log(`origin probes: timeout read ${elapsed}ms, recovered read ${Date.now() - retryStart}ms, ${count} successful calls on first endpoint`);
+  // The earlier manifest needs an independent adoption decision before the final read.
+  expect(count).toBe(18);
+  expect(retry.rows.filter(row => row.state === "active")).toHaveLength(19);
+});
 
 it("retains two closed roots and their notices in a single cross-session lookup", () => {
   const a = seed("alpha");

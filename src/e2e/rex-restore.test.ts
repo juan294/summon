@@ -5,6 +5,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { cliBuild } from "../fixtures/cli-builds.js";
+import { monitorEnter } from "../fixtures/monitor-enter.js";
 
 /**
  * D6 relaunch end to end (plan 2026-12-10-v232-pending, phase 3): a workspace that a Rex server restart restored is
@@ -56,6 +57,9 @@ function isolateApp() {
     const cp = require('node:child_process');
     const original = cp.execFileSync;
     cp.execFileSync = function (file, args) {
+      if (args?.includes('block') && args.at(-2) === 'write') {
+        require('node:fs').appendFileSync(__dirname + '/writes.log', args[args.indexOf('-s') + 1] + ' ' + args[args.indexOf('-b') + 1] + '\\n');
+      }
       if (file === '/usr/bin/open' && args?.[0] === '-a' && /Rex( Beta)?\\.app$/.test(args[1])) {
         require('node:fs').appendFileSync(__dirname + '/open.log', 'attempt\\n');
         if (${appWait}) return '';
@@ -82,7 +86,7 @@ function reply<T>(...args: string[]): T {
 }
 
 type Version = { rex_version: string; api_revision: number; commit: string };
-const who = () => reply<Version & { pid: number; instance_id: string }>("whoami", "--json");
+const who = () => reply<Version & { pid: number; host_id: string; instance_id: string }>("whoami", "--json");
 function sessionIds() {
   const { sessions } = reply<{ sessions: Array<{ session_id: string }> | null }>("ls", "--json");
   if (sessions === null) return [];
@@ -170,7 +174,7 @@ async function stopServer(): Promise<void> {
 }
 
 function record(project = PROJECT) {
-  const saved = JSON.parse(readFileSync(join(statusDir(), `${project}.json`), "utf8")) as { launchId: string; rex: { sessionId: string; rootBlockId: string; blocks: Array<{ name: string; blockId: string }> } };
+  const saved = JSON.parse(readFileSync(join(statusDir(), `${project}.json`), "utf8")) as { launchId: string; rex: { sessionId: string; windowId: string; rootBlockId: string; originInstanceId?: string | null; blocks: Array<{ name: string; blockId: string }> } };
   owned.add(saved.rex.sessionId);
   return saved;
 }
@@ -269,6 +273,125 @@ it("fresh login shell refuses a bad path, then runs the command once on retry", 
   expect(readFileSync(marker, "utf8")).toBe(`${rootBlockId}\n`);
   expect(readFileSync(join(root, "open.log"), "utf8")).toBe("attempt\n");
 }, 120_000);
+
+describe("before the first receipt", () => {
+  const project = "early-probe";
+  const files = () => join(statusDir(), `${project}.launches`);
+  const gate = () => join(root, "waiting");
+  const commands = ["editor", "side"];
+  const started = (pane: string) => join(root, `ran-${pane}`);
+  const saved = () => record(project);
+  type Launch = ReturnType<typeof saved>;
+
+  function expectNoStart(before: Launch) {
+    expect(sessionIds()).toEqual([before.rex.sessionId]);
+    expect(saved()).toEqual(before);
+    expect(readdirSync(files())).toEqual([before.launchId + ".json"]);
+    expect(existsSync(join(root, "writes.log"))).toBe(false);
+    for (const pane of commands) expect(existsSync(started(pane))).toBe(false);
+  }
+
+  function expectStatus(state: "active" | "restored") {
+    const result = summon("status", "--once");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(`${state === "active" ? 1 : 0} active / 1 total`);
+    expect(result.stdout.split("\n").find(line => line.includes(project))).toContain(state);
+  }
+
+  async function blockedLaunch() {
+    writeFileSync(gate(), "");
+    writeFileSync(join(root, ".zshrc"), `
+if [[ -f "${gate()}" ]]; then
+  touch "${root}/held-$REX_BLOCK"
+  until [[ ! -f "${gate()}" ]]; do
+    (( SECONDS < 90 )) || exit 1
+    /bin/sleep 0.1
+  done
+fi
+`);
+    const runner = join(root, "run-once");
+    writeFileSync(runner, `#!/bin/sh\necho "$SUMMON_LAUNCH_ID $REX_BLOCK" >> "${root}/ran-$1"\nexec /bin/sleep "$2"\n`, { mode: 0o700 });
+    writeFileSync(join(root, ".config", "summon", "layouts", "pair-slow"), `tree=editor | side\npane.editor=${runner} editor 601\npane.side=${runner} side 602\n`);
+    for (const args of [["add", project, join(root, "project")], ["set", "layout", "pair-slow"], ["set", "env.ZDOTDIR", root]]) {
+      const step = summon(...args);
+      expect(step.status, step.stderr).toBe(0);
+    }
+    const original = who();
+    const first = summon(project);
+    expect(first.status, first.stderr).toBe(0);
+    const before = saved();
+    expect(before.rex.blocks.map(b => b.name)).toEqual(commands);
+    for (const pane of before.rex.blocks) await waitFor(() => existsSync(join(root, `held-${pane.blockId}`)), 15_000, "both shells to enter the barrier");
+    expectNoStart(before);
+    return { before, original };
+  }
+
+  async function expectRanOnce(launch: Launch) {
+    const { sessionId, blocks } = launch.rex;
+    for (const [index, { name, blockId }] of blocks.entries()) {
+      await waitFor(() => existsSync(started(name)) && foreground(sessionId, blockId) === "sleep", 15_000, `${name} command`);
+      const { foreground: program } = reply<{ foreground: { pid: number } }>("block", "call", "-s", sessionId, "-b", blockId, "process");
+      const args = execFileSync("/bin/ps", ["-ww", "-p", String(program.pid), "-o", "command="], { encoding: "utf8" });
+      expect(args).toContain(`sleep ${601 + index}`);
+      expect(readFileSync(started(name), "utf8")).toBe(`${launch.launchId} ${blockId}\n`);
+      expect(readFileSync(join(files(), `${launch.launchId}.pane.${name}`), "utf8")).toBe(`${sessionId}\n${blockId}\n`);
+    }
+    expect(sessionIds()).toEqual([sessionId]);
+    expectStatus("active");
+  }
+
+  it("keeps a slow launch on the same instance past ten seconds without injecting input", async () => {
+    const { before, original } = await blockedLaunch();
+    await new Promise(resolve => setTimeout(resolve, 10_100));
+    expect(who().instance_id).toBe(original.instance_id);
+    expectStatus("active");
+    for (const flags of [["--dry-run"], []]) {
+      const repeat = summon(project, ...flags);
+      expect(repeat.status, repeat.stderr).toBe(0);
+      expect(repeat.stdout + repeat.stderr).not.toContain("restarted in");
+      expectNoStart(before);
+    }
+    rmSync(gate());
+    await expectRanOnce(before);
+    expect(before.rex.originInstanceId).toBe(original.instance_id);
+  }, 120_000);
+
+  it.each(["bare", "explicit layout", "named open", "picker", "monitor Enter"])("recovers a verified early restart once via %s", async (route) => {
+    const { before, original } = await blockedLaunch();
+    const { sessionId, windowId, rootBlockId, blocks } = before.rex;
+    await stopServer();
+    rmSync(gate());
+    await startServer();
+    const now = who();
+    expect(now.host_id).toBe(original.host_id);
+    expect(now.instance_id).not.toBe(original.instance_id);
+    for (const { blockId } of blocks) await waitFor(() => foreground(sessionId, blockId) === "zsh", 15_000, "the restored idle shell");
+    expectNoStart(before);
+    expectStatus("restored");
+    expect(before.rex.originInstanceId).toBe(original.instance_id);
+    const preview = summon(project, "--dry-run");
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(preview.stdout).toContain("restarts");
+    expectNoStart(before);
+
+    const retry = route === "monitor Enter" ? monitorEnter(project, cli(), join(root, "project"), env())
+      : route === "picker" ? spawnSync(process.execPath, [...cli(), "open"], { cwd: join(root, "project"), env: env(), input: "1\n", encoding: "utf8", timeout: 60_000 })
+      : route === "named open" ? summon("open", project)
+      : route === "explicit layout" ? summon(project, "--layout", "pair-slow") : summon(project);
+    expect(retry.status, retry.stderr + retry.stdout).toBe(0);
+    expect(retry.stdout).toContain(`Workspace [${project}] restarted in its restored Rex session.`);
+    const after = saved();
+    expect(after.launchId).not.toBe(before.launchId);
+    expect(after.rex).toMatchObject({ sessionId, windowId, rootBlockId, blocks });
+    expect(after.rex).not.toHaveProperty("originInstanceId");
+    await expectRanOnce(after);
+    const repeat = summon(project);
+    expect(repeat.status, repeat.stderr).toBe(0);
+    expect(saved()).toEqual(after);
+    await expectRanOnce(after);
+    expect(readFileSync(join(root, "writes.log"), "utf8")).toBe(blocks.map(b => `${sessionId} ${b.blockId}\n`).join(""));
+  }, 180_000);
+});
 
 describe("D6: a session Rex restored after a server restart is restarted in place (private server)", () => {
   let before: ReturnType<typeof record>;

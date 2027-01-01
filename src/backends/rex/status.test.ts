@@ -67,6 +67,15 @@ describe("listSessions", () => {
 });
 
 describe("viewSession / parseSessionView", () => {
+  it.each([[], [IDENTITY.rootBlockId]].map(blocks => ({ blocks })))("rejects a valid view for another session, even when empty ($blocks)", ({ blocks }) => {
+    const cli = fakeCli({
+      ls: () => ({ ok: true, op: "ls", stdout: "", json: { sessions: [{ session_id: IDENTITY.sessionId }] } }),
+      "session-view": () => ({ ok: true, op: "session-view", stdout: "", json: view(blocks, { session_id: "session:0000aaaa-0000-0000-0000-000000000099" }) }),
+    });
+    expect(viewSession(cli, IDENTITY.sessionId)).toMatchObject({ ok: false, kind: "malformed" });
+    expect(recordedSessionState(cli, { rex: IDENTITY }, "chapa")).toMatchObject({ state: "unknown", liveBlocks: [] });
+  });
+
   it("calls session.view with the session id on stdin and flattens the windows' blocks", () => {
     const cli = fakeCli({ "session-view": () => ({ ok: true, op: "session-view", stdout: "", json: view(["block:a", "block:b"]) }) });
     const result = viewSession(cli, IDENTITY.sessionId);
@@ -205,23 +214,23 @@ describe("recordedSessionState: a session Rex restored after a server restart (D
 
   it("reads restored when the launch says so, passing the root pane's name, with the hint", () => {
     const asked: string[] = [];
-    const state = recordedSessionState(cli(), { rex: IDENTITY, launchId: LAUNCH }, "chapa", undefined, (project, launchId, root) => { asked.push(`${project} ${launchId} ${root}`); return true; });
+    const state = recordedSessionState(cli(), { rex: IDENTITY, launchId: LAUNCH }, "chapa", undefined, { restored: (project, launchId, root) => { asked.push(`${project} ${launchId} ${root}`); return true; } });
     expect(state).toEqual({ state: "restored", reason: RESTORED_REASON("chapa"), liveBlocks: ["editor", "shell"] });
     expect(state.reason).toBe("restored by Rex after a server restart; run summon chapa to restart its commands");
     expect(asked).toEqual([`chapa ${LAUNCH} editor`]);
   });
 
   it("stays active while the launch runs or is still starting", () => {
-    expect(recordedSessionState(cli(), { rex: IDENTITY, launchId: LAUNCH }, "chapa", undefined, () => false)).toEqual({ state: "active", liveBlocks: ["editor", "shell"] });
+    expect(recordedSessionState(cli(), { rex: IDENTITY, launchId: LAUNCH }, "chapa", undefined, { restored: () => false })).toEqual({ state: "active", liveBlocks: ["editor", "shell"] });
   });
 
   it("keeps the P10 state for a record with no launch id or no named root pane, and never asks for a state other than active", () => {
     const never = (): boolean => { throw new Error("launch files read"); };
-    expect(recordedSessionState(cli(), { rex: IDENTITY }, "chapa", undefined, never)).toEqual({ state: "active", liveBlocks: ["editor", "shell"] });
+    expect(recordedSessionState(cli(), { rex: IDENTITY }, "chapa", undefined, { restored: never })).toEqual({ state: "active", liveBlocks: ["editor", "shell"] });
     const unnamedRoot = { ...IDENTITY, blocks: IDENTITY.blocks.filter((b) => b.blockId !== IDENTITY.rootBlockId) };
-    expect(recordedSessionState(cli(), { rex: unnamedRoot, launchId: LAUNCH }, "chapa", undefined, never)).toMatchObject({ state: "active" });
+    expect(recordedSessionState(cli(), { rex: unnamedRoot, launchId: LAUNCH }, "chapa", undefined, { restored: never })).toMatchObject({ state: "active" });
     const gone = fakeCli({ ls: () => ({ ok: true, op: "ls", stdout: "", json: { sessions: [] } }) });
-    expect(recordedSessionState(gone, { rex: IDENTITY, launchId: LAUNCH }, "chapa", undefined, never)).toMatchObject({ state: "stopped" });
+    expect(recordedSessionState(gone, { rex: IDENTITY, launchId: LAUNCH }, "chapa", undefined, { restored: never })).toMatchObject({ state: "stopped" });
   });
 });
 

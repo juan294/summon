@@ -23,7 +23,7 @@ import type { PollOptions } from "./app.js";
 import { discoverRexApp, openRexApp } from "./app.js";
 import { buildSessionCreateRequest } from "./layout.js";
 import { adoptDeps, adoptOrphansForLaunch, awaitDiedLauncher, awaitInterruptedLaunch, awaitOrphanedCreate, createWorkspace, findsRunning, forgetEndedLaunch, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace, showWorkspace, unusableLaunches, unverifiedLaunchRefusal } from "./launch.js";
-import { endPreviousLaunch, predecessorFiles, relaunchPreview, relaunchRestored, restartObstacle, rootRestarts, unconfirmedRestarts } from "./relaunch.js";
+import { endPreviousLaunch, needsPredecessor, predecessorFiles, relaunchPreview, relaunchRestored, restartObstacle, rootRestarts, unconfirmedRestarts } from "./relaunch.js";
 import type { RelaunchTarget } from "./relaunch.js";
 import type { CreateContext, LaunchOutcome, SwitchDecision, SwitchDeps, UnverifiedLaunch } from "./launch.js";
 import { sessionListings } from "./status.js";
@@ -332,7 +332,8 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
         : `${sym.ok} Workspace [${project}] restarted in its restored Rex session.`
       : `${sym.warn} Workspace [${project}] restarted in its restored Rex session, without ${result.notRestarted.join(", ")}.`);
     const previous = target.record;
-    const pendingPredecessor = previous.launchId && !readLaunchManifest(project, previous.launchId) ? predecessorFiles(project, previous, null) : undefined;
+    const manifest = previous.launchId ? readLaunchManifest(project, previous.launchId) : null;
+    const pendingPredecessor = needsPredecessor(previous, manifest) ? predecessorFiles(project, previous, manifest) : undefined;
     return { backend: "rex", rex: result.identity, panes: result.panes, restarted: true, ...(pendingPredecessor ? { pendingPredecessor } : {}) };
   }
 
@@ -380,6 +381,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
       outcome = await create(manifest, build.request, {
         cli,
         hostId: who.hostId,
+        instanceId: who.instanceId,
         ...(deps.callerSession ? { callerSession: deps.callerSession } : {}),
         newWindow,
         app,
@@ -401,6 +403,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     const identity: RexIdentity = {
       server: context.server,
       hostId: outcome.ids.hostId,
+      ...(outcome.ids.originInstanceId !== undefined ? { originInstanceId: outcome.ids.originInstanceId } : {}),
       sessionId: outcome.ids.sessionId,
       windowId: outcome.ids.windowId,
       rootBlockId: outcome.ids.rootBlockId,

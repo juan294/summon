@@ -16,6 +16,15 @@ const valid = () => ({
 const PANES = ["editor", "sidebar", "shell"];
 
 describe("parseRexIdentity", () => {
+  it("distinguishes a legacy identity, a confirmed origin and inconclusive creation evidence", () => {
+    expect(parseRexIdentity(valid(), PANES)).not.toHaveProperty("originInstanceId");
+    const parse = (originInstanceId: unknown) => parseRexIdentity({ ...valid(), originInstanceId }, PANES);
+    expect(parse(ID.toUpperCase())).toStrictEqual({ ...valid(), originInstanceId: ID });
+    for (const invalid of [null, 1, {}, "", "not-an-id", ID + " ", ID.replaceAll("-", ""), ID + "\n"]) {
+      expect(parse(invalid)).toStrictEqual({ ...valid(), originInstanceId: null });
+    }
+  });
+
   it("round-trips a valid identity and drops unknown keys", () => {
     const parsed = parseRexIdentity({ ...valid(), extra: 1 }, PANES);
     expect(parsed).toEqual(valid());

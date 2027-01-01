@@ -57,7 +57,7 @@ export interface GhosttyWorkspaceStatus extends WorkspaceStatusFields {
   rex?: undefined;
 }
 
-/** The verified predecessor's files, retained on its successor when a missing manifest cannot identify them on retry. */
+/** The verified predecessor's files, retained when the manifest or root receipt cannot identify them on retry. */
 export interface PendingPredecessor {
   project: string;
   launchId: string;
@@ -742,8 +742,8 @@ export const RESTART_GRACE_MS = 10_000;
  * D6 (plan R1): a launch that Rex restored after a server restart. The root pane's bootstrap writes the `.pid` and the
  * `.active` marker, then (same `&&` chain) the root pane's receipt; the cleanup trap removes only the markers. So the
  * receipt without live markers means the launch's shell ran and has stopped. A root pane whose program Rex resumed has
- * no trap: its markers stay and name a process that is gone. A launch still starting has no receipt
- * yet (its record is published on the create answer, before the shell runs the bootstrap), so it is not restored.
+ * no trap: its markers stay and name a process that is gone. Local files alone cannot distinguish startup from a
+ * restore before the first receipt. Rex checks the original server instance separately for eligible direct creates.
  * A relaunch whose typed root line never ran (it reached a script or a program, not the shell) keeps its root setup
  * file, which removes itself first thing when it runs: older than `RESTART_GRACE_MS`, the restart did not happen, and
  * the session still holds the restored shells, so it reads restored again and `summon <project>` retries.

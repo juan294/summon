@@ -8,6 +8,7 @@ import { fakeTab, writeFakeOsascript } from "./fixtures/fake-osascript.js";
 import { oneWindow } from "./fixtures/ghostty-sandbox.js";
 import { writeFakeRex } from "./fixtures/fake-rex.js";
 import { cliBuild } from "./fixtures/cli-builds.js";
+import { monitorEnter } from "./fixtures/monitor-enter.js";
 import { createRexCli, whoamiOf } from "./backends/rex/cli.js";
 import { listAppClients } from "./backends/rex/app.js";
 import { listSessions, viewSession } from "./backends/rex/status.js";
@@ -70,13 +71,17 @@ if (state.down) { process.stderr.write("Error: could not connect to server.sock:
 // Deliver the interrupt while the caller is still blocked inside this fake Rex operation.
 // A block call is named by its method (block.write, block.process); the args may follow as "-" (stdin).
 const operation = cmd === "api" && sub === "call" ? method : cmd === "do" ? sub : cmd === "block" && sub === "call" ? "block." + rest[rest.length - (rest[rest.length - 1] === "-" ? 2 : 1)] : cmd;
-if (state.interruptDuring === operation) {
+if (state.interruptDuring === operation || (state.interruptDuring === "confirmation" && cmd === "whoami" && state.created)) {
   process.once("exit", () => process.kill(process.ppid, "SIGINT"));
 }
-if (cmd === "whoami") print({ host_id: "host-fake", session_id: process.env.REX_SESSION, endpoint: "fake" });
+if (cmd === "whoami") {
+  if (state.publishOnProbe) fs.writeFileSync(state.publishOnProbe.file, state.publishOnProbe.value);
+  print({ host_id: "host-fake", session_id: process.env.REX_SESSION, endpoint: "fake", instance_id: state.instance });
+}
 else if (cmd === "ls") {
   if (state.lsError) { process.stderr.write("Error: boom\n"); process.exit(1); }
-  print({ sessions: state.sessions.map((s) => ({ session_id: s.session_id, label: s.label })) });
+  const sessions = state.emptyServer && argv.includes(state.emptyServer) ? [] : state.sessions;
+  print({ sessions: sessions.map((s) => ({ session_id: s.session_id, label: s.label })) });
 }
 else if (cmd === "api" && sub === "describe") {
   if (state.noLayerState && method === "session.set_layer_state") { process.stderr.write("Error: API method \"" + method + "\" not found. Run rex api list\n"); process.exit(3); }
@@ -105,7 +110,25 @@ else if (cmd === "api" && method === "session.set_layer_state") {
   save();
   print({ revision: 3 });
 }
-else if (cmd === "api" && method === "session.view") { const s = find(JSON.parse(input).session_id); if (!s) notFound(); print(view(s)); }
+else if (cmd === "api" && method === "session.view") {
+  const s = find(JSON.parse(input).session_id); if (!s) notFound();
+  const v = view(s);
+  if (state.omitFirstBlock) {
+    v.windows[0].layers[0].blocks.shift();
+    delete state.omitFirstBlock;
+    save();
+  }
+  const locked = () => fs.existsSync(require("node:path").join(process.env.HOME, ".config", "summon", "status", s.label + ".launch.lock"));
+  if (state.wrongAt === "second" && !state.firstView) {
+    state.firstView = true;
+    save();
+  } else if (state.wrongView && (state.wrongAt !== "lock" || locked())) {
+    v.session_id = id("session");
+    if (state.wrongView === "empty") v.windows = [];
+    else for (const w of v.windows) w.label = "unrelated";
+  }
+  print(v);
+}
 else if (cmd === "api" && method === "client.list") {
   if (state.clientListError) { process.stderr.write("Error: boom\n"); process.exit(1); }
   print({ clients: state.clients });
@@ -126,6 +149,8 @@ else if (cmd === "api" && method === "session.create") {
   const first = request.initial_windows[0];
   const s = { session_id: id("session"), label: request.label, windows: [{ window_id: id("window"), label: first.window_label, blocks: leaves(first.layout).map(() => id("block")) }] };
   state.sessions.push(s);
+  if (state.interruptDuring === "confirmation") state.created = true;
+  if (state.afterCreate !== undefined) state.instance = state.afterCreate;
   save();
   // A lost answer: the session exists on the server, the CLI reports a timeout.
   if (state.createMode === "lost") { process.stderr.write("Error: request timed out\n"); process.exit(1); }
@@ -197,6 +222,13 @@ interface ProcessInfo {
 interface FakeFloating { layer_id: string; block: string; bounds: number[]; state?: "minimized" }
 interface FakeSession { session_id: string; label: string; windows: Array<{ window_id: string; label: string; blocks: string[]; floating?: FakeFloating[] }> }
 interface FakeState {
+  instance?: string;
+  publishOnProbe?: { file: string; value: string };
+  afterCreate?: string;
+  wrongView?: "empty" | "populated";
+  wrongAt?: "second" | "lock";
+  emptyServer?: string;
+  omitFirstBlock?: boolean;
   sessions: FakeSession[]; clients: unknown[]; createMode?: "lost" | "rejected" | "crash" | "internal" | "internal-made" | "internal-unlisted" | "no-server" | "connect-timeout"; foreground?: "agent"; createGate?: string;
   interruptDuring?: string;
   /** Every `rex ls` fails. */ lsError?: boolean;
@@ -280,8 +312,12 @@ function summonWith(project: string, extra: NodeJS.ProcessEnv, ...flags: string[
 
 /** `summon` without waiting for it, so several can run at once. */
 function summonAsync(project: string, ...flags: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return runAsync(projectDir(project), env(), [".", "--editor", "sleep 300", "--sidebar", "sleep 300", "--layout", "minimal", ...flags]);
+}
+
+function runAsync(cwd: string, environment: NodeJS.ProcessEnv, args: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(process.execPath, [cliBuild("production"), ".", "--editor", "sleep 300", "--sidebar", "sleep 300", "--layout", "minimal", ...flags], { cwd: projectDir(project), env: env(), stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [cliBuild("production"), ...args], { cwd, env: environment, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
@@ -329,14 +365,16 @@ function privateWorkspace(project: string) {
   const save = (value: FakeState) => writeFileSync(state, JSON.stringify(value));
   const read = () => JSON.parse(readFileSync(state, "utf8")) as FakeState;
   save({ sessions: [], clients: [CLIENT] });
-  const run = (extra: NodeJS.ProcessEnv, ...args: string[]) => {
+  const environment = { ...env(), HOME: dir, FAKE_REX_STATE: state, REX_BLOCK: "", REX_SESSION: "" };
+  const withInput = (input: string, extra: NodeJS.ProcessEnv, ...args: string[]) => {
     const result = spawnSync(process.execPath, [cliBuild("production"), ...args], {
-      cwd: dir, env: { ...env(), HOME: dir, FAKE_REX_STATE: state, REX_BLOCK: "", REX_SESSION: "", ...extra }, encoding: "utf8", input: "", timeout: 30_000,
+      cwd: dir, env: { ...environment, ...extra }, encoding: "utf8", input, timeout: 30_000,
     });
     if (result.error) throw result.error;
     return result;
   };
-  return { dir, config, status: join(config, "status"), run, save, read };
+  const run = (extra: NodeJS.ProcessEnv, ...args: string[]) => withInput("", extra, ...args);
+  return { dir, config, status: join(config, "status"), run, withInput, environment, save, read };
 }
 
 describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", () => {
@@ -596,6 +634,7 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
   it.each([
     ["ls", "ls"],
     ["session.create", "api call session.create"],
+    ["confirmation", "whoami"],
     ["session.float_block", "api call session.float_block"],
     ["session.set_layer_state", "api call session.set_layer_state"],
     ["client.list", "api call client.list"],
@@ -604,7 +643,7 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     const { run, sandbox, dir, status } = repairFixture();
     writeBackgroundLayout(sandbox);
     const lock = join(status, "repair.launch.lock");
-    writeState({ ...readState(), interruptDuring: operation });
+    writeState({ ...readState(), interruptDuring: operation, instance: "a18d1492-beb3-4f92-9fa4-3c2c734f1949" });
     const interrupted = run(dir, "--layout", "bgtree", "--editor", "sleep 300");
     expect(interrupted.signal, interrupted.stderr).toBe("SIGINT");
     expect(existsSync(lock)).toBe(false);
@@ -614,6 +653,10 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     const launches = join(status, "repair.launches");
     const manifests = existsSync(launches) ? readdirSync(launches).filter(name => name.endsWith(".json")) : [];
     expect(manifests).toHaveLength(operation === "ls" ? 0 : 1);
+    if (operation === "confirmation") {
+      expect(calls.slice(-2)).toEqual(["api call session.create", "whoami"]);
+      expect(JSON.parse(readFileSync(join(launches, manifests[0]!), "utf8")).session).toBe(readState().sessions.at(-1)?.session_id);
+    }
     expect(existsSync(join(status, "repair.json"))).toBe(false);
     if (operation !== "ls") return;
     writeState({ ...readState(), interruptDuring: undefined });
@@ -1540,6 +1583,404 @@ describe("relaunch of a session Rex restored (D6, plan R3-R7)", () => {
   const recorded = (project: string) => JSON.parse(readFileSync(join(statusDir, `${project}.json`), "utf8")) as { launchId: string; startedAt: string; rex: Identity };
   const launchFiles = (project: string) => readdirSync(join(statusDir, `${project}.launches`)).sort();
   const status = () => spawnSync(process.execPath, [cliBuild("production"), "status", "--once"], { cwd: home, env: env(), encoding: "utf8", input: "", timeout: 30_000 });
+
+  const first = "a18d1492-beb3-4f92-9fa4-3c2c734f1949";
+  const next = "4acdfa13-3000-42ec-8569-369e70c34527";
+  /** Direct creation without a bootstrap, followed by either the same run or a different server instance. */
+  function beforeReceipt(project: string, state: "active" | "restored" | "unknown" = "restored") {
+    const workspace = privateWorkspace(project);
+    const { run, read, save, config, dir, status } = workspace;
+    const cli = (...args: string[]) => run({}, ...args);
+    const path = join(status, project + ".json");
+    const current = () => JSON.parse(readFileSync(path, "utf8")) as { launchId: string; rex: Identity & { originInstanceId?: string | null } };
+    const launches = join(status, project + ".launches");
+    const files = () => readdirSync(launches).sort();
+    expect(cli("add", project, dir).status).toBe(0);
+    writeFileSync(join(config, "config"), "editor=sleep 300\nsidebar=sleep 301\nlayout=minimal\n");
+    save({ ...read(), instance: first, ...(state === "unknown" ? { afterCreate: next } : {}) });
+    const launch = cli(project);
+    expect(launch.status, launch.stderr).toBe(0);
+    const before = current();
+    expect(before.rex.originInstanceId).toBe(state === "unknown" ? null : first);
+    expect(files()).toEqual([before.launchId + ".json"]);
+    const foregrounds = Object.fromEntries(before.rex.blocks.map(b => [b.blockId, ZSH]));
+    save({ ...read(), instance: state === "active" ? first : next, foregrounds, writes: [] });
+    writeFileSync(logFile, "");
+    return { ...workspace, cli, current, files, launches, before };
+  }
+
+  it.each(["active", "restored", "unknown"] as const)("before the first receipt, all CLI readers agree on %s and leave the commands alone", { timeout: 60_000 }, state => {
+    const project = "early-" + state;
+    const { cli, current, files, withInput, read, save, dir, before } = beforeReceipt(project, state);
+    const verified = state !== "unknown";
+    const active = state === "active";
+    const hint = `run summon ${project} to restart its commands`;
+    for (const args of [["list"], ["list", "--json"]]) expect(cli(...args).stdout).toContain(project);
+    expect(rexCalls()).toHaveLength(0);
+    const status = cli("status", "--once");
+    expect(status.stdout).toContain(`${active ? 1 : 0} active / 1 total`);
+    expect(status.stdout.split("\n").find(line => line.includes(project))).toContain(state);
+    const briefing = cli("briefing").stdout;
+    expect(briefing).toContain(`${active ? 1 : 0} active`);
+    expect(briefing).toContain(verified ? state : "unverified");
+    const inspected = cli("inspect", project, "--json");
+    expect(inspected.status, inspected.stderr).toBe(verified ? 0 : 2);
+    expect(inspected.stdout).not.toContain("originInstanceId");
+    const json = JSON.parse(inspected.stdout);
+    expect(json).toMatchObject({ state, availability: verified ? "available" : "unavailable" });
+    const text = cli("inspect", project).stdout;
+    expect(text).toContain(`${project}: ${state}`);
+    if (verified) {
+      expect(json.panes.map((p: { blockId: string }) => p.blockId)).toEqual(before.rex.blocks.map(b => b.blockId));
+      expect(text).toContain(before.rex.rootBlockId);
+    } else {
+      expect(json.reason).toContain(`summon ${project} --new-window`);
+      expect(json.panes).toEqual([]);
+    }
+    const focus = cli("focus", project);
+    expect(focus.status, focus.stderr).toBe(verified ? 0 : 2);
+    expect(cli("title", project).status).toBe(verified ? 0 : 2);
+    if (state === "restored") for (const value of [status.stdout, briefing, json.reason, text, focus.stderr]) expect(value).toContain(hint);
+
+    for (const preview of [cli("open", project, "--dry-run"), withInput("1\n", {}, "open", "--dry-run")]) {
+      expect(preview.status, preview.stderr + preview.stdout).toBe(verified ? 0 : 2);
+      expect(preview.stdout).toContain(active ? `switches to [${project}]` : verified ? `-- Restart: Rex session ${before.rex.sessionId}` : "a real run refuses");
+    }
+    if (active) {
+      const repeat = cli(project);
+      expect(repeat.status, repeat.stderr).toBe(0);
+      expect(repeat.stderr).toContain("switched");
+    }
+    if (!verified) {
+      for (const attempt of [cli(project), cli("open", project), withInput("1\n", {}, "open")]) {
+        expect(attempt.status, attempt.stderr).toBe(2);
+        expect(attempt.stderr).toContain(`summon ${project} --new-window`);
+      }
+      expect(opsOf(rexCalls())).not.toContain("do session.select");
+    }
+
+    const web = join(dir, "web");
+    mkdirSync(web);
+    writeFileSync(join(web, "package.json"), JSON.stringify({ scripts: { dev: "vite --port 3030" } }));
+    expect(cli("add", "web", web).status).toBe(0);
+    save({ ...read(), ports: { [before.rex.rootBlockId]: {
+      status: "ok", ports: [{ port: 3030, address: "127.0.0.1", protocol: "tcp", first_seen_at: "2026-11-19T06:29:32Z", pid: 7 }],
+      processes: [{ pid: 7, user_id: 501, name: "node", argv0: "node" }],
+    } } });
+    const start = rexCalls().length;
+    const ports = JSON.parse(cli("ports", "--json").stdout);
+    expect(ports.claims).toContainEqual(expect.objectContaining({ port: 3030, project: "web" }));
+    expect(ports.live).toHaveLength(active ? 1 : 0);
+    if (!active) expect(ports.notes).toContainEqual(expect.objectContaining({ project, status: "unavailable" }));
+    const conflict = "Port 3030 is held by " + project + "/editor";
+    expect(cli("ports").stdout.includes(conflict)).toBe(active);
+    expect(cli("doctor").stdout.includes(conflict)).toBe(active);
+    expect(rexCalls().slice(start).some(args => args.at(-1) === "ports")).toBe(active);
+    expect(read().writes).toEqual([]);
+    expect(createRequests()).toHaveLength(0);
+    expect(current()).toEqual(before);
+    expect(files()).toEqual([before.launchId + ".json"]);
+  });
+
+  it.each(["active", "unknown"] as const)("monitor Enter on a stamped %s record focuses or refuses without replay", { timeout: 65_000 }, state => {
+    const project = "monitor-" + state;
+    const { environment, dir, read, current, before } = beforeReceipt(project, state);
+    const result = monitorEnter(project, [cliBuild("production")], dir, environment);
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(`Opening ${project}...`);
+    expect(result.stdout.includes("Cannot open (state unknown)")).toBe(state === "unknown");
+    const ops = opsOf(rexCalls());
+    expect(ops.includes("focus")).toBe(state === "active");
+    expect(ops.includes("do session.select")).toBe(state === "active");
+    expect(createRequests()).toHaveLength(0);
+    expect(read().writes).toEqual([]);
+    expect(current()).toEqual(before);
+  });
+
+  it.each(["restored", "unknown"] as const)("preserves the original confirmation when a delayed side receipt repairs a %s record", state => {
+    const project = "delayed-" + state;
+    const { cli, current, status, launches, before } = beforeReceipt(project, state);
+    const file = join(status, project + ".json");
+    const partial = current();
+    const side = partial.rex.blocks.pop()!;
+    const initial = JSON.stringify(partial);
+    writeFileSync(file, initial);
+    writeFileSync(join(launches, before.launchId + ".pane." + side.name), `${before.rex.sessionId}\n${side.blockId}\n`);
+    const preview = cli(project, "--dry-run");
+    expect(preview.status, preview.stderr).toBe(state === "unknown" ? 2 : 0);
+    expect(readFileSync(file, "utf8")).toBe(initial);
+    expect(cli("status", "--once").stdout).toContain(state);
+    expect(current()).toEqual(before);
+  });
+
+  it("refuses an unconfirmed first session member without reaching the next project", () => {
+    const project = "unconfirmed-group";
+    const { cli, current, read, before, dir } = beforeReceipt(project, "unknown");
+    const other = join(dir, "other");
+    mkdirSync(other);
+    expect(cli("add", "other", other).status).toBe(0);
+    expect(cli("session", "add", "both", project, "other").status).toBe(0);
+    for (const flags of [["--dry-run"], []]) {
+      const result = cli("session", "both", ...flags);
+      expect(result.status, result.stderr).toBe(2);
+      expect(result.stderr).toContain(`Session stopped at ${project} [1/2]`);
+      expect(result.stderr).toContain("Not started: other");
+    }
+    expect(opsOf(rexCalls())).not.toContain("do session.select");
+    expect(createRequests()).toHaveLength(0);
+    expect(current()).toEqual(before);
+    expect(read().writes).toEqual([]);
+  });
+
+  it("keeps an unconfirmed live root and its ancestry when the user explicitly chooses a new window", () => {
+    const project = "unconfirmed";
+    const { cli, current, before, read, launches } = beforeReceipt(project, "unknown");
+    const fresh = cli(project, "--new-window");
+    expect(fresh.status, fresh.stderr).toBe(0);
+    expect(fresh.stderr).toContain(`session ${before.rex.sessionId} stays open. Summon could not verify its commands`);
+    const after = current();
+    expect(after.rex.sessionId).not.toBe(before.rex.sessionId);
+    expect(JSON.parse(readFileSync(join(launches, after.launchId + ".json"), "utf8")).keeps).toEqual([before.launchId]);
+    expect(cli("status", "--once").stdout).toContain("1 active");
+    expect(read().sessions.map(s => s.session_id)).toEqual([before.rex.sessionId, after.rex.sessionId]);
+    expect(existsSync(join(launches, before.launchId + ".json"))).toBe(true);
+    expect(read().writes).toEqual([]);
+  });
+
+  it.each(["empty", "populated"] as const)("rejects an unrelated %s view across exact actions, launch and cleanup", mode => {
+    const project = "unrelated-" + mode;
+    const { before, cli, current, files, read, save } = beforeReceipt(project);
+    save({ ...read(), wrongView: mode });
+    expect(cli("status", "--once").stdout).toContain("unknown");
+    for (const args of [["title", project], ["focus", project], [project], ["open", project], ["clean", project]]) {
+      const result = cli(...args);
+      expect(result.status, result.stderr).toBe(2);
+      expect(result.stdout).not.toContain("unrelated\n");
+    }
+    expect(opsOf(rexCalls())).not.toContain("kill");
+    expect(opsOf(rexCalls())).not.toContain("do session.select");
+    expect(read().writes).toEqual([]);
+    expect(createRequests()).toHaveLength(0);
+    expect(current()).toEqual(before);
+    expect(files()).toEqual([before.launchId + ".json"]);
+    save({ ...read(), wrongView: undefined });
+    expect(cli("status", "--once").stdout).toContain("restored");
+    // Let the first status probe succeed. Substitute a foreign view only when title reads its label.
+    save({ ...read(), wrongView: mode, wrongAt: "second" });
+    writeFileSync(logFile, "");
+    const title = cli("title", project);
+    expect(opsOf(rexCalls()).filter(op => op === "api call session.view")).toHaveLength(2);
+    expect(title.status, title.stdout + title.stderr).toBe(2);
+    expect(title.stdout).not.toContain("unrelated\n");
+    save({ ...read(), wrongAt: "lock" });
+    writeFileSync(logFile, "");
+    const retry = cli(project);
+    expect(retry.status, retry.stderr).toBe(2);
+    expect(opsOf(rexCalls()).filter(op => op === "api call session.view").length).toBeGreaterThanOrEqual(2);
+    expect(read().writes).toEqual([]);
+    expect(current()).toEqual(before);
+    expect(createRequests()).toHaveLength(0);
+  });
+
+  it.each(["status", "clean"] as const)("keeps a running restart when the first %s view lacks only the root", { timeout: 30_000 }, reader => {
+    const project = "partial-" + reader;
+    const { cli, current, files, read, save, before } = beforeReceipt(project);
+    save({ ...read(), interruptDuring: "block.write" });
+    expect(cli(project).signal).toBe("SIGINT");
+    const restart = files().find(f => f.endsWith(".json") && !f.startsWith(before.launchId))!;
+    save({ ...read(), interruptDuring: undefined, omitFirstBlock: true });
+    const result = reader === "status" ? cli("status", "--once") : cli("clean", project, "--orphans");
+    expect(result.status, result.stderr).toBe(0);
+    expect(read().omitFirstBlock).toBeUndefined();
+    expect(files(), result.stderr + result.stdout).toContain(restart);
+    expect(cli("status", "--once").stdout).toContain("1 active");
+    expect(current().launchId + ".json").toBe(restart);
+    expect(cli(project).status).toBe(0);
+    expect(read().writes).toHaveLength(1);
+    expect(createRequests()).toHaveLength(0);
+  });
+
+  it.each(["switch", "adoption"] as const)("discards the old %s if another record is published during whoami", { timeout: 30_000 }, kind => {
+    const project = "published-" + kind;
+    const { cli, current, files, read, save, before, status, withInput } = beforeReceipt(project, kind === "switch" ? "active" : "restored");
+    if (kind === "adoption") {
+      save({ ...read(), interruptDuring: "block.write" });
+      expect(cli(project).signal).toBe("SIGINT");
+    }
+    const file = join(status, project + ".json");
+    const fresh = { ...before, launchId: next, rex: { ...before.rex, originInstanceId: null } };
+    const original = files();
+    save({ ...read(), interruptDuring: undefined, publishOnProbe: { file, value: JSON.stringify(fresh) } });
+    writeFileSync(logFile, "");
+    for (const args of [["--dry-run"], []]) {
+      writeFileSync(file, JSON.stringify(before));
+      const result = cli(project, ...args);
+      expect(result.status, result.stdout + result.stderr).toBe(2);
+      expect(args.length ? result.stdout : result.stderr).toMatch(/changed|could not be verified/);
+      expect(opsOf(rexCalls())).not.toContain("do session.select");
+      expect(current()).toEqual(fresh);
+      expect(files()).toEqual(original);
+      expect(read().writes).toHaveLength(kind === "switch" ? 0 : 1);
+    }
+    writeFileSync(file, JSON.stringify(before));
+    const picker = withInput("1\n", {}, "open", "--dry-run");
+    expect(picker.stdout, picker.stderr).toMatch(new RegExp(project + ".*unknown"));
+    expect(current()).toEqual(fresh);
+    expect(files()).toEqual(original);
+    expect(createRequests()).toHaveLength(0);
+  });
+
+  it.each(["status", "clean"] as const)("keeps conflicting restart evidence through %s, then adopts it when the identities agree", { timeout: 60_000 }, reader => {
+    const project = "conflict-" + reader;
+    const { cli, current, files, launches, read, save, before } = beforeReceipt(project);
+    const emptyServer = "unix:///private/tmp/not-the-origin.sock";
+    save({ ...read(), emptyServer, interruptDuring: "block.write" });
+    expect(cli(project).signal).toBe("SIGINT");
+    save({ ...read(), interruptDuring: undefined });
+    const name = files().find(f => f.endsWith(".json") && !f.startsWith(before.launchId))!;
+    const manifest = join(launches, name);
+    const receipt = manifest.replace(/\.json$/, ".pane.editor");
+    const raw = readFileSync(manifest, "utf8");
+    const original = JSON.parse(raw);
+    expect(original.restarts).toBe(before.rex.sessionId);
+    const review = () => reader === "status" ? cli("status", "--once") : cli("clean", project, "--orphans");
+    const verify = () => {
+      const result = review();
+      expect(result.status, result.stderr).toBe(0);
+      expect(files(), result.stderr + result.stdout).toContain(name);
+      expect(current()).toEqual(before);
+      expect(read().writes).toHaveLength(1);
+      expect(opsOf(rexCalls())).not.toContain("kill");
+      for (const flags of [["--dry-run"], []]) {
+        const retry = cli(project, ...flags);
+        expect(retry.status, retry.stderr + retry.stdout).toBe(2);
+        expect(flags.length ? retry.stdout : retry.stderr).toContain(`summon ${project} --new-window`);
+        expect(current()).toEqual(before);
+        expect(files()).toContain(name);
+        expect(read().writes).toHaveLength(1);
+        expect(createRequests()).toHaveLength(0);
+      }
+      expect(cli(project, "--new-window", "--dry-run").status).toBe(0);
+    };
+    writeFileSync(manifest, JSON.stringify({ ...original, server: emptyServer }));
+    renameSync(receipt, receipt + ".held");
+    verify();
+    renameSync(receipt + ".held", receipt);
+    verify();
+    writeFileSync(manifest, JSON.stringify({ ...original, restarts: LAUNCHER.session_id }));
+    verify();
+    writeFileSync(manifest, raw);
+    expect(review().status).toBe(0);
+    expect(current().launchId + ".json").toBe(name);
+    expect(files().filter(f => f.startsWith(before.launchId))).toEqual([]);
+    expect(cli(project).status).toBe(0);
+    expect(read().writes).toHaveLength(1);
+  });
+
+  it.each(["status", "clean"] as const)("adopts an interrupted early restart without replay when %s reads first", { timeout: 60_000 }, reader => {
+    for (const point of ["root", "before", "adoption", "after"]) {
+      const project = "interrupted-" + point + "-" + reader;
+      const { before, cli, run, current, files, read, save, dir, status } = beforeReceipt(project);
+      // Interrupt only this bundled launcher. Both sides of the actual atomic record rename leave its real lock.
+      const hook = join(dir, "interrupt.cjs");
+      writeFileSync(hook, `
+        const fs = require("node:fs");
+        const rename = fs.renameSync;
+        fs.renameSync = (from, to) => {
+          if (to !== process.env.RECORD) return rename(from, to);
+          if (process.env.POINT === "after") rename(from, to);
+          process.kill(process.pid, "SIGKILL");
+        };
+        require("node:module").syncBuiltinESMExports();
+      `);
+      const interrupt = (when: string) => ({
+        NODE_OPTIONS: `--require="${hook}"`, RECORD: join(status, project + ".json"), POINT: when,
+      });
+      const atRoot = point === "root" || point === "adoption";
+      if (atRoot) save({ ...read(), interruptDuring: "block.write" });
+      const stopped = run(atRoot ? {} : interrupt(point), project);
+      expect(stopped.signal, stopped.stderr).toBe(atRoot ? "SIGINT" : "SIGKILL");
+      const written = read().writes!;
+      expect(written.map(w => w.block)).toEqual(atRoot ? [before.rex.rootBlockId] : before.rex.blocks.map(b => b.blockId));
+      const successor = files().find(f => f.endsWith(".json") && !f.startsWith(before.launchId))!.slice(0, -5);
+      expect(current().launchId).toBe(point === "after" ? successor : before.launchId);
+      save({ ...read(), interruptDuring: undefined });
+      if (point === "adoption") {
+        expect(run(interrupt("after"), "status", "--once").signal).toBe("SIGKILL");
+        expect(current().launchId).toBe(successor);
+      }
+      if (reader === "clean") {
+        const review = cli("clean", project, "--orphans");
+        expect(review.status, review.stderr).toBe(0);
+        expect(files()).toContain(successor + ".json");
+        expect(read().sessions.map(s => s.session_id)).toEqual([before.rex.sessionId]);
+      }
+      const adopted = cli("status", "--once");
+      expect(adopted.stdout, adopted.stderr).toContain("1 active");
+      expect(current()).toMatchObject({ launchId: successor, rex: { sessionId: before.rex.sessionId, rootBlockId: before.rex.rootBlockId } });
+      expect(current().rex).not.toHaveProperty("originInstanceId");
+      expect(current()).not.toHaveProperty("pendingPredecessor");
+      expect(cli(project).status).toBe(0);
+      expect(files().filter(f => f.startsWith(before.launchId)), point + " " + adopted.stderr).toEqual([]);
+      expect(read().writes).toEqual(written);
+      expect(createRequests()).toHaveLength(0);
+    }
+  });
+
+  it("rechecks two concurrent early restarts under the lock and sends each pane just one line", { timeout: 60_000 }, async () => {
+    const project = "early-race";
+    const { environment, dir, before, read, current } = beforeReceipt(project);
+    // Both have decided to restart before either can obtain the launch lock.
+    const here = join(dir, "here");
+    const gate = join(dir, "wait");
+    writeFileSync(gate, "");
+    writeFileSync(join(dir, "ready"), "#!/bin/zsh -f\necho $$ >> here\nfor i in {1..100}; do test -e wait || exit 0; sleep 0.1; done\nexit 1\n", { mode: 0o700 });
+    const start = () => runAsync(dir, environment, [project, "--on-start", "./ready"]);
+    const runs = Promise.all([start(), start()]);
+    const both = await settle(() => existsSync(here) && readFileSync(here, "utf8").trim().split("\n").length === 2, 8000);
+    rmSync(gate);
+    const results = await runs;
+    expect(both, JSON.stringify(results)).toBe(true);
+    for (const result of results) expect(result.status, result.stderr).toBe(0);
+    expect(results.filter(result => result.stdout.includes("restarted in its restored Rex session"))).toHaveLength(1);
+    expect(results.filter(result => result.stderr.includes("switched"))).toHaveLength(1);
+    expect(current().rex.sessionId).toBe(before.rex.sessionId);
+    expect(current().launchId).not.toBe(before.launchId);
+    expect(read().writes?.map(write => write.block)).toEqual(before.rex.blocks.map(b => b.blockId));
+    expect(createRequests()).toHaveLength(0);
+  });
+
+  it("restarts a member of a named session once, returns to it and can restart its successor", { timeout: 30_000 }, () => {
+    const project = "early-group";
+    const { cli, current, read, save, launches, before, dir } = beforeReceipt(project);
+    const other = join(dir, "other");
+    mkdirSync(other);
+    expect(cli("add", "other", other).status).toBe(0);
+    expect(cli("session", "add", "both", project, "other").status).toBe(0);
+    const preview = cli("session", "both", "--dry-run");
+    expect(preview.stdout).toContain(`-- Restart: Rex session ${before.rex.sessionId}`);
+    expect(read().writes).toEqual([]);
+    const selection = () => rexCalls().filter(args => args.includes("session.select")).at(-1);
+    expect(selection()).toBeUndefined();
+    const launch = cli("session", "both");
+    expect(launch.status, launch.stderr).toBe(0);
+    expect(launch.stdout).toContain("1 launched, 1 restarted");
+    expect(selection()).toContain("session_id=" + before.rex.sessionId);
+    const restarted = current();
+    expect(restarted.rex).not.toHaveProperty("originInstanceId");
+    expect(cli("session", "both").stdout).toContain("2 switched");
+    expect(selection()).toContain("session_id=" + before.rex.sessionId);
+    expect(read().writes).toHaveLength(2);
+    for (const suffix of [".pid", ".active"]) rmSync(join(launches, restarted.launchId + suffix));
+    save({ ...read(), instance: first });
+    const retry = cli(project);
+    expect(retry.status, retry.stderr).toBe(0);
+    expect(current().launchId).not.toEqual(restarted.launchId);
+    expect(current().rex.sessionId).toBe(before.rex.sessionId);
+    expect(read().writes).toHaveLength(4);
+    expect(createRequests()).toHaveLength(1);
+  });
 
   /** Launch, then what a Rex server restart leaves: the receipts stay, no markers, each pane a fresh shell (`foregrounds`). */
   function restore(project: string, foregrounds: Record<string, ProcessInfo> = {}): { launchId: string; rex: Identity } {

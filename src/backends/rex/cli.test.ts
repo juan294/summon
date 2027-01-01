@@ -289,6 +289,19 @@ describe("createRexCli / probeWhoami (Phase 3)", () => {
     expect(exec).toHaveBeenLastCalledWith("/mock/rex", ["--color", "never", "--timeout", "10s", "--autostart=true", "-S", "unix:///mock/server.sock", "api", "call", "session.create", "-"], expect.objectContaining({ input: "{}", timeout: 12_000 }));
   });
 
+  it("normalizes the instance without requiring it for host discovery or adding process grace for confirmation", async () => {
+    const { createRexCli, whoamiOf } = await import("./cli.js");
+    const instanceId = "01a1b2c3-d4e5-4f60-8a7b-8c9d0e1f2a3b";
+    const exec = vi.fn(() => JSON.stringify({ host_id: "host", instance_id: instanceId.toUpperCase() }));
+    const cli = createRexCli("/mock/rex", "unix:///x", exec);
+    expect(whoamiOf(cli, { graceMs: 0 })).toEqual({ answers: true, hostId: "host", instanceId });
+    expect(exec).toHaveBeenCalledWith("/mock/rex", ["--color", "never", "--timeout", "1s", "--autostart=false", "-S", "unix:///x", "whoami", "--json"], expect.objectContaining({ timeout: 1000 }));
+    for (const invalid of ["", null, 123, "other", instanceId + "\n"]) {
+      exec.mockReturnValueOnce(JSON.stringify({ host_id: "host", instance_id: invalid }));
+      expect(whoamiOf(cli)).toStrictEqual({ answers: true, hostId: "host" });
+    }
+  });
+
   it("probeWhoami answers with the host id and the caller's session when the server replies", async () => {
     const { probeWhoami } = await import("./cli.js");
     const exec = vi.fn(() => JSON.stringify({ host_id: "host-1", session_id: "session:1", endpoint: "unix:///x" }));

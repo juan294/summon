@@ -33,11 +33,13 @@ export type ReconcileStep = { kind: "current"; record: WorkspaceStatus } | { kin
 type OnChange = NonNullable<ReadOptions["onChange"]>;
 
 /** Late adoption (P13) for a project, at most once per read (`adopted` is the read's set, `listings` its listings). */
-export function adoptOnce(projectName: string, binary: string, adopted: Set<string>, listings: SessionListings, onChange?: OnChange): string[] {
+export function adoptOnce(projectName: string, binary: string, { adopted, listings, failedOrigins }: {
+  adopted: Set<string>; listings: SessionListings; failedOrigins: Set<string>;
+}, onChange?: OnChange): string[] {
   if (adopted.has(projectName)) return [];
   adopted.add(projectName);
   try {
-    const notices = adoptEarlierLaunches(projectName, adoptDeps(binary, listingsAfterTimeout(listings)));
+    const notices = adoptEarlierLaunches(projectName, adoptDeps(binary, listingsAfterTimeout(listings), failedOrigins));
     for (const { text, done, routine } of notices) if (done) onChange?.(text, { routine: routine === true });
     return notices.map(({ text }) => text);
   } catch (error) {
