@@ -76,7 +76,12 @@ if (state.interruptDuring === operation || (state.interruptDuring === "confirmat
 }
 if (cmd === "whoami") {
   if (state.publishOnProbe) fs.writeFileSync(state.publishOnProbe.file, state.publishOnProbe.value);
-  print({ host_id: "host-fake", session_id: process.env.REX_SESSION, endpoint: "fake", instance_id: state.instance });
+  print({ host_id: "host-fake", session_id: process.env.REX_SESSION, endpoint: "fake", instance_id: state.instance, api_revision: state.apiRevision });
+}
+else if (cmd === "version") process.stdout.write("rex 1.1.0-preview.5\napi: revision 77\n");
+else if (cmd === "api" && method === "server.diagnostics") {
+  if (state.diagnostics === "timeout") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);
+  print(state.diagnostics);
 }
 else if (cmd === "ls") {
   if (state.lsError) { process.stderr.write("Error: boom\n"); process.exit(1); }
@@ -223,6 +228,8 @@ interface FakeFloating { layer_id: string; block: string; bounds: number[]; stat
 interface FakeSession { session_id: string; label: string; windows: Array<{ window_id: string; label: string; blocks: string[]; floating?: FakeFloating[] }> }
 interface FakeState {
   instance?: string;
+  apiRevision?: number;
+  diagnostics?: unknown;
   publishOnProbe?: { file: string; value: string };
   afterCreate?: string;
   wrongView?: "empty" | "populated";
@@ -376,6 +383,83 @@ function privateWorkspace(project: string) {
   const run = (extra: NodeJS.ProcessEnv, ...args: string[]) => withInput("", extra, ...args);
   return { dir, config, status: join(config, "status"), run, withInput, environment, save, read };
 }
+
+describe("Rex server diagnostics through the built CLI", () => {
+  it("adds the recorded physical footprint and counts to verbose doctor only", () => {
+    const { run, read, save } = privateWorkspace("diagnostics");
+    const instance = "5621764a-251f-4b85-ac04-6c04ece29191";
+    const diagnostics = {
+      instance_id: instance, counts: { sessions: 1, clients: 1 },
+      process: { memory_bytes: 23626616, memory_kind: "phys_footprint", rss_bytes: 48627712, threads: 20, open_files: 22 },
+    };
+    save({ sessions: [LAUNCHER], clients: [], apiRevision: 77, instance, diagnostics });
+    const snapshot = read();
+    const plain = run({}, "doctor");
+    expect(plain.stdout).toContain(`Rex server reachable at ${SERVER}`);
+    expect(plain.stdout).toContain("no Rex app connected");
+    expect(plain.stdout).not.toMatch(/physical footprint|Rex server diagnostics/);
+    expect(opsOf(rexCalls())).toEqual(["version", "whoami", "api call client.list"]);
+    const verbose = run({}, "doctor", "--verbose");
+    const line = "  INFO  Rex server uses 22.53 MiB physical footprint, 20 threads, 22 open files, 1 session";
+    expect(verbose.stdout.split("\n")).toContain(line);
+    expect(verbose.stdout).toContain("no Rex app connected");
+    expect(verbose.status).toBe(plain.status);
+    expect(verbose.stderr).toBe(plain.stderr);
+    expect(plain.stdout).toMatch(/\d+\/\d+ checks passed/);
+    expect(verbose.stdout.split("Diagnostic info:")[0]!.replace(line + "\n", "").trim()).toBe(plain.stdout.split("Exit code 2:")[0]!.trim());
+    expect(opsOf(rexCalls()).slice(3)).toEqual(["version", "whoami", "api call client.list", "api call server.diagnostics"]);
+    expect(rexLog().at(-1)).toMatchObject({
+      argv: ["--color", "never", "--timeout", "1s", "--autostart=false", "-S", SERVER, "api", "call", "server.diagnostics", "-"], input: "{}",
+    });
+    expect(read()).toEqual(snapshot);
+  });
+
+  it("survives a diagnostics timeout, discards a replacement server sample and reads again", () => {
+    const { run, read, save } = privateWorkspace("diagnostics-retry");
+    const instance = "5621764a-251f-4b85-ac04-6c04ece29191";
+    save({ ...read(), apiRevision: 77, instance });
+    const plain = run({}, "doctor");
+    const reports = [
+      ["timeout", "diagnostics unavailable"],
+      [{ instance_id: "6621764a-251f-4b85-ac04-6c04ece29191", counts: { sessions: 999 }, label: "forbidden-metric\u001b" }, "diagnostics unavailable"],
+      [{ instance_id: instance, counts: { sessions: 0 } }, "uses 0 sessions"],
+    ] as const;
+    for (const [diagnostics, info] of reports) {
+      save({ ...read(), diagnostics });
+      writeFileSync(logFile, "");
+      const result = run({}, "doctor", "--verbose");
+      expect(result.status).toBe(plain.status);
+      expect(result.stderr).toBe(plain.stderr);
+      expect(result.stdout).toContain(`INFO  Rex server ${info}`);
+      expect(result.stdout).not.toMatch(/999 sessions|forbidden-metric/);
+      expect(opsOf(rexCalls())).toEqual(["version", "whoami", "api call client.list", "api call server.diagnostics"]);
+    }
+  });
+
+  it("explains the existing flag in doctor help without contacting Rex", () => {
+    const { run } = privateWorkspace("diagnostics-help");
+    const help = run({}, "doctor", "--help");
+    expect(help.status).toBe(0);
+    expect(help.stdout.replace(/\s+/g, " ")).toMatch(/--verbose .*Rex server diagnostics/);
+    expect(rexCalls()).toHaveLength(0);
+  });
+
+  it("does not sample the server during launch, status, ports, briefing or the picker", () => {
+    const { run, dir, read, save, withInput } = privateWorkspace("diagnostics-skipped");
+    save({ ...read(), apiRevision: 77, instance: "5621764a-251f-4b85-ac04-6c04ece29191" });
+    for (const args of [
+      ["add", "quiet", dir], ["quiet", "--editor", "sleep 600", "--sidebar", "sleep 601", "--layout", "minimal"],
+      ["status", "--once"], ["ports", "--json"], ["briefing"], ["quiet", "--dry-run"], ["doctor"],
+    ]) {
+      const step = run({}, ...args);
+      if (args[0] === "doctor") expect(step.stdout).toContain("Rex server reachable");
+      else expect(step.status, args + ": " + step.stderr).toBe(0);
+    }
+    const picker = withInput("1\n", {}, "open", "--dry-run");
+    expect(picker.stdout).toContain("switches to [quiet]");
+    expect(opsOf(rexCalls())).not.toContain("api call server.diagnostics");
+  });
+});
 
 describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", () => {
   it("rejects a non-executable login shell before the hook or a fresh Rex request", () => {

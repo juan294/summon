@@ -208,6 +208,13 @@ describe("help accuracy and alignment (UX-L2 #730)", () => {
     expect(text).toMatch(/summon doctor {2,}Check terminal setup/);
   });
 
+  it("places Rex server diagnostics under the existing verbose doctor flag", () => {
+    const text = subcommand("doctor");
+    expect(text).toContain("Usage: summon doctor [--fix] [--verbose]");
+    expect(text.replace(/\s+/g, " ")).toMatch(/--verbose .*Rex server diagnostics/);
+    expect(text).not.toContain("--diagnostics");
+  });
+
   it("lists every settable config key in the overview", async () => {
     const { VALID_KEYS } = await vi.importActual<typeof import("../config.js")>("../config.js");
     const text = await overview();

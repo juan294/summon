@@ -5,6 +5,8 @@
 import type { Detection, RexDiscovery } from "../../backend-detect.js";
 import { escapeControlChars } from "../../ui/sanitize.js";
 import { createRexCli, defaultRexServer, whoamiOf } from "./cli.js";
+import type { RexCli, WhoamiProbe } from "./cli.js";
+import { asRecord, nonnegativeInteger, parseInstanceId } from "./types.js";
 import { listAppClients } from "./app.js";
 
 /** Where the `rex` CLI is (doctor shares the one lookup with backend detection); commands/doctor.ts reaches Rex only through this module. */
@@ -13,6 +15,7 @@ export { discoverRex } from "./cli.js";
 export interface RexDoctorInput {
   discovery: RexDiscovery;
   detection: Detection;
+  verbose: boolean;
   /** Counts one check (doctor's summary). */
   record: (ok: boolean) => void;
   /** The Ghostty-only keys of the user's config; read only when the Rex CLI is found. */
@@ -21,7 +24,31 @@ export interface RexDoctorInput {
   fail: string;
 }
 
-export function printRexChecks({ discovery, detection, record, ignoredConfigKeys, pass: PASS, fail: FAIL }: RexDoctorInput): void {
+/** A point-in-time sample is informational. Only the existing version and reachability checks affect the summary. */
+function serverDiagnostics(cli: RexCli, who: Extract<WhoamiProbe, { answers: true }>): string {
+  if (who.apiRevision !== undefined && who.apiRevision < 75) return "Rex server diagnostics require API revision 75 or later";
+  const reply = cli.call("server-diagnostics", ["api", "call", "server.diagnostics", "-"], { input: "{}", timeoutMs: 1000, graceMs: 0 });
+  const unavailable = "Rex server diagnostics unavailable";
+  const sample = reply.ok ? asRecord(reply.json) : undefined;
+  const counts = asRecord(sample?.counts);
+  if (!sample || !counts) return unavailable;
+  if (who.instanceId !== undefined && parseInstanceId(sample.instance_id) !== who.instanceId) return unavailable;
+
+  const fields: string[] = [];
+  const stats = asRecord(sample.process);
+  const bytes = stats?.memory_kind === "phys_footprint" ? nonnegativeInteger(stats.memory_bytes) : undefined;
+  if (bytes !== undefined) fields.push(`${(bytes / 1_048_576).toFixed(2)} MiB physical footprint`);
+  const addCount = (value: unknown, unit: string) => {
+    const count = nonnegativeInteger(value);
+    if (count !== undefined) fields.push(`${count} ${unit}${count === 1 ? "" : "s"}`);
+  };
+  addCount(stats?.threads, "thread");
+  addCount(stats?.open_files, "open file");
+  addCount(counts.sessions, "session");
+  return fields.length ? `Rex server uses ${fields.join(", ")}` : unavailable;
+}
+
+export function printRexChecks({ discovery, detection, verbose, record, ignoredConfigKeys, pass: PASS, fail: FAIL }: RexDoctorInput): void {
   if (discovery.path === null) {
     console.log(`  - Rex CLI not found (searched ${discovery.searched.join(", ")}); not applicable`);
     return;
@@ -52,6 +79,7 @@ export function printRexChecks({ discovery, detection, record, ignoredConfigKeys
         console.log(`    app client ${client.clientId} ${client.label ? `(${client.label}) ` : ""}${client.connectionState}`);
       }
     }
+    if (verbose) console.log(`  INFO  ${serverDiagnostics(cli, who)}`);
   }
   console.log(detection.ok
     ? `  INFO  this shell launches in ${detection.backend} (placement ${detection.placement}${detection.backend === "rex" ? `, server ${detection.server}` : ""})`

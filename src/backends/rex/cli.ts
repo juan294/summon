@@ -7,7 +7,7 @@ import { resolveCommand } from "../../utils.js";
 import { escapeControlChars, isDisplaySafe } from "../../ui/sanitize.js";
 import type { RexDiscovery } from "../../backend-detect.js";
 import { classifyRexFailure } from "./errors.js";
-import { asRecord, isKindId, parseInstanceId, rexOpTraits } from "./types.js";
+import { asRecord, isKindId, nonnegativeInteger, parseInstanceId, rexOpTraits } from "./types.js";
 import type { RexOp, RexRawResult, RexResult } from "./types.js";
 
 const BUNDLE_RELATIVE_CLI = join("Contents", "Helpers", "Rex Server.rex", "Contents", "MacOS", "rex");
@@ -263,13 +263,13 @@ export function resolveBlockSession(cli: RexCli, blockId: string): string | null
 }
 
 export type WhoamiProbe =
-  | { answers: true; hostId: string; sessionId?: string; instanceId?: string }
+  | { answers: true; hostId: string; sessionId?: string; instanceId?: string | null; apiRevision?: number }
   | { answers: false; reason: string };
 
 /** Validation probes answer in milliseconds on a healthy server; a dead socket must not stall a Ghostty launch. */
 export const WHOAMI_TIMEOUT_MS = 1000;
 
-/** `whoami --json` on a bound CLI returns the host, optional server instance and, inside Rex, the caller's session. */
+/** `whoami --json` reports the server's own revision, which may differ from that of the CLI. */
 export function whoamiOf(cli: RexCli, options: { graceMs?: number } = {}): WhoamiProbe {
   const result = cli.call("whoami", ["whoami", "--json"], { timeoutMs: WHOAMI_TIMEOUT_MS, ...options });
   if (!result.ok) return { answers: false, reason: result.reason };
@@ -278,8 +278,15 @@ export function whoamiOf(cli: RexCli, options: { graceMs?: number } = {}): Whoam
   if (!json || typeof hostId !== "string" || hostId === "") return { answers: false, reason: "rex whoami returned no host id" };
   if (!isDisplaySafe(hostId)) return { answers: false, reason: "rex whoami returned an unusable host id" };
   const sessionId = json["session_id"];
-  const instanceId = parseInstanceId(json["instance_id"]);
-  return { answers: true, hostId, ...(isDisplaySafe(sessionId) ? { sessionId } : {}), ...(instanceId ? { instanceId } : {}) };
+  // An older server may omit the ID. A supplied but unusable ID cannot confirm a diagnostics sample.
+  const instanceId = Object.hasOwn(json, "instance_id") ? parseInstanceId(json["instance_id"]) ?? null : undefined;
+  const apiRevision = nonnegativeInteger(json["api_revision"]);
+  return {
+    answers: true, hostId,
+    ...(isDisplaySafe(sessionId) ? { sessionId } : {}),
+    ...(instanceId !== undefined ? { instanceId } : {}),
+    ...(apiRevision !== undefined ? { apiRevision } : {}),
+  };
 }
 
 /**

@@ -296,10 +296,33 @@ describe("createRexCli / probeWhoami (Phase 3)", () => {
     const cli = createRexCli("/mock/rex", "unix:///x", exec);
     expect(whoamiOf(cli, { graceMs: 0 })).toEqual({ answers: true, hostId: "host", instanceId });
     expect(exec).toHaveBeenCalledWith("/mock/rex", ["--color", "never", "--timeout", "1s", "--autostart=false", "-S", "unix:///x", "whoami", "--json"], expect.objectContaining({ timeout: 1000 }));
+    exec.mockReturnValueOnce(JSON.stringify({ host_id: "host" }));
+    expect(whoamiOf(cli)).toStrictEqual({ answers: true, hostId: "host" });
     for (const invalid of ["", null, 123, "other", instanceId + "\n"]) {
       exec.mockReturnValueOnce(JSON.stringify({ host_id: "host", instance_id: invalid }));
-      expect(whoamiOf(cli)).toStrictEqual({ answers: true, hostId: "host" });
+      expect(whoamiOf(cli)).toStrictEqual({ answers: true, hostId: "host", instanceId: null });
     }
+  });
+
+  it("keeps a safe API revision from the server independent of the installed CLI", async () => {
+    const { probeWhoami } = await import("./cli.js");
+    const probe = (api_revision: unknown) => probeWhoami("/mock/rex", "unix:///x", () => JSON.stringify({ host_id: "host", api_revision }));
+    for (const value of [0, 31, 69, 74, 75, 77, Number.MAX_SAFE_INTEGER]) {
+      expect(probe(value)).toStrictEqual({ answers: true, hostId: "host", apiRevision: value });
+    }
+    for (const invalid of [-1, 74.5, "69", Number.MAX_SAFE_INTEGER + 1, [], null, true, undefined]) {
+      expect(probe(invalid)).toStrictEqual({ answers: true, hostId: "host" });
+    }
+  });
+
+  it("reads JSON from server.diagnostics without a --json flag and rejects non-JSON", async () => {
+    const { createRexCli } = await import("./cli.js");
+    const exec = vi.fn(() => JSON.stringify({ counts: { sessions: 1 } }));
+    const cli = createRexCli("/mock/rex", "unix:///selected", exec);
+    const sample = () => cli.call("server-diagnostics", ["api", "call", "server.diagnostics", "-"], { input: "{}", timeoutMs: 1000, graceMs: 0 });
+    expect(sample()).toMatchObject({ ok: true, json: { counts: { sessions: 1 } } });
+    exec.mockReturnValueOnce("unavailable");
+    expect(sample()).toMatchObject({ ok: false, outcome: "none", kind: "malformed" });
   });
 
   it("probeWhoami answers with the host id and the caller's session when the server replies", async () => {

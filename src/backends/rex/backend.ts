@@ -381,7 +381,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
       outcome = await create(manifest, build.request, {
         cli,
         hostId: who.hostId,
-        instanceId: who.instanceId,
+        instanceId: who.instanceId ?? undefined,
         ...(deps.callerSession ? { callerSession: deps.callerSession } : {}),
         newWindow,
         app,

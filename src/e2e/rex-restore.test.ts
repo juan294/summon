@@ -57,6 +57,13 @@ function isolateApp() {
     const cp = require('node:child_process');
     const original = cp.execFileSync;
     cp.execFileSync = function (file, args) {
+      if (args?.includes('server.diagnostics')) {
+        const fs = require('node:fs');
+        fs.appendFileSync(__dirname + '/diagnostics.log', args[args.indexOf('-S') + 1] + '\\n');
+        const result = Reflect.apply(original, this, arguments);
+        fs.writeFileSync(__dirname + '/sample.json', result);
+        return result;
+      }
       if (args?.includes('block') && args.at(-2) === 'write') {
         require('node:fs').appendFileSync(__dirname + '/writes.log', args[args.indexOf('-s') + 1] + ' ' + args[args.indexOf('-b') + 1] + '\\n');
       }
@@ -246,6 +253,52 @@ afterEach(async () => {
   instance = undefined;
   owned.clear();
 }, 50_000);
+
+it("verbose server diagnostics come from this idle server without changing the report totals", () => {
+  const identity = who();
+  const layout = { block: { flavor: "com.superlogical.terminal.shell", options: { shell: "none", command: ["/bin/sleep", "600"], cwd: root } } };
+  const created = rexCall(["api", "call", "session.create", "-"], JSON.stringify({ label: "doctor", initial_windows: [{ layout }] }));
+  expect(created.status, created.stderr).toBe(0);
+  const { session_id: session } = JSON.parse(created.stdout) as { session_id: string };
+  owned.add(session);
+  expect(sessionIds()).toEqual([session]);
+  const trace = join(root, "diagnostics.log");
+  const plain = summon("doctor");
+  expect([0, 2]).toContain(plain.status);
+  expect(plain.stdout).toContain(`PASS  Rex server reachable at ${endpoint()}`);
+  expect(plain.stdout).toContain("no Rex app connected");
+  expect(existsSync(trace)).toBe(false);
+  const verbose = summon("doctor", "--verbose");
+  expect(verbose.status, verbose.stderr).toBe(plain.status);
+  expect(verbose.stderr).toBe(plain.stderr);
+  const summary = (s: string) => s.split("\n").filter(line => line.includes("checks passed"));
+  expect(summary(plain.stdout)).toHaveLength(1);
+  expect(summary(verbose.stdout)).toEqual(summary(plain.stdout));
+  const failures = (s: string) => s.split("\n").filter(line => line.includes("FAIL  "));
+  expect(failures(verbose.stdout)).toEqual(failures(plain.stdout));
+  for (const failure of failures(plain.stdout)) console.log(`rex-doctor: unchanged ${failure.trim()}`);
+  expect(verbose.stdout).toContain("no Rex app connected");
+  expect(who().instance_id).toBe(identity.instance_id);
+  expect(sessionIds()).toEqual([session]);
+  const lines = verbose.stdout.split("\n").filter(line => line.includes("INFO  Rex server"));
+  if (identity.api_revision < 75) {
+    expect(lines).toEqual(["  INFO  Rex server diagnostics require API revision 75 or later"]);
+    expect(existsSync(trace)).toBe(false);
+  } else {
+    expect(existsSync(trace), verbose.stdout).toBe(true);
+    expect(readFileSync(trace, "utf8")).toBe(endpoint() + "\n");
+    // Physical memory and thread counts can change between calls. Use the actual doctor's sample for formatting.
+    const sample = JSON.parse(readFileSync(join(root, "sample.json"), "utf8"));
+    const direct = rexCall(["api", "call", "server.diagnostics", "-"], "{}");
+    expect(direct.status, direct.stderr).toBe(0);
+    for (const reply of [sample, JSON.parse(direct.stdout)]) expect(reply).toMatchObject({
+      instance_id: identity.instance_id, counts: { sessions: 1 }, process: { memory_kind: "phys_footprint" },
+    });
+    const { memory_bytes, threads, open_files } = sample.process;
+    expect(lines).toEqual([`  INFO  Rex server uses ${(memory_bytes / 1048576).toFixed(2)} MiB physical footprint, ${threads} threads, ${open_files} open files, 1 session`]);
+  }
+  console.log(`rex-doctor: API ${identity.api_revision} ${summary(plain.stdout)[0]} exit=${plain.status} ${lines[0]}`);
+}, 60_000);
 
 it("fresh login shell refuses a bad path, then runs the command once on retry", async () => {
   const shell = join(root, "bad shell");

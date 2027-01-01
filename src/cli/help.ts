@@ -352,7 +352,7 @@ when Rex is installed. Exits with code 2 if issues are found.
 
 Options:
   --fix      Auto-add missing recommended settings (backs up config first) and remove stale locks
-  --verbose  Show resolved config paths, version info, and trust database details`,
+  --verbose  Show config paths, versions, trust database details and available Rex server diagnostics`,
 
   export: `Usage: summon export [path]
 

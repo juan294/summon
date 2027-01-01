@@ -8,7 +8,7 @@ function raw(partial: Partial<RexRawResult>): RexRawResult {
 }
 
 const MUTATING: RexOp[] = ["session-create", "focus", "do-select", "kill", "window-rename", "block-label", "block-float", "layer-state"];
-const READ_ONLY: RexOp[] = ["whoami", "ls", "status-batch", "client-ls", "session-view", "session-inspect", "block-ls", "block-inspect", "block-call", "api-describe"];
+const READ_ONLY: RexOp[] = ["whoami", "ls", "status-batch", "client-ls", "server-diagnostics", "session-view", "session-inspect", "block-ls", "block-inspect", "block-call", "api-describe"];
 
 describe("isMutatingOp", () => {
   it("separates the ops that change server state from the read-only ones", () => {
@@ -31,6 +31,7 @@ describe("classifyRexFailure", () => {
   it("a process timeout is timeout: unknown after a mutation, none after a read", () => {
     expect(classifyRexFailure("session-create", raw({ timedOut: true, signal: "SIGKILL" }))).toMatchObject({ kind: "timeout", outcome: "unknown" });
     expect(classifyRexFailure("ls", raw({ timedOut: true, signal: "SIGKILL" }))).toMatchObject({ kind: "timeout", outcome: "none" });
+    expect(classifyRexFailure("server-diagnostics", raw({ timedOut: true, signal: "SIGKILL" }))).toMatchObject({ kind: "timeout", outcome: "none" });
   });
 
   it("a signal without timeout is signal with the same outcome rule", () => {

@@ -40,6 +40,10 @@ export function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
+export function nonnegativeInteger(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
 export function isKindId(value: unknown, kind: "session" | "window" | "block" | "layer"): value is string {
   return typeof value === "string" && REX_ID_RE.test(value) && value.startsWith(`${kind}:`);
 }
@@ -100,6 +104,7 @@ export const REX_OPS = {
   "version": { mutating: false },
   "ls": { mutating: false },
   "client-ls": { mutating: false, json: true },
+  "server-diagnostics": { mutating: false, json: true },
   "session-create": { mutating: true, json: true, rollsBackOnReject: true },
   "session-view": { mutating: false, json: true },
   "status-batch": { mutating: false },
