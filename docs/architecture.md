@@ -13,7 +13,7 @@ Technical reference for contributors.
 | `commands/doctor.ts` | `handleDoctorCommand`: Ghostty checks (when applicable), the Rex section (`backends/rex/doctor.ts`), command and lock checks | yes | config, utils, backends/ghostty/probe, backend, backends/rex/doctor, command-spec, paths, ui/ansi, ui/sanitize, ui/symbols |
 | `commands/layout.ts` | `handleLayoutCommand` — create/save/list/show/delete/edit | yes | config, layout, utils, ui/layout-preview |
 | `commands/layout-support.ts` | Shared layout validation helpers — `validateLayoutOrExit`, `validateLayoutNameOrExit`, `layoutNotFoundOrExit` | yes | layout, utils, ui/output |
-| `commands/project.ts` | `handleAddCommand`, `handleListCommand`, `handleOpenCommand`, `handleRemoveCommand` | yes | config, workspace-focus (dynamic, only to focus), launcher (dynamic, only to launch), backend and backends/select (dynamic, D1 switch watch), trust, utils, validation, status-record, project-directory, commands/subcommand-names, cli/resolve-target, ui/output, ui/sanitize, ui/symbols, status and monitor (dynamic) |
+| `commands/project.ts` | `handleAddCommand`, `handleListCommand`, `handleOpenCommand`, `handleRemoveCommand` | yes | config, workspace-focus (dynamic, only to focus), launcher (dynamic, launch and picker placement), backend and backends/select (dynamic, D1 switch watch), trust, utils, validation, status-record, project-directory, commands/subcommand-names, cli/resolve-target, monitor-read, ui/attention, ui/output, ui/sanitize, ui/symbols, status and monitor (dynamic) |
 | `commands/runtime.ts` | `handleStatusCommand`, `handleSnapshotCommand`, `handleBriefingCommand`, `handlePortsCommand` | yes | monitor, snapshot, briefing, ports, status-record, utils |
 | `commands/setup.ts` | `handleCompletionsCommand`, `handleKeybindingsCommand`, `handleSetupCommand` | yes | config-resolve, layout, completions, keybindings, setup, backends/ghostty/probe |
 | `commands/session.ts` | `handleSessionCommand` — named session save/restore; `--all` launches each saved project, through the detected `TerminalBackend` (tabs under Ghostty, the first one shown again under Rex) | yes | launcher, backend, backends/select, config, sessions, trust, errors, utils, ui/symbols, ui/output, cli/resolve-target |
@@ -22,14 +22,14 @@ Technical reference for contributors.
 | `cli/resolve-target.ts` | Resolves the launch target directory from a project name, path, or `.` — `resolveTargetDirectory`, `expandHome`; "Did you mean" hint on a mistyped name | yes | config, status-record, cli/suggest, node:path, node:os |
 | `ui/symbols.ts` | Canonical glyph vocabulary — `sym.ok`, `sym.warn`, `sym.fail`, `sym.info`, `sym.bullet` | **pure** | none |
 | `ui/state-style.ts` | Workspace state colors and dots shared by `summon status`, the monitor and the briefing — `stateColor`, `stateDot`, `styledDot` | **pure** | ui/ansi, ui/symbols, status-record (types) |
-| `launcher.ts` | Orchestrator `launch()`: trust and config (through config-resolve), backend resolution (seam) and `createTerminalBackend`, the backend's `beforeLaunch` (Rex adoption and switch), the note about another backend's live workspace, wizard, nested-workspace check, the backend's `applyLaunchOptions` (Ghostty pane probe, Rex P8 notices), on-start, dispatch to the backend or the dry run, status publication. No backend branch | yes | config, config-resolve, command-install, dry-run, layout, tree, utils, validation, project-directory, starship, status-record, launch-guards, command-spec, launch-identity, ui/output, ui/attention, backend, backends/select, backends/workspace (dynamic), setup (dynamic) |
+| `launcher.ts` | `prepareLaunch` resolves the backend and project. `launch()` runs a prepared attempt. Each attempt creates the backend, checks trust, resolves config and calls `beforeLaunch` (Rex adoption, switch or restart decision). The launcher handles the other backend's live workspace notice, wizard, layout checks, nested workspace warning, `applyLaunchOptions` (Ghostty pane probe, Rex P8 notices), `on-start`, launch and status publication. Dry runs preview the result. | yes | config, config-resolve, trust, errors, command-install, dry-run, layout, tree, utils, validation, project-directory, starship, status-record, launch-guards, command-spec, launch-identity, ui/output, ui/attention, ui/sanitize, backend, backends/select, backends/workspace (dynamic), setup (dynamic) |
 | `config-resolve.ts` | Config layering (CLI > project > global > preset > defaults) — `resolveConfig`, `readTrustedSummonFile` (one trusted `.summon` read), `optsToConfigMap`, `pickConfigValue`, `CLIOverrides`, env-var collection and the env-key denylist | yes | config, layout, tree, trust, validation, ui/output, ui/sanitize |
 | `command-install.ts` | Command checks for a launch — `checkCommand` (no side effects), `ensureCommand` (stop, or offer the install method of a known tool), `commandFixHint` | yes | utils, ui/attention, ui/output |
 | `dry-run.ts` | Dry-run output for both backends — `printDryRun` for either layout kind: header and extras, then the backend's `dryRun` (AppleScript, the root pane setup file as comment lines and Ghostty command notes, or the Rex `session.create` request) | yes | starship, ui/output, ui/sanitize, backends/port (types) |
 | `workspace-focus.ts` | `focusWorkspace` — focus a recorded workspace through its record backend without the launch path; `focusRecorded` (a record the caller already read), `noRecordMessage` | yes | status, status-record, launch-identity, project-directory, backends/workspace, validation |
 | `backend.ts` | `BackendId` and `isBackendId` (re-exported from backend-detect), `LaunchContext`, `resolveBackendForLaunch` (one `rex` lookup per detection), `callerRexSession`, `REX_UNHONORED_FLAGS`, `GHOSTTY_ONLY_CONFIG_KEYS` | yes | backend-detect, backends/rex/cli, utils |
 | `backend-detect.ts` | Pure backend detection table over an env snapshot plus injected probes (`detectBackend`, `snapshotEnv`); `BackendId` and `isBackendId`, so the record layer parses a stored `backend` field without loading the Rex CLI (PE-L2) | **pure** | none |
-| `backends/port.ts` | The two backend ports, types only: `TerminalBackend` (launch side: traits, `beforeLaunch`, `applyLaunchOptions`, `exclusiveLaunch`, `launch` (one planned layout of either kind; the result is tagged with its backend), `dryRun`, D1 hooks, `showAgain`) and `RecordReader` (record side, read half: `resolve`, `adoptUnrecorded`), `WorkspaceBackend` (record side, commands: `focus`, `inspect`, `title`, the optional `stillRunningNotice`, `close`, the `clean --orphans` steps), and the result types both record ports return (`FocusResult`, `NativeFailure`, `TitleOperation`, `TitleScope`, `TitleResult`; AR-L1) | **pure** | none (types) |
+| `backends/port.ts` | The two backend ports, types only: `TerminalBackend` (launch side: traits, `beforeLaunch`, `checkLayout`, `applyLaunchOptions`, `exclusiveLaunch`, `launch` (one planned layout of either kind; the result is tagged with its backend), `dryRun`, D1 hooks, `showAgain`) and `RecordReader` (record side, read half: `resolve`, `adoptUnrecorded`), `WorkspaceBackend` (record side, commands: `focus`, `inspect`, `title`, the optional `stillRunningNotice`, `close`, the `clean --orphans` steps), and the result types both record ports return (`FocusResult`, `NativeFailure`, `TitleOperation`, `TitleScope`, `TitleResult`; AR-L1) | **pure** | none (types) |
 | `backends/select.ts` | `createTerminalBackend` (async) — the launch-side backend for a detected `LaunchContext`; the Rex backend is loaded only when Rex is detected (PE-L2) | yes | backend, backends/ghostty/backend, backends/rex/backend (dynamic) |
 | `backends/workspace.ts` | `workspaceBackendFor`, `allWorkspaceBackends` — the record-side backend for a stored `backend` field (absent means Ghostty), for the workspace commands | yes | backends/ghostty/workspace, backends/rex/workspace |
 | `backends/read.ts` | `recordReaderFor` — the read half of the record port (`resolve`, late adoption) for a stored `backend` field; a status read loads it and none of the workspace commands | yes | backends/ghostty/read, backends/rex/read |
@@ -48,16 +48,16 @@ Technical reference for contributors.
 | `backends/rex/launch.ts` | `createWorkspace`, `adoptOrphans`, `earlierSessionFate` (BE-M1: an earlier session is removed only when a second listing confirms it is gone and no launch lock is live), `showWorkspace`, `maybeSwitchToExisting`, pane mapping | yes | cli, app, minimize, status, types, status-record, launch-identity, file-lock, project-directory, shell-escape, ui/output, ui/sanitize, utils |
 | `backends/rex/relaunch.ts` | D6 relaunch of a `restored` session: `planRelaunch` (the R5 root check, each pane's foreground program, a root program that Rex started again keeps running: it has a Rex resume record, or `shellState` finds the shell that Rex runs only to start it), `relaunchRestored` (manifest, one 0600 setup file and one typed line per shell pane through `block call write`, root first; for a resumed root program Summon writes the launch files with `writeResumedRoot`), `rootRestarts`, `layoutRootMismatch`, `endPreviousLaunch` (also removes unconfirmed restarts of the session), `relaunchPreview`, `paneSetupScriptsPreview` | yes | cli, file-lock, launch-identity, layout, status, status-record, types, ui/sanitize, utils |
 | `backends/rex/minimize.ts` | `minimizePanes`, `floatBounds` — the background-pane pass: float each pane out of the tiled layout and minimize its layer (the view is the truth, bounded, never fails a launch); re-exported by `launch.ts` | yes | cli, status, types, utils |
-| `backends/rex/status.ts` | `sessionState` (four-state table), `recordedSessionState` (adds `restored`, D6), `focusRex`, `inspectRex`, `titleRex`, program status | yes | cli, errors, app, types, ports-reply, status-record, ui/sanitize, backends/port (types) |
-| `backends/rex/read.ts` | The Rex half of a status read: `resolveRexStatus` (one generation at a time, the reconciling steps unless the read passes `{ reconcile: false }`), `adoptUnrecordedRex`, the `rex` binary memo, `requireRexBinary`, `rexCommandGate` | yes | cli, status, reconcile, status-record |
+| `backends/rex/status.ts` | `sessionState` (four-state table), `recordedSessionState` (adds `restored`, D6), `focusRex`, `inspectRex`, `titleRex`, program status | yes | cli, errors, app, types, ports-reply, status-record, launch-identity, ui/sanitize, utils, backends/port (types) |
+| `backends/rex/read.ts` | The Rex half of a status read: `resolveRexStatus` (one generation at a time, the reconciling steps unless the read passes `{ reconcile: false }`), `adoptUnrecordedRex`, the `rex` binary memo, `requireRexBinary`, `rexCommandGate` | yes | cli, status, status-batch, types, launch, reconcile, status-record, launch-identity, utils |
 | `backends/rex/workspace.ts` | `RexWorkspace` record port — focus, inspect, title, the note for a launch on another backend, `summon clean` (P17) and the `--orphans` review | yes | cli, status, launch, reconcile, read, status-record, launch-identity, shell-escape, ui/output |
 | `backends/rex/launcher-tab.ts` | D1: close the launcher tab after a launch or switch made inside Rex (`startLauncherTabWatch`, `closeLauncherTabAfterRexLaunch`) | yes | cli, status, types, ui/attention, utils |
 | `backends/rex/ports.ts` | Live ports read for a Rex workspace (`summon ports`, `doctor`) | yes | cli, errors, types, ports-reply, utils |
 | `backends/rex/ports-reply.ts` | Ports reply parser and `summarizePortReplies`, the one rule `summon ports` and `summon inspect` share; `failedReply` (one failed pane call, read alike by both); `PORTS_DESCRIBE_ARGV` | **pure** | types |
-| `backends/rex/doctor.ts` | The Rex section of `summon doctor`: CLI, version, server, app clients | yes | cli, app, ui/sanitize |
+| `backends/rex/doctor.ts` | The Rex section of `summon doctor`: CLI, version, server, app clients and optional server diagnostics with `--verbose` | yes | cli, app, types, ui/sanitize |
 | `backends/rex/status-batch.ts` | `batchStatus`: the combined read of a local server's recorded workspaces (`summon status --once`, the monitor, `summon ports`, `summon briefing`). One fixed Lua script per read, the identities on stdin, a deadline of one second; a read past it lists the server once (the ordinary reader's own listing), and when that listing takes a second or more the server is slow for every call and the reads get one second for each two calls they replace (one to eight seconds); a listing that takes that longer deadline or more gives no retry (and in slow mode a later read whose deadline is not above it is not sent), and a retry drops the listing, so the ordinary reader lists the server again after it. A server's rows go out in reads of at most 64 sessions and 128 earlier roots each; a row whose earlier roots fit in no read with another row, a read that fails (it is not followed by another) and a row without a trusted answer go to the ordinary reader. An identity that is not in its full form ends the combined read for the whole server | yes | cli, status, types |
 | `backends/rex/reconcile.ts` | The writing steps of a reconciling status read: `adoptOnce` (late adoption, once per read), `refreshUnverifiedPanes`, `reconcileStoppedLaunch`, `endRexLaunch` (snapshot, `endedAt`, file removal under the lock; also called by `summon clean`). `EndBudget` is the Git time one read shares across the workspaces it ends | yes | launch, status, status-record, launch-identity, shell-escape, snapshot, ui/sanitize, utils, validation |
-| `backends/rex/backend.ts` | `createRexBackend` — the Rex `TerminalBackend`: `beforeLaunch` (D1 watch, late adoption, P2 switch), `exclusiveLaunch` (the per-project launch lock and the decision under it, BE-L1), P8 notices, the launch, the dry run, D1 hooks, `showAgain` | yes | layout, launch, status, launcher-tab, cli, app, status-record, ui/output, ui/symbols |
+| `backends/rex/backend.ts` | `createRexBackend` implements `TerminalBackend` for Rex. It handles `beforeLaunch` (D1 watch, late adoption, P2 switch or restart decision), `checkLayout`, `exclusiveLaunch` (per-project launch lock and final decision, BE-L1), P8 notices, launch, dry run, D1 hooks and `showAgain`. | yes | layout, backends/rex/layout, launch, relaunch, status, launcher-tab, cli, app, backend, status-record, launch-identity, file-lock, system-sleep, errors, ui/output, ui/progress, ui/sanitize, ui/symbols, utils |
 | `status-record.ts` | Record layer — `WorkspaceStatus` (in memory a union per backend: a Ghostty record with an optional `native`, a Rex record with its `rex` identity, a Rex record whose identity was discarded; the JSON on disk is unchanged, AR-L2), `readStatusRecord`, `withOwnedRecord` (locked, ownership-checked writes), `writeStatus`, `publishStatus`, artifact removal, Ghostty liveness, `recordUnreadable` and `registryLookup` (one read of the project registry per status read, without config.ts, for the registered-directory fix), `namesakeConflict` (a name that reaches another project's record through letter case), `launchOwner` and `launchOwnership` (the project a launch in a shared launches directory belongs to; `summon clean --orphans` decides the rule once, before it adopts or removes) | yes | paths, file-lock, launch-identity, project-directory, backend-detect, backends/rex/types, backends/ghostty/pane-inventory, shell-escape, ui/sanitize, utils |
 | `launch-identity.ts` | Per-launch ids and artifact paths, bootstrap/trap shell fragments, the Ghostty root setup file (`writeRootSetup`, `ghosttyRootSetup`, `rootSetupLine`, `removeRootSetup`), the launch files of a Rex root pane that keeps its program (`writeResumedRoot`, `processStartedAt`), `resolveLoginShell`, launch manifests | yes | paths, shell-escape, self, backend-detect, tree, validation, utils |
 | `file-lock.ts` | `withFileLock`: cross-process lock (directory rename, dead-owner recovery) for config and status records; `withFileLockAsync`, the same protocol for an asynchronous transaction with its own stale bound (the Rex launch lock, BE-L1: `LAUNCH_LOCK_STALE_MS`, 5 minutes, in `status-record.ts`). Its owner renews a token, and the token is the proof of ownership: an owner that was suspended past the bound keeps a lock that nobody recovered. `recoverStaleLock` takes an expired token by a rename before it removes it, and returns it when its owner renewed it meanwhile. A waiter gives up only after its timeout without a renewal or a change of owner | yes | Node stdlib only |
@@ -154,6 +154,8 @@ graph TD
     cmds --> launcher
     cmds --> utils
     cmds --> validation
+    cmds --> monitorread
+    cmds --> uiattention
     cmds --> status[status.ts]
     cmds --> statusrecord[status-record.ts]
     cmds --> resolvetarget
@@ -200,6 +202,9 @@ graph TD
 
     launcher --> config
     launcher --> configresolve
+    launcher --> trust
+    launcher --> errors
+    launcher --> uisanitize
     launcher --> commandinstall[command-install.ts]
     launcher --> dryrun[dry-run.ts]
     launcher --> layout
@@ -281,6 +286,8 @@ graph TD
     rex --> launchidentity
     rex --> statusrecord
     rex --> filelock
+    rex --> systemsleep[system-sleep.ts]
+    rex --> errors
     rex --> layout
     rex --> shellescape
     rex --> uiattention
@@ -294,6 +301,8 @@ graph TD
     rexread --> rex
     rexread --> rexreconcile
     rexread --> statusrecord
+    rexread --> launchidentity
+    rexread --> utils
 
     rexreconcile --> rex
     rexreconcile --> launchidentity
@@ -565,13 +574,13 @@ graph TD
 
 `layout.ts`, `backends/ghostty/script.ts`, `backends/ghostty/pane-inventory.ts`, `tree.ts`, `shell-escape.ts`, `ui/sanitize.ts`, `command-spec.ts`, `setup-gallery.ts`, `ui/ansi.ts`, `ui/width.ts`, `completions.ts`, and `validation.ts` are pure modules with no side effects. `utils.ts` and `paths.ts` only use Node stdlib. `config.ts` depends on `paths.ts` for directory constants and uses in-process mtime-based memoization to avoid redundant disk reads within one invocation. There is no cross-invocation cache: the earlier `cache.json` gave no measured gain and was removed (PE-M1); `SUMMON_NO_CACHE` has no effect. `starship.ts` handles Starship binary detection (cached), preset listing, and TOML config file generation — it depends on `paths.ts` and `utils.ts`.
 
-`index.ts` is a thin dispatch registry (~310 lines) that delegates to `commands/*` handlers and `cli/parse.ts`. It has no static runtime imports: `cli/parse.ts`, `config.ts`, `trust.ts`, `utils.ts`, `launcher.ts`, the help text (`cli/help.ts`) and each command handler (through the lazy registry) are loaded via dynamic `import()` where needed, and the handlers load the full setup wizard, `completions.ts`, `keybindings.ts`, `monitor.ts`, `ports.ts` and `snapshot.ts` the same way. This keeps the `--version`/`--help` and simple-subcommand paths from pulling in the full launch graph. `launcher.ts` also dynamically imports `setup.ts` when no editor is configured. `focus`, `title`, `inspect`, `list` and `freeze` do not load `launcher.ts`: they import `workspace-focus.ts` or `config-resolve.ts`, and `open` and the monitor load the launcher only to launch a stopped workspace. `config-resolve.ts` imports `assertTrusted` from `trust.ts`; `launcher.ts` imports `confirmDangerousCommands` from `launch-guards.ts` and `createTerminalBackend` from `backends/select.ts`, which imports the Ghostty backend and loads the Rex backend through `import()` only when Rex is detected, and `summon list`, `add` and `remove` do not load the status reader (PE-L2); `backends/ghostty/backend.ts` imports `ensureGhostty` and `ensureAccessibility`. All user-facing output is funnelled through `ui/output.ts` (`out`/`err`/`fail`, the unified `summon: error:` prefix); `briefing.ts` and `monitor.ts` import color helpers from `ui/ansi.ts` (not `setup.ts`), and `monitor.ts` imports width-aware truncation from `ui/width.ts` for TUI rendering.
+`index.ts` is a thin dispatch registry (~310 lines) that delegates to `commands/*` handlers and `cli/parse.ts`. It has no static runtime imports: `cli/parse.ts`, `config.ts`, `trust.ts`, `utils.ts`, `launcher.ts`, the help text (`cli/help.ts`) and each command handler (through the lazy registry) are loaded via dynamic `import()` where needed, and the handlers load the full setup wizard, `completions.ts`, `keybindings.ts`, `monitor.ts`, `ports.ts` and `snapshot.ts` the same way. This keeps the `--version`/`--help` and simple-subcommand paths from pulling in the full launch graph. `launcher.ts` also dynamically imports `setup.ts` when an interactive launch needs an editor and has no tree layout. `focus`, `title`, `inspect`, `list` and `freeze` do not load `launcher.ts`: they import `workspace-focus.ts` or `config-resolve.ts`. `open` and the monitor call `prepareLaunch` for stopped or restored workspaces. The `open` picker also loads the launcher to capture placement before selection on a real run. `config-resolve.ts` imports `assertTrusted` from `trust.ts`; `launcher.ts` imports `confirmDangerousCommands` from `launch-guards.ts` and `createTerminalBackend` from `backends/select.ts`, which imports the Ghostty backend and loads the Rex backend through `import()` only when Rex is detected, and `summon list`, `add` and `remove` do not load the status reader (PE-L2); `backends/ghostty/backend.ts` imports `ensureGhostty` and `ensureAccessibility`. All user-facing output is funnelled through `ui/output.ts` (`out`/`err`/`fail`, the unified `summon: error:` prefix); `briefing.ts` and `monitor.ts` import color helpers from `ui/ansi.ts` (not `setup.ts`), and `monitor.ts` imports width-aware truncation from `ui/width.ts` for TUI rendering.
 
 All interactive prompts use `promptUser()` from `utils.ts`. On Ctrl+C or EOF, `promptUser` throws `PromptCancelled` instead of calling `process.exit`, allowing callers to clean up before exiting.
 
 ## Backends
 
-Summon drives two terminals behind two ports (`backends/port.ts`). `launcher.ts` resolves the backend right after config resolution and before any guard or prompt, maps it to a `TerminalBackend` (`backends/select.ts`) and from then on calls only the port: `beforeLaunch` (Rex: late adoption and the P2 switch, before the wizard and on-start), `applyLaunchOptions` (Ghostty: the restored-pane probe; Rex: the P8 notices), the launch itself (Rex: inside `exclusiveLaunch`, which holds a per-project launch lock from a second P2 decision through `session.create` to the record's publication, after every prompt and on-start; BE-L1), `dryRun`, and the D1 hooks. Every recorded workspace is handled by the `WorkspaceBackend` of its stored `backend` field (`backends/workspace.ts`): `focus`, `inspect`, `title` and `clean` dispatch through it. The status reader uses only the read half of that port (`RecordReader`, `backends/read.ts`), so a read loads none of the workspace commands. Nothing in config or on the command line selects the backend; the environment does.
+Summon drives two terminals behind two ports (`backends/port.ts`). In `launcher.ts`, `prepareLaunch` detects the backend before the trust and config checks. Each attempt creates a `TerminalBackend` (`backends/select.ts`), runs preflight, checks trust and resolves config. Rex uses `beforeLaunch` for late adoption and the P2 switch or restart decision before the editor wizard and `on-start`. `applyLaunchOptions` handles the Ghostty pane probe and Rex P8 notices. A real Rex launch calls `exclusiveLaunch` after prompts and `on-start`. Its per-project lock covers the final decision, layout planning, creation or restart and status publication (BE-L1). A launch preview shows the layout through `dryRun` without running `on-start` or taking the launch lock. The port also provides the D1 hooks. Every recorded workspace is handled by the `WorkspaceBackend` of its stored `backend` field (`backends/workspace.ts`): `focus`, `inspect`, `title` and `clean` dispatch through it. The status reader uses only the read half of that port (`RecordReader`, `backends/read.ts`), so a read loads none of the workspace commands. Nothing in config or on the command line selects the backend; the environment does.
 
 Branches that stay outside `src/backends/` are generic: `status-record.ts` parses the stored `backend` field and drops the other backend's identity; `setup.ts` words the wizard for the detected backend; `status.ts` (`readMaySpawn`, `statusesMaySpawn`) decides from stored fields, through the record port's `spawnsProcess`, whether a read may spawn `rex` (PE-H1); `commands/doctor.ts` names the detected backend. `backend.ts` imports `backends/rex/cli.ts` for detection itself.
 
@@ -586,7 +595,11 @@ Branches that stay outside `src/backends/` are generic: `status-record.ts` parse
 The table is a pure function (`backend-detect.ts`) over an env snapshot and injected probes, so each row is a unit test. `backend.ts` looks the `rex` CLI up at most once per detection; `backends/rex/read.ts` caches the binary path per process (`rexBinaryPath`), and `status.ts` re-exports that memo.
 
 - **Ghostty** (`backends/ghostty/`): the adapter (`backend.ts`), the record port (`workspace.ts`), the AppleScript generator (`script.ts`), native scripting (`native.ts`), the pane inventory and the app probes; the AppleScript path described below; liveness from the per-launch `.pid`/`.active` markers.
-- **Rex** (`backends/rex/`): the launch writes a manifest first, sends `session.create` (one block per pane, each an interactive login shell started under `/usr/bin/env` with the workspace variables), records the session, window and block ids from the server's answer (on a lost answer it waits for the root pane's token file instead), and selects the session in a connected Rex app (the one attached to the caller's Rex session when there is one, else the newest; the same choice when a later `summon <project>` switches to the running workspace). Liveness is read from the server (`ls`, `session.view`) into four states (`active`, `partial`, `stopped`, `unknown`), and an `active` session whose root pane receipt remains while its launch markers are gone reads `restored` (D6: Rex restored it after a server restart with fresh shells; a launch still starting has no receipt and stays `active`); a lost creation answer is adopted from the manifest and pane files on the next status read; a record with unverified panes is refreshed from the pane files before the state probe; a workspace that ended outside Summon is reconciled (snapshot, `endedAt`, file removal) under the status lock, and a read whose record is replaced by another launch meanwhile resolves the new generation on its own. Adoption, the refresh and the end of a launch are the writing steps of `backends/rex/reconcile.ts`; the reader in `status.ts` runs them on every read unless it passes `{ reconcile: false }`; every status command (`status`, the monitor, `open`, `focus`, `inspect`, `title`, `briefing`, `ports`) reconciles. A read with `{ reconcile: false }` writes nothing: late adoption is split into a read-only plan (`planAdoption`) and its writes (`applyAdoption`, which walks the plan with `walkAdoption`), and such a read resolves the record the plan would publish (`adoptionPreview`) in memory. After the pass adopts a launch, its later writes expect the adopted launch id, so a later gone launch's files are removed in the same pass. The `summon open` dry run and its picker read liveness with `{ reconcile: false }`. A launch dry run calls `beforeLaunch` with `{ dryRun: true }`: `previewAdoptionForLaunch` walks the same plan with steps that write nothing, and `maybeSwitchToExisting` decides on the forecast record, applies new pane files to a copy (`paneMappingAdditions`) and lists app clients instead of showing the session.
+- **Rex** (`backends/rex/`): for a fresh session on a Unix socket, Summon checks that the login shell is executable before `on-start` and checks the same path again under the launch lock. The launch writes a manifest, sends `session.create` (one block per pane, each an interactive login shell started under `/usr/bin/env` with the workspace variables), records the session, window and block ids from the server's answer (on a lost answer it waits for the root pane's token file instead), and selects the session in a connected Rex app (the one attached to the caller's Rex session when there is one, else the newest; the same choice when a later `summon <project>` switches to the running workspace).
+
+  `ls` and `session.view` establish the initial state (`active`, `partial`, `stopped` or `unknown`). A live root block without live launch markers reads `restored` (D6) if its receipt remains or its restart setup file has expired. To detect a restart before the first receipt, Summon compares the host and instance IDs before and after a direct `session.create` on a Unix socket when Rex supplies an instance ID. It stores the confirmed ID in `rex.originInstanceId`, or `null` if confirmation fails. Records without this field skip the extra instance check. For a live root with no receipt, `.pid`, `.active` or root setup file, the same instance means `active`, a new instance on the same host means `restored` and an inconclusive check means `unknown`.
+
+  A lost creation answer is adopted from the manifest and pane files on the next status read; a record with unverified panes is refreshed from the pane files before the state probe; a workspace that ended outside Summon is reconciled (snapshot, `endedAt`, file removal) under the status lock, and a read whose record is replaced by another launch meanwhile resolves the new generation on its own. Adoption, the refresh and the end of a launch are the writing steps of `backends/rex/reconcile.ts`; the reader in `status.ts` runs them on every read unless it passes `{ reconcile: false }`; status commands (`status`, the monitor, `open`, `focus`, `inspect`, `title`, `briefing`, `ports`) reconcile by default. A read with `{ reconcile: false }` writes nothing: late adoption is split into a read-only plan (`planAdoption`) and its writes (`applyAdoption`, which walks the plan with `walkAdoption`), and such a read resolves the record the plan would publish (`adoptionPreview`) in memory. After the pass adopts a launch, its later writes expect the adopted launch id, so a later gone launch's files are removed in the same pass. `summon open --dry-run` passes `{ reconcile: false }` for both a named project and the preview picker. The live picker reconciles with `{ batch: true }`. A launch dry run calls `beforeLaunch` with `{ dryRun: true }`: `previewAdoptionForLaunch` walks the same plan with steps that write nothing, and `maybeSwitchToExisting` decides on the forecast record, applies new pane files to a copy (`paneMappingAdditions`) and lists app clients instead of showing the session.
 
 The status record is shared by both backends. `parseWorkspaceStatus` builds the in-memory union from the stored `backend` field (absent means Ghostty) and keeps only that backend's identity, so a Rex record carries no `native` and a Ghostty record no `rex`; a Rex record whose identity was invalid stays a Rex record without one, which every reader treats as `unknown`. The record is written only through `withOwnedRecord` (`status-record.ts`), which takes the file lock and checks that the record still belongs to the launch the writer expects. The user-facing contract is in `docs/rex.md`.
 
@@ -611,8 +624,8 @@ flowchart TD
 
     showhelp --> exit0h["exit 0"]
 
-    helpcheck -->|no| firstrun{"isFirstRun()
-    && stdin.isTTY && stdout.isTTY?"}
+    helpcheck -->|no| firstrun{"isFirstRun() with stdin and stdout on TTYs,
+    bare summon or launch target, no --dry-run?"}
 
     firstrun -->|yes| wizard["setup.ts: runSetup()
     interactive wizard
@@ -643,10 +656,16 @@ flowchart TD
     dispatch -->|"completions"| compgen["completions.ts:
     generateZsh/Bash/FishCompletion()"]
     dispatch -->|"doctor"| doctor["Ghostty checks when applicable,
-    Rex checks: CLI, server, connected apps"]
-    dispatch -->|"open"| open["open project: focus when live,
-    launch when stopped;
-    no name: interactive picker"]
+    Rex CLI, server and app clients,
+    optional server diagnostics with --verbose"]
+    dispatch -->|"open"| open{"Workspace state?
+    Pick a project if no name was given"}
+    open -->|running| focusrow["Focus the recorded workspace or preview focus"]
+    open -->|unknown| abortrex
+    open -->|"stopped or restored"| openlaunch["Launch with the detected backend.
+    From another Rex session, restart eligible commands in place.
+    Ghostty can open a separate workspace."]
+    openlaunch --> launch
     dispatch -->|"export"| export["export resolved config
     as .summon file"]
     dispatch -->|"keybindings"| keybindgen["keybindings.ts:
@@ -657,9 +676,7 @@ flowchart TD
     create / save / list / show / delete / edit"]
     dispatch -->|"status"| statusdash["monitor.ts: runMonitor()
     or printStatusOnce() (--once)"]
-    dispatch -->|"switch"| switchcmd["alias of open: a named project
-    focuses or launches directly,
-    else the picker"]
+    dispatch -->|"switch (alias of open)"| open
     dispatch -->|"briefing"| briefingcmd["briefing.ts: collectBriefingData()
     overnight commits, dirty files, recommendations"]
     dispatch -->|"ports"| portscmd["ports.ts: detectAllPorts()
@@ -673,20 +690,22 @@ flowchart TD
     --orphans reviews earlier launches"]
     dispatch -->|"focus / inspect / title"| workspacecmd["commands/workspace.ts:
     per backend, Ghostty native or Rex"]
-    dispatch -->|"default (launch target)"| resolve["resolve target directory
-    (., absolute path, or project name)"]
-
-    resolve --> overrides["build CLIOverrides
+    dispatch -->|"default (launch target)"| overrides["build CLIOverrides
     from parsed flags"]
-    overrides --> launch["launcher.launch(targetDir, cliOverrides)"]
-
-    launch --> trustcheck["config-resolve.ts: readTrustedSummonFile()
+    overrides --> resolve["resolve target directory
+    (., absolute path, or project name)"]
+    resolve --> launch["launcher.prepareLaunch(targetDir, overrides)"]
+    launch --> detect["backend.ts resolveBackendForLaunch()
+    table in backend-detect.ts"]
+    detect --> preflight["createTerminalBackend() and preflight checks"]
+    preflight --> trustcheck["config-resolve.ts readTrustedSummonFile()
     read .summon once, assertTrustedContent()
     verifies its SHA-256 hash"]
-    trustcheck -->|untrusted| trustprompt["trust.ts: withTrustPrompt()
-    prompt to trust .summon (or abort)"]
+    trustcheck -->|"untrusted, first attempt on a TTY"| trustprompt["trust.ts withTrustPrompt()
+    prompt to trust .summon"]
+    trustcheck -->|"untrusted otherwise"| abort
     trustcheck -->|trusted| resolvecfg
-    trustprompt -->|accepted| resolvecfg
+    trustprompt -->|accepted| preflight
     trustprompt -->|denied| abort1["exit 130 (cancelled)"]
     resolvecfg["config-resolve.ts: resolveConfig(targetDir, cliOverrides, content)"]
 
@@ -700,57 +719,70 @@ flowchart TD
     resolvecfg --> envvars["collectEnvVars()
     machine < project < CLI"]
 
-    resolvecfg --> detect["backend.ts: resolveBackendForLaunch()
-    table in backend-detect.ts"]
-    detect -->|rex| adopt["backend.beforeLaunch():
+    resolvecfg -->|rex| adopt["backend.beforeLaunch()
     late adoption of lost launches
-    (dry run: forecast in memory)"]
-    adopt --> switchcheck{"maybeSwitchToExisting():
-    recorded session live,
-    no --new-window?"}
-    switchcheck -->|switched| switched["show the session in a Rex app
-    (no new launch; dry run: preview, exit 0)"]
+    (forecast in memory for a dry run)"]
+    adopt --> switchcheck{"maybeSwitchToExisting()
+    check recorded session and --new-window"}
+    switchcheck -->|switched| switched["Show the session in a Rex app
+    or preview the switch on a dry run"]
+    switchcheck -->|unshown| unshown["Keep the running session open"]
     switchcheck -->|refused| abortrex["exit 2"]
-    switchcheck -->|proceed| editorcheck
-    detect -->|ghostty| editorcheck
+    switchcheck -->|"restart or create"| editorcheck
+    resolvecfg -->|ghostty| editorcheck
 
-    editorcheck{"editor configured?
+    editorcheck{"editor or tree layout configured?
     (from any config layer)"}
-    editorcheck -->|yes| nestcheck
-    editorcheck -->|"no + TTY"| wizardredirect["setup.ts: runSetup()
+    editorcheck -->|yes| checklayout
+    editorcheck -->|"no, interactive real run"| wizardredirect["setup.ts runSetup()
     (auto-redirect)"]
-    wizardredirect --> resolvecfg2["re-resolve config"]
-    resolvecfg2 --> nestcheck
-    editorcheck -->|"no + non-TTY"| abortnoedit["exit 1: run summon setup
+    wizardredirect --> resolvecfg2["recheck trust and resolve config again"]
+    resolvecfg2 --> checklayout
+    editorcheck -->|"no, noninteractive or dry run"| abortnoedit["exit 1, run summon setup
     or summon set editor"]
 
-    nestcheck{"Ghostty only:
-    SUMMON_WORKSPACE env set?"}
-    nestcheck -->|yes| warnNest["warn: nested workspace
-    (suggest --new-window)"]
-    warnNest -->|continue| security
-    nestcheck -->|no| security
+    checklayout["In Rex, checkLayout() verifies the login shell
+    for a fresh local session or checks planned
+    pane names for a restart"]
+    checklayout -->|invalid| abort["exit 1"]
+    checklayout -->|continue| nestcheck{"Real Ghostty launch in the current tab
+    with SUMMON_WORKSPACE set and stdin on a TTY?"}
+    nestcheck -->|yes| warnNest["warn about nested splits
+    (suggest --new-tab or --new-window)"]
+    warnNest -->|cancel| abort1
+    warnNest -->|continue| options
+    nestcheck -->|no| options["applyLaunchOptions()"]
 
-    security{"project .summon has
+    options --> drycheck{"--dry-run?"}
+    drycheck -->|yes| preview["planWorkspace() and printDryRun()
+    no on-start, launch lock or publication"]
+    drycheck -->|no| security{"launch commands with
     shell metacharacters?"}
-    security -->|yes| confirm["prompt user for
-    confirmation (TTY only)"]
-    confirm -->|denied| abort["exit 1"]
-    confirm -->|non-TTY| aborttty["exit 2"]
-    confirm -->|accepted| onstart
+    security -->|yes| confirm["confirm or skip each command
+    (TTY only)"]
+    confirm -->|denied| abort1
+    confirm -->|non-TTY| abortrex
+    confirm -->|continue| onstart
     security -->|no| onstart{"on-start hook
-    configured?"}
+    configured and enabled?"}
     onstart -->|yes| runonstart["execute on-start command
     in target directory"]
-    runonstart --> layoutfork
-    onstart -->|no| layoutfork{"tree layout
-    configured?"}
+    runonstart --> lockcheck
+    onstart -->|no| lockcheck{"Rex launch?"}
+    lockcheck -->|yes| rexlock{"exclusiveLaunch() (BE-L1)
+    per-project lock held through publishStatus()
+    repeat P2 for a restart or changed record"}
+    rexlock -->|switched| switched
+    rexlock -->|unshown| unshown
+    rexlock -->|refused| abortrex
+    rexlock -->|proceed| layoutfork
+    lockcheck -->|no| layoutfork{"planWorkspace() with a tree layout?"}
 
     layoutfork -->|yes| treepath["resolveTreeCommands()
     → buildTreePlan()"]
-    layoutfork -->|no| plan["planLayout(resolvedOpts)
+    layoutfork -->|no| plan["planLayout(opts)
     compute pane counts and sizes"]
-    treepath --> backendfork{"backend?"}
+    treepath --> backendfork{"launch operation?"}
     plan --> backendfork
 
     backendfork -->|ghostty| ghostty["backends/ghostty/backend.ts, Ghostty only:
@@ -763,22 +795,22 @@ flowchart TD
     gen --> exec["executeScript():
     execFile('osascript'), script on stdin"]
 
-    backendfork -->|rex| rexlock{"exclusiveLaunch() (BE-L1):
-    per-project launch lock, held through publishStatus();
-    P2 decision made again if the record changed"}
-    rexlock -->|switched| switched
-    rexlock -->|refused| abortrex
-    rexlock -->|proceed| rexwho["backends/rex/backend.ts:
+    backendfork -->|"Rex restart"| rexrestart["relaunchRestored() restarts eligible
+    commands in the same session"]
+    backendfork -->|"fresh Rex session"| rexwho["backends/rex/backend.ts
+    recheck the login shell on a local socket,
     rex whoami on the server"]
     rexwho --> rexbuild["buildSessionCreateRequest()
     build the launch manifest"]
     rexbuild --> rexcreate["createWorkspace():
     write the manifest, session.create, record ids,
+    confirm the local instance when available,
     select the session in a connected Rex app"]
 
     exec --> publish["publishStatus():
     status record under the file lock"]
     rexcreate --> publish
+    rexrestart --> publish
 ```
 
 ## Setup Wizard
@@ -793,6 +825,7 @@ The auto-trigger in `index.ts` fires when:
 1. `isFirstRun()` returns `true` (no config file)
 2. `isInteractiveTerminal()` in `utils.ts` is true: stdin and stdout are both TTYs
 3. No subcommand was given, or the first argument is a launch target and not a registry command
+4. The command omits `--dry-run`
 
 A skip (Ctrl+C or EOF at any wizard prompt) exits 130. An exit hook then calls `markFirstRunSkipped()`, which creates an empty config file (mode 600, never over an existing file), so the wizard does not come back. A crash (exit 1) writes nothing.
 
@@ -904,7 +937,7 @@ actually dropped; the typical path takes one settle delay + one poll.
 
 Under Ghostty, unlike termplex, summon does not create persistent sessions. Each `summon` invocation creates a new Ghostty window with splits. Closing the window ends everything. There is no detach/reattach. This is a Ghostty limitation -- if they add session persistence in the future, summon can adopt it.
 
-The Rex backend differs: the Rex server holds the session and a Rex app only shows it. While the recorded session is alive, `summon <project>` switches to it instead of creating a second one (see Backends and `docs/rex.md`).
+The Rex server holds the session and a Rex app displays it. Under Rex, `summon <project>` switches to an `active` or `partial` session by default. To restart eligible commands in a `restored` session, run it from another Rex session. A Ghostty launch can open a separate workspace and leave the Rex session open (see Backends and `docs/rex.md`).
 
 ## Shell Completions
 
