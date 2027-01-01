@@ -247,6 +247,35 @@ describe("summon clean --orphans review (BE-M1)", () => {
     expect(rex.calls).toEqual([]);
   });
 
+  it.each(["active", "restored", "unknown"])("reports a stamped %s workspace accurately when Ghostty replaces its record", state => {
+    const current = record();
+    current.rex.originInstanceId = state === "unknown" ? null : GEN;
+    writeLaunchManifest(manifest(GEN));
+    server({ [SESSION]: [BLOCK] });
+    rex.answers.whoami = () => ok("whoami", { host_id: "host-1", instance_id: state === "restored" ? GEN2 : GEN });
+    const notice = RexWorkspace.stillRunningNotice!("chapa", current);
+    if (state === "unknown") expect(notice).toBeUndefined();
+    else expect(notice).toContain(state === "active" ? "is still running" : "is still open (restored by Rex after a server restart)");
+  });
+
+  it.each(["inconclusive", "changed instance", "wrong endpoint", "wrong session", "empty wrong session", "root missing", "original instance"])("keeps a pending restart without positive evidence of replacement (%s)", mode => {
+    const current = record();
+    current.rex.originInstanceId = mode === "inconclusive" ? null : GEN;
+    writeStatus(current);
+    writeLaunchManifest(manifest(GEN));
+    writeLaunchManifest({ ...manifest(GEN2), restarts: SESSION, server: mode === "wrong endpoint" ? "unix:///other" : SERVER });
+    writePane(GEN2, SESSION);
+    server({ [SESSION]: [BLOCK] });
+    rex.answers.whoami = () => ok("whoami", { host_id: "host-1", instance_id: mode === "changed instance" ? GEN2 : GEN });
+    if (mode === "root missing") server({ [SESSION]: [] });
+    if (mode.endsWith("wrong session")) rex.answers["session-view"] = () => ok("session-view", view(SESSION3, mode.startsWith("empty") ? [] : [BLOCK]));
+    RexWorkspace.reviewLaunches!("chapa", GEN, own);
+    expect(stdout()).toContain("left in place");
+    if (mode === "inconclusive") expect(stdout()).toContain("summon chapa --new-window");
+    expect(existsSync(paths(GEN2).manifest)).toBe(true);
+    expect(existsSync(paths(GEN2).pane("editor").file)).toBe(true);
+  });
+
   it.each([true, false])("a restart of the recorded session that nothing adopted yet stays; it is a leftover once the record is running (restored: %s)", (restored) => {
     writeStatus(record());
     writeLaunchManifest(manifest(GEN));

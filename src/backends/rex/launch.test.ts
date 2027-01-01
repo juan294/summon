@@ -33,7 +33,7 @@ const { withFileLock, STALE_LOCK_MS } = await import("../../file-lock.js");
 const { STATUS_DIR } = await import("../../paths.js");
 const { createWorkspace, forgetEndedLaunch, unusableLaunches, unverifiedAdvice, unverifiedLaunchRefusal, minimizePanes, floatBounds, readPaneFile, readPaneMapping, waitForToken, adoptOrphans, adoptOrphansForLaunch, awaitInterruptedLaunch, awaitDiedLauncher, awaitOrphanedCreate, orphanedCreate, planAdoption, adoptionPreview, previewAdoptionForLaunch, realRunReports, refreshPaneMapping, paneMappingAdditions, maybeSwitchToExisting, keptSession, showWorkspace, showRecordedWorkspace, strandedTokenNotice } = await import("./launch.js");
 const { selectInApp } = await import("./app.js");
-const { sessionListings, sessionState } = await import("./status.js");
+const { recordedSessionState, sessionListings, sessionState } = await import("./status.js");
 const { writingRoutine } = await import("../../ui/output.js");
 type LaunchModule = typeof import("./launch.js");
 type CreateContext = Parameters<LaunchModule["createWorkspace"]>[2];
@@ -206,6 +206,42 @@ describe("readPaneFile / readPaneMapping / waitForToken", () => {
 });
 
 describe("createWorkspace", () => {
+  it.each([
+    ["confirmed", "host-1", ID, ID],
+    ["host changed", "host-2", ID, null],
+    ["instance changed", "host-1", ID2, null],
+    ["malformed", "host-1", "unknown", null],
+    ["timeout", "", "", null],
+  ] as const)("checks the origin once after recording the direct create, before app selection (%s)", async (_, host, current, expected) => {
+    const cli = fakeCli({
+      ls: () => ok("ls", { sessions: [] }),
+      "session-create": () => ok("session-create", createdJson),
+      whoami: () => {
+        expect(readLaunchManifest("chapa", ID)?.session).toBe(SESSION);
+        return host ? ok("whoami", { host_id: host, instance_id: current }) : fail("whoami", "timeout", "none");
+      },
+      "client-ls": () => ok("client-ls", { clients: [CLIENT] }),
+      "do-select": () => ok("do-select", {}),
+    });
+    const outcome = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(cli, { instanceId: ID }));
+    expect(outcome).toMatchObject({ kind: "created", ids: { originInstanceId: expected, sessionId: SESSION } });
+    expect(cli.calls.map(c => c.op)).toEqual(["ls", "session-create", "whoami", "client-ls", "do-select"]);
+    expect(cli.calls[2]).toMatchObject({ server: SERVER, timeoutMs: 1000, graceMs: 0 });
+    expect(readLaunchManifest("chapa", ID)).not.toHaveProperty("originInstanceId");
+  });
+
+  it.each(["tcp://example.test:4444", "https://example.test"])("omits a local origin on %s", async server => {
+    const cli = fakeCli({
+      ls: () => ok("ls", { sessions: [] }),
+      "session-create": () => ok("session-create", createdJson),
+      "client-ls": () => ok("client-ls", { clients: [CLIENT] }),
+      "do-select": () => ok("do-select", {}),
+    }, server);
+    const outcome = await createWorkspace(manifestFor(ID, { server }), fullBuild().request, ctxFor(cli, { instanceId: ID }));
+    expect(outcome.kind).toBe("created");
+    expect(outcome).not.toHaveProperty("ids.originInstanceId");
+  });
+
   it("writes the manifest before session.create, maps block_ids through paneOrder and selects in the newest app", async () => {
     const order: string[] = [];
     const cli = fakeCli({
@@ -414,9 +450,10 @@ describe("createWorkspace", () => {
         "client-ls": () => ok("client-ls", { clients: [CLIENT] }),
         "do-select": () => ok("do-select", {}),
       });
-      const outcome = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(cli));
+      const outcome = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(cli, { instanceId: ID }));
       expect(outcome.kind).toBe("created");
       if (outcome.kind !== "created") return;
+      expect(outcome.ids).not.toHaveProperty("originInstanceId");
       expect(outcome.ids.rootBlockId).toBe(blockId(3));
       expect(outcome.ids.windowId).toBe(WINDOW);
       expect(Object.fromEntries(outcome.ids.blocks.map((b) => [b.name, b.blockId]))).toEqual({ sidebar: blockId(1), shell: blockId(2), editor: blockId(3), "right-1": blockId(4), "editor-2": blockId(5) });
@@ -495,6 +532,19 @@ describe("createWorkspace", () => {
       const outcome = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(cli));
       expect(outcome).toMatchObject({ kind: "unknown", candidates: "unlisted" });
       expect(existsSync(launchArtifactPaths("chapa", ID).pane("editor").tmp)).toBe(true);
+    });
+
+    it.each([true, false])("keeps a token unconfirmed when the labels match but the session does not (empty %s)", async empty => {
+      writePane(ID, "editor", SESSION, blockId(1));
+      const cli = fakeCli({
+        ls: () => ok("ls", { sessions: [] }),
+        "session-create": timeoutCreate,
+        "session-view": () => ok("session-view", viewJson(empty ? [] : [blockId(1)], { session_id: RECORDED })),
+      });
+      const outcome = await createWorkspace(manifestFor(), fullBuild().request, ctxFor(cli));
+      expect(outcome).toMatchObject({ kind: "unknown", reason: expect.stringContaining("session.view failed") });
+      expect(readLaunchManifest("chapa", ID)).not.toBeNull();
+      expect(cli.calls.filter(c => c.op === "session-create")).toHaveLength(1);
     });
 
     it("a token naming a session with another label or window label is unknown", async () => {
@@ -651,6 +701,95 @@ function recordedView(label = "[chapa]"): RexResult {
   return ok("session-view", { ...viewJson([blockId(9)]), session_id: RECORDED, windows: [{ window_id: "window:0000cccc-0000-0000-0000-000000000002", label, layers: [{ layer_id: "l", kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks: [{ block_id: blockId(9) }] }] }] });
 }
 
+describe("origin of a fresh workspace before the first receipt", () => {
+  const paths = launchArtifactPaths("chapa", ID);
+  const receipt = paths.pane("editor").file;
+  const setup = paths.paneSetup("editor");
+  function observe(origin: string | null, answer: () => RexResult, server = SERVER, host = "host-1") {
+    const record = recordFor(ID);
+    record.rex.originInstanceId = origin;
+    const cli = fakeCli({
+      ls: () => ok("ls", { sessions: [{ session_id: RECORDED }] }),
+      "session-view": () => {
+        const view = viewJson([blockId(9)], { session_id: RECORDED });
+        view.windows[0]!.layers[0]!.blocks[0]!.host_id = host;
+        return ok("session-view", view);
+      },
+      whoami: answer,
+    }, server);
+    const state = recordedSessionState(cli, record, "chapa");
+    return { ...state, probes: cli.calls.filter(call => call.op === "whoami") };
+  }
+  const never = () => { throw new Error("unexpected server probe"); };
+  const current = (instance: string = ID2, host = "host-1") => () => ok("whoami", { host_id: host, instance_id: instance });
+  beforeEach(() => writeLaunchManifest(manifestFor()));
+
+  it("uses only the same live root, session, host and endpoint as evidence of a changed server instance", () => {
+    writePane(ID, "sidebar", RECORDED, blockId(2));
+    expect(observe(ID, current(ID))).toMatchObject({ state: "active", liveBlocks: ["editor"] });
+    const restored = observe(ID, current());
+    expect(restored).toMatchObject({ state: "restored", liveBlocks: ["editor"], reason: "restored by Rex after a server restart; run summon chapa to restart its commands" });
+    expect(restored.probes).toMatchObject([{ server: SERVER, timeoutMs: 1000, graceMs: 0 }]);
+    expect(observe(ID, never, "unix:///other")).toMatchObject({ state: "unknown", probes: [] });
+    expect(observe(ID, never, SERVER, "other-host")).toMatchObject({ state: "unknown", probes: [] });
+    expect(observe(ID, current(ID2, "other-host")).state).toBe("unknown");
+    expect(observe(ID, current("malformed")).state).toBe("unknown");
+    expect(observe(ID, () => fail("whoami", "timeout", "none"))).toMatchObject({ state: "unknown", reason: expect.stringContaining("summon status --once") });
+    expect(observe(ID, current()).state).toBe("restored");
+    expect(observe(null, never)).toMatchObject({ state: "unknown", probes: [], reason: expect.stringContaining("summon chapa --new-window") });
+  });
+
+  it("gives local startup, liveness, receipt and setup evidence priority, even for an unconfirmed create", () => {
+    writeFileSync(paths.pid, String(process.pid));
+    expect(observe(null, never).state).toBe("active");
+    bootstrapped(ID);
+    writePane(ID, "editor", RECORDED, blockId(9));
+    expect(observe(ID, never).state).toBe("active");
+    rmSync(paths.pid);
+    rmSync(paths.active);
+    expect(observe(null, never).state).toBe("restored");
+    rmSync(receipt);
+    writeFileSync(setup, "");
+    expect(observe(ID, never).state).toBe("active");
+    utimesSync(setup, 1, 1);
+    expect(observe(ID, never).state).toBe("restored");
+    rmSync(setup);
+    expect(observe(ID, () => {
+      writePane(ID, "editor", RECORDED, blockId(9));
+      return fail("whoami", "timeout", "none");
+    }).state).toBe("restored");
+    rmSync(receipt);
+    expect(observe(ID, () => { bootstrapped(ID); return current()(); }).state).toBe("active");
+  });
+
+  it.each([["receipt", receipt], ["root setup", setup], ["PID", paths.pid], ["active marker", paths.active]])("refuses abnormal %s files before and during the probe and accepts a subsequent repair", (_, file) => {
+    const target = join(tmpHome, "normal-file");
+    writeFileSync(target, "");
+    for (const change of [
+      () => symlinkSync(target, file),
+      () => mkdirSync(file),
+      () => execFileSync("mkfifo", [file]),
+      () => writeFileSync(file, "", { mode: 0 }),
+    ]) {
+      change();
+      expect(observe(ID, never)).toMatchObject({ state: "unknown", liveBlocks: ["editor"], probes: [] });
+      rmSync(file, { recursive: true });
+      expect(observe(ID, () => { change(); return current()(); }).state).toBe("unknown");
+      rmSync(file, { recursive: true });
+    }
+    writePane(ID, "editor", RECORDED, blockId(9));
+    expect(observe(ID, never).state).toBe("restored");
+  });
+
+  it("never treats an inaccessible or redirected launches directory as absent evidence", () => {
+    chmodSync(paths.dir, 0);
+    try { expect(observe(ID, never).state).toBe("unknown"); } finally { chmodSync(paths.dir, 0o700); }
+    rmSync(paths.dir, { recursive: true });
+    symlinkSync(tmpHome, paths.dir);
+    expect(observe(ID, never).state).toBe("unknown");
+  });
+});
+
 /** The same record with its Rex identity discarded (as the parser leaves an invalid one). */
 function unidentified(record: RexWorkspaceStatus): UnidentifiedRexWorkspaceStatus {
   const { rex: _rex, ...rest } = record;
@@ -680,6 +819,25 @@ function depsFor(clis: Record<string, RexCli>, extra: Partial<AdoptDeps> = {}): 
 
 describe("adoptOrphans (plan P13 late adoption)", () => {
   const liveView = (ids: string[]) => ok("session-view", viewJson(ids));
+
+  it.each([true, false])("preserves the candidate until its view names its own session (foreign view empty %s)", empty => {
+    writeLaunchManifest(manifestFor());
+    writePane(ID, "editor", SESSION, blockId(1));
+    let foreign = true;
+    const cli = fakeCli({
+      ls: () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }] }),
+      "session-view": () => ok("session-view", viewJson(foreign && empty ? [] : [blockId(1)], { session_id: foreign ? RECORDED : SESSION })),
+    });
+    const adopt = () => adoptOrphans("chapa", depsFor({ [SERVER]: cli }));
+    expect(adopt().join(" ")).toContain("nothing adopted or removed");
+    expect(readStatusRecord("chapa")).toBeNull();
+    expect(readLaunchManifest("chapa", ID)).not.toBeNull();
+    expect(existsSync(launchArtifactPaths("chapa", ID).pane("editor").file)).toBe(true);
+    foreign = false;
+    adopt();
+    expect(readStatusRecord("chapa")?.rex?.sessionId).toBe(SESSION);
+    expect(readStatusRecord("chapa")?.rex).not.toHaveProperty("originInstanceId");
+  });
 
   it("adopts a confirmed orphan when no record exists, mapping panes from their own files", async () => {
     writeLaunchManifest(manifestFor());
@@ -1381,7 +1539,7 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     const cli = fakeCli({
       "block-inspect": () => ok("block-inspect", { session_id: now, block: { block_id: blockId(1) } }),
       "ls": () => ok("ls", { sessions: [{ session_id: now, label: "chapa" }] }),
-      "session-view": () => liveView([blockId(1)]),
+      "session-view": () => ok("session-view", viewJson([blockId(1)], { session_id: now })),
     });
     expect(adoptOrphans("chapa", depsFor({ [SERVER]: cli }))).toEqual([`adopted earlier launch ${ID} of chapa (Rex session ${now})`]);
   });
@@ -1495,7 +1653,7 @@ describe("adoptOrphans (plan P13 late adoption)", () => {
     const OTHER = "session:0000cccc-0000-0000-0000-000000000001";
     const twoSessions = () => fakeCli({
       "ls": () => ok("ls", { sessions: [{ session_id: SESSION, label: "chapa" }, { session_id: OTHER, label: "chapa" }] }),
-      "session-view": () => liveView([blockId(1)]),
+      "session-view": (_argv, input) => JSON.parse(input!).session_id === OTHER ? recordedView() : liveView([blockId(1)]),
     });
     const extra = `extra Rex session [chapa] ${SESSION} from earlier launch ${ID}; rex -S '${SERVER}' kill ${SESSION} closes it`;
     afterEach(() => { atLockRead.run = undefined; });
@@ -2086,6 +2244,21 @@ describe("maybeSwitchToExisting (plan P2) and showWorkspace", () => {
     const offline = fakeCli({ ls: () => fail("ls", "unreachable", "none", "no socket") });
     expect(maybeSwitchToExisting("chapa", true, { targetDir, cliFor: () => offline })).toMatchObject({ kind: "refused" });
     expect(readStatusRecord("chapa")?.launchId).toBe(ID);
+  });
+
+  it("keeps an unresolved origin and its ancestry only after observing the exact old root", () => {
+    const prior = recordFor(ID);
+    prior.rex.originInstanceId = null;
+    withOwnedRecord("chapa", "replace", () => prior);
+    writeLaunchManifest(manifestFor(ID, { keeps: [ID2] }));
+    const cli = fakeCli({ ls: () => ok("ls", { sessions: [{ session_id: RECORDED }] }), "session-view": () => recordedView() });
+    const kept = keptSession("chapa", () => cli);
+    expect(kept?.keeps).toEqual([ID, ID2]);
+    expect(kept?.notice).toContain(RECORDED);
+    expect(kept?.notice).toContain("could not verify");
+    expect(kept?.notice).not.toContain("running");
+    const wrong = fakeCli({ ls: () => ok("ls", { sessions: [{ session_id: RECORDED }] }), "session-view": () => ok("session-view", viewJson([blockId(9)])) });
+    expect(keptSession("chapa", () => wrong)).toBeUndefined();
   });
 
   it("keptSession names a live recorded session that --new-window leaves open, with the launches it keeps, and nothing else (F12)", () => {

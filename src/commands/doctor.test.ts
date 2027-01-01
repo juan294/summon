@@ -353,10 +353,161 @@ describe("doctor Rex section (plan P15, Phase 3)", () => {
     return effective;
   };
 
+  describe("optional Rex server diagnostics", () => {
+    const instance = "5621764a-251f-4b85-ac04-6c04ece29191";
+    const selected = "unix:///private/tmp/doctor-test.sock";
+    const unavailable = "  INFO  Rex server diagnostics unavailable";
+    const uses = "  INFO  Rex server uses ";
+    const sample = { instance_id: instance, counts: { sessions: 1 } };
+    const requests = () => exec.mock.calls.filter(([binary, args]) => binary === REX && args.includes("server.diagnostics"));
+    const info = () => output().split("\n").filter((line: string) => line.startsWith(uses) || line.startsWith("  INFO  Rex server diagnostics"));
+    const run = async (values = { verbose: true, fix: false }, failing = false) => {
+      exec.mockClear();
+      reportSpy.mockClear();
+      const report = handleDoctorCommand(context(values));
+      if (failing) await expect(report).rejects.toThrow("exit:2");
+      else await report;
+      const summary = String(output()).split("\n").filter(line => line.includes("checks passed"));
+      expect(summary).toHaveLength(1);
+      return summary[0]!;
+    };
+    function install(reply: () => string, metadata: object = { api_revision: 77, instance_id: instance }, versionFails = false) {
+      const answers = rexAnswers(true);
+      exec.mockImplementation((binary: string, args: string[]) => {
+        if (binary === REX) {
+          if (args.includes("whoami")) return JSON.stringify({ host_id: "host", ...metadata });
+          if (args.includes("server.diagnostics")) return reply();
+          if (versionFails && args.includes("version")) throw Object.assign(new Error("exit 1"), { status: 1, stderr: "bad version" });
+        }
+        return answers(binary, args);
+      });
+    }
+
+    beforeEach(() => {
+      vi.stubEnv("TERM_PROGRAM", "rex");
+      vi.stubEnv("REX_SERVER", selected);
+      GHOSTTY_PATHS.splice(0, GHOSTTY_PATHS.length, join(home, "missing.app"));
+      mockDiscoverRex.mockReturnValue({ path: REX, searched: ["PATH"] });
+    });
+
+    it("performs a single bounded read on the selected server after the app check, including with --fix", async () => {
+      install(() => JSON.stringify(sample), { api_revision: 75, instance_id: instance.toUpperCase() });
+      for (const fix of [false, true]) {
+        const plain = await run({ verbose: false, fix });
+        expect(plain).toContain("5/5 checks passed.");
+        expect(requests()).toHaveLength(0);
+        expect(info()).toEqual([]);
+        const verbose = await run({ verbose: true, fix });
+        expect(verbose).toBe(plain);
+        expect(info()).toEqual([uses + "1 session"]);
+        expect(output()).toContain("app client client:a (Studio) connected");
+        expect(output()).toContain("app client client:b lost");
+        expect(output().indexOf("client:b lost")).toBeLessThan(output().indexOf(uses));
+        expect(requests()).toEqual([[REX,
+          ["--color", "never", "--timeout", "1s", "--autostart=false", "-S", selected, "api", "call", "server.diagnostics", "-"],
+          expect.objectContaining({ input: "{}", stdio: ["pipe", "pipe", "pipe"], timeout: 1000, killSignal: "SIGKILL" }),
+        ]]);
+        expect(readFileSync(target, "utf8")).toBe("# existing preferences\n");
+      }
+    });
+
+    it("uses the default socket under Ghostty when the server omits its API revision and instance", async () => {
+      vi.stubEnv("TERM_PROGRAM", "ghostty");
+      install(() => JSON.stringify({ counts: { sessions: 0 } }), {});
+      await run();
+      expect(requests().map(call => call[1][6])).toEqual([`unix://${home}/Library/Application%20Support/rex/server.sock`]);
+      expect(info()).toEqual([uses + "0 sessions"]);
+    });
+
+    it("preserves host discovery but withholds samples when whoami supplies a malformed instance", async () => {
+      install(() => JSON.stringify(sample), { api_revision: 77, instance_id: "unusable\u001b" });
+      const plain = await run({ verbose: false, fix: false });
+      expect(plain).toContain("5/5 checks passed.");
+      expect(await run()).toBe(plain);
+      expect(output()).toContain(`Rex server reachable at ${selected} (host host)`);
+      expect(info()).toEqual([unavailable]);
+      expect(output()).not.toContain("unusable");
+      expect(requests()).toHaveLength(1);
+    });
+
+    it.each([0, 31, 69, 74])("does not call an older server at revision %i", async api_revision => {
+      install(() => JSON.stringify(sample), { api_revision });
+      expect(await run()).toContain("5/5 checks passed.");
+      expect(info()).toEqual(["  INFO  Rex server diagnostics require API revision 75 or later"]);
+      expect(requests()).toHaveLength(0);
+    });
+
+    it.each([
+      [{ counts: { sessions: 0 }, process: { threads: 0, open_files: 0, memory_kind: "phys_footprint", memory_bytes: 0 } }, "0.00 MiB physical footprint, 0 threads, 0 open files, 0 sessions"],
+      [{ counts: { sessions: 1 }, process: { threads: 1, open_files: 1, memory_kind: "rss", memory_bytes: 5555555 } }, "1 thread, 1 open file, 1 session"],
+      [{ counts: { sessions: 17, clients: 888 }, process: { rss_bytes: 888, memory_kind: "phys_footprint", peak_memory_bytes: 888 }, queues: [888] }, "17 sessions"],
+      [{ counts: {}, process: { threads: "1", memory_kind: "phys_footprint", memory_bytes: 1048576 } }, "1.00 MiB physical footprint"],
+      [{ counts: { sessions: -1 }, process: { threads: 2, open_files: 1.5, memory_kind: "phys_footprint", memory_bytes: "10" } }, "2 threads"],
+      [{ counts: { sessions: false }, process: { threads: Number.MAX_SAFE_INTEGER + 1, open_files: 1, memory_kind: "private\u001b", memory_bytes: 500 } }, "1 open file"],
+      [{ counts: { sessions: Number.MAX_SAFE_INTEGER }, process: [] }, "9007199254740991 sessions"],
+    ] as const)("formats only valid fields in order, preserving zeros (%#)", async (fields, formatted) => {
+      install(() => JSON.stringify({ ...fields, instance_id: instance.toUpperCase() }));
+      expect(await run()).toContain("5/5 checks passed.");
+      expect(info()).toEqual([uses + formatted]);
+      expect(requests()).toHaveLength(1);
+    });
+
+    it.each([
+      "null", "[]", "{", "{}", JSON.stringify({ diagnostics: sample }),
+      JSON.stringify({ instance_id: instance, process: { threads: 3 } }),
+      JSON.stringify({ instance_id: instance, counts: [], process: { threads: 3 } }),
+      JSON.stringify({ instance_id: instance, counts: { clients: 2, sessions: "private\u001b" } }),
+      JSON.stringify({ ...sample, instance_id: undefined }),
+      JSON.stringify({ ...sample, instance_id: "private\u001b" }),
+      JSON.stringify({ ...sample, instance_id: "6721764a-251f-4b85-ac04-6c04ece29191" }),
+    ])("discards unusable or mismatched samples without changing the result (%#)", async raw => {
+      install(() => raw);
+      expect(await run()).toContain("5/5 checks passed.");
+      expect(info()).toEqual([unavailable]);
+      expect(output()).not.toContain("private\u001b");
+      expect(requests()).toHaveLength(1);
+    });
+
+    it.each([{ code: "ETIMEDOUT", signal: "SIGKILL" }, { code: "EACCES" }, { status: 3 }])("isolates a failed read and recovers on the next invocation (%#)", async error => {
+      const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      let failed = true;
+      install(() => {
+        if (failed) throw Object.assign(new Error("private reply"), error, { stderr: "Error: private reply\u001b[2J" });
+        return JSON.stringify(sample);
+      }, { api_revision: "31", instance_id: instance });
+      const plain = await run({ verbose: false, fix: false });
+      expect(await run()).toBe(plain);
+      expect(info()).toEqual([unavailable]);
+      expect(output()).not.toContain("private reply");
+      expect(requests()).toHaveLength(1);
+      failed = false;
+      expect(await run()).toBe(plain);
+      expect(info()).toEqual([uses + "1 session"]);
+      expect(requests()).toHaveLength(1);
+      expect(stderr).not.toHaveBeenCalled();
+      stderr.mockRestore();
+    });
+
+    it("retains the independent failure and the same summary if diagnostics also fail", async () => {
+      install(() => "broken", { api_revision: 77 }, true);
+      const plain = await run({ verbose: false, fix: false }, true);
+      expect(plain).toContain("4/5 checks passed");
+      expect(plain).toContain("1 failed");
+      expect(await run({ verbose: true, fix: true }, true)).toBe(plain);
+      expect(info()).toEqual([unavailable]);
+      expect(requests()).toHaveLength(1);
+      expect(output()).toContain("Exit code 2: issues were found.");
+      expect(output()).not.toContain("auto-fixable");
+    });
+  });
+
   it("says the Rex CLI is not found when it is absent", async () => {
     await handleDoctorCommand(context());
     expect(output()).toContain("Checking Rex...");
     expect(output()).toContain("Rex CLI not found (searched PATH, /Applications/Rex Beta.app); not applicable");
+    await handleDoctorCommand(context({ verbose: true }));
+    expect(exec.mock.calls.some(([, args]) => args.includes("server.diagnostics"))).toBe(false);
+    expect(output()).not.toContain("Rex server diagnostics");
   });
 
   it("reports version, api revision, server, app clients with their state and this shell's backend", async () => {
@@ -402,6 +553,8 @@ describe("doctor Rex section (plan P15, Phase 3)", () => {
       expect(stdout).toContain("Checking Ghostty configuration...");
       expect(stdout).toContain("Checking Rex...");
       expect(stdout).toContain("FAIL  Rex server not reachable");
+      expect(stdout).not.toContain("Rex server diagnostics");
+      expect(exec.mock.calls.some(([, args]) => args.includes("server.diagnostics"))).toBe(false);
       expect(stdout).toContain("Summon version:");
       expect(stdout).toContain("Exit code 2: issues were found.");
       expect(stderr).not.toHaveBeenCalled();
@@ -417,6 +570,9 @@ describe("doctor Rex section (plan P15, Phase 3)", () => {
     exec.mockImplementation(rexAnswers(false));
     await handleDoctorCommand(context());
     expect(output()).toContain("INFO  Rex server not reachable");
+    await handleDoctorCommand(context({ verbose: true }));
+    expect(exec.mock.calls.some(([, args]) => args.includes("server.diagnostics"))).toBe(false);
+    expect(output()).not.toContain("Rex server diagnostics");
 
     reportSpy.mockClear();
     vi.stubEnv("TERM_PROGRAM", "rex");

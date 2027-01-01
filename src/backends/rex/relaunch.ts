@@ -16,7 +16,7 @@ import { buildSessionCreateRequest, paneSetupScript, startupPanes } from "./layo
 import type { SessionCreateInput, StartupPane } from "./layout.js";
 import { answer, blockCall, viewBlockIds, viewSession } from "./status.js";
 import { ranOutOfTime } from "./errors.js";
-import { asRecord } from "./types.js";
+import { asRecord, rootOf } from "./types.js";
 import type { RexBlockIdentity, RexFailure, RexIdentity } from "./types.js";
 
 /**
@@ -229,10 +229,6 @@ function readPane(block: RexBlockIdentity, processInfo: ReturnType<typeof answer
 /** A pane that a relaunch can start from: at its shell prompt, or with a program that Rex resumed. */
 function carriesLaunch(root: RestoredPane): boolean {
   return root.shell || root.resumed !== undefined;
-}
-
-function rootOf(identity: RexIdentity): RexBlockIdentity | undefined {
-  return identity.blocks.find((block) => block.blockId === identity.rootBlockId);
 }
 
 /** A pane that did not answer because it was closed meanwhile (D3, D4 of the v2.3.11 charter on 826130b): Rex still has the session, without its block. */
@@ -584,13 +580,17 @@ export async function relaunchRestored(cli: RexCli, target: RelaunchTarget, inpu
     (stay.every((pane) => pane.resumed !== undefined) ? routine : notices).push(`left as is: ${descriptions.join(", ")}${stay.some((pane) => pane.waitsForKey) ? `; after the answer, summon ${project} --new-window starts the full layout` : ""}`);
   }
   notices.push(...notes);
-  return { identity: { ...identity, blocks: identity.blocks.filter((block) => recorded.includes(block.name)) }, panes: recorded, restarted: [...restarted], notRestarted: panes.filter((name) => !restarted.has(name) && !leftRunning(name)), routine, notices, removed, ...(failure ? { failure } : {}) };
+  const successor = { ...identity, blocks: identity.blocks.filter((block) => recorded.includes(block.name)) };
+  // The commands now run in an existing session. Only the original create can attest its server instance.
+  delete successor.originInstanceId;
+  return { identity: successor, panes: recorded, restarted: [...restarted], notRestarted: panes.filter((name) => !restarted.has(name) && !leftRunning(name)), routine, notices, removed, ...(failure ? { failure } : {}) };
 }
 
-/** The newest live restart of the same session, if adoption has yet to publish it. */
-export function runningRestart(project: string, identity: RexIdentity, recordedId: string | undefined): LaunchManifest | undefined {
-  return listLaunchManifests(project).reverse().find((manifest) => manifest.backend === "rex" && manifest.launchId !== recordedId && manifest.restarts === identity.sessionId
-    && manifest.server === identity.server && launchLiveness(project, manifest.launchId) === "alive");
+/** After publication, the ordinary sweep cannot link a missing manifest or an early create without a root receipt to the successor. */
+export function needsPredecessor(previous: RexWorkspaceStatus, manifest: LaunchManifest | null): boolean {
+  if (!manifest) return true;
+  const root = manifest.paneOrder[0];
+  return previous.rex.originInstanceId !== undefined && !!root && !existsSync(launchArtifactPaths(previous.project, manifest.launchId).pane(root).file);
 }
 
 /** The previous launch's own pane order, even when its manifest was lost. */

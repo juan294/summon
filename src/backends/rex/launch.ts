@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { launchArtifactFiles, launchArtifactPaths, launchFileList, launchFilesOf, launchIdsOf, listLaunchManifests, listUnusableManifests, livingLauncher, noteSession, readLaunchManifest, writeLaunchManifest } from "../../launch-identity.js";
 import type { LaunchArtifactPaths, LaunchFileSet, LaunchManifest, UnusableManifest } from "../../launch-identity.js";
 import { STATUS_DIR } from "../../paths.js";
-import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLockFile, launchOwner, launchRestored, listStatusDir, ownDirectory, pendingSetupFiles, readBatchRecord, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
+import { LAUNCH_LOCK_STALE_MS, ghosttyLiveness, isLiveState, launchLiveness, launchLockFile, launchOwner, launchRestored, listStatusDir, ownDirectory, pendingSetupFiles, readBatchRecord, readRecordFile, readStatusRecord, recordOf, recordUnreadable, removeOwnedLaunchFiles, removeLaunchFileSet, rexIdentityMissing, unverifiedPanes, withOwnedRecord } from "../../status-record.js";
 import { deliverPendingSignals, inspectLock } from "../../file-lock.js";
 import { awakeMsSince, lastSystemSleep, parseSleepStamp, totalSleepMs, type SystemSleep } from "../../system-sleep.js";
 import type { ConditionalRecordExpectation, LaunchOwnership, LaunchRemoval, OwnedLaunchRemoval, OwnedRecordOutcome } from "../../status-record.js";
@@ -22,12 +23,12 @@ import { appUnavailable, multipleAppsNotice, pickAppClient, pollUntil, realClock
 import type { PollOptions } from "./app.js";
 import { NO_LIVE_PANES, listSessions, listingAfterRead, recordedSessionState, sessionListings, viewBlockIds, viewSession } from "./status.js";
 import type { SessionListing, SessionListings, SessionView } from "./status.js";
-import { isKindId } from "./types.js";
-import type { RexBlockIdentity, RexFailure } from "./types.js";
+import { isKindId, rootOf } from "./types.js";
+import type { RexBlockIdentity, RexFailure, RexIdentity } from "./types.js";
 import type { SessionCreateRequest } from "./layout.js";
 import { minimizePanes, minimizePanesForLaunch } from "./minimize.js";
 import type { MinimizeTarget } from "./minimize.js";
-import { planRelaunch, predecessorFiles, realPaneWait, runningRestart } from "./relaunch.js";
+import { needsPredecessor, planRelaunch, predecessorFiles, realPaneWait } from "./relaunch.js";
 import type { RelaunchTarget } from "./relaunch.js";
 
 // The background-pane pass lives in minimize.ts; its entry points are part of this module's surface (the launch and adoption call it).
@@ -151,6 +152,7 @@ export interface CreatedIds {
   windowId: string;
   rootBlockId: string;
   hostId: string;
+  originInstanceId?: string | null;
   blocks: RexBlockIdentity[];
   /** Panes whose file had not appeared when the session was adopted (filled in later by `refreshPaneMapping`). */
   unverified: string[];
@@ -169,6 +171,7 @@ export interface CreateContext {
   cli: RexCli;
   /** The server's host id (from `whoami`, probed before the call). */
   hostId: string;
+  instanceId?: string;
   /** Session or block selector of the calling Rex terminal, for app preference (P7). */
   callerSession?: string;
   /** `--new-window`: a fresh session (the P2 switch is skipped) shown in the current window, with a notice (P9 fallback). */
@@ -316,6 +319,12 @@ export async function createWorkspace(manifest: LaunchManifest, request: Session
       const blocks = new Map(manifest.paneOrder.map((name, i) => [name, answer.blockIds[i]!]));
       paneBlocks = blocks;
       ids = { sessionId: answer.sessionId, windowId: answer.windowId, rootBlockId: answer.blockIds[0]!, hostId: ctx.hostId, blocks: blockIdentities(manifest, blocks), unverified: [] };
+      // Creation allows autostart. The preflight instance alone cannot identify the server that created the panes.
+      if (ctx.instanceId && cli.server.startsWith("unix://")) {
+        const after = whoamiOf(cli, { graceMs: 0 });
+        await deliverPendingSignals();
+        ids.originInstanceId = after.answers && after.hostId === ctx.hostId && after.instanceId === ctx.instanceId ? ctx.instanceId : null;
+      }
     }
     unknownReason = answer
       ? `session.create answered with ${answer.blockIds.length} blocks for ${manifest.paneOrder.length} panes`
@@ -480,6 +489,8 @@ export interface AdoptDeps {
   ghosttyState: (project: string) => WorkspaceState;
   /** The launch's shared listings (PE-L1); without it the call lists each server once for itself. */
   listings?: SessionListings;
+  /** Shared with the status read that is adopting. A launch or explicit cleanup starts fresh. */
+  failedOrigins?: Set<string>;
   /** Replaces the launch's transient line while the adoption minimizes background panes (up to about 80 s when Rex is slow); never a notice. */
   progress?: (label: string) => void;
   /** When the Mac last slept, for the age of an expired launch lock (`launchLockHold`); the kernel is asked without it. */
@@ -490,9 +501,10 @@ export interface AdoptDeps {
   ownsLock?: boolean;
 }
 
-export function adoptDeps(binary: string, listings?: SessionListings): AdoptDeps {
+export function adoptDeps(binary: string, listings?: SessionListings, failedOrigins?: Set<string>): AdoptDeps {
   return {
     ...(listings ? { listings } : {}),
+    ...(failedOrigins ? { failedOrigins } : {}),
     cliFor: (server) => createRexCli(binary, server),
     ghosttyState: (project) => {
       const record = readStatusRecord(project);
@@ -954,6 +966,34 @@ function possibleLauncher(project: string, launch: UnverifiedLaunch): { pid: num
 /** The session of a launch as its launch file names it: the one that Rex made for it, or the one that it restarts. */
 const launchSession = (manifest: LaunchManifest): string | undefined => manifest.session ?? manifest.restarts;
 
+/** A negative listing on another endpoint cannot settle a restart, even before its root reports. */
+export function conflictsWithSession(identity: RexIdentity | undefined, manifest: LaunchManifest, root: PaneFileRead): boolean {
+  const reported = typeof root === "object" ? root.sessionId : undefined;
+  const named = launchSession(manifest);
+  if (manifest.restarts && (manifest.restarts !== named || (reported && manifest.restarts !== reported))) return true;
+  return !!identity && identity.server !== manifest.server && (identity.sessionId === named || identity.sessionId === reported);
+}
+
+/** An original create cannot have superseded a restart of its own session. A partial view cannot prove completion. */
+export function restartPending(identity: RexIdentity | undefined, manifest: LaunchManifest): boolean {
+  return identity?.originInstanceId !== undefined && manifest.restarts === identity.sessionId;
+}
+
+/** Recheck the latest pending restart before planning any input, even if adoption could not run. */
+function earlierRestart(project: string, identity: RexIdentity, recordedId: string | undefined, cliFor: AdoptDeps["cliFor"]) {
+  for (const manifest of listLaunchManifests(project).reverse()) {
+    if (manifest.backend !== "rex" || !manifest.restarts || manifest.launchId === recordedId) continue;
+    const { launchId, server } = manifest;
+    const name = manifest.paneOrder[0];
+    const lookup: BlockSessionLookup = id => server ? resolveBlockSession(cliFor(server), id) : undefined;
+    const root = name === undefined ? "malformed" : readPaneFile(launchArtifactPaths(project, launchId).pane(name).file, lookup);
+    const reported = typeof root === "object" ? root.sessionId : undefined;
+    if (identity.sessionId !== manifest.restarts && identity.sessionId !== manifest.session && identity.sessionId !== reported) continue;
+    if (conflictsWithSession(identity, manifest, root)) return { launchId, conflict: true };
+    if (launchLiveness(project, launchId) === "alive") return { launchId, conflict: false };
+  }
+}
+
 /**
  * The sessions that the status records and the launch files name, without those of one project (in any letter case) or
  * of one launch. `paneFiles`: the pane files of launches whose launch file names no session.
@@ -1238,7 +1278,7 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
       if (!current.rex) return settled(plain([`${project} record has no Rex identity; nothing adopted or removed`]));
       const cli = deps.cliFor(current.rex.server);
       // A live record that one listing lacks would be replaced by the launch adopted below: it is listed once more.
-      const state = recordedSessionState(cli, { rex: current.rex, launchId: current.launchId }, project, listingAfterRead(listings, cli, current.rex.sessionId));
+      const state = recordedSessionState(cli, current, project, listingAfterRead(listings, cli, current.rex.sessionId), deps);
       if (state.state === "unknown") return settled(plain([`${project} could not be verified on ${current.rex.server}: ${state.reason ?? "unknown"}; nothing adopted or removed`]));
       // A remaining block may belong to an unmapped pane. No adoption path can replace this record yet.
       live = isLiveState(state.state) || hasUnverifiedLiveBlocks(current, state.reason);
@@ -1268,6 +1308,12 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     const paths = launchArtifactPaths(project, id);
     const lookup: BlockSessionLookup = (blockId) => resolveBlockSession(deps.cliFor(manifest.server), blockId);
     const root = rootName === undefined ? "malformed" : readPaneFile(paths.pane(rootName).file, lookup);
+    if (conflictsWithSession(identity, manifest, root)) {
+      if (typeof root === "object" && manifest.restarts && manifest.restarts !== root.sessionId) {
+        report(`earlier launch ${id} of ${ownerName} has pane files that do not belong to its session (${rootName}); ${cleanHint(ownerName)}`);
+      } else report(`earlier launch ${id} of ${ownerName}: the server or session does not match the recorded restart; left in place`);
+      continue;
+    }
     if (root === "unresolved") { unknowns.push(`earlier launch ${id} of ${ownerName} could not be verified on ${manifest.server}: the root block could not be resolved; nothing adopted or removed`); continue; }
     // Charter finding apps-names F1 (v2.3.7): another command removed this launch after its manifest was listed here. A
     // removal takes the manifest before the root pane's file (`removeLaunchFileSet`), so a root file that is gone
@@ -1305,7 +1351,11 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     // D6 (R3): a launch of the recorded session itself is a relaunch of it. Interrupted before it published (the
     // record still reads restored), it is adopted; once a later launch of that session is the record, its files are left over.
     const sameSession = recorded?.sessionId === root.sessionId && recorded.server === manifest.server;
-    if (sameSession && recorded?.restored === false) { decisions.push({ kind: "remove", manifest, restarted: true }); continue; }
+    if (sameSession && recorded?.restored === false) {
+      if (restartPending(identity, manifest)) report(`earlier launch ${id} of ${ownerName}: restart not verified; left in place. Retry with summon status --once`);
+      else decisions.push({ kind: "remove", manifest, restarted: true });
+      continue;
+    }
     // Its root is not running: the restart ended before all its files were written, or Rex restarted once more. An
     // adoption would record only the panes that have a receipt; the current record names them all and still reads restored.
     if (sameSession && rootName !== undefined && launchRestored(project, id, rootName)) { decisions.push({ kind: "remove", manifest, unfinished: true }); continue; }
@@ -1352,9 +1402,9 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
     }
     // An interrupted relaunch: a pane whose setup file is still there never ran its line, and one its manifest names never had a line.
     const notRestarted = sameSession ? manifest.paneOrder.filter((name) => !mapping.blocks.has(name) && (manifest.notRestarted?.includes(name) || existsSync(paths.paneSetup(name)))) : [];
-    const previousManifest = currentManifest?.backend === "rex" ? currentManifest : undefined;
-    const previous = sameSession && recorded?.restored && current?.rex ? predecessorFiles(project, current, previousManifest ?? null) : undefined;
-    if (previous && !previousManifest) record.pendingPredecessor = previous;
+    const previousManifest = currentManifest?.backend === "rex" ? currentManifest : null;
+    const previous = sameSession && recorded?.restored && current?.rex ? predecessorFiles(project, current, previousManifest) : undefined;
+    if (previous && current?.rex && needsPredecessor(current, previousManifest)) record.pendingPredecessor = previous;
     if (notRestarted.length > 0) record.pendingSetups = notRestarted;
     const owner = lock();
     // Its session is proven: a launch that is not comes first when a refusal names one.
@@ -1364,6 +1414,10 @@ export function planAdoption(project: string, deps: AdoptDeps, options: AdoptOpt
 
   const reports = decisions.filter((d): d is Extract<Decision, { kind: "report" }> => d.kind === "report").map((d) => d.notice);
   if (unknowns.length > 0) return settled(plain([...unknowns, ...reports]));
+  // The forecast has no creation stamp of its own. Check the original before handing it to a reader or a launch.
+  if (identity?.originInstanceId !== undefined && !isDeepStrictEqual(readStatusRecord(project), current)) {
+    return settled(plain([`${project} changed during verification. Retry with summon status --once`]));
+  }
   return { kind: "plan", file, gen, decisions, ...evidence() };
 }
 
@@ -1594,12 +1648,13 @@ export function forecastAdoption(project: string, plan: AdoptionPlan, options: A
  * explicit way to replace it.
  */
 export function maybeSwitchToExisting(project: string, newWindow: boolean, deps: SwitchDeps): SwitchDecision {
-  const record = (deps.dryRun ? deps.record : undefined) ?? readStatusRecord(project);
+  let record = (deps.dryRun ? deps.record : undefined) ?? readStatusRecord(project);
   if (!record || record.backend !== "rex") return { kind: "proceed" };
   const sameDirectory = sameProjectDirectory(record.directory, deps.targetDir);
   if (sameDirectory && newWindow) return { kind: "proceed" };
   // The project that owns the record, which the name typed may only resemble: as `open`, `inspect` and `clean` name it.
-  const conflict = () => workspaceDirectoryConflict(record.project, record.directory, deps.targetDir);
+  const { project: owner, directory } = record;
+  const conflict = () => workspaceDirectoryConflict(owner, directory, deps.targetDir);
   if (!record.rex) {
     return { kind: "refused", reason: sameDirectory ? `${project} is recorded in Rex but ${rexIdentityMissing(project)}` : conflict() };
   }
@@ -1617,6 +1672,7 @@ export function maybeSwitchToExisting(project: string, newWindow: boolean, deps:
       if (refreshed.changed) {
         const latest = readStatusRecord(project);
         if (!latest?.rex || latest.launchId !== record.launchId) return { kind: "refused", reason: `Workspace [${project}] changed while its panes were read. Retry the launch.` };
+        record = latest;
         identity = latest.rex;
       }
     }
@@ -1625,12 +1681,16 @@ export function maybeSwitchToExisting(project: string, newWindow: boolean, deps:
   // Another launch can publish this record after adoption first listed the server.
   const listed = deps.listings && listingAfterRead(deps.listings, cli, identity.sessionId);
   const state = recordedSessionState(cli, { rex: identity, launchId: record.launchId }, project, listed);
+  if (identity.originInstanceId !== undefined && !isDeepStrictEqual(readStatusRecord(project), record)) {
+    return { kind: "refused", reason: `Workspace [${project}] changed while Rex was answering. Retry the launch.` };
+  }
   if (state.state === "unknown") return { kind: "refused", reason: `${project} is recorded in Rex but could not be verified on ${identity.server}: ${state.reason ?? "unknown"}. Open the Rex app and retry, or run summon doctor.` };
   if (state.state === "stopped" && (sameDirectory || !hasUnverifiedLiveBlocks(record, state.reason))) return { kind: "proceed" };
   if (!sameDirectory) return { kind: "refused", reason: conflict() };
   // D6 (R5, R6): a restored session is restarted in place, never replaced; a root pane that runs a program refuses.
   if (state.state === "restored") {
-    const restart = runningRestart(project, identity, record.launchId);
+    const restart = earlierRestart(project, identity, record.launchId, deps.cliFor);
+    if (restart?.conflict) return { kind: "refused", reason: `Restart ${restart.launchId} has conflicting server or session information. Check the panes in Rex, or run summon ${project} --new-window.` };
     if (!restart) {
       const planned = planRelaunch(cli, { ...record, rex: identity }, state.liveBlocks, undefined, { ...realPaneWait, onWait: deps.onShellWait });
       if (!planned.ok) return { kind: "refused", reason: planned.reason };
@@ -1676,9 +1736,13 @@ export function keptSession(project: string, cliFor: (server: string) => RexCli,
   // Only a Rex record carries a Rex identity (AR-L2).
   if (!record?.rex) return;
   const cli = cliFor(record.rex.server);
-  if (!isLiveState(recordedSessionState(cli, record, project, listings && listingAfterRead(listings, cli, record.rex.sessionId)).state)) return;
+  const state = recordedSessionState(cli, record, project, listings && listingAfterRead(listings, cli, record.rex.sessionId));
+  const root = rootOf(record.rex);
+  const unresolved = state.state === "unknown" && root && state.liveBlocks.includes(root.name);
+  if (!isLiveState(state.state) && !unresolved) return;
   const id = record.rex.sessionId;
   const keeps = record.launchId ? [record.launchId, ...(readLaunchManifest(project, record.launchId)?.keeps ?? [])] : [];
+  if (unresolved) return { notice: `the earlier [${project}] session ${id} stays open. Summon could not verify its commands. Check the panes in Rex.`, keeps };
   return { notice: `the earlier [${project}] session ${id} stays open; summon ${project} now switches to this one, and ${rexKill(cli.server, id)} closes the earlier one`, keeps };
 }
 

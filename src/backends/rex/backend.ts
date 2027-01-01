@@ -1,4 +1,5 @@
-import { ON_STOP_NOTICE, forgetLauncher, listLaunchManifests, readLaunchManifest } from "../../launch-identity.js";
+import { ON_STOP_NOTICE, forgetLauncher, listLaunchManifests, readLaunchManifest, resolveLoginShell } from "../../launch-identity.js";
+import { isExecutableFile } from "../../utils.js";
 import { dirname, resolve } from "node:path";
 import { traditionalPaneNames } from "../../layout.js";
 import type { PlannedLayout } from "../../tree.js";
@@ -22,7 +23,7 @@ import type { PollOptions } from "./app.js";
 import { discoverRexApp, openRexApp } from "./app.js";
 import { buildSessionCreateRequest } from "./layout.js";
 import { adoptDeps, adoptOrphansForLaunch, awaitDiedLauncher, awaitInterruptedLaunch, awaitOrphanedCreate, createWorkspace, findsRunning, forgetEndedLaunch, keptSession, launchLockHold, maybeSwitchToExisting, previewAdoptionForLaunch, realRunReports, showRecordedWorkspace, showWorkspace, unusableLaunches, unverifiedLaunchRefusal } from "./launch.js";
-import { endPreviousLaunch, predecessorFiles, relaunchPreview, relaunchRestored, restartObstacle, rootRestarts, unconfirmedRestarts } from "./relaunch.js";
+import { endPreviousLaunch, needsPredecessor, predecessorFiles, relaunchPreview, relaunchRestored, restartObstacle, rootRestarts, unconfirmedRestarts } from "./relaunch.js";
 import type { RelaunchTarget } from "./relaunch.js";
 import type { CreateContext, LaunchOutcome, SwitchDecision, SwitchDeps, UnverifiedLaunch } from "./launch.js";
 import { sessionListings } from "./status.js";
@@ -255,6 +256,17 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     return decision.kind === "relaunch" ? { kind: "proceed" } : decision;
   };
 
+  // Rex starts /usr/bin/env. It can accept the create even if env cannot execute the local shell.
+  // Pin the original path so removing it during on-start cannot silently select a different shell.
+  let loginShell: string | undefined;
+  function checkFreshShell(): void {
+    if (relaunch || !context.server.startsWith("unix://")) return;
+    loginShell ??= resolveLoginShell();
+    if (!isExecutableFile(loginShell)) {
+      throw new SummonError(`Cannot execute login shell ${escapeControlChars(loginShell)}. Set SHELL to an executable login shell, for example /bin/zsh, and retry.`);
+    }
+  }
+
   /** The `session.create` input for a planned layout (a real launch and the dry run build it the same way). */
   function requestInput(layout: PlannedLayout, ctx: BackendLaunchContext, starshipConfigPath: string | null) {
     return {
@@ -267,6 +279,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
       onStop: ctx.onStop,
       layoutLabel: ctx.layoutLabel,
       background: ctx.paneBackground,
+      ...(!relaunch && loginShell ? { loginShell } : {}),
     };
   }
 
@@ -319,11 +332,13 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
         : `${sym.ok} Workspace [${project}] restarted in its restored Rex session.`
       : `${sym.warn} Workspace [${project}] restarted in its restored Rex session, without ${result.notRestarted.join(", ")}.`);
     const previous = target.record;
-    const pendingPredecessor = previous.launchId && !readLaunchManifest(project, previous.launchId) ? predecessorFiles(project, previous, null) : undefined;
+    const manifest = previous.launchId ? readLaunchManifest(project, previous.launchId) : null;
+    const pendingPredecessor = needsPredecessor(previous, manifest) ? predecessorFiles(project, previous, manifest) : undefined;
     return { backend: "rex", rex: result.identity, panes: result.panes, restarted: true, ...(pendingPredecessor ? { pendingPredecessor } : {}) };
   }
 
   async function launchRex(layout: PlannedLayout, ctx: BackendLaunchContext): Promise<BackendLaunchResult> {
+    checkFreshShell();
     const panes = layout.kind === "tree" ? [...layout.plan.leaves] : traditionalPaneNames(layout.plan);
     // Said after the last decision (F7 of the v2.3.12 charter). A kept root program has no trap: `relaunchRestored` says that the hook will not run.
     if (ctx.onStop && (!relaunch || rootRestarts(relaunch))) note(ON_STOP_NOTICE, { routine: true });
@@ -366,6 +381,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
       outcome = await create(manifest, build.request, {
         cli,
         hostId: who.hostId,
+        instanceId: who.instanceId ?? undefined,
         ...(deps.callerSession ? { callerSession: deps.callerSession } : {}),
         newWindow,
         app,
@@ -387,6 +403,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     const identity: RexIdentity = {
       server: context.server,
       hostId: outcome.ids.hostId,
+      ...(outcome.ids.originInstanceId !== undefined ? { originInstanceId: outcome.ids.originInstanceId } : {}),
       sessionId: outcome.ids.sessionId,
       windowId: outcome.ids.windowId,
       rootBlockId: outcome.ids.rootBlockId,
@@ -513,6 +530,7 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
     },
 
     checkLayout(paneNames) {
+      checkFreshShell();
       // D6 (R-4): refuse a layout the restored session cannot restart before the prompts and on-start, not inside create.
       const obstacle = relaunch && restartObstacle(relaunch, paneNames());
       if (obstacle) throw new SummonError(obstacle);

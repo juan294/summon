@@ -281,11 +281,16 @@ beforeEach(() => {
   // Trust mocks default to no-op (trusted)
   mockAssertTrusted.mockImplementation(() => {});
   mockAssertTrustedContent.mockImplementation(() => {});
-  // Default: no absolute path exists, so absolute commands fail as a missing path
-  mockStatSync.mockImplementation(() => { throw new Error("ENOENT"); });
+  // Give the local Rex launch one executable login shell. Other absolute commands are missing.
+  vi.stubEnv("SHELL", "/bin/zsh");
+  mockStatSync.mockImplementation((path) => {
+    if (path === "/bin/zsh") return { isFile: () => true };
+    throw new Error("ENOENT");
+  });
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   if (savedSummonWorkspace !== undefined) {
     process.env.SUMMON_WORKSPACE = savedSummonWorkspace;
   } else {
@@ -4903,6 +4908,7 @@ describe("absolute command paths and fix hints", () => {
 
       expect(stdout).toContain("-- Backend: rex");
       expect(notes).toEqual([]);
+      expect(mockStatSync).toHaveBeenCalledWith("/bin/zsh");
       expect(mockStatSync.mock.calls.flat()).not.toContain("/opt/homebrew/bin/nope");
     });
 

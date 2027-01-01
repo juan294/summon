@@ -896,6 +896,25 @@ describe("D6 relaunch: the panes it types into and records", () => {
     for (const file of [paths.manifest, paths.paneSetup("editor"), paths.paneSetup("side")]) expect(existsSync(file)).toBe(false);
   });
 
+  it.each([true, false])("a foreign view after a missing root receipt cannot confirm closure or permit a side write (empty %s)", async empty => {
+    const cli = fakeCli({}, {}, ["editor"], () => empty ? [] : [1, 2]);
+    const call = cli.call.bind(cli);
+    cli.call = (op, argv, options) => {
+      const result = call(op, argv, options);
+      if (op === "session-view" && result.ok) {
+        expect(cli.written).toEqual([block(1)]);
+        return { ...result, json: { ...result.json as object, session_id: "session:0000aaaa-0000-0000-0000-000000000033" } };
+      }
+      return result;
+    };
+    let now = 0;
+    const clock = { now: () => now, sleep: async (ms: number) => { now += ms; } };
+    await expect(relaunchRestored(cli, target(["editor", "side"]), treeInput("editor | side"), ["editor", "side"], { clock, timeoutMs: 200, intervalMs: 100 })).rejects.toThrow("could not finish the restart");
+    expect(now).toBe(200);
+    expect(cli.written).toEqual([block(1)]);
+    expect(readLaunchManifest("chapa", ID)).not.toBeNull();
+  });
+
   it("waits for the root receipt before writing any other pane and retains the files on timeout", async () => {
     const layout = treeInput("editor | side");
     const cli = fakeCli({}, {}, ["editor"]);

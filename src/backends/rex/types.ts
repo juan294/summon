@@ -5,6 +5,11 @@ const REX_ID_RE = /^(session|window|block|layer):[0-9a-f-]{36}$/;
 /** Server endpoints Summon records and passes back through `-S`. */
 const REX_SERVER_RE = /^(unix|tcp|https):\/\/\S+$/;
 
+/** Rex assigns a different instance UUID each time the server starts. */
+export function parseInstanceId(value: unknown): string | undefined {
+  return typeof value === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value) ? value.toLowerCase() : undefined;
+}
+
 export interface RexBlockIdentity {
   /** Summon pane name (an entry of the record's `panes`). */
   name: string;
@@ -16,6 +21,8 @@ export interface RexBlockIdentity {
 export interface RexIdentity {
   server: string;
   hostId: string;
+  /** Confirmed across the direct create. Null means confirmation failed. Older launches omit this. */
+  originInstanceId?: string | null;
   sessionId: string;
   windowId: string;
   rootBlockId: string;
@@ -23,9 +30,18 @@ export interface RexIdentity {
   blocks: RexBlockIdentity[];
 }
 
+/** An adopted workspace can still lack the root's pane name. */
+export function rootOf(identity: RexIdentity): RexBlockIdentity | undefined {
+  return identity.blocks.find(block => block.blockId === identity.rootBlockId);
+}
+
 /** A JSON object (never an array: `[[]]` as a layer would otherwise read as a layer without blocks). */
 export function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+export function nonnegativeInteger(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
 export function isKindId(value: unknown, kind: "session" | "window" | "block" | "layer"): value is string {
@@ -59,6 +75,7 @@ export function parseRexIdentity(raw: unknown, panes: readonly string[]): RexIde
   return {
     server: value.server,
     hostId: value.hostId,
+    ...(Object.hasOwn(value, "originInstanceId") ? { originInstanceId: parseInstanceId(value.originInstanceId) ?? null } : {}),
     sessionId: value.sessionId,
     windowId: value.windowId,
     rootBlockId: value.rootBlockId,
@@ -87,6 +104,7 @@ export const REX_OPS = {
   "version": { mutating: false },
   "ls": { mutating: false },
   "client-ls": { mutating: false, json: true },
+  "server-diagnostics": { mutating: false, json: true },
   "session-create": { mutating: true, json: true, rollsBackOnReject: true },
   "session-view": { mutating: false, json: true },
   "status-batch": { mutating: false },

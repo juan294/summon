@@ -216,11 +216,11 @@ Machine config:
 
 ### `summon open [project]`
 
-With a project name: focus its workspace when it is running, launch it when it is stopped. A workspace whose liveness cannot be read (the Rex server is not answering, or its status record file cannot be read) is refused with the reason and exit code 2, so nothing is launched over it. For an unreadable record the reason gives the fix, `run summon '<directory>' to replace it`. A name that is not registered exits 1 with the closest registered names. `summon switch` is an alias.
+With a project name, Summon focuses a running workspace or launches a stopped one. To restart a restored Rex workspace in place, run `summon open <project>` from another Rex session outside the workspace with the original layout. If Summon selects Ghostty, it can open a separate workspace there. If Summon cannot verify the workspace, `summon open` gives the reason and exits 2 without launching. For an unreadable record the reason gives the fix, `run summon '<directory>' to replace it`. A name that is not registered exits 1 with the closest registered names. `summon switch` is an alias.
 
 Without a name: lists all projects with their state and prompts you to pick one by number; the pick is handled the same way. Any CLI flags passed are forwarded to a launch. Enter `0` to cancel and exit without launching (exit code 130).
 
-With `--dry-run`, Summon lists the rows the real picker shows, in the same order, and prints what a real run would do: a running workspace with a verified target previews a switch (including with `--new-window`), a workspace from another checkout or an `unknown` one previews the refusal and exits 2, and only a stopped one previews a launch. A Ghostty marker alone cannot identify a terminal. Without the recorded terminal ID the preview refuses with exit 2. A recorded target lets Summon forecast the switch without asking Ghostty whether it can accept it. The dry run reads each workspace's liveness as the real picker does: under Rex it asks the server with read-only calls, so a session that ended outside Summon shows as stopped and previews a launch. It writes nothing. When the real picker would first adopt a launch whose answer was lost (a launch with no record, or a newer lost-answer launch over an older stopped record), the dry run applies that adoption in memory only, so its rows, states, numbering and decision match the real picker's.
+With `--dry-run`, the picker shows the same rows in the same order. A running workspace with a verified target previews a switch, even with `--new-window`. A workspace from another checkout or an `unknown` one previews the refusal and exits 2. A stopped workspace previews a launch. For a restored workspace, the same command from another Rex session previews an in-place restart by default. If Summon selects Ghostty, it previews a Ghostty launch. A Ghostty marker alone cannot identify a terminal. Without the recorded terminal ID the preview refuses with exit 2. A recorded target lets Summon forecast the switch without asking Ghostty whether it can accept it. The dry run checks each workspace as the real picker does. Under Rex it uses read-only calls, so a session that ended outside Summon shows as stopped and previews a launch. It writes nothing. When the real picker would first adopt a launch whose answer was lost (a launch with no record, or a newer lost-answer launch over an older stopped record), the dry run applies that adoption in memory only, so its rows, states, numbering and decision match the real picker's.
 
 ```bash
 summon open myapp
@@ -266,7 +266,9 @@ Exits with code 2 if any issues are found, 0 when all clear. The report is writt
 
 With `--fix`, automatically adds missing Ghostty settings to `~/.config/ghostty/config` (backs up the config with a timestamp first) and removes stale locks (`Removed stale lock ...`). An unrecognized lock is left in place.
 
-With `--verbose`, prints additional diagnostic info: summon version, Node.js version, config directory path, detected Ghostty binary path, and trust DB summary.
+`summon doctor --verbose` shows the Summon and Node.js versions, config directory, detected Ghostty binary path and trust database summary.
+
+For a reachable Rex server, `--verbose` also shows the values it can verify for physical memory use in MiB, threads, open files and sessions. If the server reports an API revision below 75, Summon shows a version notice and skips the request. If the revision is missing or invalid, Summon tries once. If diagnostics are unavailable, run `summon doctor --verbose` again for a fresh reading. These details do not affect the check totals, exit code or repairs. Plain `summon doctor` skips this request.
 
 ```bash
 summon doctor              # check for issues
@@ -335,9 +337,15 @@ A Ghostty workspace is `active` or `stopped` (or `unknown` when its status recor
 |---|---|
 | `active` | The Rex session exists and the root pane's block is present (other recorded panes may be closed) |
 | `partial` | The session exists, but the root pane's block is gone while other recorded panes are alive (for example, after `exit` in the root shell) |
-| `restored` | Rex brought the session back after a server restart with fresh shells: the panes are there, but their commands are not running. The reason is `restored by Rex after a server restart; run summon <project> to restart its commands`. It is a live session, so Summon never opens a second session over it, but it is not counted as active; `summon ports` reads no live ports for it. `summon <project>` (or `summon open <project>`, or Enter in the monitor) restarts the commands in the panes that sit at a shell prompt and leaves panes that run a program as they are. The root pane may keep a program that Rex started again itself, such as Claude Code; with any other program in the root pane it refuses with exit 2. See docs/rex.md |
+| `restored` | Rex brought the session back after a server restart with fresh shells. The reason is `restored by Rex after a server restart; run summon <project> to restart its commands`. The session stays open but does not count as active. `summon ports` reads no live ports for it. From another Rex session outside the workspace, `summon <project>`, `summon open <project>` or Enter in the monitor restarts commands at shell prompts. Running programs stay in place. The root pane can keep a program Rex resumed, such as Claude Code. Any other program there blocks the restart with exit 2. See [Summon under Rex](rex.md#launching-a-project-that-is-already-running). |
 | `stopped` | The session no longer exists, or it exists with no live recorded pane (reason `empty Rex session remains; run summon clean <project>` or `no live panes`) |
-| `unknown` | Summon could not read the workspace's liveness: the Rex server did not answer, its answer had a shape Summon cannot read, the record's Rex identity could not be read, the `rex` CLI is missing, or the status record file itself cannot be read (any backend; for example, a newer Summon wrote it). Summon assumes nothing and never launches over it. For an unreadable record the reason gives the fix, `record unreadable; run summon '<directory>' to replace it`: a launch from that directory replaces the record. When the recorded directory is not an absolute path that can be shown safely, the reason names the project's registered directory instead; when that cannot be used either, the reason is `record unreadable; launch <project> again to replace it` |
+| `unknown` | Summon could not verify the workspace. The `rex` CLI may be missing, the server may have failed to answer or sent an invalid reply, or the Rex identity or launch files may be unreadable. Summon can also fail to confirm the original or current server instance. `summon open` and `summon focus` refuse with exit 2. On either backend, a newer Summon may have written a status record this version cannot read. Follow the hint `record unreadable; run summon '<directory>' to replace it`. If the recorded path is relative or unsafe to display, the hint uses the project's registered directory. If neither path is usable, the hint is `record unreadable; launch <project> again to replace it` |
+
+If a local Rex workspace seems slow to start, run `summon status --once`. Even before the root pane writes its first startup receipt, Summon can report `restored` if it confirms that a new server instance brought back the same session and root pane. For `restored`, run `summon <project>` from another Rex session outside the workspace. Repeat `--layout <name>` if you used it for the original launch. If the original server is still running, the workspace can stay `active` while its commands start.
+
+For `unknown`, follow the reason shown. If Summon cannot read the launch files, check the files and their permissions. If it cannot verify the current Rex server, wait for the server to respond. Then retry `summon status --once`.
+
+If Summon never confirmed the server that created the panes, another server check cannot recover that information. Check the panes in Rex. If they are still starting, wait for the root pane's receipt and check status again. To keep the panes and start a separate workspace, run `summon <project> --new-window` in Rex.
 
 A registered project that was never launched has no record and is `stopped`. For a Rex workspace, a glyph before the project name shows the program status that the root pane's program announced through OSC 7501 (`blocked`, `error`, `working`, `done`). In status and the project picker, `?` beside the dot means the program report was unavailable. The workspace can still be active. A blank column can mean idle or no report. A later read tries again. The name column fits the longest project name. When the terminal is too narrow for a name, `summon status --once` and the picker print the full name on a line below the row, and the dashboard names the selected project above the key list, in full or by its end. A Rex workspace that ended outside Summon (for example, `rex kill`) is reconciled on the next status read. Summon attempts a snapshot, marks the record as ended and removes the launch files. If Git is unavailable, the previous snapshot stays in place. A storage failure can be retried on a later read. When several workspaces ended, one read gives their Git reads five seconds together and ends at least one of them. A workspace that it had no time for stays open with a note, and the next read continues. `summon status --once` (and `summon status` with piped output) prints one notice for what its own read ended; `summon open`, `summon inspect`, `summon focus` and `summon title` print it on stderr.
 
@@ -348,7 +356,7 @@ summon status --once              # print status table once and exit
 
 The TUI refreshes every 3 seconds and supports keyboard navigation:
 - `↑`/`↓` or `j`/`k` — navigate projects (arrow keys also work when the terminal is in application cursor mode)
-- `Enter` — focus an active or partial workspace, restart a restored one, or launch a stopped one (an `unknown` workspace is refused with the reason)
+- Press `Enter` to focus an active or partial workspace, restart a restored workspace from another Rex session or launch a stopped one. For `unknown`, the monitor shows the reason and refuses to open it.
 - `r` — force refresh
 - `?` — show the key bindings and the state legend (when the terminal cannot report that the monitor is hidden, the help also says that it refreshes every 3 seconds even then)
 - `q` — quit
@@ -361,7 +369,7 @@ When the dashboard ends by a signal, it first restores the terminal: it shows th
 
 ### `summon switch [project]`
 
-Alias for `summon open`: with a name, focus the running workspace or launch the stopped one; without a name, pick one interactively.
+`summon switch` is an alias for `summon open`. Give a project name or pick one interactively. To restart a restored workspace in place, run it from another Rex session with the original layout.
 
 ```bash
 summon switch myapp
@@ -461,10 +469,11 @@ Rex has no conditional destroy. Anything added to the session between the second
 
 With `--orphans`, Summon reviews every earlier launch of the project (every launch other than the current one):
 
+- If the server or session conflicts with the recorded restart, or Summon cannot verify a pending restart, it can leave the files in place without suggesting `rex kill`. An empty listing from a different server cannot prove the session ended. Check the panes in Rex and run `summon status --once`.
 - A launch whose session the server confirms gone has its files removed. A file that cannot be removed is reported, and the next `summon clean --orphans` finds the launch again.
 - A launch that another Summon process is still starting (it holds the project's launch lock) is printed as in progress and left in place. A launch lock that cannot be read counts as held: such a launch is printed as `launch lock unreadable: <path>; left in place.` Before it removes files, Summon lists the server's sessions once more.
-- An empty session is closed and its files are removed.
-- A session that still has blocks is left alone, and Summon prints the exact `rex kill` command.
+- Summon closes a separate session that it confirms is empty and removes its files.
+- A separate session with verified live blocks is left alone, and Summon prints the exact `rex kill` command.
 - A launch that another Summon command removed while the review ran is printed as `another command removed it during the review; nothing left to do.`
 - A launch that ended before it had a Rex session, for example after Ctrl+C at the start, has its files removed once it is older than five minutes and Rex lists sessions of which none can belong to it, by name or by creation time.
 - Any other launch that never confirmed its session, that left an unreadable pane file or a root pane file that leads to another session, or whose launch file Summon cannot read, parse or understand, is left in place as evidence. Summon names the Rex sessions that can be its workspace, also when they were renamed, and prints the exact `rm` command. When one of these sessions is the workspace, close it first with `rex kill <session>`. Summon never deletes these files itself. It prints no command while the Summon process that started the launch is alive (suspended with Ctrl+Z, for example), or while the `rex` process of a killed launch still runs, because that process can still create the session: it prints the PID instead. It prints none either when your usual Rex server does not list its sessions. While a live Summon process holds the project's launch lock, such a launch may be the one it is starting: Summon prints it as in progress (`a launch of [<project>] is in progress; left in place.`) with no `rm` command. `summon status --once` names it the same way.
@@ -506,7 +515,7 @@ Flags override both machine and per-project config for a single launch.
 | `--maximize` | Start workspace maximized (ignored under Rex) |
 | `--float` | Float workspace window on top (ignored under Rex) |
 | `--no-project-config` | Skip the `.summon` file (do not require trust) |
-| `-n`, `--dry-run` | Print the generated AppleScript (Ghostty) or Rex `session.create` request without executing. Its header lines include `-- Backend:` and `-- Launch:`. It previews launches only (a launch target, `open`, `switch` and a session launch); every other command refuses it with exit 1 and changes nothing. It never starts the setup wizard: with no editor from any source it exits 1 with `No editor configured`. Under Rex, a dry run of a recorded workspace first previews the real run's decision: the switch (exit 0, no editor needed) or the refusal (exit 2) instead of the request, and the request only when the real run would launch; with `--new-window` for the same checkout it prints the request. It prints the notices of that decision as `summon: note: a real run reports: <text>` |
+| `-n`, `--dry-run` | Print the generated AppleScript (Ghostty) or Rex `session.create` request without executing. Its header lines include `-- Backend:` and `-- Launch:`. It previews launches only (a launch target, `open`, `switch` and a session launch). Every other command refuses it with exit 1 and changes nothing. It never starts the setup wizard. With no editor from any source it exits 1 with `No editor configured`. Under Rex, a dry run can preview a switch (exit 0, no editor needed) or a refusal (exit 2). It prints the request only for a new session. For a restored workspace, run the preview from another Rex session with the original layout to see which commands would restart in place. A direct launch with `--new-window` for the same checkout previews a new session. It prints the notices of that decision as `summon: note: a real run reports: <text>` |
 | `-h`, `--help` | Show help message |
 | `-v`, `--version` | Show version number |
 
@@ -819,7 +828,7 @@ summon set shell "python -m http.server"
 
 ## Pre-Launch Hooks
 
-The `on-start` option runs a command in the target directory before the workspace opens. If it fails, Summon prints `summon: warning: on-start command failed; continuing workspace launch` and opens the workspace anyway. Under Ghostty, a launch into the current tab builds in the tab that was selected before the command started, so you can work in another tab while it runs (see [docs/ghostty.md](ghostty.md#launches-with-on-start)).
+The `on-start` option runs a command in the target directory before the workspace opens. If it fails, Summon prints `summon: warning: on-start command failed; continuing workspace launch` and opens the workspace anyway. Under Ghostty, a launch into the current tab builds in the tab that was selected before the command started, so you can work in another tab while it runs (see [docs/ghostty.md](ghostty.md#the-tab-that-a-launch-uses)).
 
 ```bash
 # Install deps before launching
@@ -923,7 +932,7 @@ If both `--fullscreen` and `--maximize` are set, fullscreen takes priority.
 
 Under Rex, `maximize`, `float`, `fullscreen`, `font-size` and `clean` have no equivalent. Each one given as a flag (`--maximize`, `--float`, `--fullscreen`, `--font-size`, `--clean`) prints one notice (`Rex cannot honor <key>; ignored`) and the launch continues. The same keys in config (machine config, `.summon` or a layout) are Ghostty preferences: Rex ignores them silently, so one config works in both terminals. `new-window=true` in config is ignored the same way under Rex. `summon doctor` names the ones set in your machine config.
 
-Under Rex, `--new-window` creates a fresh session instead of switching to the running one. Rex opens new windows with their own session and does not let a client move a session into another window, so Summon shows the new session in the current window with a notice. When the earlier session is still alive, the launch says once that it stays open and that `rex kill <id>` closes it. `--new-tab` has no separate meaning under Rex: a workspace is always one session in the current window.
+Under Rex, `summon <project> --new-window` creates a fresh session for the same checkout. Rex opens new windows with their own session and does not let a client move a session into another window, so Summon shows the new session in the current window with a notice. When Summon verifies that the earlier session is live, it says once that the session stays open and gives the `rex kill` command to close it. If the root pane is present but its commands are unverified, the session stays open. The notice omits the close command and says `Summon could not verify its commands. Check the panes in Rex.` `--new-tab` has no separate meaning under Rex because a workspace is always one session in the current window.
 
 ## Font Size
 
@@ -1070,7 +1079,7 @@ All files use `key=value` format, one entry per line.
 
 | Variable | Description |
 |---|---|
-| `SHELL` | Your login shell. Under Rex, each pane starts this shell. Under Ghostty, panes run in the shell Ghostty starts, and `SHELL` only decides whether the lines Summon types into the first pane, and the setup file they load, use the fish form (a path ending in `/fish`) or the bash and zsh form. It must be an absolute path to an existing file (e.g., `/bin/zsh`); otherwise Summon uses `/bin/zsh`. |
+| `SHELL` | Your login shell. Under Rex, each pane starts this shell. Under Ghostty, panes run in the shell Ghostty starts, and `SHELL` only decides whether the lines Summon types into the first pane, and the setup file they load, use the fish form (a path ending in `/fish`) or the bash and zsh form. Summon uses `/bin/zsh` if `SHELL` is unset, relative or points to a missing path. For a new workspace on a local Rex socket, Summon checks that the selected shell is an executable file before `on-start` and checks the same path again after the hook. If the check fails, set `SHELL` to an executable login shell such as `/bin/zsh` and retry. Switches and restarts use the existing shells. |
 | `NO_COLOR` | When set to a non-empty value, disables all ANSI colors. Follows the [NO_COLOR](https://no-color.org) standard. |
 | `FORCE_COLOR` | Any value except `0` or `false` turns ANSI colors on, and `0` or `false` turns them off, whether or not the output is a terminal. Without it, stdout and stderr each get color only when that stream is a terminal. A non-empty `NO_COLOR` wins over it. |
 | `COLORTERM` | When set to `truecolor` or `24bit`, the setup wizard shows colored palette swatches for Starship presets. |

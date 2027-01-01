@@ -6,10 +6,10 @@
 import { callerRexSession, resolveBackendForLaunch } from "../../backend.js";
 import { existsSync } from "node:fs";
 import { createRexCli, defaultRexServer, resolveBlockSession, rexKill } from "./cli.js";
-import { SESSION_GONE, checkRestored, focusRex, inspectRex, recordedSessionState, sessionListings, stateFromView, titleRex, viewBlockIds, viewSession } from "./status.js";
+import { SESSION_GONE, checkRestored, focusRex, inspectRex, recordedSessionState, sessionListings, titleRex, viewBlockIds, viewSession } from "./status.js";
 import type { SessionListings, SessionView } from "./status.js";
 import type { RexIdentity } from "./types.js";
-import { adoptDeps, adoptOrphans, earlierSessionFate, launchLockOnce, leadsAstray, leftForLock, readPaneFile, readPaneMapping, removeOrphanLaunch, strandedTokenNotice, unusableLaunches, unusablePanes, unverifiedAdvice, withRecoveryCommand } from "./launch.js";
+import { adoptDeps, adoptOrphans, conflictsWithSession, earlierSessionFate, launchLockOnce, leadsAstray, leftForLock, readPaneFile, readPaneMapping, removeOrphanLaunch, restartPending, strandedTokenNotice, unusableLaunches, unusablePanes, unverifiedAdvice, withRecoveryCommand } from "./launch.js";
 import type { LaunchLockHold, UnverifiedLaunch } from "./launch.js";
 import { endRexLaunch } from "./reconcile.js";
 import { requireRexBinary, rexBinaryPath, rexCommandGate } from "./read.js";
@@ -168,6 +168,7 @@ function reviewOrphan(project: string, manifest: LaunchManifest, record: Workspa
   const lookup = (blockId: string) => cli && resolveBlockSession(cli, blockId);
   const root = rootName === undefined ? "malformed" : readPaneFile(paths.pane(rootName).file, lookup);
   const where = orphanLabel(project, manifest);
+  if (conflictsWithSession(record?.rex, manifest, root)) return `${where}: the server or session does not match the recorded restart; left in place.`;
   if (root === "unresolved") return `${where}: the session owning the root block could not be verified; left in place.`;
   // Another command removed this launch after the review listed its manifest: a removal takes the manifest before the
   // root pane's file (`removeLaunchFileSet`), so both are gone. It never was a launch without a confirmed session
@@ -202,14 +203,16 @@ function reviewOrphan(project: string, manifest: LaunchManifest, record: Workspa
   if (rootName !== undefined && leadsAstray(project, manifest, fate.view)) {
     return leftInPlace(project, manifest, `${where}: has pane files that do not belong to its session (${rootName})`, binary);
   }
-  // D6 (R3): the current record's session itself. While the record still reads restored, this launch is its restart that
-  // adoption has yet to publish; otherwise a later launch restarted the session and this launch's files are left over.
+  // Only a completed replacement makes a restart of this session a leftover.
   if (record?.rex && record.rex.sessionId === root.sessionId) {
-    if (checkRestored(stateFromView(fate.view, record.rex, project), record, project).state === "restored") {
+    const state = checkRestored(cli, fate.view, record, project);
+    if (state.state === "unknown") return `${where}: ${state.reason}; left in place.`;
+    if (state.state === "restored") {
       // Adoption refuses such files and names this review: it must not send the user back (charter rex-launch-files of v2.3.5).
       if (mapping.foreign.length > 0) return leftInPlace(project, manifest, `${where}: has pane files that do not belong to its session (${mapping.foreign.join(", ")}), so its restart cannot be adopted`, binary);
       return `${where}: restarted Rex session ${root.sessionId} but is not adopted yet; left in place. Run summon status to adopt it or see why not.`;
     }
+    if (restartPending(record.rex, manifest)) return `${where}: restart not verified; left in place. Retry with summon status --once.`;
     return removed(`Summon restarted its Rex session ${root.sessionId} (now launch ${gen ?? "unknown"})`);
   }
   const blocks = viewBlockIds(fate.view).size;

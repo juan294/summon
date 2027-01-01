@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] - 2027-01-01
+
+### Added
+
+- `summon doctor --verbose` now shows the Rex server's physical memory use in MiB and its thread, open file and session counts when available. Diagnostics require Rex API revision 75 or later. They do not affect check totals, exit codes or repairs. Plain `summon doctor` skips this request.
+
+### Fixed
+
+- If Rex restarts before the root pane reports that it started, Summon can now recognize the restored workspace. When it verifies that a new local server instance brought back the same session and root pane, `summon status --once` shows `restored`. Run `summon <project>` from a Rex tab outside the workspace with the original layout to restart eligible commands in the same panes. Older workspace records still use the original startup checks. No migration is needed.
+- Before creating a local Rex workspace, Summon checks that the selected login shell is an executable file. It checks the same path again after `on-start`. If either check fails, the error names the path so you can correct `SHELL` and retry.
+
+### Known issues
+
+- With ksh as the login shell, a program started by a shell function or a sourced file in a restored Rex pane can receive the restart command (G4, S4). Summon cannot reliably distinguish that program from a slow shell startup command. Exit the program before running `summon <project>`, or use `--new-window`.
+
 ## [2.3.13] - 2026-12-29
 
 This patch prevents duplicate Rex sessions after a failed launch and keeps Ghostty launches in the tab they started from. It also protects your last saved snapshot and speeds up session previews and the Rex project picker.
@@ -1406,7 +1421,8 @@ Found by the release charters on this candidate. None loses data or blocks norma
 - CodeQL security scanning
 - Dependabot for npm and GitHub Actions
 
-[Unreleased]: https://github.com/juan294/summon/compare/v2.3.13...develop
+[Unreleased]: https://github.com/juan294/summon/compare/v2.4.0...develop
+[2.4.0]: https://github.com/juan294/summon/compare/v2.3.13...v2.4.0
 [2.3.13]: https://github.com/juan294/summon/compare/v2.3.12...v2.3.13
 [2.3.12]: https://github.com/juan294/summon/compare/v2.3.11...v2.3.12
 [2.3.11]: https://github.com/juan294/summon/compare/v2.3.10...v2.3.11

@@ -25,11 +25,11 @@ const WINDOW = "window:0000aaaa-0000-0000-0000-000000000002";
 const WORKSPACE_WINDOW = "window:0000aaaa-0000-0000-0000-000000000003";
 const ENV = { REX_SESSION: SESSION, REX_BLOCK: BLOCK };
 
-function view(windows: Array<{ id: string; label: string; blocks: string[] }>): RexResult {
+function view(windows: Array<{ id: string; label: string; blocks: string[] }>, sessionId = SESSION): RexResult {
   return {
     ok: true, op: "session-view", stdout: "",
     json: {
-      session_id: SESSION, label: "summon", revision: 1,
+      session_id: sessionId, label: "summon", revision: 1,
       windows: windows.map((w) => ({ window_id: w.id, label: w.label, layers: [{ layer_id: "l", kind: "tiled", bounds: [0, 0, 1, 1], layout: null, blocks: w.blocks.map((b) => ({ block_id: b })) }] })),
     },
   };
@@ -50,6 +50,12 @@ function cliAnswering(answer: () => RexResult, process: () => RexResult = typedA
 }
 
 describe("findLauncherTab (D1)", () => {
+  it.each([true, false])("ignores another session before inspecting or closing a tab (empty %s)", empty => {
+    const cli = cliAnswering(() => view(empty ? [] : [{ id: WINDOW, label: "zsh ~", blocks: [BLOCK] }], "session:0000aaaa-0000-0000-0000-000000000033"));
+    expect(findLauncherTab(cli, ENV, SUMMON_PID)).toBeUndefined();
+    expect(cli.calls.map(call => call.op)).toEqual(["session-view"]);
+  });
+
   it("names the caller's tab when it holds only the caller's pane and is not a workspace tab; BE-L5: both exit-time probes are short", () => {
     const cli = cliAnswering(() => view([{ id: WORKSPACE_WINDOW, label: "[summon]", blocks: [OTHER] }, { id: WINDOW, label: "zsh ~", blocks: [BLOCK] }]));
     expect(findLauncherTab(cli, ENV, SUMMON_PID)).toEqual({ sessionId: SESSION, windowId: WINDOW, blockId: BLOCK });

@@ -1,8 +1,11 @@
-import { rawResult } from "./cli.js";
+import { accessSync, constants, lstatSync } from "node:fs";
+import { launchArtifactPaths } from "../../launch-identity.js";
+import { readRegularFile } from "../../utils.js";
+import { rawResult, whoamiOf } from "./cli.js";
 import type { RexCli } from "./cli.js";
 import { classifyRexFailure, ranOutOfTime } from "./errors.js";
 import { appUnavailable, multipleAppsNotice, pickAppClient, showInApp } from "./app.js";
-import { REX_LABEL_MAX, asRecord } from "./types.js";
+import { REX_LABEL_MAX, asRecord, parseInstanceId, rootOf } from "./types.js";
 import { launchRestored } from "../../status-record.js";
 import { isDisplaySafe } from "../../ui/sanitize.js";
 import type { RexFailure, RexIdentity, RexResult } from "./types.js";
@@ -127,7 +130,7 @@ export function viewSession(cli: RexCli, sessionId: string): { ok: true; view: S
   const result = callSessionView(cli, sessionId);
   if (!result.ok) return result;
   const view = parseSessionView(result.json);
-  return view ? { ok: true, view } : malformed(result);
+  return view?.sessionId === sessionId ? { ok: true, view } : malformed(result);
 }
 
 /** Where one block sits in its window: the layer, and whether that layer is the tiled one or minimized. */
@@ -262,29 +265,71 @@ export function RESTORED_REASON(project: string): string {
   return `restored by Rex after a server restart; run summon ${project} to restart its commands`;
 }
 
-/**
- * D6 (plan R1): the P10 state of a recorded launch. A Rex server restart can restore the session with the same ids but
- * fresh login shells: the root block is present (`active` by the table), yet the launch's markers are gone (the cleanup
- * trap removed them at the stop and no bootstrap ran since) while the root pane's receipt remains (`launchRestored`).
- * A launch still starting has no receipt and stays `active`. A record with no launch id or no named root pane keeps the table.
- */
-export function recordedSessionState(
-  cli: RexCli,
-  record: { rex: RexIdentity; launchId?: string | undefined },
-  project: string,
-  listed?: SessionListing,
-  restored: (project: string, launchId: string, rootPane: string) => boolean = launchRestored,
-): RexSessionState {
-  return checkRestored(sessionState(cli, record.rex, project, listed), record, project, restored);
+interface RestoreChecks {
+  /** Shared within one status read only. Successful probes never cross records. */
+  failedOrigins?: Set<string>;
+  restored?: typeof launchRestored;
 }
 
-export function checkRestored(
-  base: RexSessionState, record: { rex: RexIdentity; launchId?: string | undefined }, project: string,
-  restored = launchRestored,
+type RecordedLaunch = { rex: RexIdentity; launchId?: string };
+
+/** Rex can restore the same session and blocks without running the pane commands again. */
+export function recordedSessionState(
+  cli: RexCli, record: RecordedLaunch, project: string, listed?: SessionListing, checks: RestoreChecks = {},
 ): RexSessionState {
-  const root = record.rex.blocks.find((block) => block.blockId === record.rex.rootBlockId)?.name;
-  if (base.state !== "active" || !record.launchId || !root || !restored(project, record.launchId, root)) return base;
-  return { state: "restored", reason: RESTORED_REASON(project), liveBlocks: base.liveBlocks };
+  return sessionState(cli, record.rex, project, listed, view => checkRestored(cli, view, record, project, checks));
+}
+
+/** Only positive absence permits an instance comparison. A link, special file or read error is inconclusive. */
+function rootEvidence(project: string, launchId: string, root: string) {
+  try {
+    const paths = launchArtifactPaths(project, launchId);
+    const dir = lstatSync(paths.dir);
+    if (!dir.isDirectory()) return;
+    accessSync(paths.dir, constants.R_OK | constants.X_OK);
+    let present = false;
+    for (const file of [paths.pane(root).file, paths.pid, paths.active, paths.paneSetup(root)]) {
+      const stat = lstatSync(file, { throwIfNoEntry: false });
+      if (!stat) continue;
+      if (!stat.isFile()) return;
+      readRegularFile(file);
+      present = true;
+    }
+    return { present, dev: dir.dev, ino: dir.ino };
+  } catch { return; }
+}
+
+/** Only a matching live root with no startup evidence needs the extra probe. Local evidence wins a race with it. */
+export function checkRestored(
+  cli: RexCli, view: SessionView, { rex, launchId }: RecordedLaunch, project: string,
+  { failedOrigins, restored = launchRestored }: RestoreChecks = {},
+): RexSessionState {
+  const base = stateFromView(view, rex, project);
+  const root = rootOf(rex)?.name;
+  if (base.state !== "active" || !launchId || !root) return base;
+  const restarted: RexSessionState = { state: "restored", reason: RESTORED_REASON(project), liveBlocks: base.liveBlocks };
+  const local = () => restored(project, launchId, root) ? restarted : base;
+  if (rex.originInstanceId === undefined) return local();
+
+  const unknown = (reason: string): RexSessionState => ({ state: "unknown", reason, liveBlocks: base.liveBlocks });
+  const files = "could not verify the launch files. Check the files and retry with summon status --once";
+  const before = rootEvidence(project, launchId, root);
+  if (!before) return unknown(files);
+  if (before.present) return local();
+
+  const origin = parseInstanceId(rex.originInstanceId);
+  if (!origin) return unknown(`the server that created these panes was not confirmed. Check the panes in Rex. To keep them and start a separate workspace, run summon ${project} --new-window`);
+  const unavailable = "could not verify the Rex server instance. Retry with summon status --once";
+  if (cli.server !== rex.server || !rex.server.startsWith("unix://") || view.sessionId !== rex.sessionId ||
+    view.windows.some(w => w.blockIds.some((id, i) => id === rex.rootBlockId && w.hostIds[i] && w.hostIds[i] !== rex.hostId)) ||
+    failedOrigins?.has(rex.server)) return unknown(unavailable);
+  const current = whoamiOf(cli, { graceMs: 0 });
+  if (!current.answers || !current.instanceId) failedOrigins?.add(rex.server);
+  const after = rootEvidence(project, launchId, root);
+  if (!after || after.dev !== before.dev || after.ino !== before.ino) return unknown(files);
+  if (after.present) return local();
+  if (!current.answers || !current.instanceId || current.hostId !== rex.hostId) return unknown(unavailable);
+  return current.instanceId === origin ? base : restarted;
 }
 
 /**
@@ -294,14 +339,17 @@ export function checkRestored(
  * otherwise end its launch (`summon clean`). A session that ends between the listing and its view is not found by the
  * view; one more listing then confirms that it is gone.
  */
-export function sessionState(cli: RexCli, identity: RexIdentity, project: string, listed: SessionListing = listingAfterRead(sessionListings(), cli, identity.sessionId)): RexSessionState {
+export function sessionState(
+  cli: RexCli, identity: RexIdentity, project: string, listed: SessionListing = listingAfterRead(sessionListings(), cli, identity.sessionId),
+  classify = (view: SessionView) => stateFromView(view, identity, project),
+): RexSessionState {
   if (!listed.ok) return { state: "unknown", reason: listed.reason, liveBlocks: [] };
   const lacks = (sessions: readonly RexSessionSummary[]): boolean => !sessions.some((s) => s.sessionId === identity.sessionId);
   const gone: RexSessionState = { state: "stopped", reason: SESSION_GONE, liveBlocks: [] };
   if (lacks(listed.sessions)) return gone;
   const look = (): RexSessionState => {
     const viewed = viewSession(cli, identity.sessionId);
-    if (viewed.ok) return stateFromView(viewed.view, identity, project);
+    if (viewed.ok) return classify(viewed.view);
     if (viewed.kind === "not-found") {
       const again = listSessions(cli);
       if (again.ok && lacks(again.sessions)) return gone;
@@ -345,7 +393,7 @@ function focusTarget(identity: RexIdentity, panes: readonly string[], project: s
     if (!liveBlocks.includes(target.name)) return { ok: false, failure: { kind: "unavailable", code: "missing", reason: `pane ${target.name} is closed in Rex; run summon inspect ${project}` } };
     return target;
   }
-  const root = identity.blocks.find((block) => block.blockId === identity.rootBlockId);
+  const root = rootOf(identity);
   const target = root && liveBlocks.includes(root.name) ? root : identity.blocks.find((block) => liveBlocks.includes(block.name));
   return target ? { ok: true, ...target } : { ok: false, failure: { kind: "unavailable", code: "missing", reason: `no live pane to focus; run summon inspect ${project}` } };
 }

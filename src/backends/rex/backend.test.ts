@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { createRexBackend, unknownOutcomeMessage, unreachableMessage } from "./backend.js";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -80,6 +80,53 @@ function deps(outcome: LaunchOutcome, extra: Partial<RexBackendDeps> = {}) {
 }
 
 describe("createRexBackend", () => {
+  describe("the login shell in a fresh request", () => {
+    let dir: string;
+    beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "summon shell ")); });
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true });
+    });
+
+    function commands(shell: string | undefined) {
+      vi.stubEnv("SHELL", shell);
+      const backend = createRexBackend(CONTEXT);
+      backend.checkLayout!(() => ["editor", "sidebar"]);
+      vi.stubEnv("SHELL", "/bin/sh"); // A second resolution would change the request.
+      const layout = { kind: "traditional" as const, plan: planLayout({ editor: "vim", ...getPreset("minimal") }) };
+      const { body } = backend.dryRun(layout, ctx(), null, []);
+      const { before, after } = JSON.parse(body).initial_windows[0].layout.split;
+      return [before, after].map(node => node.block.options.command as string[]);
+    }
+
+    it("keeps the original executable symlink including spaces and the fish suffix for both panes", () => {
+      const fish = join(dir, "fish");
+      symlinkSync("/bin/zsh", fish);
+      for (const command of commands(fish)) {
+        expect(command.slice(-2)).toEqual([fish, "-l"]);
+        expect(command.at(-3)).toContain("=set -e SUMMON_REX_STARTUP_");
+      }
+    });
+
+    it("keeps the fallback for an unset, relative, missing or dangling shell", () => {
+      const missing = join(dir, "missing");
+      const dangling = join(dir, "dangling");
+      symlinkSync(missing, dangling);
+      for (const path of [undefined, "relative", missing, dangling]) {
+        expect(commands(path).map(c => c.slice(-2))).toEqual([["/bin/zsh", "-l"], ["/bin/zsh", "-l"]]);
+      }
+    });
+
+    it("refuses a directory and escapes a bad link's name without executing the target", () => {
+      const target = join(dir, "target");
+      const link = join(dir, "bad\u001bname");
+      writeFileSync(target, "", { mode: 0o600 });
+      symlinkSync(target, link);
+      expect(() => commands(dir)).toThrow(`Cannot execute login shell ${dir}`);
+      expect(() => commands(link)).toThrow("bad\\u001bname");
+    });
+  });
+
   it("refuses when a readable dead-owner lock cannot be removed, before on-start and under the lock (R1 of the v2.3.11 recheck)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "summon-rex-backend-lock-"));
     const file = join(dir, "proj.launch");

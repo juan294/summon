@@ -338,7 +338,7 @@ export async function handleDoctorCommand({
 
   console.log();
   console.log("Checking Rex...\n");
-  printRexChecks({ discovery: rexDiscovery, detection, record, ignoredConfigKeys: () => rexIgnoredConfigKeys(userConfig()), pass: PASS, fail: FAIL });
+  printRexChecks({ discovery: rexDiscovery, detection, verbose: !!verboseFlag, record, ignoredConfigKeys: () => rexIgnoredConfigKeys(userConfig()), pass: PASS, fail: FAIL });
 
   const commandChecks: Array<{ key: string; cmd: string }> = [];
   const editorCmd = userConfig().get("editor");
