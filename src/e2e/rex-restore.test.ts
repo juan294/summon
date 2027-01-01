@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { cliBuild } from "../fixtures/cli-builds.js";
@@ -13,8 +13,7 @@ import { cliBuild } from "../fixtures/cli-builds.js";
  * `rex server run --restore=true` on a socket, state directory, config and HOME under one fresh temp root, stops and
  * restarts that server, and at the end stops it and removes the root. No Rex app is attached to that server, so the
  * launch and the relaunch print the "could not show it" note and exit 0. An interrupted run leaves its private server
- * (the pid is in `<root>/server.pid`) and the root: stop the server with `rex -S unix://<root>/server.sock server stop`
- * and remove the root by hand.
+ * (the pid is in `<root>/server.pid`) and the root. Recheck ownership and clients before stopping the private server.
  */
 
 const mode = process.env.SUMMON_REX_E2E_REQUIRED ? "required" : process.env.SUMMON_REX_E2E ? "advisory" : "off";
@@ -24,9 +23,17 @@ const rex = mode === "off" ? null : discoverRex().path;
 const prereq = mode === "off" ? "SUMMON_REX_E2E not set" : rex ? null : "rex CLI not found";
 if (prereq && mode !== "off") console.log(`rex-restore e2e skipped: ${prereq}`);
 
+const initialBinary = process.env.SUMMON_REX_E2E_SERVER_BIN ?? rex;
+const restoreBinary = process.env.SUMMON_REX_E2E_RESTORE_BIN ?? initialBinary;
+const appWait = process.env.SUMMON_REX_E2E_APP_WAIT !== "0";
 const PROJECT = "e2e-restore";
 let root = "";
 let server: ChildProcess | undefined;
+let instance: string | undefined;
+let socket: number;
+let home: number;
+let stateDir: number;
+const owned = new Set<string>();
 const endpoint = () => `unix://${join(root, "server.sock")}`;
 const statusDir = () => join(root, ".config", "summon", "status");
 const launches = () => join(statusDir(), `${PROJECT}.launches`);
@@ -38,46 +45,135 @@ function env(): NodeJS.ProcessEnv {
 }
 
 function rexCall(args: string[], input?: string): { status: number | null; stdout: string; stderr: string } {
-  const run = spawnSync(rex!, ["--autostart=false", "--color", "never", "-S", endpoint(), ...args], { env: env(), encoding: "utf8", input, timeout: 20_000 });
+  const run = spawnSync(rex!, ["--autostart=false", "--color", "never", "-S", endpoint(), ...args], { cwd: root, env: env(), encoding: "utf8", input, timeout: 20_000 });
   return { status: run.status, stdout: run.stdout, stderr: run.stderr };
 }
 
+// Keep both real app discovery and the no-client timeout, without opening anything on the desktop.
+function isolateApp() {
+  mkdirSync(join(root, "Applications", "Rex.app"), { recursive: true });
+  writeFileSync(join(root, "headless.cjs"), `
+    const cp = require('node:child_process');
+    const original = cp.execFileSync;
+    cp.execFileSync = function (file, args) {
+      if (file === '/usr/bin/open' && args?.[0] === '-a' && /Rex( Beta)?\\.app$/.test(args[1])) {
+        require('node:fs').appendFileSync(__dirname + '/open.log', 'attempt\\n');
+        if (${appWait}) return '';
+        throw new Error('No GUI in private Rex tests');
+      }
+      return Reflect.apply(original, this, arguments);
+    };
+    require('node:module').syncBuiltinESMExports();
+  `);
+}
+const cli = () => ["--require", join(root, "headless.cjs"), cliBuild("production")];
 const summon = (...args: string[]) => summonWith({}, ...args);
 function summonWith(extra: NodeJS.ProcessEnv, ...args: string[]) {
-  const run = spawnSync(process.execPath, [cliBuild("production"), ...args], { cwd: join(root, "project"), env: { ...env(), ...extra }, encoding: "utf8", input: "", timeout: 90_000 });
+  const run = spawnSync(process.execPath, [...cli(), ...args], { cwd: join(root, "project"), env: { ...env(), ...extra }, encoding: "utf8", input: "", timeout: 90_000 });
   return { status: run.status, stdout: run.stdout, stderr: run.stderr };
 }
 
 /** Poll a condition through the harness's `until` (which waits on `undefined`). */
 const waitFor = (ready: () => boolean, ms: number, what: string): Promise<true> => until(() => (ready() ? true : undefined), ms, what);
-/** The private server answers on its socket. */
-const serverReady = () => existsSync(join(root, "server.sock")) && rexCall(["whoami", "--json"]).status === 0;
+function reply<T>(...args: string[]): T {
+  const result = rexCall(args);
+  expect(result.status, result.stderr).toBe(0);
+  return JSON.parse(result.stdout) as T;
+}
 
-function startServer(): ChildProcess {
-  const child = spawn(rex!, ["server", "run", "--listen", endpoint(), "--state-dir", join(root, "state"), "--config", join(root, "cfg", "init.lua"), "--restore=true"], {
-    env: env(), stdio: ["ignore", "ignore", "ignore"], detached: true,
+type Version = { rex_version: string; api_revision: number; commit: string };
+const who = () => reply<Version & { pid: number; instance_id: string }>("whoami", "--json");
+function sessionIds() {
+  const { sessions } = reply<{ sessions: Array<{ session_id: string }> | null }>("ls", "--json");
+  if (sessions === null) return [];
+  expect(Array.isArray(sessions)).toBe(true);
+  return sessions.map(s => s.session_id);
+}
+
+async function startServer(binary = restoreBinary): Promise<void> {
+  const socketPath = join(root, "server.sock");
+  expect(existsSync(socketPath)).toBe(false);
+  const selected = reply<Version>("version", "--json");
+  const expected = binary === rex ? selected : JSON.parse(execFileSync(binary!, ["--autostart=false", "-S", endpoint(), "version", "--json"], { env: env(), encoding: "utf8" })) as Version;
+  const previous = instance;
+  server = spawn(binary!, ["server", "run", "--listen", endpoint(), "--state-dir", join(root, "state"), "--config", join(root, "cfg", "init.lua"), "--restore=true"], {
+    cwd: root, env: env(), stdio: "ignore", detached: true,
   });
-  writeFileSync(join(root, "server.pid"), `${child.pid}\n`);
-  console.log(`rex-restore: private server pid=${child.pid} root=${root}`);
-  return child;
+  writeFileSync(join(root, "server.pid"), `${server.pid}\n`);
+  console.log(`rex-restore: private server pid=${server.pid} root=${root} cli=${selected.commit} server=${expected.commit} wait=${appWait}`);
+  const current = await until(() => {
+    if (!existsSync(socketPath)) return undefined;
+    const answer = rexCall(["whoami", "--json"]);
+    return answer.status === 0 ? JSON.parse(answer.stdout) as ReturnType<typeof who> : undefined;
+  }, 20_000, "the private server");
+  expect(current.pid).toBe(server.pid);
+  socket = lstatSync(socketPath).ino;
+  instance = current.instance_id;
+  expect(instance).toBeTruthy();
+  expect(instance).not.toBe(previous);
+  expect(current.rex_version).toBe(expected.rex_version);
+  expect(current.api_revision).toBe(expected.api_revision);
+  console.log(`rex-restore: instance=${instance} API=${current.api_revision} socket=${socket}`);
+}
+
+function checkHome() {
+  expect(lstatSync(root).ino).toBe(home);
+  expect(realpathSync(root)).toBe(root);
+  expect(lstatSync(join(root, "state")).ino).toBe(stateDir);
+}
+
+// A pane can exec sleep with no reference to HOME in its command line.
+const processTable = () => execFileSync("/bin/ps", ["-axo", "pid=,ppid="], { encoding: "utf8" }).trim().split("\n")
+  .map(line => line.trim().split(/\s+/).map(Number) as [number, number]);
+
+function descendants(pid: number): number[] {
+  const table = processTable();
+  const children = new Set([pid]);
+  let size;
+  do {
+    size = children.size;
+    for (const [child, parent] of table) if (children.has(parent)) children.add(child);
+  } while (children.size !== size);
+  children.delete(pid);
+  return [...children];
+}
+
+function onlyInspector() {
+  // client.list includes our short-lived CLI. Another invocation may still be leaving the server.
+  const { clients } = reply<{ clients: Array<{ session_ids?: string[] | null; info: { kind: string } }> }>("client", "ls", "--json");
+  expect(Array.isArray(clients)).toBe(true);
+  const [inspector] = clients;
+  return clients.length === 1 && inspector?.info.kind === "cli" &&
+    (inspector.session_ids == null || (Array.isArray(inspector.session_ids) && inspector.session_ids.length === 0));
 }
 
 async function stopServer(): Promise<void> {
   const child = server;
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  const pidFile = readFileSync(join(root, "server.pid"), "utf8").trim();
-  if (pidFile !== String(child.pid)) throw new Error(`private server identity changed; kept ${root}`);
-  const stopped = () => child.exitCode !== null || child.signalCode !== null;
-  rexCall(["server", "stop"]);
-  try {
-    await waitFor(stopped, 15_000, "the private server to stop");
-  } catch {
-    child.kill("SIGTERM");
-    await waitFor(stopped, 5000, "the private server to exit after SIGTERM");
-  }
+  checkHome();
+  expect(readFileSync(join(root, "server.pid"), "utf8").trim()).toBe(String(child.pid));
+  expect(lstatSync(join(root, "server.sock")).ino).toBe(socket);
+  const cmd = execFileSync("/bin/ps", ["-ww", "-p", String(child.pid), "-o", "command="], { encoding: "utf8" });
+  for (const arg of [endpoint(), join(root, "state"), join(root, "cfg", "init.lua")]) expect(cmd).toContain(arg);
+  expect(who()).toMatchObject({ pid: child.pid, instance_id: instance });
+  const sessions = sessionIds();
+  expect(sessions.filter(s => !owned.has(s))).toEqual([]);
+  const pids = descendants(child.pid!);
+  await waitFor(onlyInspector, 3000, `only the inspecting CLI on ${endpoint()}`);
+  console.log(`rex-restore: stopping instance=${instance} sessions=${sessions.join(",")} otherClients=0 children=${pids.join(",")}`);
+  const stopped = rexCall(["server", "stop"]);
+  expect(stopped.status, stopped.stderr).toBe(0);
+  await waitFor(() => child.exitCode !== null || child.signalCode !== null, 20_000, "the private server to stop");
+  expect(child.exitCode).toBe(0);
+  expect(existsSync(join(root, "server.sock"))).toBe(false);
+  await waitFor(() => processTable().every(([pid]) => !pids.includes(pid)), 15_000, "the private server's children to exit");
 }
 
-const record = () => JSON.parse(readFileSync(join(statusDir(), `${PROJECT}.json`), "utf8")) as { launchId: string; rex: { sessionId: string; rootBlockId: string; blocks: Array<{ name: string; blockId: string }> } };
+function record(project = PROJECT) {
+  const saved = JSON.parse(readFileSync(join(statusDir(), `${project}.json`), "utf8")) as { launchId: string; rex: { sessionId: string; rootBlockId: string; blocks: Array<{ name: string; blockId: string }> } };
+  owned.add(saved.rex.sessionId);
+  return saved;
+}
 const capture = (sessionId: string, blockId: string) => rexCall(["capture", "-s", sessionId, "-b", blockId, "--trim"]);
 
 function paneContains(sessionId: string, blockId: string, text: string): boolean {
@@ -102,37 +198,88 @@ const writeTo = (sessionId: string, blockId: string, data: string) => {
   expect(write.status, write.stderr).toBe(0);
 };
 
+beforeEach(async (ctx) => {
+  if (mode === "off") return ctx.skip("SUMMON_REX_E2E not set");
+  if (prereq && mode !== "required") return ctx.skip(prereq);
+  if (prereq) throw new Error(`BLOCKED (SUMMON_REX_E2E_REQUIRED): ${prereq}`);
+
+  root = realpathSync(mkdtempSync(join(tmpdir(), "summon-rex-restore-")));
+  home = lstatSync(root).ino;
+  console.log(`rex-restore: reserved ${root} inode=${home} for this test only, stop and remove after verification`);
+  isolateApp();
+  for (const dir of ["cfg", "state", "project", join(".config", "summon", "layouts")]) mkdirSync(join(root, dir), { recursive: true });
+  stateDir = lstatSync(join(root, "state")).ino;
+  writeFileSync(join(root, "cfg", "init.lua"), "");
+  // Rex restores a pane with the owner's home, so ZDOTDIR brings its shell to these files and keeps the lines typed
+  // here out of the owner's history. Restored shells start slowly, with a helper in the foreground, as real ones do.
+  for (const file of [".zprofile", ".zshenv"]) writeFileSync(join(root, file), "");
+  // With `hold-<block>` that pane is ready at first and busy again from the moment another pane gets a line.
+  writeFileSync(join(root, ".zshrc"), [
+    `[ -e '${join(root, "slow")}' ] && /bin/sleep 3`,
+    `if [ -e "${root}/hold-$REX_BLOCK" ]; then`,
+    `  TMOUT=1; TRAPALRM() { while [ -e '${join(root, "held")}' ]; do /bin/sleep 0.2; done }`,
+    `else preexec() { [ -n "$(echo '${root}'/hold-*(N))" ] && { : > '${join(root, "held")}'; /bin/sleep 1.5; } }`,
+    "fi", "",
+  ].join("\n"));
+  await startServer(initialBinary);
+  expect(sessionIds()).toEqual([]);
+  expect(summon("set", "env.HOME", root).status).toBe(0);
+}, 60_000);
+
+afterEach(async () => {
+  if (!root) return;
+  await stopServer();
+  if (existsSync(join(root, "server.sock"))) throw new Error(`rex-restore e2e: the private server socket remains; kept ${root}`);
+  await waitFor(() => {
+    const files = spawnSync("/usr/sbin/lsof", ["-nP", "-t", "+D", root], { encoding: "utf8", timeout: 5000 });
+    return files.status === 1 && !files.stdout && !files.stderr;
+  }, 15_000, "the private home to be unused");
+  checkHome();
+  rmSync(root, { recursive: true });
+  console.log(`rex-restore: removed private fixture ${root}`);
+  root = "";
+  server = undefined;
+  instance = undefined;
+  owned.clear();
+}, 50_000);
+
+it("fresh login shell refuses a bad path, then runs the command once on retry", async () => {
+  const shell = join(root, "bad shell");
+  const marker = join(root, "started");
+  const ran = join(root, "start");
+  writeFileSync(shell, "#!/bin/zsh\n", { mode: 0o600 });
+  writeFileSync(ran, `#!/bin/sh\necho "$REX_BLOCK" >> '${marker}'\nexec sleep 600\n`, { mode: 0o700 });
+  writeFileSync(join(root, ".config", "summon", "layouts", "shell-test"), `tree=editor | side\npane.editor=${ran}\npane.side=sleep 601\n`);
+  expect(summon("add", "pathcheck", join(root, "project")).status).toBe(0);
+  const args = ["pathcheck", "--layout", "shell-test"];
+  const bad = summonWith({ SHELL: shell }, ...args);
+  expect(bad.status, bad.stderr).toBe(1);
+  expect(bad.stderr).toContain(shell);
+  expect(sessionIds()).toEqual([]);
+  for (const path of [marker, join(statusDir(), "pathcheck.json"), join(root, "open.log")]) expect(existsSync(path)).toBe(false);
+
+  const retry = summonWith({ SHELL: "/bin/zsh" }, ...args);
+  expect(retry.status, retry.stderr).toBe(0);
+  const { sessionId, rootBlockId, blocks } = record("pathcheck").rex;
+  expect(sessionIds()).toEqual([sessionId]);
+  expect(blocks.map(b => b.name)).toEqual(["editor", "side"]);
+  expect(blocks[0]!.blockId).toBe(rootBlockId);
+  expect(blocks[1]!.blockId).not.toBe(rootBlockId);
+  for (const { blockId } of blocks) await waitFor(() => foreground(sessionId, blockId) === "sleep", 20_000, `${blockId} to start`);
+  expect(readFileSync(marker, "utf8")).toBe(`${rootBlockId}\n`);
+  expect(readFileSync(join(root, "open.log"), "utf8")).toBe("attempt\n");
+}, 120_000);
+
 describe("D6: a session Rex restored after a server restart is restarted in place (private server)", () => {
   let before: ReturnType<typeof record>;
 
-  beforeEach(async (ctx) => {
-    if (mode === "off") return ctx.skip("SUMMON_REX_E2E not set");
-    if (prereq && mode !== "required") return ctx.skip(prereq);
-    if (prereq) throw new Error(`BLOCKED (SUMMON_REX_E2E_REQUIRED): ${prereq}`);
-
-    root = realpathSync(mkdtempSync(join(tmpdir(), "summon-rex-restore-")));
-    for (const dir of ["cfg", "state", "project", join(".config", "summon", "layouts")]) mkdirSync(join(root, dir), { recursive: true });
-    writeFileSync(join(root, "cfg", "init.lua"), "");
-    // Rex restores a pane with the owner's home, so ZDOTDIR brings its shell to these files and keeps the lines typed
-    // here out of the owner's history. Restored shells start slowly, with a helper in the foreground, as real ones do.
-    for (const file of [".zprofile", ".zshenv"]) writeFileSync(join(root, file), "");
-    // With `hold-<block>` that pane is ready at first and busy again from the moment another pane gets a line.
-    writeFileSync(join(root, ".zshrc"), [
-      `[ -e '${join(root, "slow")}' ] && /bin/sleep 3`,
-      `if [ -e "${root}/hold-$REX_BLOCK" ]; then`,
-      `  TMOUT=1; TRAPALRM() { while [ -e '${join(root, "held")}' ]; do /bin/sleep 0.2; done }`,
-      `else preexec() { [ -n "$(echo '${root}'/hold-*(N))" ] && { : > '${join(root, "held")}'; /bin/sleep 1.5; } }`,
-      "fi", "",
-    ].join("\n"));
+  beforeEach(async () => {
     // Each pane prints its name and launch id, then waits: a rerun prints the new id.
     const ran = join(root, "ran.sh");
     writeFileSync(ran, '#!/bin/sh\necho "summon-ran-$1-$SUMMON_LAUNCH_ID"\nexec sleep 600\n');
     chmodSync(ran, 0o755);
     writeFileSync(join(root, ".config", "summon", "layouts", "restore"), [`tree=editor | side`, `pane.editor=${ran} editor`, `pane.side=${ran} side`, ""].join("\n"));
 
-    server = startServer();
-    await waitFor(serverReady, 20_000, "the private server");
-    expect(summon("set", "env.HOME", root).status).toBe(0);
     expect(summon("add", PROJECT, join(root, "project")).status).toBe(0);
 
     const first = summon(PROJECT, "--layout", "restore");
@@ -146,21 +293,10 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
     await stopServer();
     await waitFor(() => !existsSync(join(launches(), `${before.launchId}.active`)), 15_000, "the trap to remove the markers");
     writeFileSync(join(root, "slow"), "");
-    server = startServer();
-    await waitFor(serverReady, 20_000, "the restarted server");
+    await startServer();
     const restored = summon("status", "--once");
     expect(rowOf(restored.stdout), restored.stdout + restored.stderr).toContain("restored");
   }, 180_000);
-
-  afterEach(async () => {
-    if (!root) return;
-    await stopServer();
-    if (existsSync(join(root, "server.sock"))) throw new Error(`rex-restore e2e: the private server socket remains; kept ${root}`);
-    rmSync(root, { recursive: true, force: true });
-    console.log(`rex-restore: removed private fixture ${root}`);
-    root = "";
-    server = undefined;
-  }, 50_000);
 
   const shellsReady = async () => {
     for (const block of before.rex.blocks) await waitFor(() => foreground(before.rex.sessionId, block.blockId) === "zsh", 20_000, `pane ${block.name} to be a shell again`);
@@ -225,9 +361,8 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
     await stopServer();
     rmSync(join(root, "slow"));
     writeFileSync(join(root, `hold-${side.blockId}`), "");
-    server = startServer();
-    await waitFor(serverReady, 20_000, "the server that holds the side pane");
-    const run = spawn(process.execPath, [cliBuild("production"), PROJECT, "--layout", "restore"], { cwd: join(root, "project"), env: env(), stdio: ["ignore", "pipe", "pipe"] });
+    await startServer();
+    const run = spawn(process.execPath, [...cli(), PROJECT, "--layout", "restore"], { cwd: join(root, "project"), env: env(), stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     for (const stream of [run.stdout, run.stderr]) stream.on("data", (chunk) => { output += String(chunk); });
     const newReceipt = () => readdirSync(launches()).some((name) => name.endsWith(".pane.editor") && !name.startsWith(before.launchId));
@@ -240,8 +375,7 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
     expect(record().rex.blocks.map((block) => block.name)).toEqual(["editor", "side"]);
 
     for (const file of ["held", `hold-${side.blockId}`]) rmSync(join(root, file));
-    server = startServer();
-    await waitFor(serverReady, 20_000, "the server again");
+    await startServer();
     const retry = summon(PROJECT, "--layout", "restore");
     expect(retry.status, retry.stderr).toBe(0);
     expect(retry.stdout).toContain(`Workspace [${PROJECT}] restarted in its restored Rex session.`);
@@ -276,15 +410,13 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
     writeFileSync(join(root, "cfg", "init.lua"), `rex.set("resume.trust.root", { command = { ${command.map((word) => JSON.stringify(word)).join(", ")} }, detect = true })\n`);
     rmSync(join(root, "slow"), { force: true });
     await stopServer();
-    server = startServer();
-    await waitFor(serverReady, 20_000, "the server that trusts the root program");
+    await startServer();
     await shellsReady();
     writeTo(sessionId, rootBlockId, `${command.join(" ")}\r`);
     await waitFor(() => rexCall(["block", "call", "-s", sessionId, "-b", rootBlockId, "program_resume_records"]).stdout.includes('"chosen":true'), 10_000, "Rex to record the root program");
     writeFileSync(join(root, ".zshrc"), shellStartup);
     await stopServer();
-    server = startServer();
-    await waitFor(serverReady, 20_000, "the server that starts the root program again");
+    await startServer();
   };
   const processOf = (sessionId: string, blockId: string) => JSON.parse(rexCall(["block", "call", "-s", sessionId, "-b", blockId, "process"]).stdout) as { foreground: { pid: number; name: string } };
 
@@ -311,8 +443,7 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
 
     // No trap runs in that root pane: its markers stay, and name a process that is gone.
     await stopServer();
-    server = startServer();
-    await waitFor(serverReady, 20_000, "the server after its next restart");
+    await startServer();
     expect(existsSync(join(launches(), `${after.launchId}.active`))).toBe(true);
     expect(rowOf(summon("status", "--once").stdout)).toContain("restored");
     const again = summon(PROJECT, "--layout", "restore");
@@ -356,8 +487,7 @@ describe("D6: a session Rex restored after a server restart is restarted in plac
 
   const restartServer = async (): Promise<void> => {
     await stopServer();
-    server = startServer();
-    await waitFor(serverReady, 20_000, "the restarted server");
+    await startServer();
   };
   /** A workspace whose panes come back with another login shell. Rex takes it from the request that made the pane: this rex writes it into that request. */
   const launchWithShell = (shell: string): void => {

@@ -224,7 +224,10 @@ const CLIENT = { client_id: "client:app-1", connected_at: "2026-10-31T08:00:00Z"
 const readState = (): FakeState => JSON.parse(readFileSync(stateFile, "utf8")) as FakeState;
 /** Atomic, like the fake's save(): a reader never sees a truncated state file. */
 const writeState = (state: FakeState) => { const tmp = `${stateFile}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(state, null, 2)); renameSync(tmp, stateFile); };
-const rexCalls = (): string[][] => readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { argv: string[] }).argv);
+const rexLog = (file = logFile) => readFileSync(file, "utf8").trim().split("\n").filter(Boolean)
+  .map(line => JSON.parse(line) as { argv: string[]; input?: string; caller: number });
+const rexCalls = (): string[][] => rexLog().map(call => call.argv);
+const createRequests = () => rexLog().filter(call => call.argv.includes("session.create"));
 /** Each call's operation without its global flags: `api call <method>`, `block call`, `window close`, `do <action>`, else the command. */
 const opsOf = (calls: string[][]) => calls.map((argv) => {
   const words = argv.filter((a, i) => !["--color", "--timeout", "-S", "-C"].includes(argv[i - 1] ?? "") && !a.startsWith("-"));
@@ -266,7 +269,11 @@ function env(): NodeJS.ProcessEnv {
 }
 
 function summon(project: string, ...flags: string[]) {
-  const run = spawnSync(process.execPath, [cliBuild("production"), ".", "--editor", "sleep 300", "--sidebar", "sleep 300", "--layout", "minimal", ...flags], { cwd: projectDir(project), env: env(), encoding: "utf8", input: "", timeout: 30_000 });
+  return summonWith(project, {}, ...flags);
+}
+
+function summonWith(project: string, extra: NodeJS.ProcessEnv, ...flags: string[]) {
+  const run = spawnSync(process.execPath, [cliBuild("production"), ".", "--editor", "sleep 300", "--sidebar", "sleep 300", "--layout", "minimal", ...flags], { cwd: projectDir(project), env: { ...env(), ...extra }, encoding: "utf8", input: "", timeout: 30_000 });
   if (run.error) throw run.error;
   return run;
 }
@@ -313,7 +320,123 @@ beforeEach(() => {
   writeFileSync(logFile, "");
 });
 
+/** A separate registry and Rex state for tests that change the selected server, shell or client. */
+function privateWorkspace(project: string) {
+  const dir = projectDir(project);
+  mkdirSync(dir);
+  const state = join(dir, "state.json");
+  const config = join(dir, ".config", "summon");
+  const save = (value: FakeState) => writeFileSync(state, JSON.stringify(value));
+  const read = () => JSON.parse(readFileSync(state, "utf8")) as FakeState;
+  save({ sessions: [], clients: [CLIENT] });
+  const run = (extra: NodeJS.ProcessEnv, ...args: string[]) => {
+    const result = spawnSync(process.execPath, [cliBuild("production"), ...args], {
+      cwd: dir, env: { ...env(), HOME: dir, FAKE_REX_STATE: state, REX_BLOCK: "", REX_SESSION: "", ...extra }, encoding: "utf8", input: "", timeout: 30_000,
+    });
+    if (result.error) throw result.error;
+    return result;
+  };
+  return { dir, config, status: join(config, "status"), run, save, read };
+}
+
 describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", () => {
+  it("rejects a non-executable login shell before the hook or a fresh Rex request", () => {
+    const { dir, config, status, run: cli, read, save } = privateWorkspace("pathcheck");
+    const shell = join(dir, "unusable shell");
+    const marker = join(dir, "hook-ran");
+    mkdirSync(join(config, "layouts"), { recursive: true });
+    writeFileSync(join(config, "config"), "on-stop=true\n");
+    writeFileSync(join(config, "layouts", "shell-test"), "tree=editor | side\npane.editor=sleep 300\npane.side=sleep 301\n");
+    expect(cli({}, "add", "pathcheck", dir).status).toBe(0);
+    const probed = join(dir, "shell-probed");
+    writeFileSync(shell, `#!/bin/zsh\ntouch '${probed}'\n`, { mode: 0o600 });
+    const run = (args: string[], login: string, hook = "touch " + marker) =>
+      cli({ SHELL: login }, "pathcheck", "--layout", "shell-test", "--on-start", hook, ...args);
+    for (const flags of [[], ["--dry-run"]]) {
+      const failed = run(flags, shell);
+      expect(opsOf(rexCalls())).not.toContain("api call session.create");
+      expect(failed.status, failed.stderr).toBe(1);
+      expect(failed.stderr).toContain(shell);
+      expect(failed.stderr).toContain("/bin/zsh");
+      expect(failed.stderr).not.toContain("on-stop will run");
+      expect(failed.stdout).not.toMatch(/created in Rex|initial_windows/);
+      expect(existsSync(marker)).toBe(false);
+      expect(existsSync(join(status, "pathcheck.json"))).toBe(false);
+      expect(existsSync(join(status, "pathcheck.launches"))).toBe(false);
+    }
+    chmodSync(shell, 0o700);
+    const retry = run([], shell);
+    chmodSync(shell, 0o600);
+    expect(retry.status, retry.stderr).toBe(0);
+    expect(createRequests()).toHaveLength(1);
+    expect(createRequests()[0]!.input).toContain(JSON.stringify(shell));
+    expect(existsSync(probed)).toBe(false);
+    expect(existsSync(marker)).toBe(true);
+    expect(existsSync(join(status, "pathcheck.json"))).toBe(true);
+    const before = readFileSync(join(status, "pathcheck.json"), "utf8");
+    const files = readdirSync(join(status, "pathcheck.launches"));
+    expect(run([], shell).stderr).toContain("switched");
+    expect(run(["--dry-run"], shell).status).toBe(0);
+    expect(run(["--new-window"], shell).status).toBe(1);
+    const active = read();
+    save({ ...active, clients: [] });
+    expect(run([], shell).stderr).toContain("no Rex app");
+    expect(run(["--dry-run"], shell).stdout).toContain("no Rex app");
+    save(active);
+    for (const action of ["chmod 600", "rm"]) {
+      const selected = join(dir, "selected");
+      writeFileSync(selected, "#!/bin/zsh\n");
+      chmodSync(selected, 0o700);
+      rmSync(marker, { force: true });
+      const hook = join(dir, "change-shell");
+      writeFileSync(hook, "#!/bin/sh\necho ran >>hook-ran\n" + action + " selected\n", { mode: 0o700 });
+      const late = run(["--new-window"], selected, hook);
+      expect(late.status, late.stderr).toBe(1);
+      expect(late.stderr).toContain(selected);
+      expect(late.stderr).not.toContain("on-stop will run");
+      expect(readFileSync(marker, "utf8")).toBe("ran\n");
+      expect(readFileSync(join(status, "pathcheck.json"), "utf8")).toBe(before);
+      expect(readdirSync(join(status, "pathcheck.launches"))).toEqual(files);
+      expect(createRequests()).toHaveLength(1);
+    }
+    const next = run(["--new-window"], "/bin/zsh");
+    expect(next.status, next.stderr).toBe(0);
+    expect(createRequests()).toHaveLength(2);
+  });
+
+  it.each(["tcp://example.test:7777", "https://example.test"])("preserves the request for %s despite local shell permissions", (server) => {
+    const { dir, run } = privateWorkspace("remote-" + server.split(":")[0]);
+    const shell = join(dir, "remote-shell");
+    writeFileSync(shell, "", { mode: 0o600 });
+    const result = run({ REX_SERVER: server, SHELL: shell }, ".", "--editor", "sleep 300", "--layout", "minimal");
+    expect(result.status, result.stderr).toBe(0);
+    expect(createRequests()).toHaveLength(1);
+    const { argv, input } = createRequests()[0]!;
+    expect(argv[argv.indexOf("-S") + 1]).toBe(server);
+    expect(input).toContain(JSON.stringify(shell));
+  });
+
+  it("checks a fresh open and reports the completed switch before a named session stops", () => {
+    const { dir, run, config } = privateWorkspace("prior");
+    const fresh = join(dir, "fresh");
+    mkdirSync(fresh);
+    expect(run({}, "add", "prior", dir).status).toBe(0);
+    expect(run({}, "add", "fresh", fresh).status).toBe(0);
+    writeFileSync(join(config, "config"), "editor=sleep 300\nlayout=minimal\n");
+    expect(run({}, "session", "add", "work", "prior", "fresh").status).toBe(0);
+    expect(run({}, "open", "prior").status).toBe(0);
+    const bad = { SHELL: dir };
+    expect(run(bad, "open", "prior").status).toBe(0);
+    const failed = run(bad, "open", "fresh");
+    expect(failed.status, failed.stderr).toBe(1);
+    expect(failed.stderr).toContain(`Cannot execute login shell ${dir}`);
+    const partial = run(bad, "session", "work");
+    expect(partial.status, partial.stderr).toBe(1);
+    expect(partial.stderr).toContain("Session stopped at fresh [2/2]");
+    expect(partial.stderr).toContain("Already switched to: prior");
+    expect(createRequests()).toHaveLength(1);
+  });
+
   it.each([
     { mode: "connected", reason: "" },
     { mode: "empty", reason: "no Rex app is connected; open Rex and pick [preview]" },
@@ -356,7 +479,7 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
       expect(result.status, result.stderr).toBe(reason ? 2 : 0);
       expect(result.stdout).toContain(reason ? `-- summon dry-run: a real run refuses: ${reason}` : "-- summon dry-run: a real run switches to [preview]");
       expect(result.stdout).not.toContain('"initial_windows":');
-      const ops = readFileSync(calls, "utf8").split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { argv: string[] }).argv.slice(7).join(" "));
+      const ops = rexLog(calls).map(call => call.argv.slice(7).join(" "));
       expect(ops.filter((op) => op === "api call client.list -")).toHaveLength(1);
       for (const op of ops) {
         if (command === "picker" && /^block call -s \S+ -b \S+ program_status$/.test(op)) continue;
@@ -983,7 +1106,7 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     const ended = new Promise((resolve) => launcher.on("close", resolve));
     try {
       expect(await settle(() => opsOf(rexCalls()).includes("api call session.create"))).toBe(true);
-      const create = readFileSync(logFile, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { argv: string[]; caller: number }).find(({ argv }) => argv.includes("session.create"))!;
+      const create = createRequests()[0]!;
       expect(create.caller).toBe(launcher.pid);
       process.kill(launcher.pid!, "SIGKILL");
       await ended;
@@ -1337,7 +1460,6 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     writeFileSync(gate, "");
     writeState({ ...readState(), createGate: gate, foreground: "agent" });
     writeFileSync(logFile, "");
-    const calls = () => readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as { argv: string[]; caller: number });
     const isOp = (argv: string[], op: string) => opsOf([argv])[0] === op;
     // The hook runs in each caller before the per-project create lock. Record both invocations in this checkout.
     writeFileSync(join(binDir, "record-start"), '#!/bin/sh\nprintf "%s\\n" "$$" >> hook-calls\n', { mode: 0o700 });
@@ -1345,7 +1467,7 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     // Contention, not two launches far apart: one launcher is inside session.create while the other has already
     // made its early decision (its `ls`), so the second must wait on the lock.
     const contended = await settle(() => {
-      const log = calls();
+      const log = rexLog();
       const creator = log.find((c) => isOp(c.argv, "api call session.create"))?.caller;
       return creator !== undefined && log.some((c) => c.caller !== creator && isOp(c.argv, "ls"));
     }, 20_000);
@@ -1602,6 +1724,49 @@ describe("relaunch of a session Rex restored (D6, plan R3-R7)", () => {
       expect(run.status, run.stderr).toBe(0);
       expect(run.stderr).toContain(said);
       expect(run.stderr).not.toContain(unsaid);
+    });
+
+    it("ignores a bad caller shell for a restart preview and restart, checks again if the session disappears during on-start", () => {
+      const bad = { SHELL: home };
+      const prior = restore("in-place");
+      const preview = summonWith("in-place", bad, "--dry-run");
+      expect(preview.status, preview.stderr).toBe(0);
+      expect(preview.stdout).toContain("restarts");
+      const restart = summonWith("in-place", bad);
+      expect(restart.status, restart.stderr).toBe(0);
+      expect(recorded("in-place").rex.sessionId).toBe(prior.rex.sessionId);
+      expect(readState().writes).toHaveLength(2);
+
+      const before = restore("lost-during-hook");
+      const later = join(home, "lost-during-hook.json");
+      const state = readState();
+      writeFileSync(later, JSON.stringify({ ...state, sessions: state.sessions.filter(s => s.session_id !== before.rex.sessionId) }));
+      const result = withConfig(["on-stop=true", `on-start=/bin/cp ${later} ${stateFile}`], () => summonWith("lost-during-hook", bad));
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain(`Cannot execute login shell ${home}`);
+      expect(result.stderr).not.toContain("on-stop will run");
+      expect(createRequests()).toHaveLength(0);
+      expect(summon("lost-during-hook").status).toBe(0);
+      expect(createRequests()).toHaveLength(1);
+    });
+
+    it("uses the restored panes if their record arrives while on-start disables the caller's shell", () => {
+      const project = "late-restore";
+      const before = restore(project);
+      const shell = join(home, "temporary-shell");
+      writeFileSync(shell, "#!/bin/zsh\n", { mode: 0o700 });
+      const hook = join(home, "publish-restore");
+      const record = join(statusDir, `${project}.json`);
+      const files = join(statusDir, `${project}.launches`);
+      renameSync(record, `${record}.held`);
+      renameSync(files, `${files}.held`);
+      writeFileSync(hook, `#!/bin/sh\nset -e\nchmod 600 '${shell}'\nmv '${files}.held' '${files}'\nmv '${record}.held' '${record}'\n`, { mode: 0o700 });
+      const restarted = summonWith(project, { SHELL: shell }, "--on-start", hook);
+      expect(restarted.status, restarted.stderr).toBe(0);
+      expect(statSync(shell).mode & 0o111).toBe(0);
+      expect(recorded(project).rex.sessionId).toBe(before.rex.sessionId);
+      expect(readState().writes).toHaveLength(2);
+      expect(createRequests()).toHaveLength(0);
     });
 
     // Review R3 of 2026-12-23: the restored session ends during on-start, so the launch makes a new one.
