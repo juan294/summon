@@ -1915,6 +1915,38 @@ describe("relaunch of a session Rex restored (D6, plan R3-R7)", () => {
     expect(createRequests()).toHaveLength(0);
   });
 
+  it("keeps a live restart out of removal advice until its receipt arrives (ORIGIN-1)", () => {
+    const project = "late-receipt";
+    const { cli, current, files, launches, read, save, before } = beforeReceipt(project);
+    save({ ...read(), interruptDuring: "block.write" });
+    expect(cli(project).signal).toBe("SIGINT");
+    save({ ...read(), interruptDuring: undefined });
+    const restart = files().find(f => f.endsWith(".json") && !f.startsWith(before.launchId))!.slice(0, -5);
+    const prefix = join(launches, restart);
+    const receipt = prefix + ".pane.editor";
+    // The setup ran, but its final rename failed before the interrupted launcher could supply the receipt.
+    rmSync(prefix + ".setup.editor");
+    renameSync(receipt, receipt + ".tmp");
+    expect(read().writes?.map(w => w.block)).toEqual([before.rex.rootBlockId]);
+    for (const state of ["absent", "malformed"]) {
+      if (state === "malformed") writeFileSync(receipt, "invalid\n");
+      const original = files();
+      const review = cli("clean", project, "--orphans");
+      expect(review.status, review.stderr).toBe(0);
+      expect(review.stdout).not.toMatch(/rm -f|\bkill\b/);
+      expect(review.stdout).toContain("restart is running");
+      expect(files()).toEqual(original);
+      expect(current()).toEqual(before);
+      expect(cli(project).status).toBe(0);
+      expect(read().writes).toHaveLength(1);
+    }
+    renameSync(receipt + ".tmp", receipt);
+    expect(cli("status", "--once").stdout).toContain("1 active");
+    expect(current().launchId).toBe(restart);
+    expect(read().writes).toHaveLength(1);
+    expect(createRequests()).toHaveLength(0);
+  });
+
   it.each(["status", "clean"] as const)("keeps conflicting restart evidence through %s, then adopts it when the identities agree", { timeout: 60_000 }, reader => {
     const project = "conflict-" + reader;
     const { cli, current, files, launches, read, save, before } = beforeReceipt(project);
