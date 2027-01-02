@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -526,9 +526,39 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     expect(createRequests()).toHaveLength(2);
   });
 
+  it("rejects a login shell path that env would treat as an assignment (SHELL-1)", () => {
+    const { dir, status, run } = privateWorkspace("shell-path");
+    const parent = join(dir, "version=1");
+    mkdirSync(parent);
+    const hook = join(dir, "hook-ran");
+    const launch = (shell: string, ...args: string[]) =>
+      run({ SHELL: shell }, ".", "--editor", "sleep 300", "--layout", "minimal", "--on-start", "touch " + hook, ...args);
+    for (const shell of [join(parent, "login"), join(dir, "test=shell")]) {
+      symlinkSync("/bin/zsh", shell);
+      for (const args of [["--dry-run"], []]) {
+        const failed = launch(shell, ...args);
+        expect(failed.status, failed.stdout + failed.stderr).toBe(1);
+        expect(failed.stderr).toContain(shell);
+        expect(failed.stderr).toContain("without '='");
+        expect(failed.stderr).toContain("/bin/zsh");
+        expect(failed.stdout).not.toContain("initial_windows");
+      }
+    }
+    expect(createRequests()).toHaveLength(0);
+    expect(existsSync(hook)).toBe(false);
+    expect(existsSync(status) ? readdirSync(status) : []).toEqual([]);
+    const alias = join(dir, "login shell");
+    symlinkSync("/bin/zsh", alias);
+    expect(launch(alias).status).toBe(0);
+    expect(existsSync(hook)).toBe(true);
+    expect(launch(join(parent, "login")).stderr).toContain("switched");
+    expect(createRequests()).toHaveLength(1);
+    expect(createRequests()[0]!.input).toContain(JSON.stringify(alias));
+  });
+
   it.each(["tcp://example.test:7777", "https://example.test"])("preserves the request for %s despite local shell permissions", (server) => {
     const { dir, run } = privateWorkspace("remote-" + server.split(":")[0]);
-    const shell = join(dir, "remote-shell");
+    const shell = join(dir, "remote=shell");
     writeFileSync(shell, "", { mode: 0o600 });
     const result = run({ REX_SERVER: server, SHELL: shell }, ".", "--editor", "sleep 300", "--layout", "minimal");
     expect(result.status, result.stderr).toBe(0);
@@ -1912,6 +1942,38 @@ describe("relaunch of a session Rex restored (D6, plan R3-R7)", () => {
     expect(picker.stdout, picker.stderr).toMatch(new RegExp(project + ".*unknown"));
     expect(current()).toEqual(fresh);
     expect(files()).toEqual(original);
+    expect(createRequests()).toHaveLength(0);
+  });
+
+  it("keeps a live restart out of removal advice until its receipt arrives (ORIGIN-1)", () => {
+    const project = "late-receipt";
+    const { cli, current, files, launches, read, save, before } = beforeReceipt(project);
+    save({ ...read(), interruptDuring: "block.write" });
+    expect(cli(project).signal).toBe("SIGINT");
+    save({ ...read(), interruptDuring: undefined });
+    const restart = files().find(f => f.endsWith(".json") && !f.startsWith(before.launchId))!.slice(0, -5);
+    const prefix = join(launches, restart);
+    const receipt = prefix + ".pane.editor";
+    // The setup ran, but its final rename failed before the interrupted launcher could supply the receipt.
+    rmSync(prefix + ".setup.editor");
+    renameSync(receipt, receipt + ".tmp");
+    expect(read().writes?.map(w => w.block)).toEqual([before.rex.rootBlockId]);
+    for (const state of ["absent", "malformed"]) {
+      if (state === "malformed") writeFileSync(receipt, "invalid\n");
+      const original = files();
+      const review = cli("clean", project, "--orphans");
+      expect(review.status, review.stderr).toBe(0);
+      expect(review.stdout).not.toMatch(/rm -f|\bkill\b/);
+      expect(review.stdout).toContain("restart is running");
+      expect(files()).toEqual(original);
+      expect(current()).toEqual(before);
+      expect(cli(project).status).toBe(0);
+      expect(read().writes).toHaveLength(1);
+    }
+    renameSync(receipt + ".tmp", receipt);
+    expect(cli("status", "--once").stdout).toContain("1 active");
+    expect(current().launchId).toBe(restart);
+    expect(read().writes).toHaveLength(1);
     expect(createRequests()).toHaveLength(0);
   });
 

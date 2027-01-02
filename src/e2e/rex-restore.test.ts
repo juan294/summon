@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { cliBuild } from "../fixtures/cli-builds.js";
@@ -309,10 +309,14 @@ it("fresh login shell refuses a bad path, then runs the command once on retry", 
   writeFileSync(join(root, ".config", "summon", "layouts", "shell-test"), `tree=editor | side\npane.editor=${ran}\npane.side=sleep 601\n`);
   expect(summon("add", "pathcheck", join(root, "project")).status).toBe(0);
   const args = ["pathcheck", "--layout", "shell-test"];
-  const bad = summonWith({ SHELL: shell }, ...args);
-  expect(bad.status, bad.stderr).toBe(1);
-  expect(bad.stderr).toContain(shell);
-  expect(sessionIds()).toEqual([]);
+  const assignment = join(root, "test=shell");
+  symlinkSync("/bin/zsh", assignment);
+  for (const path of [shell, assignment]) {
+    const bad = summonWith({ SHELL: path }, ...args);
+    expect(bad.status, bad.stderr).toBe(1);
+    expect(bad.stderr).toContain(path);
+    expect(sessionIds()).toEqual([]);
+  }
   for (const path of [marker, join(statusDir(), "pathcheck.json"), join(root, "open.log")]) expect(existsSync(path)).toBe(false);
 
   const retry = summonWith({ SHELL: "/bin/zsh" }, ...args);

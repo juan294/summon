@@ -1070,6 +1070,21 @@ export interface UnverifiedAdvice {
   command?: string;
 }
 
+/** Without a receipt, these files can be the only thing keeping a retry from running the root command twice. */
+function runningRestartAdvice(project: string, launch: UnverifiedLaunch): UnverifiedAdvice | undefined {
+  if ("problem" in launch || !launch.restarts) return undefined;
+  const root = launch.paneOrder[0];
+  const paths = launchArtifactPaths(project, launch.launchId);
+  // A shell claims the setup file before writing its pid, active marker and receipt.
+  const age = manifestAgeMs(launch);
+  const pending = root !== undefined && (existsSync(paths.paneSetup(root))
+    || (age >= 0 && age < INTERRUPTED_LAUNCH_MS && !existsSync(paths.pane(root).file)));
+  const alive = launchLiveness(project, launch.launchId) === "alive";
+  if (!alive && !pending) return undefined;
+  const state = alive ? "is running" : "may still start";
+  return { text: `The restart ${state}. Keep these files to prevent a second start. Check the panes in Rex. If the receipt arrives, run summon status --once.` };
+}
+
 /**
  * Charter launch-retry F4 and F5 of v2.3.13: removing the files of a launch removes the only trace of its session. So
  * no command is given while its launcher lives, or the `rex` process that a killed launcher left (`orphanedCreate`), and
@@ -1079,6 +1094,8 @@ export interface UnverifiedAdvice {
  * the project for ever.
  */
 export function unverifiedAdvice(project: string, launch: UnverifiedLaunch, cli: RexCli | undefined, needed: boolean, again: string, unusable = (): string | undefined => unusablePane(project, launch, cli)): UnverifiedAdvice {
+  const restart = runningRestartAdvice(project, launch);
+  if (restart) return restart;
   const launcher = possibleLauncher(project, launch);
   if (launcher) {
     const who = launcher.named ? `The Summon process that started it (PID ${launcher.pid}) still runs or is suspended, and can still create its session.`
@@ -1091,6 +1108,9 @@ export function unverifiedAdvice(project: string, launch: UnverifiedLaunch, cli:
   const command = `rm -f ${files.map((file) => shellQuote(file)).join(" ")}`;
   if (!cli) return { text: "It names no server, so its sessions could not be listed.", command };
   const listed = listSessions(cli);
+  // The pane can finish starting while Rex lists sessions.
+  const started = runningRestartAdvice(project, launch);
+  if (started) return started;
   if (!listed.ok) {
     const text = `The sessions on ${escapeControlChars(cli.server)} could not be listed (${listed.reason}).`;
     return needed ? { text: `${text} Open the Rex app, then ${again}.` } : { text, command };

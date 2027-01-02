@@ -104,7 +104,29 @@ describe("summon clean --orphans review (BE-M1)", () => {
     server({ [SESSION]: [BLOCK] });
     RexWorkspace.reviewLaunches!("chapa", GEN, own);
     expect(stdout()).toContain(`${where(GEN2)}: never confirmed its session; left in place as evidence.`);
+    expect(stdout()).toContain("rm -f "); // No live restart to protect.
     expect(existsSync(paths(GEN2).manifest)).toBe(true);
+  });
+
+  it.each(["pending setup", "during listing", "before markers"])("withholds removal advice while a restart can still start (%s, ORIGIN-1)", stage => {
+    writeStatus(record());
+    writePane(GEN, SESSION);
+    const started = stage === "before markers" ? new Date().toISOString() : undefined;
+    writeLaunchManifest({ ...manifest(GEN2, started), restarts: SESSION });
+    const restart = paths(GEN2);
+    if (stage === "pending setup") writeFileSync(restart.paneSetup("editor"), "echo starting");
+    server({ [SESSION]: [BLOCK] }, (_n, ids) => {
+      if (stage === "during listing") {
+        writeFileSync(restart.pid, String(process.pid));
+        writeFileSync(restart.active, GEN2);
+      }
+      return ids;
+    });
+    RexWorkspace.reviewLaunches!("chapa", GEN, own);
+    if (stage === "during listing") expect(readFileSync(restart.active, "utf8")).toBe(GEN2);
+    expect(stdout()).not.toMatch(/rm -f|\bkill\b/);
+    expect(stdout()).toContain("Keep these files");
+    expect(existsSync(restart.manifest)).toBe(true);
   });
 
   // Review of 82dc2e6 (this path had the race before): another command removed the launch after the review listed its
