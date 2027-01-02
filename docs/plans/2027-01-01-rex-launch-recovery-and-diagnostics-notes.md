@@ -26,6 +26,8 @@ The matched builds on macOS arm64 are 1.0.1 (API 31, `fd6318a2`), 1.1.0-preview.
 
 - January 2, ORIGIN-1. Phase 2 covered adoption but missed cleanup advice after an interrupted restart failed to publish a receipt. A first check at entry still let a restart start during the Rex query. The repair checks both before and after the query, preserves a pending setup file and uses the existing 30-second startup interval for a missing receipt. A stale undelivered restart still has a recovery command.
 
+- January 2, SHELL-1. Phase 1 checked access to the executable. That alone did not establish that the submitted command would invoke it. On macOS, `/usr/bin/env` interprets a literal `=` in the path as an assignment. A path without that character to the same executable works. Reject only the ambiguous spelling on fresh local creates and previews. Keep the existing request shape.
+
 ## Phase 1. Check the local login shell
 
 - [x] R1 and S1. `src/backends/rex/backend.ts:259-282,339-343,529-534` selects one spelling for the launch and checks the executable regular file before hooks and again after the locked decision. The request keeps that spelling. Switching, restarting and remote launches bypass the local check. `docs/rex.md:33` describes the remedy. A file can still change after validation. The check cannot prove the interpreter works.
@@ -104,3 +106,9 @@ The coordinator owns the local branch, integration, gates and disposable fixture
 - [x] Reproduced the five-file removal command after SIGINT and a missing receipt in `origin-red.log`. The independent review found a timing gap. The three remaining cases failed in `origin-race-red.log` and passed in `origin-race-first.log`.
 - [x] In `src/backends/rex/launch.ts:1074-1085,1096-1113`, withhold destructive advice for a pending or live restart. The query adds no Rex call. This changes advice only. A late valid receipt still permits adoption. The test in `src/backends/rex/workspace-orphans.test.ts:100-130` also protects the recovery command for an old undelivered launch. The stopped restart with a foreign side pane still has a recovery command in `src/commands/clean.test.ts:674-686`.
 - [x] The reviewer accepted the revised timing checks. The reuse, quality and efficiency review retained both reads because the command can start while Rex lists sessions. The staged application code matches the corresponding sections of `review02.patch`. No exception was requested.
+
+### SHELL-1
+
+- [x] Reproduced a successful preview for an unusable request in `shell-red.log`. The local check in `src/backends/rex/backend.ts:262-272` now names the selected path and tells the operator to set `SHELL` to an executable path without `=`. The existing checks before the hook and under the lock still apply. The test in `src/e2e/rex-restore.test.ts:303-321` verifies that the local server receives no session before the retry.
+- [x] The CLI cases in `src/rex-hermetic.test.ts:529-569,1948-1978` cover an equals sign in the directory and filename, a valid alias with a space, remote forwarding, switching, interrupted startup, an unreadable receipt and late adoption. The combined selection in `focused02.log` passed 19 cases. The reviewer approved both repairs on the complete application diff. The simplification review retained the original literal spelling and local socket boundary. Resolving the link first would discard the failing spelling.
+- [x] This repair leaves diagnostics, remote request construction, shell selection, stored records and schema unchanged. The five previously accepted S4 issues retain their recorded reasons. The original main commit remains blocked. Only the local repair is in scope.

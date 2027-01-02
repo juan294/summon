@@ -262,6 +262,9 @@ export function createRexBackend(context: RexLaunchContext, deps: RexBackendDeps
   function checkFreshShell(): void {
     if (relaunch || !context.server.startsWith("unix://")) return;
     loginShell ??= resolveLoginShell();
+    if (loginShell.includes("=")) {
+      throw new SummonError(`/usr/bin/env treats the login shell path ${escapeControlChars(loginShell)} as an assignment. Set SHELL to a path without '=', for example /bin/zsh, and retry.`);
+    }
     if (!isExecutableFile(loginShell)) {
       throw new SummonError(`Cannot execute login shell ${escapeControlChars(loginShell)}. Set SHELL to an executable login shell, for example /bin/zsh, and retry.`);
     }

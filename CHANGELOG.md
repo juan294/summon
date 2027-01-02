@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - If Rex restarts before the root pane reports that it started, Summon can now recognize the restored workspace. When it verifies that a new local server instance brought back the same session and root pane, `summon status --once` shows `restored`. Run `summon <project>` from a Rex tab outside the workspace with the original layout to restart eligible commands in the same panes. Older workspace records still use the original startup checks. No migration is needed.
 - If a Rex restart is running without a usable startup receipt, `summon clean --orphans` keeps the files and no longer suggests removing them. This protects against running the command twice.
-- Before creating a local Rex workspace, Summon checks that the selected login shell is an executable file. It checks the same path again after `on-start`. If either check fails, the error names the path so you can correct `SHELL` and retry.
+- Before creating a local Rex workspace, Summon checks that the selected login shell is an executable file and that its path contains no `=`. It checks the same path again after `on-start`. If either check fails, the error names the path so you can correct `SHELL` and retry.
 
 ### Known issues
 

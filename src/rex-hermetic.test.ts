@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -526,9 +526,39 @@ describe("Rex launch composition through the built CLI and a fake rex (QA-M2)", 
     expect(createRequests()).toHaveLength(2);
   });
 
+  it("rejects a login shell path that env would treat as an assignment (SHELL-1)", () => {
+    const { dir, status, run } = privateWorkspace("shell-path");
+    const parent = join(dir, "version=1");
+    mkdirSync(parent);
+    const hook = join(dir, "hook-ran");
+    const launch = (shell: string, ...args: string[]) =>
+      run({ SHELL: shell }, ".", "--editor", "sleep 300", "--layout", "minimal", "--on-start", "touch " + hook, ...args);
+    for (const shell of [join(parent, "login"), join(dir, "test=shell")]) {
+      symlinkSync("/bin/zsh", shell);
+      for (const args of [["--dry-run"], []]) {
+        const failed = launch(shell, ...args);
+        expect(failed.status, failed.stdout + failed.stderr).toBe(1);
+        expect(failed.stderr).toContain(shell);
+        expect(failed.stderr).toContain("without '='");
+        expect(failed.stderr).toContain("/bin/zsh");
+        expect(failed.stdout).not.toContain("initial_windows");
+      }
+    }
+    expect(createRequests()).toHaveLength(0);
+    expect(existsSync(hook)).toBe(false);
+    expect(existsSync(status) ? readdirSync(status) : []).toEqual([]);
+    const alias = join(dir, "login shell");
+    symlinkSync("/bin/zsh", alias);
+    expect(launch(alias).status).toBe(0);
+    expect(existsSync(hook)).toBe(true);
+    expect(launch(join(parent, "login")).stderr).toContain("switched");
+    expect(createRequests()).toHaveLength(1);
+    expect(createRequests()[0]!.input).toContain(JSON.stringify(alias));
+  });
+
   it.each(["tcp://example.test:7777", "https://example.test"])("preserves the request for %s despite local shell permissions", (server) => {
     const { dir, run } = privateWorkspace("remote-" + server.split(":")[0]);
-    const shell = join(dir, "remote-shell");
+    const shell = join(dir, "remote=shell");
     writeFileSync(shell, "", { mode: 0o600 });
     const result = run({ REX_SERVER: server, SHELL: shell }, ".", "--editor", "sleep 300", "--layout", "minimal");
     expect(result.status, result.stderr).toBe(0);
